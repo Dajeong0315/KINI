@@ -344,13 +344,29 @@ END $access$;
 
 INSERT INTO schema_migrations(version) VALUES ('012_meal_account_feedback') ON CONFLICT DO NOTHING;
 
--- 013_profile_nutrition_targets.sql SHA256 9bb0ab42ce0f733f81cb5ccd1ae47418f3c0b89bf161ab40b278d9f77559bf66
+-- 013_demo_carrot_alias.sql SHA256 3d797be679fc37c8e7456d24404226a17f98f6e0975aae4432212d480e3c3df4
+-- Backfill the reviewed common name for an existing Step 2 demo catalog.
+-- Fresh catalogs register the alias when their demo reference rows are seeded.
+INSERT INTO ingredient_aliases(ingredient_id,alias,normalized_alias,alias_type,confidence,source_type)
+SELECT id,'당근','당근','common',1,'demo'
+FROM ingredients
+WHERE id=900003 AND name='당근, 뿌리, 생것' AND canonical_name=name
+  AND source_type='demo' AND active=TRUE
+  AND NOT EXISTS (
+    SELECT 1 FROM ingredient_aliases WHERE alias='당근' OR normalized_alias='당근'
+  )
+ON CONFLICT (alias) DO NOTHING;
+
+INSERT INTO schema_migrations(version) VALUES ('013_demo_carrot_alias') ON CONFLICT DO NOTHING;
+
+-- 014_profile_nutrition_targets.sql SHA256 9bb0ab42ce0f733f81cb5ccd1ae47418f3c0b89bf161ab40b278d9f77559bf66
 ALTER TABLE members ADD COLUMN IF NOT EXISTS reference_sex TEXT
     CHECK (reference_sex IN ('male', 'female'));
 
 ALTER TABLE member_nutrition_targets ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'configured'
     CHECK (source_type IN ('configured', 'demo'));
-INSERT INTO schema_migrations(version) VALUES ('013_profile_nutrition_targets') ON CONFLICT DO NOTHING;
+
+INSERT INTO schema_migrations(version) VALUES ('014_profile_nutrition_targets') ON CONFLICT DO NOTHING;
 
 -- Non-exposed schema plus RLS: only the dedicated backend role is admitted.
 -- Household isolation remains the server's authenticated object checks.

@@ -24,11 +24,20 @@ ROUTES = {
     ('POST', '/api/inventory/normalize'),
     ('GET', '/api/meal-records'), ('GET', '/api/reports/nutrition'),
     ('GET', '/api/data-releases'), ('GET', '/api/data-quality/summary'), ('GET', '/api/data/status'),
+    ('GET', '/api/nutrition'), ('GET', '/api/ingredients/search'),
+    ('GET', '/api/data/catalog/recipes'),
+    ('GET', '/api/auth/session'), ('POST', '/api/auth/logout'),
+    ('POST', '/api/auth/register'), ('POST', '/api/auth/account-login'),
+    ('GET', '/api/households'), ('POST', '/api/households'),
 }
 RESOURCE_ROUTES = (
+    ('GET', r'/api/data/catalog/(?:foods|recipes)/[A-Za-z0-9_.-]{1,128}'),
+    ('GET', r'/api/meal-records/[1-9][0-9]*/feedback'),
+    ('POST', r'/api/meal-records/[1-9][0-9]*/feedback'),
     ('GET', r'/api/households/[1-9][0-9]*'),
-    ('GET', r'/api/data/catalog/recipes/[A-Za-z0-9_.-]{1,128}'),
+    ('GET', r'/api/households/[1-9][0-9]*/members'),
     ('POST', r'/api/households/[1-9][0-9]*/members'),
+    ('PATCH', r'/api/households/[1-9][0-9]*/members/[1-9][0-9]*'),
     ('GET', r'/api/meal-records/[1-9][0-9]*'),
     ('POST', r'/api/data/inventory/events/[1-9][0-9]*/confirm'),
     ('POST', r'/api/data/inventory/events/[1-9][0-9]*/reject'),
@@ -129,7 +138,10 @@ def internal_app(mode):
 
     @app.before_request
     def identity_boundary():
-        if request.path == '/api/auth/login':
+        # These handlers enforce their own cookie/account-token scope. An account
+        # token must never be interpreted as a household inventory session.
+        if request.path in {'/api/auth/login', '/api/auth/session', '/api/auth/logout',
+                            '/api/auth/register', '/api/auth/account-login', '/api/households'}:
             return None
         scheme, _, token = request.headers.get('Authorization', '').partition(' ')
         if scheme.lower() != 'bearer' or not token.strip():
@@ -230,11 +242,13 @@ def child(pipe, operation, args):
                         'external_ai': 'disabled' if mode == 'rules-only' else 'openai' if mode == 'real' else 'fake',
                         'synthetic_external_fault': os.getenv('KINI_B_SYNTHETIC_EXTERNAL_FAULT') or None}, 200))
         else:
-            method, path, query, body, authorization = args
-            response = internal_app(mode).test_client().open(path + ('?' + query if query else ''),
+            method, path, query, body, authorization, cookie, secure = args
+            response = internal_app(mode).test_client(use_cookies=False).open(path + ('?' + query if query else ''),
                 method=method, data=body, content_type='application/json',
-                headers={'Authorization': authorization})
-            pipe.send((response.get_json(silent=True) or failure('invalid_response'), response.status_code))
+                base_url='https://localhost' if secure else 'http://localhost',
+                headers={'Authorization': authorization, 'Cookie': cookie})
+            pipe.send((response.get_json(silent=True) or failure('invalid_response'), response.status_code,
+                       response.headers.getlist('Set-Cookie')))
     except Exception:
         pipe.send((failure('dependency_unavailable'), 503))
     finally:
@@ -296,22 +310,32 @@ def create_app():
         finally:
             gate.release()
 
-    @app.route('/api/<path:rest>', methods=['GET', 'POST', 'PUT'])
+    @app.route('/api/<path:rest>', methods=['GET', 'POST', 'PUT', 'PATCH'])
     def dispatch(rest):
         if (request.method, request.path) not in ROUTES and not any(
                 method == request.method and re.fullmatch(pattern, request.path)
                 for method, pattern in RESOURCE_ROUTES + (FEEDBACK_ROUTES if feedback_enabled() else ())):
             return jsonify({'error': '이 B 텍스트 배포에서 제공하지 않는 경로입니다.'}), 404
         body = request.get_data()
+        try:
+            query = request.query_string.decode('utf-8')
+        except UnicodeDecodeError:
+            return jsonify({'error': '조회 조건의 문자 인코딩을 확인해 주세요.'}), 400
         # Read-only screen queries can run together. Only model-bearing
         # recommendation generation shares the inference admission gate.
         needs_gate = request.method == 'POST' and request.path == '/api/recommendations'
         if needs_gate and not gate.acquire(blocking=False):
             return jsonify(failure('busy')), 503
         try:
-            value, status = bounded('http', (request.method, request.path,
-                request.query_string.decode('ascii'), body, request.headers.get('Authorization', '')), budget)
-            return jsonify(value), status
+            result = bounded('http', (request.method, request.path,
+                query, body, request.headers.get('Authorization', ''),
+                request.headers.get('Cookie', ''), request.is_secure or
+                request.headers.get('X-Forwarded-Proto') == 'https'), budget)
+            response = jsonify(result[0])
+            response.status_code = result[1]
+            for cookie in result[2] if len(result) > 2 else ():
+                response.headers.add('Set-Cookie', cookie)
+            return response
         finally:
             if needs_gate:
                 gate.release()

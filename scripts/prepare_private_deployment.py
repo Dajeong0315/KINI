@@ -45,7 +45,7 @@ SET LOCAL ROLE kini_migrator;
 SET LOCAL search_path = kini_private, pg_catalog;
 '''
     migrations = sorted((ROOT / 'db/migrations').glob('*.sql'))
-    if len(migrations) != 12:
+    if len(migrations) != 14:
         raise ValueError('Review a new migration set before deployment')
     for path in migrations:
         contents = path.read_text(encoding='utf-8')

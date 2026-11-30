@@ -8,10 +8,11 @@ from .personalization import aggregate, score_personalization
 from .freshness import assess_inventory
 from .recommendation_llm import PROMPT_VERSION
 from .data_quality import inspect_ingredient
+from .ingredient_normalization import normalize_ingredient
 from .recommendation_provider import RecommendationNutritionProvider, per_serving_nutrition, catalog_context
 from .meal_feedback_personalization import current_facts, recipe_effect, POLICY_VERSION as FEEDBACK_POLICY
 
-RULES_VERSION='1.3-data-quality'
+RULES_VERSION='1.4-preference-aliases'
 NUTRIENTS=('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg')
 
 def recommend(db, req, *, persist=True):
@@ -23,6 +24,20 @@ def recommend(db, req, *, persist=True):
     ids=sorted(set(req['participant_ids']))
     people=members(db,req['household_id'],ids)
     if not ids or len(people)!=len(ids): raise ValueError('참여자는 해당 가구의 구성원이어야 합니다.')
+    dislikes_by_member = [
+        {pref['value'] for pref in person['preferences'] if pref['kind'] == 'dislike'}
+        for person in people
+    ]
+    spicy_dislikes = sum('매운 음식' in dislikes for dislikes in dislikes_by_member)
+    ingredient_dislikes = set().union(*dislikes_by_member) - {'매운 음식'}
+    resolved_dislikes = {}
+    for value in ingredient_dislikes:
+        match = normalize_ingredient(db, value)
+        resolved_dislikes[value] = match['ingredient_id'] if match['match_status'] == 'matched' else value
+    disliked_ingredients_by_member = [
+        {resolved_dislikes[value] for value in dislikes if value in resolved_dislikes}
+        for dislikes in dislikes_by_member
+    ]
     for person in people:
         if any(c['kind'] not in ('meal_sodium_max_mg', 'excluded_ingredient') for c in person['constraints']):
             raise ValueError('지원하지 않는 건강 제한이 있어 안전하게 추천할 수 없습니다.')
@@ -85,7 +100,11 @@ def recommend(db, req, *, persist=True):
             excluded.append({'recipe_id':recipe['id'],'name':recipe['name'],'reasons':sorted(set(reasons)), 'reason_codes':sorted(set(reason_codes))}); continue
         inv=100*urgency/len(ingredients)
         protein=sum(min(1,nutrition['protein_g']/max(1,remaining[p['id']].get('protein_g',1)/3)) for p in people)/len(people)*100
-        pref=max(0,100-20*sum(any(x['name']==v['value'] or (v['value']=='매운 음식' and recipe['spicy']) for x in ingredients) for p in people for v in p['preferences'] if v['kind']=='dislike'))
+        recipe_ingredients = {item['id'] for item in ingredients} | {item['name'] for item in ingredients}
+        dislike_count = sum(len(dislikes & recipe_ingredients) for dislikes in disliked_ingredients_by_member)
+        if recipe['spicy']:
+            dislike_count += spicy_dislikes
+        pref = max(0, 100 - 20 * dislike_count)
         if req.get('desired_menu'):
             pref = min(100, pref + 20) if req['desired_menu'] in recipe['name'] else max(0, pref - 20)
         recent=db.execute('SELECT COUNT(*) FROM meal_records r JOIN meal_sessions s ON s.id=r.session_id WHERE s.household_id=? AND r.recipe_id=? AND substr(r.eaten_at,1,10)>=?',(req['household_id'],recipe['id'],(date.fromisoformat(today)-timedelta(days=7)).isoformat())).fetchone()[0]

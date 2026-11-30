@@ -531,14 +531,12 @@
     const stock = (item) => item.matched.map(({ name, needed_g }) => name + " " + grams(needed_g)).join(", ");
     if (data.ready.length) {
       card.append(publicRecipeList(data.ready, {
-        authenticated: true,
         describe: (item) => [note("쓸 수 있는 재고 · " + stock(item))],
       }));
     } else {
       card.append(connectionState("empty", "확인된 재고와 분량을 모두 충족하는 메뉴가 없어요."));
       if (data.needs_review.length) {
         card.append(node("h3", "재료·분량 확인이 필요한 메뉴"), publicRecipeList(data.needs_review, {
-          authenticated: true,
           describe(item) {
             const details = [];
             if (item.matched.length) details.push(note("보유 재료 · " + stock(item)));
@@ -592,7 +590,7 @@
     }
   }
 
-  function publicRecipeList(items, { describe = () => [], authenticated = false } = {}) {
+  function publicRecipeList(items, { describe = () => [] } = {}) {
     const list = node("ul", undefined, "receipts");
     for (const item of items) {
       const row = node("li");
@@ -601,7 +599,7 @@
       const content = node("div");
       content.append(node("h3", item.name), ...describe(item));
       preview.append(content);
-      const detail = button("조리법 보기", () => showPublicRecipe(item.external_id, authenticated));
+      const detail = button("조리법 보기", () => showPublicRecipe(item.external_id));
       detail.setAttribute("aria-label", `${item.name} 조리법 보기`);
       row.append(preview, detail);
       list.append(row);
@@ -609,9 +607,9 @@
     return list;
   }
 
-  function showPublicRecipe(id, authenticated) {
+  function showPublicRecipe(id) {
     return run(async () => {
-      const { item } = await api.publicRecipe(id, authenticated);
+      const { item } = await api.publicRecipe(id);
       const content = node("div", undefined, "recipe-detail");
       appendRecipePhoto(content, item, true);
       content.append(node("h3", "영양 정보"));
@@ -1125,7 +1123,7 @@
       for (const [label, action] of [
         ["수정", () => inventoryEdit(item)],
         ["삭제", () => inventoryEdit(item, true)],
-        ["영양 조회", () => showNutrition(item.name)],
+        ["영양 조회", () => showNutrition(item)],
       ]) {
         const control = button(label, action, "text-button");
         if (label !== "영양 조회") control.setAttribute("aria-label", `${item.name} ${label}`);
@@ -1180,14 +1178,13 @@
           for (const choice of group.children) choice.setAttribute("aria-pressed", String(choice === filter));
           stockRows(list);
         }, "filter");
-        filter.disabled = busy || (key === "category" && value !== "all" && !available.has(value));
+        filter.disabled = busy;
         filter.setAttribute("aria-pressed", String(inventoryView[key] === value));
         group.append(filter);
       }
       return group;
     };
-    const categories = [...new Set(["채소", "육류", "유제품", "기타", ...available])];
-    const categoryFilters = filters("식재료 분류", "category", [["all", "전체"], ...categories.map(category => [category, category])]);
+    const categoryFilters = filters("식재료 분류", "category", [["all", "전체"], ...Array.from(available, category => [category, category])]);
     const expiryFilters = filters("소비기한 필터", "expiry", [["all", "기한 전체"], ["soon", "소비기한 임박"], ["expired", "소비기한 지남"]]);
     search.input.oninput = () => {
       inventoryView.query = search.input.value;
@@ -1208,9 +1205,9 @@
     card.append(actions);
     if (s.inventoryStatus === 'ready') pendingVision(root);
   }
-  function showNutrition(name) {
+  function showNutrition(item) {
     run(async () => {
-      const v = await api.nutrition(name);
+      const v = await api.nutrition(item.name, item.ingredient_id);
       const content = node("div");
       content.append(node("h3", v.food_name));
       nutrition(content, v);

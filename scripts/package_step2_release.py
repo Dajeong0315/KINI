@@ -6,6 +6,8 @@ from pathlib import Path
 import tarfile
 import tempfile
 import argparse
+from datetime import datetime
+import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
 ALLOWED={'.py','.json','.sql','.md','.txt','.service','.conf','.sh','.in','.js','.css',
@@ -30,8 +32,10 @@ if __name__=='__main__':
             files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
     hashes={name:hashlib.sha256(data).hexdigest() for name,data in sorted(files.items())}
     fingerprint=hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()
-    release=args.stage+'-20261127-'+fingerprint[:12]
-    manifest=json.dumps(dict(release=release,base_main='eaea05e',integrated_deployment='c6be1e0',
+    release=args.stage+'-'+datetime.now().strftime('%Y%m%d')+'-'+fingerprint[:12]
+    commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip())
+    manifest=json.dumps(dict(release=release,base_main=commit,working_tree_modified=dirty,
         source_fingerprint=fingerprint,git_commit_created=False,files=hashes),sort_keys=True,indent=2).encode()
     destination=Path(tempfile.gettempdir())/(release+'.tar.gz')
     with tarfile.open(destination,'w:gz') as archive:
