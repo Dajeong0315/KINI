@@ -36,7 +36,10 @@ def check():
         expected = {p.stem for p in (Path(__file__).resolve().parents[1] / 'db/migrations').glob('*.sql')}
         applied = {row[0] for row in db.execute('SELECT version FROM schema_migrations')}
         # Earlier local previews recorded these versions before their main integration.
-        retired_preview_versions = {'009_meal_feedback', '010_member_measurements', '011_member_activity_level'}
+        retired_preview_versions = {
+            '009_meal_feedback', '010_member_measurements', '011_member_activity_level',
+            '013_profile_nutrition_targets',
+        }
         if applied - retired_preview_versions != expected:
             raise RuntimeError('migration_version_mismatch')
         # Verify a representative authenticated data read with this runtime role.

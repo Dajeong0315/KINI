@@ -5,6 +5,7 @@ from flask import Blueprint, jsonify, request
 from pydantic import ValidationError
 from .recommendation_repository import open_db
 from . import inventory_events
+from .inventory_recipes import recipes_from_inventory
 from .public_catalog import service as catalog_service,PublicRecordMissing
 
 api = Blueprint('data_status', __name__)
@@ -151,6 +152,22 @@ def stock_question(db, token):
         answer += '\n앞의 10개 재고를 표시했습니다. 전체 목록은 식재료 화면에서 확인해 주세요.'
     return jsonify({'answer': answer, 'answer_source': 'household_inventory',
                     'selected_items': selected, 'model': None})
+
+
+@api.get('/api/data/inventory/recipes')
+@local_session
+def inventory_recipes(db, token):
+    from .local_identity import authorize
+    if request.args:
+        return jsonify({'error': '재고 기준 메뉴는 로그인한 가구에서 조회합니다.'}), 400
+    if getattr(db, 'is_postgres', False):
+        db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+    else:
+        db.execute('BEGIN')
+    household_id = authorize(db, token)['household_id']
+    response = jsonify(recipes_from_inventory(db, catalog_service(), household_id))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 def _public_detail(kind,external_id):

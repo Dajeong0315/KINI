@@ -1,4 +1,4 @@
--- Upgrade the existing private deployment from migrations 001-010 to 013.
+-- Upgrade the existing private deployment from migrations 001-010 to 014.
 -- No public catalog changes, credential changes, or demo reseeding.
 BEGIN;
 SET LOCAL lock_timeout='5s';
@@ -68,6 +68,17 @@ WHERE id=900003 AND name='당근, 뿌리, 생것' AND canonical_name=name
 ON CONFLICT (alias) DO NOTHING;
 
  INSERT INTO schema_migrations(version) VALUES ('013_demo_carrot_alias');
+ END IF;
+END $upgrade$;
+DO $upgrade$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version='014_profile_nutrition_targets') THEN
+ALTER TABLE members ADD COLUMN IF NOT EXISTS reference_sex TEXT
+    CHECK (reference_sex IN ('male', 'female'));
+
+ALTER TABLE member_nutrition_targets ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'configured'
+    CHECK (source_type IN ('configured', 'demo'));
+
+ INSERT INTO schema_migrations(version) VALUES ('014_profile_nutrition_targets');
  END IF;
 END $upgrade$;
 COMMIT;

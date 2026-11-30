@@ -103,6 +103,9 @@ def get_recipes():
 
 @app.get("/api/nutrition")
 def get_nutrition():
+    if 'ingredient_id' in request.args:
+        from app.services.data_status_api import ingredient_nutrition
+        return ingredient_nutrition()
     food_name = request.args.get("food_name", "").strip()
     if not food_name:
         return jsonify({"error": "조회할 식품명을 선택해 주세요."}), 400

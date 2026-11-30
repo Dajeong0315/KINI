@@ -45,7 +45,10 @@ def test_daily_needs_do_not_diagnose_or_fill_missing_records(store):
         assert facts['diagnosis'] is False
         assert nutrients['protein_g']['remaining'] == 40
         assert nutrients['sodium_mg']['kind'] == 'management_budget'
-        assert nutrients['carbohydrate_g']['status'] == 'no_target'
+        assert nutrients['carbohydrate_g']['status'] == 'recorded'
+        assert nutrients['carbohydrate_g']['target_source'] == 'kini_amdr_planning'
+        assert nutrients['carbohydrate_g']['remaining'] is None
+        assert nutrients['carbohydrate_g']['remaining_range'] == {'min': 185, 'max': 252.5}
         with db:
             db.execute("DELETE FROM nutrition_intakes WHERE nutrient='protein_g'")
         missing = meal_reporting.daily_needs(db, 1, date(2030, 1, 1), member_id=1)['members'][0]['nutrients']['protein_g']

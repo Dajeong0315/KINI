@@ -72,6 +72,28 @@ test('a delayed daily-needs response cannot populate a different session', async
   assert.equal(api.state.dailyNeeds,null);
 });
 
+test("inventory menus use the household session and discard results after account changes", async () => {
+  let complete;
+  const delayed = new Promise(resolve => { complete = resolve; });
+  let wait = true;
+  const payload = { catalog_available: true, ready: [{ name: "감자 요리" }], needs_review: [] };
+  const { api, calls } = client(path => identity(path) || (wait ? delayed : response(payload)));
+  await api.login("synthetic", "synthetic-password", 1);
+  const pending = api.loadInventoryRecipes();
+  const lookup = calls.at(-1);
+  assert.equal(lookup.path, "/api/data/inventory/recipes");
+  assert.equal(lookup.method, "GET");
+  assert.equal(lookup.headers.Authorization, "Bearer synthetic-token");
+  await api.login("other", "synthetic-password", 1);
+  complete(response(payload));
+  await pending;
+  assert.equal(api.state.inventoryRecipes.status, "idle");
+  wait = false;
+  await api.loadInventoryRecipes();
+  assert.equal(api.state.inventoryRecipes.status, "ready");
+  assert.equal(api.state.inventoryRecipes.data.ready[0].name, "감자 요리");
+});
+
 test('vision confirmation freezes a lost request, retries same payload, and clears on owner change', async () => {
   let lost = true;
   const {api,calls} = client(path => {

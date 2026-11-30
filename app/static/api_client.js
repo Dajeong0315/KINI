@@ -21,6 +21,7 @@
       recentMeals: { status: "idle", records: [] },
       inventory: null,
       inventoryStatus: "idle",
+      inventoryRecipes: { status: "idle" },
       session: null,
       outflows: null,
       data: null,
@@ -129,6 +130,7 @@
       state.purchases = null;
       state.inventory = null;
       state.inventoryStatus = "idle";
+      state.inventoryRecipes = { status: "idle" };
       state.history = state.nutritionReport = state.recordDetail = state.data = null;
       state.reportsStatus = "idle";
       state.reportsError = "";
@@ -199,6 +201,7 @@
       owner = nextOwner;
       state.household = household;
       state.recentMeals = { status: "idle", records: [] };
+      state.inventoryRecipes = { status: "idle" };
     }
     async function loadRecentMeals() {
       const session = state.session;
@@ -247,6 +250,21 @@
       for (const item of state.inventory.items)
         state.ingredientNames[item.ingredient_id] = item.name;
       return state.inventory;
+    }
+    async function loadInventoryRecipes() {
+      const session = state.session;
+      const pending = { status: "loading" };
+      state.inventoryRecipes = pending;
+      try {
+        const data = await request("/api/data/inventory/recipes", undefined, true);
+        if (state.session !== session || state.inventoryRecipes !== pending) return;
+        if (typeof data.catalog_available !== "boolean" || !Array.isArray(data.ready) || !Array.isArray(data.needs_review))
+          throw new APIError("재고 기준 메뉴 응답을 확인할 수 없습니다.");
+        state.inventoryRecipes = { status: "ready", data };
+      } catch {
+        if (state.session === session && state.inventoryRecipes === pending)
+          state.inventoryRecipes = { status: "error" };
+      }
     }
     async function refreshData() {
       const paths = ["/api/data-releases", "/api/data-quality/summary", "/api/data/status"],
@@ -613,6 +631,7 @@
       addMember,
       updateMember,
       loadRecentMeals,
+      loadInventoryRecipes,
       publicRecipes(offset) {
         return request(`/api/data/catalog/recipes?offset=${offset}`, undefined, true);
       },
