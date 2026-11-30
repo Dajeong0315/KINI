@@ -2,6 +2,8 @@
 import json, os, sqlite3
 from pathlib import Path
 
+from .nutrition_targets import macronutrient_ranges, nutrition_profiles
+
 DATA = Path(__file__).resolve().parents[1] / 'data'
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS households(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -9,7 +11,8 @@ CREATE TABLE IF NOT EXISTS members(id INTEGER PRIMARY KEY, household_id INTEGER 
 CREATE TABLE IF NOT EXISTS member_preferences(member_id INTEGER REFERENCES members(id), kind TEXT, value TEXT);
 CREATE TABLE IF NOT EXISTS member_allergies(member_id INTEGER REFERENCES members(id), ingredient TEXT);
 CREATE TABLE IF NOT EXISTS member_health_constraints(member_id INTEGER REFERENCES members(id), kind TEXT, value TEXT);
-CREATE TABLE IF NOT EXISTS member_nutrition_targets(member_id INTEGER REFERENCES members(id), nutrient TEXT, amount REAL, PRIMARY KEY(member_id,nutrient));
+CREATE TABLE IF NOT EXISTS member_nutrition_targets(member_id INTEGER REFERENCES members(id), nutrient TEXT, amount REAL,
+    source_type TEXT NOT NULL DEFAULT 'configured' CHECK (source_type IN ('configured','demo')), PRIMARY KEY(member_id,nutrient));
 CREATE TABLE IF NOT EXISTS ingredients(id INTEGER PRIMARY KEY, name TEXT UNIQUE, category TEXT);
 CREATE TABLE IF NOT EXISTS ingredient_aliases(ingredient_id INTEGER NOT NULL REFERENCES ingredients(id), alias TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS ingredient_allergen_tags(ingredient_id INTEGER NOT NULL REFERENCES ingredients(id), allergen_code TEXT NOT NULL, source_type TEXT NOT NULL DEFAULT 'unknown', confidence REAL, label_required INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(ingredient_id,allergen_code));
@@ -76,6 +79,10 @@ def initialize(db, *, seed_demo=None):
             'height_cm': 'REAL CHECK (height_cm BETWEEN 0.1 AND 300)',
             'weight_kg': 'REAL CHECK (weight_kg BETWEEN 0.1 AND 700)',
             'activity_level': "TEXT CHECK (activity_level IN ('sedentary', 'low_active', 'active', 'very_active'))",
+            'reference_sex': "TEXT CHECK (reference_sex IN ('male','female'))",
+        },
+        'member_nutrition_targets': {
+            'source_type': "TEXT NOT NULL DEFAULT 'configured' CHECK (source_type IN ('configured','demo'))",
         },
         'cooking_sessions': {'planned_servings':'INTEGER'},
         'ingredients': {'canonical_name':'TEXT', 'source_type':"TEXT NOT NULL DEFAULT 'unknown'", 'data_confidence':'REAL', 'is_composite':'INTEGER NOT NULL DEFAULT 0', 'requires_label_check':'INTEGER NOT NULL DEFAULT 0', 'active':'INTEGER NOT NULL DEFAULT 1'},
@@ -132,7 +139,10 @@ def initialize(db, *, seed_demo=None):
             for s in m.get('dislikes',[]): db.execute('INSERT INTO member_preferences VALUES (?,?,?)',(m['id'],'dislike',s))
             for s in m.get('allergies',[]): db.execute('INSERT INTO member_allergies VALUES (?,?)',(m['id'],s))
             if m.get('sodium_limit_mg'): db.execute('INSERT INTO member_health_constraints VALUES (?,?,?)',(m['id'],'meal_sodium_max_mg',str(m['sodium_limit_mg'])))
-            for n,v in [('energy_kcal',1800 if m['id'] != 3 else 1500),('protein_g',60 if m['id'] != 3 else 45),('sodium_mg',2000)]: db.execute('INSERT INTO member_nutrition_targets VALUES (?,?,?)',(m['id'],n,v))
+            targets = [('energy_kcal', 1800 if m['id'] != 3 else 1500),
+                       ('protein_g', 60 if m['id'] != 3 else 45), ('sodium_mg', 2000)]
+            db.executemany("""INSERT INTO member_nutrition_targets(member_id,nutrient,amount,source_type)
+                VALUES (?,?,?,'demo')""", [(m['id'], nutrient, amount) for nutrient, amount in targets])
         # Illustrative values per 100 g, not clinical nutrition data.
         ingredients=[('쌀','grain',130,2.7,28,0.3,1),('닭고기','protein',165,31,0,3.6,74),('당근','vegetable',41,0.9,10,0.2,69),('두부','protein',76,8,1.9,4.8,7),('버섯','vegetable',22,3.1,3.3,0.3,5),('새우','새우',99,24,0.2,0.3,111),('견과류','견과류',600,20,20,50,5),('간장','seasoning',53,8,5,0,5500),('피망','vegetable',20,0.9,4.6,0.2,3)]
         for i,(name,cat,e,p,c,f,s) in enumerate(ingredients,1):
@@ -184,17 +194,19 @@ def ingredient_nutrition_row(db, ingredient_id):
 
 
 def members(db, household_id, ids=None, *, include_physical_profile=False):
-    columns = 'id,household_id,name,age'
+    fields = ('id', 'household_id', 'name', 'age', 'targets')
     if include_physical_profile:
-        columns += ',height_cm,weight_kg,activity_level'
-    rows = db.execute(f'SELECT {columns} FROM members WHERE household_id=? ORDER BY id', (household_id,)).fetchall()
-    if ids is not None: rows=[r for r in rows if r['id'] in ids]
+        fields += ('height_cm', 'weight_kg', 'activity_level', 'reference_sex', 'target_sources')
     result=[]
-    for r in rows:
-        m=dict(r); mid=m['id']
+    for profile in nutrition_profiles(db, household_id):
+        mid = profile['id']
+        if ids is not None and mid not in ids:
+            continue
+        m = {field: profile[field] for field in fields}
+        if include_physical_profile:
+            m['target_ranges'] = macronutrient_ranges(profile)
         m['preferences']=[dict(x) for x in db.execute('SELECT kind,value FROM member_preferences WHERE member_id=? ORDER BY kind,value',(mid,))]
         m['allergies']=[x[0] for x in db.execute('SELECT ingredient FROM member_allergies WHERE member_id=? ORDER BY ingredient',(mid,))]
         m['constraints']=[dict(x) for x in db.execute('SELECT kind,value FROM member_health_constraints WHERE member_id=? ORDER BY kind',(mid,))]
-        m['targets']={x['nutrient']:x['amount'] for x in db.execute('SELECT nutrient,amount FROM member_nutrition_targets WHERE member_id=?',(mid,))}
         result.append(m)
     return result

@@ -20,7 +20,7 @@ ROUTES = {
     ('POST', '/api/auth/login'), ('POST', '/api/recommendations'),
     ('GET', '/api/members'), ('POST', '/api/meal-sessions'),
     ('POST', '/api/cooking-sessions'),
-    ('GET', '/api/data/inventory'), ('POST', '/api/data/inventory/events'),
+    ('GET', '/api/data/inventory'), ('GET', '/api/data/inventory/recipes'), ('POST', '/api/data/inventory/events'),
     ('POST', '/api/inventory/normalize'),
     ('GET', '/api/meal-records'), ('GET', '/api/reports/nutrition'),
     ('GET', '/api/data-releases'), ('GET', '/api/data-quality/summary'), ('GET', '/api/data/status'),

@@ -532,8 +532,10 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
     page.set_viewport_size({'width': width, 'height': height})
     page.goto(base + '/fridge')
     sign_in(page)
-    assert page.locator('[data-view=home] .expiry-list').get_by_text('D-2 · 임박', exact=True).is_visible()
-    assert page.locator('[data-view=home] .expiry-list').get_by_text('기한 지남', exact=True).is_visible()
+    expiry_list = page.locator('[data-view=home] .expiry-list')
+    assert expiry_list.get_by_text('D-2 · 임박', exact=True).is_visible()
+    assert expiry_list.get_by_role('listitem').count() == 1
+    assert page.get_by_text('소비기한 지난 1개', exact=True).is_visible()
     assert not page.get_by_text('KINI가 궁금해요', exact=True).is_visible()
     assert page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).is_disabled()
     nav = page.get_by_role('navigation', name='주요 메뉴')
@@ -553,8 +555,19 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
             assert page.get_by_role('heading', name='최근 식사 기록', exact=True).is_visible()
             assert page.get_by_role('heading', name='KINI 맞춤 구매 제안', exact=True).is_visible()
         elif screen == 'inventory':
-            page.get_by_role('button', name='채소', exact=True).wait_for()
-            assert page.get_by_role('button', name='채소', exact=True).is_disabled()
+            categories = page.get_by_role('group', name='식재료 분류')
+            categories.get_by_role('button', name='채소', exact=True).click()
+            assert page.locator('.inventory-table tbody td[data-label="분류"]').all_text_contents() == ['채소'] * 3
+            categories.get_by_role('button', name='전체', exact=True).click()
+            expiry_filters = page.get_by_role('group', name='소비기한 필터')
+            rows = page.locator('.inventory-table tbody tr')
+            expiry_filters.get_by_role('button', name='소비기한 지남', exact=True).click()
+            assert rows.count() == 1
+            assert rows.get_by_text('1일 지남', exact=True).is_visible()
+            expiry_filters.get_by_role('button', name='소비기한 임박', exact=True).click()
+            assert rows.count() == 1
+            assert rows.get_by_text('D-2 · 임박', exact=True).is_visible()
+            expiry_filters.get_by_role('button', name='기한 전체', exact=True).click()
             edit = page.locator('.inventory-table button', has_text='수정').first
             edit.click()
             assert page.get_by_role('dialog').get_by_label('식재료명').evaluate('(input) => input.readOnly')

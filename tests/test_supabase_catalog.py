@@ -24,7 +24,7 @@ def catalog_db(tmp_path, monkeypatch):
         CREATE TABLE public.catalog_foods(release_id TEXT,external_id TEXT,name TEXT,basis_amount REAL,
             basis_unit TEXT,energy_kcal REAL,protein_g REAL,carbohydrate_g REAL,fat_g REAL,sodium_mg REAL,sugar_g REAL);
         CREATE TABLE public.catalog_recipes(release_id TEXT,external_id TEXT,name TEXT,servings REAL,
-            cook_time_minutes INTEGER,ingredients_text TEXT);
+            cook_time_minutes INTEGER,ingredients_text TEXT,image_url TEXT);
         CREATE TABLE public.catalog_recipe_steps(release_id TEXT,recipe_id TEXT,step_no INTEGER,instruction TEXT);
         CREATE TABLE public.catalog_recipe_nutrients(release_id TEXT,recipe_id TEXT,nutrient TEXT,
             amount REAL,basis_amount REAL,basis_unit TEXT);
@@ -95,12 +95,16 @@ def test_recipe_unknown_servings_are_preserved(catalog_db):
     recipe_release = '20000000-0000-4000-8000-000000000001'
     db.execute("INSERT INTO public.data_releases VALUES (?,'mfds_recipe','published')", (recipe_release,))
     db.execute("INSERT INTO public.active_data_releases VALUES ('mfds_recipe',?,1)", (recipe_release,))
-    db.execute("INSERT INTO public.catalog_recipes VALUES (?,'SYNTHETIC-RECIPE','synthetic recipe',NULL,NULL,'synthetic vegetable 10g')", (recipe_release,))
+    image = 'https://www.foodsafetykorea.go.kr/example/recipe.jpg'
+    db.execute("""INSERT INTO public.catalog_recipes VALUES
+        (?,'SYNTHETIC-RECIPE','synthetic recipe',NULL,NULL,'synthetic vegetable 10g',?)""", (recipe_release, image))
     db.execute("INSERT INTO public.catalog_recipe_steps VALUES (?,'SYNTHETIC-RECIPE',1,'synthetic instruction')", (recipe_release,))
     db.execute("INSERT INTO public.catalog_recipe_nutrients VALUES (?,'SYNTHETIC-RECIPE','energy_kcal',25,100,'g')", (recipe_release,))
     page = catalog.recipe_page(db, 0)
     assert page['items'] == [{'external_id': 'SYNTHETIC-RECIPE', 'name': 'synthetic recipe', 'image_url': None}]
+    assert catalog.recipe_images(db, recipe_release, ['SYNTHETIC-RECIPE']) == {'SYNTHETIC-RECIPE': image}
     result = catalog.read(db, 'mfds_recipe', 'recipe', 'SYNTHETIC-RECIPE').item
+    assert result['image_url'] == image
     assert result['servings'] is None and result['cook_time_minutes'] is None
     assert result['nutrition']['energy_kcal'] == dict(amount=25, basis_amount=100, basis_unit='g')
     with pytest.raises(PublicRecordMissing):

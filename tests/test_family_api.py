@@ -222,6 +222,49 @@ def test_optional_physical_profile_can_be_updated_and_cleared_within_family(clie
     assert client.patch(member_path, headers=headers, json={'height_cm': 142}).status_code == 403
 
 
+def test_profile_changes_recalculate_targets_and_keep_configured_goals(client):
+    from app.services.meal_reporting import _member_goals
+
+    hid, headers, _, _ = _family(client)
+    path = f'/api/households/{hid}'
+    created = client.post(f'{path}/members', headers=headers, json={'name': '구성원', 'age': 40})
+    assert created.status_code == 201
+    mid = created.json['id']
+    member_path = f'{path}/members/{mid}'
+    assert created.json['targets'] == {}
+    with closing(open_db()) as db, db:
+        db.executemany('INSERT INTO member_nutrition_targets(member_id,nutrient,amount,source_type) VALUES (?,?,?,?)', [
+            (mid, 'energy_kcal', 1800, 'demo'), (mid, 'protein_g', 58, 'configured'),
+        ])
+        db.execute('INSERT INTO member_health_constraints(member_id,kind,value) VALUES (?,?,?)',
+                   (mid, 'meal_sodium_max_mg', '600'))
+    assert client.patch(member_path, headers=headers, json={'reference_sex': 'other'}).status_code == 400
+    saved = client.patch(member_path, headers=headers, json={
+        'reference_sex': 'male', 'height_cm': 175, 'weight_kg': 70, 'activity_level': 'sedentary',
+    })
+    assert saved.status_code == 200
+    assert saved.json['targets'] == pytest.approx({'energy_kcal': 2338.8, 'protein_g': 58, 'sodium_mg': 2300})
+    assert saved.json['target_sources'] == {'energy_kcal': 'kdri_formula', 'protein_g': 'configured', 'sodium_mg': 'kdri_table'}
+    assert saved.json['target_ranges']['carbohydrate_g'] == pytest.approx({'min': 292.35, 'max': 380.055})
+    assert 'protein_g' not in saved.json['target_ranges']
+
+    assert client.patch(member_path, headers=headers, json={'activity_level': 'active'}).status_code == 200
+    household = client.get(path, headers=headers).json
+    assert household['nutrition_profile_supported'] is True
+    assert household['members'][0]['targets'] == pytest.approx({'energy_kcal': 2853.3, 'protein_g': 58, 'sodium_mg': 2300})
+    assert household['members'][0]['target_ranges']['fat_g'] == pytest.approx({'min': 47.555, 'max': 95.11})
+    with closing(open_db()) as db:
+        goals, limits, ranges = _member_goals(db, hid)
+        assert goals[mid] == household['members'][0]['targets']
+        assert limits[mid] == [600]
+        assert ranges[mid] == household['members'][0]['target_ranges']
+
+    cleared = client.patch(member_path, headers=headers, json={'reference_sex': None})
+    assert cleared.status_code == 200
+    assert cleared.json['targets'] == {'energy_kcal': 1800, 'protein_g': 58}
+    assert cleared.json['target_sources'] == {'energy_kcal': 'demo', 'protein_g': 'configured'}
+
+
 def test_member_update_replaces_only_submitted_profile_fields(client):
     hid, headers, _, _ = _family(client)
     path = f'/api/households/{hid}/members'
