@@ -24,7 +24,7 @@
 2. 규칙에 맞는 브랜치 만들기
 3. 작업 → 커밋 → push
 4. Code Review Rules로 셀프 리뷰 → PR 올리기
-5. 팀원 1명이 승인하면 PR을 올린 사람이 merge
+5. 셀프 리뷰와 충돌·검사 결과를 확인한 뒤 PR을 올린 사람이 merge
 
 ## 최신 내용 받기
 - `git switch main` → `git pull`
@@ -33,6 +33,7 @@
 ## PR 규칙
 - 제목: `타입: 한글 요약`
 - 본문: `.github/pull_request_template.md` 형식
+- 팀원 승인은 필수가 아닙니다. 필요하면 동료 리뷰를 요청할 수 있습니다.
 - PR 전에 Code Review Rules로 셀프 리뷰하고, 결과를 "AI 리뷰 결과"에 적습니다.
 - PR 전에 최신 main을 내 브랜치에 합쳐서 충돌이 없는지 확인합니다.  
 
