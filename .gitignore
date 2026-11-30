@@ -1,7 +1,6 @@
 # Secrets and local configuration
 .env
 .env.*
-!.env.example
 
 # Python
 .venv/
@@ -46,3 +45,11 @@ docs/research/
 output/**
 !output/audio/
 !output/audio/.gitkeep
+
+# Team setup
+node_modules/
+.idea/
+
+# CX source reports (keep only the guide)
+/docs/00_source/**
+!/docs/00_source/README.md
