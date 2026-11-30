@@ -11,6 +11,14 @@ def normalize_text(value):
     value=re.sub(r'(?:은|는|을|를)$', '', value).strip()
     return value
 
+def is_reviewed_alias(row):
+    confidence = row['confidence']
+    return (
+        row['source_type'] != 'unknown' and confidence is not None
+        and math.isfinite(confidence) and .9 <= confidence <= 1
+    )
+
+
 def normalize_ingredient(db, text):
     normalized=normalize_text(text)
     result={'original_text':text,'normalized_text':normalized,'ingredient_id':None,'canonical_name':None,'match_status':'unknown','confidence':0.0,'warning':'등록된 재료를 직접 확인해 주세요.'}
@@ -27,7 +35,7 @@ def normalize_ingredient(db, text):
     result.update(ingredient_id=row['id'],canonical_name=row['canonical_name'] or row['name'],confidence=row['data_confidence'] or 0.0)
     if normalized not in (row['name'],row['canonical_name']):
         aliases=db.execute('SELECT * FROM ingredient_aliases WHERE ingredient_id=? AND (alias=? OR normalized_alias=?)',(row['id'],normalized,normalized)).fetchall()
-        if not any(a['source_type']!='unknown' and a['confidence'] is not None and math.isfinite(a['confidence']) and .9<=a['confidence']<=1 for a in aliases):
+        if not any(is_reviewed_alias(alias) for alias in aliases):
             result.update(match_status='ambiguous',warning='별칭의 출처 또는 신뢰도를 확인해 주세요.')
             return result
     if row['is_composite'] or row['requires_label_check']:

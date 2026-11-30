@@ -137,3 +137,4 @@ def test_http_contract_requires_local_token_and_reflects_sqlite(monkeypatch, tmp
     inventory = client.get('/api/data/inventory', headers=headers).json
     assert inventory['inventory_version'] == 1
     assert any(i['quantity_g'] == 123 for i in inventory['items'])
+    assert next(item for item in inventory['items'] if item['name'] == '당근')['category'] == 'vegetable'

@@ -344,6 +344,14 @@ END $access$;
 
 INSERT INTO schema_migrations(version) VALUES ('012_meal_account_feedback') ON CONFLICT DO NOTHING;
 
+-- 013_profile_nutrition_targets.sql SHA256 9bb0ab42ce0f733f81cb5ccd1ae47418f3c0b89bf161ab40b278d9f77559bf66
+ALTER TABLE members ADD COLUMN IF NOT EXISTS reference_sex TEXT
+    CHECK (reference_sex IN ('male', 'female'));
+
+ALTER TABLE member_nutrition_targets ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'configured'
+    CHECK (source_type IN ('configured', 'demo'));
+INSERT INTO schema_migrations(version) VALUES ('013_profile_nutrition_targets') ON CONFLICT DO NOTHING;
+
 -- Non-exposed schema plus RLS: only the dedicated backend role is admitted.
 -- Household isolation remains the server's authenticated object checks.
 DO $rls$ DECLARE t record; BEGIN

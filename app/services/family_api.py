@@ -41,6 +41,7 @@ class MemberUpdate(BaseModel):
     height_cm: float | None = Field(default=None, ge=0.1, le=300)
     weight_kg: float | None = Field(default=None, ge=0.1, le=700)
     activity_level: Literal['sedentary', 'low_active', 'active', 'very_active'] | None = None
+    reference_sex: Literal['male', 'female'] | None = None
     allergies: list[ProfileValue] = Field(default_factory=list, max_length=32)
     dislikes: list[ProfileValue] = Field(default_factory=list, max_length=32)
 
@@ -152,6 +153,7 @@ def household_create(db, identity):
 def household_get(db, identity, household_id):
     household = dict(db.execute('SELECT id,name FROM households WHERE id=?', (household_id,)).fetchone())
     return jsonify({**household, 'role': identity['role'], 'activity_level_supported': True,
+                    'nutrition_profile_supported': True,
                     'members': members(db, household_id, include_physical_profile=True)})
 
 
@@ -177,9 +179,10 @@ def replace_member_foods(db, member_id, *, allergies, dislikes):
 @session_required(write=True)
 def member_create(db, identity, household_id):
     obj = MemberInput.model_validate(request.get_json(silent=True))
-    member_id = db.execute('''INSERT INTO members(household_id,name,age,height_cm,weight_kg,activity_level)
-                              VALUES (?,?,?,?,?,?)''',
-                           (household_id, obj.name, obj.age, obj.height_cm, obj.weight_kg, obj.activity_level)).lastrowid
+    member_id = db.execute('''INSERT INTO members(household_id,name,age,height_cm,weight_kg,activity_level,reference_sex)
+                              VALUES (?,?,?,?,?,?,?)''',
+                           (household_id, obj.name, obj.age, obj.height_cm, obj.weight_kg,
+                            obj.activity_level, obj.reference_sex)).lastrowid
     replace_member_foods(db, member_id, allergies=obj.allergies or None, dislikes=obj.dislikes or None)
     return jsonify(members(db, household_id, [member_id], include_physical_profile=True)[0]), 201
 

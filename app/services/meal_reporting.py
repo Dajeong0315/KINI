@@ -5,6 +5,7 @@ import math
 from zoneinfo import ZoneInfo
 
 from .recommendation_provider import NUTRIENTS
+from .nutrition_targets import macronutrient_ranges, nutrition_profiles
 
 KST = ZoneInfo('Asia/Seoul')
 UNITS = {'energy_kcal':'kcal', 'protein_g':'g', 'carbohydrate_g':'g', 'fat_g':'g', 'sodium_mg':'mg'}
@@ -156,13 +157,17 @@ def _period_rows(db, household_id, start_date, end_date, member_id):
     return [row for _,row in rows], invalid
 
 
+def _has_servings(record):
+    return any((item['servings'] or 0) > 0 for item in record['items'])
+
+
 def _summary(records):
     items = [item for record in records for item in record['items']]
     empty_records = any(not record['items'] for record in records)
     totals = dict.fromkeys(NUTRIENTS) if empty_records else _nutrition(items)
     incomplete = any(record['data_quality']!='recorded' for record in records) or any(v is None for v in totals.values())
     return {'meal_record_count':len(records), 'intake_item_count':len(items),
-            'consumed_meal_count':sum(any(i['servings'] and i['servings']>0 for i in r['items']) for r in records),
+            'consumed_meal_count':sum(_has_servings(record) for record in records),
             'zero_serving_item_count':sum(i['servings']==0 for i in items),
             'total_servings':_sum(i['servings'] for i in items),
             'nutrition_totals':totals,
@@ -171,10 +176,11 @@ def _summary(records):
             'data_quality':'incomplete' if incomplete else 'recorded' if records else 'empty'}
 
 
-def _balance(records, targets, sodium_limits):
+def _balance(records, targets, sodium_limits, *, target_ranges=None):
+    target_ranges = target_ranges or {}
     meals_by_day = {}
     for record in records:
-        if any((item['servings'] or 0) > 0 for item in record['items']):
+        if _has_servings(record):
             meals_by_day.setdefault(record['meal_date'], []).append(record)
     complete_days = [
         [item for meal in meals for item in meal['items']]
@@ -184,6 +190,7 @@ def _balance(records, targets, sodium_limits):
     results = {}
     for nutrient in (*NUTRIENTS, 'fiber_g'):
         target = targets.get(nutrient)
+        bounds = target_ranges.get(nutrient)
         if not records:
             results[nutrient] = 'no_records'
         elif nutrient == 'fiber_g' or all(
@@ -192,7 +199,7 @@ def _balance(records, targets, sodium_limits):
             results[nutrient] = 'unavailable'
         elif nutrient == 'sodium_mg':
             results[nutrient] = _sodium_balance(meals_by_day, complete_days, target, sodium_limits)
-        elif not _number(target) or not target:
+        elif bounds is None and (not _number(target) or not target):
             results[nutrient] = 'no_target'
         else:
             totals = [_sum(item['nutrition'][nutrient] for item in day) for day in complete_days]
@@ -200,7 +207,14 @@ def _balance(records, targets, sodium_limits):
                 results[nutrient] = 'partial'
             else:
                 average = math.fsum(amount / len(totals) for amount in totals)
-                results[nutrient] = 'below' if average < target else 'met'
+                if bounds is None:
+                    results[nutrient] = 'below' if average < target else 'met'
+                elif average < bounds['min']:
+                    results[nutrient] = 'below_range'
+                elif average > bounds['max']:
+                    results[nutrient] = 'above_range'
+                else:
+                    results[nutrient] = 'within_range'
     return results, len(complete_days)
 
 
@@ -224,11 +238,15 @@ def _sodium_balance(meals_by_day, complete_days, target, meal_limits):
 
 
 def _member_goals(db, household_id):
-    targets = {}
+    targets, ranges = {}, {}
+    for profile in nutrition_profiles(db, household_id):
+        member_id = profile['id']
+        targets[member_id] = profile['targets']
+        ranges[member_id] = {
+            key: bounds for key, bounds in macronutrient_ranges(profile).items()
+            if key in ('carbohydrate_g', 'fat_g')
+        }
     limits = {}
-    for row in db.execute('''SELECT t.member_id,t.nutrient,t.amount FROM member_nutrition_targets t
-        JOIN members m ON m.id=t.member_id WHERE m.household_id=?''', (household_id,)):
-        targets.setdefault(row['member_id'], {})[row['nutrient']] = row['amount']
     for row in db.execute('''SELECT c.member_id,c.value FROM member_health_constraints c
         JOIN members m ON m.id=c.member_id WHERE m.household_id=? AND c.kind='meal_sodium_max_mg' ''', (household_id,)):
         try:
@@ -237,19 +255,26 @@ def _member_goals(db, household_id):
             continue
         if _number(value):
             limits.setdefault(row['member_id'], []).append(value)
-    return targets, limits
+    return targets, limits, ranges
 
 
 def nutrition_report(db, household_id, start_date, end_date, *, member_id=None):
     rows, invalid = _period_rows(db,household_id,start_date,end_date,member_id)
     records = _hydrate(db,household_id,rows,member_id)
     result = _summary(records)
+    if member_id is not None:
+        recorded_regular_meals = {
+            (record['meal_date'], record['meal_type'])
+            for record in records
+            if record['meal_type'] in REGULAR_MEALS and _has_servings(record)
+        }
+        result['recorded_regular_meal_count'] = len(recorded_regular_meals)
     days = []; day = start_date
     while day <= end_date:
         days.append({'date':day.isoformat(),**_summary([r for r in records if r['meal_date']==day.isoformat()])})
         day += timedelta(days=1)
     members = []
-    targets, limits = _member_goals(db, household_id) if member_id is None else ({}, {})
+    targets, limits, ranges = _member_goals(db, household_id) if member_id is None else ({}, {}, {})
     for person in db.execute('SELECT id,name FROM members WHERE household_id=? ORDER BY id',(household_id,)):
         if member_id is not None and person['id']!=member_id: continue
         own = []
@@ -259,7 +284,10 @@ def nutrition_report(db, household_id, start_date, end_date, *, member_id=None):
                 own.append({**record,'items':items,'data_quality':'recorded' if all(i['data_quality']=='recorded' for i in items) else 'incomplete'})
         member_summary = {'member_id':person['id'],'member_name':person['name'],**_summary(own)}
         if member_id is None:
-            balance, complete_day_count = _balance(own, targets.get(person['id'], {}), limits.get(person['id'], []))
+            balance, complete_day_count = _balance(
+                own, targets.get(person['id'], {}), limits.get(person['id'], []),
+                target_ranges=ranges.get(person['id']),
+            )
             member_summary.update(nutrition_balance=balance, complete_day_count=complete_day_count)
         members.append(member_summary)
     if invalid: result['data_quality'] = 'incomplete'

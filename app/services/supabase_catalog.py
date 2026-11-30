@@ -7,7 +7,7 @@ from decimal import Decimal
 import hashlib
 import json
 
-from .public_catalog import PublicCatalog, PublicRecordMissing, NUTRIENTS, _validate
+from .public_catalog import PublicCatalog, PublicRecordMissing, NUTRIENTS, _recipe_image_url, _validate
 
 
 def _number(value):
@@ -15,6 +15,8 @@ def _number(value):
 
 
 class SupabasePublicCatalog(PublicCatalog):
+    _recipe_table = 'public.catalog_recipes'
+
     def context(self, db, source='mfds_nutrition'):
         row = db.execute('''SELECT a.release_id,a.cache_version,s.rights_status,r.status
             FROM public.active_data_releases a
@@ -48,6 +50,14 @@ class SupabasePublicCatalog(PublicCatalog):
             WHERE release_id=? ORDER BY external_id LIMIT ? OFFSET ?""",
                           (release_id, limit, offset)).fetchall()
 
+    def recipe_images(self, db, release_id, external_ids):
+        if not external_ids:
+            return {}
+        placeholders = ','.join('?' for _ in external_ids)
+        rows = db.execute(f'''SELECT * FROM public.catalog_recipes
+            WHERE release_id=? AND external_id IN ({placeholders})''', (release_id, *external_ids))
+        return {row['external_id']: _recipe_image_url(dict(row).get('image_url')) for row in rows}
+
     def _load(self, db, source, release, version, kind, external_id):
         table = 'catalog_foods' if kind == 'food' else 'catalog_recipes'
         row = db.execute(f'SELECT * FROM public.{table} WHERE release_id=? AND external_id=?',
@@ -71,4 +81,6 @@ class SupabasePublicCatalog(PublicCatalog):
                               for r in db.execute('''SELECT nutrient,amount,basis_amount,basis_unit
                                   FROM public.catalog_recipe_nutrients WHERE release_id=? AND recipe_id=?''',
                                   (release, external_id))})
+            if (image := _recipe_image_url(dict(row).get('image_url'))):
+                result['image_url'] = image
         return _validate(result)

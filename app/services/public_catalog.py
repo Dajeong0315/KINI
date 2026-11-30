@@ -115,6 +115,8 @@ def _validate(value):
 
 
 class PublicCatalog:
+    _recipe_table = 'catalog_recipes'
+
     def __init__(self,cache=None,ttl=86400,jitter=None,stats=None):
         self.cache=cache or MemoryCache(); self.ttl=ttl
         self.jitter=jitter or (lambda:random.uniform(.9,1.1)); self.stats=stats or PatternStats()
@@ -143,9 +145,16 @@ class PublicCatalog:
         return _validate(result)
 
     def _recipe_image(self, db, release, external_id):
-        payload = db.execute("""SELECT payload_json FROM source_records
-            WHERE release_id=? AND external_id=? AND kind='recipe'""", (release, external_id)).fetchone()
-        return _recipe_image(payload[0]) if payload else None
+        return self.recipe_images(db, release, [external_id]).get(external_id)
+
+    def recipe_images(self, db, release_id, external_ids):
+        if not external_ids:
+            return {}
+        placeholders = ','.join('?' for _ in external_ids)
+        rows = db.execute(f"""SELECT external_id, payload_json FROM source_records
+            WHERE release_id=? AND kind='recipe' AND external_id IN ({placeholders})""",
+                          (release_id, *external_ids))
+        return {row['external_id']: _recipe_image(row['payload_json']) for row in rows}
 
     def _recipe_rows(self, db, release_id, limit, offset):
         return db.execute("""SELECT r.external_id,r.name,s.payload_json FROM catalog_recipes r
@@ -153,6 +162,15 @@ class PublicCatalog:
               ON s.release_id=r.release_id AND s.external_id=r.external_id AND s.kind='recipe'
             WHERE r.release_id=? ORDER BY r.external_id LIMIT ? OFFSET ?""",
                           (release_id, limit, offset)).fetchall()
+
+    def recipe_ingredient_texts(self, db):
+        release = self._pointer(db, 'mfds_recipe')
+        if release is None:
+            return None, []
+        release_id = release['release_id']
+        rows = db.execute(f'''SELECT external_id, name, ingredients_text FROM {self._recipe_table}
+            WHERE release_id=? ORDER BY external_id''', (release_id,)).fetchall()
+        return release_id, rows
 
     def recipe_page(self, db, offset):
         limit = 6

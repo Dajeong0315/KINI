@@ -20,13 +20,14 @@ ROUTES = {
     ('POST', '/api/auth/login'), ('POST', '/api/recommendations'),
     ('GET', '/api/members'), ('POST', '/api/meal-sessions'),
     ('POST', '/api/cooking-sessions'),
-    ('GET', '/api/data/inventory'), ('POST', '/api/data/inventory/events'),
+    ('GET', '/api/data/inventory'), ('GET', '/api/data/inventory/recipes'), ('POST', '/api/data/inventory/events'),
     ('POST', '/api/inventory/normalize'),
     ('GET', '/api/meal-records'), ('GET', '/api/reports/nutrition'),
     ('GET', '/api/data-releases'), ('GET', '/api/data-quality/summary'), ('GET', '/api/data/status'),
 }
 RESOURCE_ROUTES = (
     ('GET', r'/api/households/[1-9][0-9]*'),
+    ('GET', r'/api/data/catalog/recipes/[A-Za-z0-9_.-]{1,128}'),
     ('POST', r'/api/households/[1-9][0-9]*/members'),
     ('GET', r'/api/meal-records/[1-9][0-9]*'),
     ('POST', r'/api/data/inventory/events/[1-9][0-9]*/confirm'),

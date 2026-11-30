@@ -18,7 +18,8 @@ def seed_family(db):
     db.execute("INSERT INTO metadata(key,value) VALUES ('db_version','synthetic-rules') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
     db.execute("INSERT INTO households(id,name) VALUES (1,'synthetic A'),(2,'synthetic B')")
     db.execute("INSERT INTO members(id,household_id,name,age) VALUES (11,1,'synthetic adult',40),(22,2,'synthetic other',30)")
-    db.executemany('INSERT INTO member_nutrition_targets VALUES (?,?,?)', [(11, 'energy_kcal', 1800), (11, 'protein_g', 60), (11, 'sodium_mg', 2000)])
+    db.executemany('INSERT INTO member_nutrition_targets(member_id,nutrient,amount) VALUES (?,?,?)',
+                   [(11, 'energy_kcal', 1800), (11, 'protein_g', 60), (11, 'sodium_mg', 2000)])
     db.execute("INSERT INTO inventory_items(id,household_id,ingredient_id,quantity_g,quantity,unit,freshness_state,data_status,use_by,received_at) VALUES (1001,1,901,1000,1000,'g','good','verified','2099-01-01',?)", (date.today().isoformat(),))
     db.commit()
     return release
