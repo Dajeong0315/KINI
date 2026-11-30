@@ -1,7 +1,7 @@
 bind = '127.0.0.1:5101'
 workers = 1
 worker_class = 'gthread'
-threads = 4
+threads = 8
 timeout = 40
 graceful_timeout = 35
 keepalive = 2
