@@ -606,10 +606,10 @@
       updateMember,
       loadRecentMeals,
       publicRecipes(offset) {
-        return request(`/api/data/catalog/recipes?offset=${offset}`, undefined, false);
+        return request(`/api/data/catalog/recipes?offset=${offset}`, undefined, true);
       },
       publicRecipe(id) {
-        return request(`/api/data/catalog/recipes/${encodeURIComponent(id)}`, undefined, false);
+        return request(`/api/data/catalog/recipes/${encodeURIComponent(id)}`, undefined, true);
       },
       mealFeedback,
       refreshData,
@@ -676,8 +676,10 @@
         unlocked();
         invalidate();
       },
-      nutrition(name) {
-        return request(`/api/nutrition?food_name=${encodeURIComponent(name)}`);
+      nutrition(name, ingredientId) {
+        const query = Number.isSafeInteger(ingredientId)
+          ? `ingredient_id=${ingredientId}` : `food_name=${encodeURIComponent(name)}`;
+        return request(`/api/nutrition?${query}`);
       },
       chat(question) {
         return request("/api/chat", { question });

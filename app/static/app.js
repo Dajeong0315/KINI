@@ -1057,7 +1057,7 @@
       for (const [label, action] of [
         ["수정", () => inventoryEdit(item)],
         ["삭제", () => inventoryEdit(item, true)],
-        ["영양 조회", () => showNutrition(item.name)],
+        ["영양 조회", () => showNutrition(item)],
       ]) {
         const control = button(label, action, "text-button");
         if (label !== "영양 조회") control.setAttribute("aria-label", `${item.name} ${label}`);
@@ -1103,7 +1103,7 @@
     const available = [...new Set(s.inventory?.items.map(item => item.category).filter(Boolean) || [])];
     const list = node("div", undefined, "inventory-list");
     list.setAttribute("aria-live", "polite");
-    for (const category of ["all", ...new Set(["채소", "육류", "유제품", "기타", ...available])]) {
+    for (const category of ["all", ...available]) {
       const filter = button(category === "all" ? "전체" : category, () => {
         inventoryView.filter = category;
         inventoryView.page = 1;
@@ -1133,9 +1133,9 @@
     card.append(actions);
     if (s.inventoryStatus === 'ready') pendingVision(root);
   }
-  function showNutrition(name) {
+  function showNutrition(item) {
     run(async () => {
-      const v = await api.nutrition(name);
+      const v = await api.nutrition(item.name, item.ingredient_id);
       const content = node("div");
       content.append(node("h3", v.food_name));
       nutrition(content, v);
