@@ -1,0 +1,66 @@
+@startuml
+' UC-DOC-01: 상위 근거 ../02_요구사항정의서.md (2026-11-30 합의 반영본)
+' UC-ID는 유지한다. 이번 USER-28~USER-57은 core에 반영하며 full은 이전 기준이다.
+' UI(냉장고 역할 화면·ThinQ 역할 웹), 내부 DB/작업 스케줄러는 KINI 시스템 경계 안이다.
+!pragma layout smetana
+left to right direction
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName Malgun Gothic
+skinparam defaultFontSize 12
+skinparam ArrowColor #566477
+skinparam ArrowThickness 1
+skinparam packageStyle rectangle
+skinparam usecaseBorderColor #527496
+skinparam actorBorderColor #566477
+skinparam rectangleBorderColor #34495E
+skinparam packageBorderColor #B8C4D0
+skinparam noteBackgroundColor #FFFBE8
+skinparam noteBorderColor #C9B87A
+skinparam nodesep 26
+skinparam ranksep 38
+title KINI — 음성 중심 가족 영양 파트너 / 핵심 버전 · MVP 사용자 목표 7개
+
+actor "가구 대표 계정의\n가족 식사 준비·기록 담당자" as Customer <<사람>> #DAEAFE
+actor "대화 AI API\n(외부 호출 사용 시)" as AI <<외부시스템>> #FFF2CC
+actor "영양·레시피 제공 시스템\n(외부 연계 사용 시)" as NutritionSource <<외부시스템>> #FFF2CC
+
+rectangle "KINI 서비스\n냉장고 역할 화면 + ThinQ 역할 웹 + 내부 서비스/데이터" as KINI {
+  usecase "UC-01\n가구·가족 정보와 개인 영양 목표 관리하기\n근거: REQ-01, REQ-20, REQ-22\nREQ-23" as UC_01 <<MVP>> #EAF4FF
+  usecase "UC-02\n실시간 영상·개수 재고를 관리하고 선택 복구하기\n근거: REQ-02, REQ-11, REQ-26" as UC_02 <<MVP>> #EAF4FF
+  usecase "UC-03\n가족 조건에 맞는 메뉴 선택하기\n근거: REQ-02, REQ-03, REQ-12" as UC_03 <<MVP>> #EAF4FF
+  usecase "UC-04\n음성 도움으로 요리하고 사용 재료 확인하기\n근거: REQ-04, REQ-05, REQ-08\nREQ-09, REQ-10, REQ-25" as UC_04 <<MVP>> #EAF4FF
+  usecase "UC-05\n가족의 식사·섭취량 기록과 삭제하기\n(집밥·외식)\n근거: REQ-05, REQ-06, REQ-17\nREQ-24, REQ-26" as UC_05 <<MVP>> #EAF4FF
+  usecase "UC-06\n영양 균형을 확인하고 다음 메뉴 제안받기\n근거: REQ-07, REQ-12, REQ-16\nREQ-24" as UC_06 <<MVP>> #EAF4FF
+  usecase "UC-07\n놓친 식사 기록을 안내받기\n(선제 음성·역할 웹 알림)\n근거: REQ-18, REQ-19" as UC_07 <<MVP>> #EAF4FF
+}
+
+Customer -- UC_01
+Customer -- UC_02
+Customer -- UC_03
+Customer -- UC_04
+Customer -- UC_05
+Customer -- UC_06
+Customer -- UC_07
+UC_04 -- AI
+UC_06 -- NutritionSource
+
+note bottom of KINI
+  음성이 기본이며 화면·텍스트는 비교·확인·정밀 수정을 돕는다.
+  재고는 개수·확인된 부분 수량, 영양은 1인분 값 × 확인 섭취량이다.
+  입력은 실시간 영상이며 내부 분석 프레임에서 종류·개수를 읽는다.
+  실제 식사 날짜(한국 시간), 오늘 포함 7일, 6종 소수점 1자리로 표시한다.
+  조리 완료 확인 차감, 식사 삭제 후 비차단 선택 복구·가구/구성원 삭제를 포함한다.
+  6종 중 당류 등 미확보 항목은 '영양정보 반영 대기'로 구분한다.
+  ThinQ 역할 웹은 KINI 내부 접점이며 실제 냉장고·LG ThinQ 연결과 조리기기 제어는 확장에서도 제외한다.
+end note
+
+legend bottom
+  |= 표현 |= 의미 |
+  | <<사람>> · 파랑 | 실제 이용자 |
+  | <<외부시스템>> · 노랑 | KINI 밖의 협력 시스템; 제공 수단은 확인 필요 |
+  | 연한 파랑 타원 | MVP 사용자 목표; 세부 기능은 전체 버전에 분리 |
+  선은 참여 관계이며 실행 순서나 데이터 이동 순서가 아니다.
+  내부 AI 모델·DB·작업 스케줄러는 외부 액터로 추가하지 않는다.
+endlegend
+@enduml
