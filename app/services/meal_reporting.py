@@ -258,6 +258,44 @@ def _member_goals(db, household_id):
     return targets, limits, ranges
 
 
+def daily_needs(db, household_id, day, *, member_id=None):
+    """Section 6.7 of the recommendation standard: recorded facts, not diagnosis.
+
+    There is no confirmed meal/snack completeness model yet. Never label a day
+    complete or treat an unrecorded intake as an observed zero.
+    """
+    report = nutrition_report(db, household_id, day, day, member_id=member_id)
+    profiles = {profile['id']: profile for profile in nutrition_profiles(db, household_id)}
+    result = []
+    for person in report['members']:
+        profile = profiles[person['member_id']]
+        ranges = macronutrient_ranges(profile)
+        nutrients = {}
+        for nutrient in NUTRIENTS:
+            target = profile['targets'].get(nutrient)
+            consumed = person['nutrition_totals'].get(nutrient) if person['meal_record_count'] else None
+            valid_target = _number(target) and target > 0
+            valid_intake = _number(consumed)
+            bounds = ranges.get(nutrient) if nutrient in ('carbohydrate_g', 'fat_g') and not valid_target else None
+            valid_reference = valid_target or bounds is not None
+            nutrients[nutrient] = {
+                'target': target if valid_target else None,
+                'target_range': bounds,
+                'recorded_intake': consumed if valid_intake else None,
+                'remaining': round(max(0, target - consumed), 2) if valid_target and valid_intake else None,
+                'remaining_range': {key: round(max(0, value - consumed), 2) for key, value in bounds.items()} if bounds and valid_intake else None,
+                'status': 'no_target' if not valid_reference else 'no_records' if not person['meal_record_count'] else 'unavailable' if not valid_intake else 'recorded',
+                'kind': 'management_budget' if nutrient == 'sodium_mg' else 'planning_target',
+                'target_source': profile['target_sources'].get(nutrient) or ('kini_amdr_planning' if bounds else None),
+            }
+        result.append({'member_id': person['member_id'], 'member_name': person['member_name'],
+                       'meal_record_count': person['meal_record_count'], 'nutrients': nutrients,
+                       'recording_completeness': 'unconfirmed'})
+    return {'date': day.isoformat(), 'timezone': 'Asia/Seoul', 'members': result,
+            'basis': 'recorded_intake_only', 'diagnosis': False,
+            'notice': '오늘 기록된 섭취량 기준입니다. 미기록 식사·간식은 포함되지 않으며 결핍이나 안전한 추가 섭취량을 의미하지 않습니다.'}
+
+
 def nutrition_report(db, household_id, start_date, end_date, *, member_id=None):
     rows, invalid = _period_rows(db,household_id,start_date,end_date,member_id)
     records = _hydrate(db,household_id,rows,member_id)

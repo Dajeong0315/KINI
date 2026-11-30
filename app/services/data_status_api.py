@@ -110,6 +110,50 @@ def inventory_snapshot(db, token):
     return jsonify(inventory_events.snapshot(db, token))
 
 
+@api.get('/api/purchase-suggestions')
+@local_session
+def purchase_suggestions(db, token):
+    from .local_identity import authorize
+    from .purchase_suggestions import suggestions
+    if request.args:
+        return jsonify({'error': '구매 제안은 현재 가구의 최근 30일 기준으로 조회합니다.'}), 400
+    return jsonify(suggestions(db, authorize(db, token)['household_id']))
+
+
+@api.post('/api/chat')
+@api.post('/api/inventory/questions')
+@local_session
+def stock_question(db, token):
+    body = request.get_json(silent=True)
+    if (not isinstance(body, dict) or set(body) != {'question'} or
+            not isinstance(body['question'], str) or not 1 <= len(body['question'].strip()) <= 500):
+        return jsonify({'error': '질문은 1~500자로 입력해 주세요.'}), 400
+    question = body['question'].strip()
+    items = inventory_events.snapshot(db, token)['items']
+    if any(word in question for word in ('먹어', '안전', '상했', '괜찮', '보관')):
+        return jsonify({'answer': '등록된 재고만으로 섭취 안전이나 보관 상태를 판단할 수 없습니다. 제품의 보관 안내와 실제 상태를 확인하고, 의심되면 사용하지 마세요.',
+                        'answer_source': 'local_guidance', 'selected_items': [], 'model': None})
+    aliases = {}
+    for row in db.execute('SELECT ingredient_id,alias FROM ingredient_aliases'):
+        if row['alias'] and row['alias'] in question:
+            aliases[row['ingredient_id']] = True
+    matches = [item for item in items if item['quantity_g'] and
+               (item['name'] in question or item['ingredient_id'] in aliases)]
+    if not matches:
+        if any(word in question for word in ('재고', '식재료', '뭐', '무엇', '남아', '목록')):
+            matches = [item for item in items if item['quantity_g']]
+        else:
+            return jsonify({'answer': '재료 이름과 수량·소비기한을 질문해 주세요. 현재 가구의 등록된 재고만 조회하며 재고를 변경하지 않습니다.',
+                            'answer_source': 'household_inventory', 'selected_items': [], 'model': None})
+    selected = matches[:10]
+    lines = [f"{item['name']}: {item['quantity_g']:g} g · 소비기한 {item['expiry_date'] or '미등록'}" for item in selected]
+    answer = '\n'.join(lines) if lines else '현재 등록된 잔여 재고가 없습니다.'
+    if len(matches) > 10:
+        answer += '\n앞의 10개 재고를 표시했습니다. 전체 목록은 식재료 화면에서 확인해 주세요.'
+    return jsonify({'answer': answer, 'answer_source': 'household_inventory',
+                    'selected_items': selected, 'model': None})
+
+
 @api.get('/api/data/inventory/recipes')
 @local_session
 def inventory_recipes(db, token):
@@ -161,6 +205,20 @@ def public_recipes():
 @api.get('/api/data/catalog/recipes/<external_id>')
 def public_recipe(external_id):
     return _public_detail('recipe',external_id)
+
+
+@api.get('/api/recipes/<int:recipe_id>/instructions')
+def recipe_instructions(recipe_id):
+    from .recipe_instructions import instructions
+    if request.args or not 0 < recipe_id <= 9223372036854775807:
+        return jsonify({'error': '레시피 ID를 확인해 주세요.'}), 400
+    try:
+        with closing(open_db(seed_demo=False)) as db:
+            return jsonify(instructions(db, recipe_id))
+    except PublicRecordMissing:
+        return jsonify({'error': '연결된 원본 레시피를 찾을 수 없습니다.'}), 404
+    except (ValueError, KeyError, OSError):
+        return jsonify({'error': '조리 순서 연결을 확인할 수 없습니다.'}), 503
 
 
 @api.get('/api/data/cache/status')

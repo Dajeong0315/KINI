@@ -413,15 +413,25 @@ def test_legacy_queries_data_state_and_stale_start(live,browser_page):
     page.get_by_role('alert').wait_for()
     assert page.get_by_role('button',name='조리 시작',exact=True).count()==0
     page.locator('[data-view-link=inventory]:visible').first.click()
+    page.locator('body[aria-busy=false]').wait_for()
     page.get_by_role('button',name='영양 조회',exact=True).first.click()
     page.get_by_role('dialog').wait_for()
-    assert '테스트 영양 응답' in page.get_by_role('dialog').inner_text()
+    assert '데모 추정치' in page.get_by_role('dialog').inner_text()
+    assert '기준량: 100 g' in page.get_by_role('dialog').inner_text()
+    legacy_nutrition = page.request.get(base + '/api/nutrition', params={'food_name': '두부'})
+    assert legacy_nutrition.status == 200 and legacy_nutrition.json()['source'] == '테스트 영양 응답'
     page.get_by_role('button',name='닫기',exact=True).click()
     page.get_by_text('기타 식재료 도구', exact=True).click()
     page.get_by_role('button',name='재고에 대해 질문',exact=True).click()
-    page.get_by_label('질문',exact=True).fill('테스트 질문')
-    page.get_by_role('button',name='질문 보내기',exact=True).click()
-    page.get_by_text('로컬 채팅 테스트 응답',exact=True).wait_for()
+    page.get_by_label('질문',exact=True).fill('재고 목록')
+    with page.expect_response(lambda response: response.url.endswith('/api/inventory/questions')) as stock_question:
+        page.get_by_role('button',name='질문 보내기',exact=True).click()
+    assert stock_question.value.status == 200
+    assert stock_question.value.json()['answer_source'] == 'household_inventory'
+    page.get_by_role('dialog').get_by_text('소비기한',exact=False).last.wait_for()
+    # The separate local general-chat API remains backward compatible.
+    legacy = page.request.post(base + '/api/chat', data={'question': '테스트 질문'})
+    assert legacy.status == 200 and legacy.json()['answer'] == '로컬 채팅 테스트 응답'
     page.get_by_role('button',name='닫기',exact=True).click()
     page.locator('[data-view-link=profile]:visible').first.click()
     page.get_by_text('가구 계정 및 데이터 출처', exact=True).click()
@@ -430,6 +440,31 @@ def test_legacy_queries_data_state_and_stale_start(live,browser_page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     Path('output/ui').mkdir(parents=True,exist_ok=True)
     page.screenshot(path='output/ui/live-desktop-data.png',full_page=True)
+
+
+def test_daily_needs_keep_profile_targets_and_inventory_menu(live, browser_page):
+    from app.services.recommendation_repository import open_db
+    with open_db() as db:
+        db.execute("UPDATE members SET reference_sex='male',height_cm=170,weight_kg=70,activity_level='low_active' WHERE id=1")
+    base, _ = live
+    page = browser_page
+    page.goto(base + '/mobile')
+    sign_in(page)
+    page.locator('[data-view-link=report]:visible').first.click()
+    page.locator('body[aria-busy=false]').wait_for()
+    page.locator('.family-balance thead th button').first.click()
+    page.locator('body[aria-busy=false]').wait_for()
+    with page.expect_response(lambda response: '/api/reports/nutrition/needs?' in response.url) as needs:
+        page.get_by_role('button', name='오늘 기록 기준 확인', exact=True).click()
+    assert needs.value.status == 200
+    facts = needs.value.json()['members'][0]['nutrients']
+    assert facts['energy_kcal']['target_source'] == 'kdri_formula'
+    assert facts['fat_g']['target_range']['min'] > 0
+    assert facts['fat_g']['remaining_range'] is None
+    page.get_by_role('button', name='이 구성원 메뉴 추천', exact=True).wait_for()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.locator('[data-view-link=recommend]:visible').first.click()
+    page.get_by_role('heading', name='냉장고 속 재료로 만들 수 있는 메뉴', exact=True).wait_for()
 
 
 def test_inventory_registration_uses_normalization_without_replacing_legacy_stock(live,browser_page):

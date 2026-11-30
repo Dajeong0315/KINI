@@ -30,6 +30,8 @@
       receipts: [],
       history: null,
       nutritionReport: null,
+      dailyNeeds: null,
+      purchases: null,
       reportsStatus: "idle",
       reportsError: "",
       recordDetail: null,
@@ -55,7 +57,7 @@
         throw new APIError("다시 로그인해 주세요.", 401);
       }
       const c = new AbortController(),
-        timer = setTimeout(() => c.abort(), 20000);
+        timer = setTimeout(() => c.abort(), path === '/api/recommendations' ? 40000 : 20000);
       const issuedEpoch = sessionEpoch;
       try {
         const r = await fetchImpl(path, {
@@ -103,6 +105,8 @@
         throw new APIError("진행 중인 조리를 먼저 완료해 주세요.");
     }
     function invalidate() {
+      state.dailyNeeds = null;
+      state.purchases = null;
       state.result = null;
       state.picked = null;
       seen = [];
@@ -122,6 +126,8 @@
       reportEpoch++;
       token = null;
       state.session = null;
+      state.dailyNeeds = null;
+      state.purchases = null;
       state.inventory = null;
       state.inventoryStatus = "idle";
       state.inventoryRecipes = { status: "idle" };
@@ -232,6 +238,7 @@
       return member;
     }
     async function inventory() {
+      state.purchases = null;
       state.inventoryStatus = "loading";
       try {
         state.inventory = await request("/api/data/inventory", undefined, true);
@@ -274,6 +281,7 @@
       return state.data;
     }
     async function loadReports({ period = "week", member_id = null, offset = 0, start_date, end_date } = {}) {
+      state.dailyNeeds = null;
       const id = ++reportEpoch;
       state.history = state.nutritionReport = state.recordDetail = null;
       state.reportsStatus = "loading";
@@ -630,6 +638,9 @@
       publicRecipe(id) {
         return request(`/api/data/catalog/recipes/${encodeURIComponent(id)}`, undefined, true);
       },
+      recipeInstructions(id) {
+        return request(`/api/recipes/${id}/instructions`, undefined, true);
+      },
       mealFeedback,
       refreshData,
       recommend,
@@ -671,6 +682,22 @@
         return request(`/api/data/inventory/events/${eventId}/reject`, {}, true);
       },
       loadReports,
+      async purchaseSuggestions() {
+        const epoch = sessionEpoch;
+        const result = await request('/api/purchase-suggestions', undefined, true);
+        if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
+        state.purchases = result;
+        return result;
+      },
+      async nutritionNeeds(memberId) {
+        const epoch = sessionEpoch;
+        const params = new URLSearchParams({ period: 'today', household_id: state.household.id });
+        if (memberId != null) params.set('member_id', memberId);
+        const result = await request(`/api/reports/nutrition/needs?${params}`, undefined, true);
+        if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
+        state.dailyNeeds = result;
+        return result;
+      },
       mealDetail,
       feedback(recordId, memberId) {
         return request(`/api/meal-records/${recordId}/participants/${memberId}/feedback`, undefined, true);
@@ -701,7 +728,7 @@
         return request(`/api/nutrition?${query}`);
       },
       chat(question) {
-        return request("/api/chat", { question });
+        return request("/api/inventory/questions", { question });
       },
       question(question) {
         return request(`/api/cooking-sessions/${state.cooking.id}/questions`, {
