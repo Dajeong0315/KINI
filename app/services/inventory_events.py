@@ -169,7 +169,7 @@ def reject(db, token, event_id):
 def snapshot(db, token):
     household = authorize(db, token)['household_id']
     state = db.execute('SELECT * FROM inventory_sync_state WHERE household_id=?', (household,)).fetchone()
-    items = [dict(r) for r in db.execute('''SELECT x.id,x.ingredient_id,i.name,x.quantity_g,x.expiry_date,x.data_status
+    items = [dict(r) for r in db.execute('''SELECT x.id,x.ingredient_id,i.name,i.category,x.quantity_g,x.expiry_date,x.data_status
         FROM inventory_items x JOIN ingredients i ON i.id=x.ingredient_id
         WHERE x.household_id=? ORDER BY x.id''', (household,))]
     pending = db.execute("SELECT count(*) FROM inventory_events WHERE household_id=? AND status='pending_confirmation'", (household,)).fetchone()[0]

@@ -10,6 +10,47 @@ from .public_catalog import service as catalog_service,PublicRecordMissing
 api = Blueprint('data_status', __name__)
 
 
+@api.get('/api/nutrition')
+def ingredient_nutrition():
+    """Use the same reviewed ingredient mapping as the recommendation engine.
+
+    Never send inventory names to an external search API or guess a food match.
+    """
+    from .recommendation_repository import ingredient_nutrition_row
+    from .recommendation_provider import RecommendationNutritionProvider
+    args = request.args
+    if (set(args) not in ({'ingredient_id'}, {'food_name'})
+            or any(len(args.getlist(key)) != 1 for key in args)):
+        return jsonify({'error': '조회할 식재료 ID 또는 이름 하나를 지정해 주세요.'}), 400
+    with closing(open_db(seed_demo=False)) as db:
+        if 'ingredient_id' in args:
+            value = args['ingredient_id']
+            if not value.isascii() or not value.isdigit() or len(value) > 19 or not 0 < int(value) <= 9223372036854775807:
+                return jsonify({'error': '식재료 ID를 확인해 주세요.'}), 400
+            ingredient_id = int(value)
+        else:
+            name = args['food_name'].strip()
+            if not name or len(name) > 100:
+                return jsonify({'error': '조회할 식재료 이름을 확인해 주세요.'}), 400
+            rows = db.execute('''SELECT DISTINCT i.id FROM ingredients i
+                LEFT JOIN ingredient_aliases a ON a.ingredient_id=i.id
+                WHERE i.active=TRUE AND (i.name=? OR i.canonical_name=? OR a.alias=? OR a.normalized_alias=?)''',
+                (name, name, name, name)).fetchall()
+            if len(rows) != 1:
+                return jsonify({'error': '일치하는 식재료 하나를 선택해 주세요.'}), 404
+            ingredient_id = rows[0]['id']
+        row = ingredient_nutrition_row(db, ingredient_id)
+        facts = RecommendationNutritionProvider().get(db, ingredient_id, row) if row and row['active'] else None
+        if not facts:
+            return jsonify({'error': '이 식재료에 연결된 검증 가능한 영양 정보가 없습니다.'}), 404
+        return jsonify({'ingredient_id': ingredient_id, 'food_name': row['name'],
+                        **{k: v for k, v in facts.values.items() if k != 'basis_amount_g'},
+                        'serving_size': f"{facts.values.get('basis_amount_g', row['basis_amount_g']):g} g",
+                        'source': '데모 추정치' if facts.source == 'demo' else facts.source,
+                        'release_id': facts.release_id, 'external_id': facts.external_id,
+                        'match_note': '식재료에 명시적으로 연결된 영양 정보입니다.'})
+
+
 @api.get('/api/data/status')
 def data_status():
     with closing(open_db()) as db:
