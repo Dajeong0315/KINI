@@ -20,11 +20,11 @@ def test_reference_setup_login_recommendation_and_saved_provenance(monkeypatch):
         CREATE TABLE public.data_sources(code text PRIMARY KEY,rights_status text);
         CREATE TABLE public.data_releases(id uuid PRIMARY KEY,source_code text,status text);
         CREATE TABLE public.active_data_releases(source_code text,release_id uuid,cache_version bigint);
-        CREATE TABLE public.catalog_foods(release_id uuid,external_id text,name text,basis_amount numeric,
+        CREATE TABLE public.foods(release_id uuid,external_id text,name text,basis_amount numeric,
             basis_unit text,energy_kcal numeric,protein_g numeric,carbohydrate_g numeric,fat_g numeric,sodium_mg numeric,sugar_g numeric);
-        CREATE TABLE public.catalog_recipes(release_id uuid,external_id text,name text,servings numeric,cook_time_minutes int,ingredients_text text);
-        CREATE TABLE public.catalog_recipe_steps(release_id uuid,recipe_id text,step_no int,instruction text);
-        CREATE TABLE public.catalog_recipe_nutrients(release_id uuid,recipe_id text,nutrient text,amount numeric,basis_amount numeric,basis_unit text);
+        CREATE TABLE public.recipes(release_id uuid,external_id text,name text,servings numeric,cook_time_minutes int,ingredients_text text);
+        CREATE TABLE public.recipe_steps(release_id uuid,recipe_id text,step_no int,instruction text);
+        CREATE TABLE public.recipe_nutrients(release_id uuid,recipe_id text,nutrient text,amount numeric,basis_amount numeric,basis_unit text);
         INSERT INTO public.data_sources VALUES ('mfds_nutrition','approved');''')
         db.execute("INSERT INTO public.data_releases VALUES (%s,'mfds_nutrition','published')",(release,))
         db.execute("INSERT INTO public.active_data_releases VALUES ('mfds_nutrition',%s,1)",(release,))
@@ -32,7 +32,7 @@ def test_reference_setup_login_recommendation_and_saved_provenance(monkeypatch):
             ('R101-008000301-0003','멥쌀, 백미, 생것',366,6.38,79,1.06,2),
             ('R109-008000401-0000','닭고기, 가슴, 생것',106,22.97,0,.97,45),
             ('R106-041007601-0000','당근, 뿌리, 생것',33,.78,7.65,.18,25)]:
-            db.execute("INSERT INTO public.catalog_foods VALUES (%s,%s,%s,100,'g',%s,%s,%s,%s,%s,NULL)",(release,*values))
+            db.execute("INSERT INTO public.foods VALUES (%s,%s,%s,100,'g',%s,%s,%s,%s,%s,NULL)",(release,*values))
         from scripts.prepare_private_deployment import PUBLIC_TABLES
         for table in PUBLIC_TABLES:
             db.execute(f'ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY')

@@ -8,8 +8,8 @@ import argparse
 import hashlib
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_TABLES = ('data_sources', 'data_releases', 'active_data_releases', 'catalog_foods',
-                 'catalog_recipes', 'catalog_recipe_steps', 'catalog_recipe_nutrients')
+PUBLIC_TABLES = ('data_sources', 'data_releases', 'active_data_releases', 'foods',
+                 'recipes', 'recipe_steps', 'recipe_nutrients')
 WRITE_TABLES = ('households', 'members', 'local_accounts', 'account_households', 'auth_sessions',
     'local_account_sessions', 'member_preferences', 'member_allergies', 'member_health_constraints',
     'member_nutrition_targets', 'inventory_items', 'inventory_events', 'inventory_sync_state',

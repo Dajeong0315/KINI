@@ -10,7 +10,7 @@ SELECT
     s.documentation_url AS source_url
 FROM public.active_data_releases AS a
 JOIN public.data_sources AS s ON s.code = a.source_code AND s.rights_status = 'approved'
-JOIN public.catalog_foods AS f ON f.release_id = a.release_id
+JOIN public.foods AS f ON f.release_id = a.release_id
 WHERE a.source_code = 'mfds_nutrition' AND f.external_id LIKE 'R%'
 UNION ALL
 SELECT
@@ -29,7 +29,7 @@ SELECT
     f.carbohydrate_g, f.sugar_g, f.sodium_mg, s.documentation_url AS source_url
 FROM public.active_data_releases AS a
 JOIN public.data_sources AS s ON s.code = a.source_code AND s.rights_status = 'approved'
-JOIN public.catalog_foods AS f ON f.release_id = a.release_id
+JOIN public.foods AS f ON f.release_id = a.release_id
 WHERE a.source_code = 'mfds_nutrition' AND f.external_id LIKE 'D%';
 
 CREATE OR REPLACE VIEW kini_private.recipe_recommendation_lookup
@@ -40,12 +40,12 @@ SELECT
     coalesce(r.source_url, s.documentation_url) AS source_url
 FROM public.active_data_releases AS a
 JOIN public.data_sources AS s ON s.code = a.source_code AND s.rights_status = 'approved'
-JOIN public.catalog_recipes AS r ON r.release_id = a.release_id
+JOIN public.recipes AS r ON r.release_id = a.release_id
 WHERE a.source_code = 'mfds_recipe'
   AND btrim(r.ingredients_text) <> ''
   AND EXISTS (
       SELECT 1
-      FROM public.catalog_recipe_steps AS step
+      FROM public.recipe_steps AS step
       WHERE step.release_id = r.release_id AND step.recipe_id = r.external_id
         AND btrim(step.instruction) <> ''
   );

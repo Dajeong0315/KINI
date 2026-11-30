@@ -5,7 +5,7 @@ DO $guard$ BEGIN
  IF EXISTS (SELECT 1 FROM kini_private.ingredients) OR EXISTS (SELECT 1 FROM kini_private.recipes) THEN
   RAISE EXCEPTION 'Reference tables are not empty; inspect instead of overwriting';
  END IF;
- IF (SELECT count(*) FROM public.catalog_foods f JOIN public.active_data_releases a
+ IF (SELECT count(*) FROM public.foods f JOIN public.active_data_releases a
       ON a.release_id=f.release_id JOIN public.data_releases r ON r.id=a.release_id
       JOIN public.data_sources s ON s.code=a.source_code
       WHERE a.source_code='mfds_nutrition' AND s.rights_status='approved' AND r.status='published'
