@@ -28,6 +28,7 @@ ROUTES = {
 RESOURCE_ROUTES = (
     ('GET', r'/api/households/[1-9][0-9]*'),
     ('POST', r'/api/households/[1-9][0-9]*/members'),
+    ('PATCH', r'/api/households/[1-9][0-9]*/members/[1-9][0-9]*'),
     ('GET', r'/api/meal-records/[1-9][0-9]*'),
     ('POST', r'/api/data/inventory/events/[1-9][0-9]*/confirm'),
     ('POST', r'/api/data/inventory/events/[1-9][0-9]*/reject'),
@@ -295,7 +296,7 @@ def create_app():
         finally:
             gate.release()
 
-    @app.route('/api/<path:rest>', methods=['GET', 'POST', 'PUT'])
+    @app.route('/api/<path:rest>', methods=['GET', 'POST', 'PUT', 'PATCH'])
     def dispatch(rest):
         if (request.method, request.path) not in ROUTES and not any(
                 method == request.method and re.fullmatch(pattern, request.path)

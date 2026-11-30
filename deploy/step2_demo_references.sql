@@ -22,6 +22,8 @@ INSERT INTO ingredients(id,name,canonical_name,category,source_type,data_confide
  (900001,'멥쌀, 백미, 생것','멥쌀, 백미, 생것','곡류','demo',1),
  (900002,'닭고기, 가슴, 생것','닭고기, 가슴, 생것','닭고기','demo',1),
  (900003,'당근, 뿌리, 생것','당근, 뿌리, 생것','채소류','demo',1);
+INSERT INTO ingredient_aliases(ingredient_id,alias,normalized_alias,alias_type,confidence,source_type)
+ VALUES (900003,'당근','당근','common',1,'demo');
 -- Nutrition numbers are deliberately NOT copied; the provider reads public.
 INSERT INTO ingredient_nutrition(ingredient_id,source_type,confidence) VALUES
  (900001,'demo',1),(900002,'demo',1),(900003,'demo',1);
