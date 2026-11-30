@@ -2,8 +2,8 @@ bind = '127.0.0.1:5101'
 workers = 1
 worker_class = 'gthread'
 threads = 4
-timeout = 25
-graceful_timeout = 22
+timeout = 40
+graceful_timeout = 35
 keepalive = 2
 preload_app = False
 # Never log paths, query strings, headers, bodies, credentials or tracebacks.

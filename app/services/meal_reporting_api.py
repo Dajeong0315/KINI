@@ -151,3 +151,11 @@ def meal_feedback(record_id):
 @read_session()
 def nutrition_report(db,household_id,start,end,*,member_id):
     return reports.nutrition_report(db,household_id,start,end,member_id=member_id)
+
+
+@api.get('/api/reports/nutrition/needs')
+@read_session()
+def nutrition_needs(db, household_id, start, end, *, member_id):
+    if start != end:
+        raise ValueError('Daily needs require a single day')
+    return reports.daily_needs(db, household_id, start, member_id=member_id)

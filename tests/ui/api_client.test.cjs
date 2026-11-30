@@ -46,6 +46,32 @@ function identity(path) {
   if (path === "/api/households/1") return response({id:1,members:[{id:3}]});
 }
 
+test('purchase, daily needs and inventory questions use the household token and clear on logout', async () => {
+  const {api,calls}=client(path => identity(path) || response({items:[],members:[],basis:'recorded_intake_only'}));
+  await api.login('synthetic','synthetic-password',1);
+  await api.purchaseSuggestions();
+  await api.nutritionNeeds(3);
+  await api.chat('재고 목록');
+  for (const call of calls.filter(call => /purchase-suggestions|nutrition\/needs|inventory\/questions/.test(call.path)))
+    assert.equal(call.headers.Authorization,'Bearer synthetic-token');
+  assert.equal(calls.at(-1).path,'/api/inventory/questions');
+  assert.ok(api.state.purchases && api.state.dailyNeeds);
+  api.clearSession();
+  assert.equal(api.state.purchases,null);
+  assert.equal(api.state.dailyNeeds,null);
+});
+
+test('a delayed daily-needs response cannot populate a different session', async () => {
+  let release;
+  const {api}=client(path => identity(path) || new Promise(resolve => {release=resolve;}));
+  await api.login('synthetic','synthetic-password',1);
+  const pending=api.nutritionNeeds(3);
+  api.clearSession();
+  release(response({members:[],basis:'recorded_intake_only'}));
+  await assert.rejects(pending);
+  assert.equal(api.state.dailyNeeds,null);
+});
+
 test('vision confirmation freezes a lost request, retries same payload, and clears on owner change', async () => {
   let lost = true;
   const {api,calls} = client(path => {

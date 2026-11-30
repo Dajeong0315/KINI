@@ -38,7 +38,9 @@ def enrich_with_ai(request: dict[str, Any], rule_result: dict[str, Any], *, gate
         response = (client or configured_recommendation_client()).explain(decision.payload or {})
         validated = _validated_explanations(rule_result["recommendations"], response.candidate_explanations)
     except OpenAIClientError as exc:
-        return _terminal("api_error", API_ERROR_MESSAGE, rule_result, type(exc).__name__)
+        code = getattr(exc, 'code', type(exc).__name__)
+        message = '승인된 AI 호출 한도에 도달했습니다. 운영 한도를 확인해 주세요.' if code == 'verification_budget_exhausted' else API_ERROR_MESSAGE
+        return _terminal("api_error", message, rule_result, code)
     except ValueError:
         return _terminal("api_error", API_ERROR_MESSAGE, rule_result, "unsafe_ai_structure")
     result = dict(rule_result)
@@ -48,6 +50,11 @@ def enrich_with_ai(request: dict[str, Any], rule_result: dict[str, Any], *, gate
     summary = "로컬 안전 규칙으로 검증된 후보를 안내합니다."
     result["ai_explanation"] = {"summary": summary, "candidate_explanations": validated, "latency_ms": response.latency_ms, "usage": response.usage, "source": "local_template"}
     result["explanation"] = summary
+    if has_app_context() and current_app.config.get('B_AI_MODE') == 'real':
+        import os
+        result.update(ai_mode='real', ai_status='completed', ai_provider='openai',
+                      ai_model=os.environ.get('OPENAI_RECOMMENDATION_MODEL'),
+                      privacy_inspector='ollama')
     return result
 
 

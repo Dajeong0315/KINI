@@ -29,8 +29,13 @@ ROUTES = {
     ('GET', '/api/auth/session'), ('POST', '/api/auth/logout'),
     ('POST', '/api/auth/register'), ('POST', '/api/auth/account-login'),
     ('GET', '/api/households'), ('POST', '/api/households'),
+    ('POST', '/api/chat'),
+    ('POST', '/api/inventory/questions'),
+    ('GET', '/api/reports/nutrition/needs'),
+    ('GET', '/api/purchase-suggestions'),
 }
 RESOURCE_ROUTES = (
+    ('GET', r'/api/recipes/[1-9][0-9]*/instructions'),
     ('GET', r'/api/data/catalog/(?:foods|recipes)/[A-Za-z0-9_.-]{1,128}'),
     ('GET', r'/api/meal-records/[1-9][0-9]*/feedback'),
     ('POST', r'/api/meal-records/[1-9][0-9]*/feedback'),
@@ -45,6 +50,7 @@ RESOURCE_ROUTES = (
     ('GET', r'/api/cooking-sessions/[1-9][0-9]*'),
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/ingredients'),
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/complete'),
+    ('POST', r'/api/cooking-sessions/[1-9][0-9]*/questions'),
 )
 FEEDBACK_ROUTES = (
     ('GET', r'/api/meal-records/[1-9][0-9]*/participants/[1-9][0-9]*/feedback'),
@@ -96,9 +102,11 @@ def settings():
     if mode == 'real' and (os.getenv('KINI_B_EXTERNAL_APPROVED') != '1' or
                            not os.getenv('OPENAI_API_KEY') or not os.getenv('OPENAI_RECOMMENDATION_MODEL')):
         raise RuntimeError('Approved external project configuration is required')
+    if mode == 'real' and not all(os.getenv(key) for key in ('KINI_OPENAI_BUDGET_FILE', 'KINI_OPENAI_TEST_MAX_CALLS', 'KINI_OPENAI_TEST_MAX_USD')):
+        raise RuntimeError('Explicit persistent OpenAI verification budget is required')
     budget = float(os.getenv('KINI_B_DEADLINE_SECONDS', '15'))
-    if not 1 <= budget <= 18:
-        raise RuntimeError('Deadline must be between 1 and 18 seconds until C agreement')
+    if not 1 <= budget <= 30:
+        raise RuntimeError('Deadline must be between 1 and 30 seconds; recommendation UI waits 40 seconds')
     if any(os.getenv(key, '').lower() in {'1', 'true'} for key in
            ('LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_TRACING')):
         raise RuntimeError('External tracing must be disabled')
@@ -132,6 +140,7 @@ def internal_app(mode):
         external = FailedSyntheticExternal()
     app = Flask('kini_b_internal')
     app.config['B_RULES_ONLY'] = mode == 'rules-only'
+    app.config['B_AI_MODE'] = mode
     app.config['B_PRIVACY_GATEWAY'] = PrivacyGateway(inspector, required=True)
     app.config['B_AI_CLIENT'] = external
     app.config['MAX_CONTENT_LENGTH'] = 16384
@@ -154,8 +163,9 @@ def internal_app(mode):
                 household = body.get('household_id', request.args.get('household_id', type=int))
                 if request.path == '/api/members' and type(household) is not int:
                     return jsonify({'error': '가구를 지정해 주세요.'}), 400
-                identity = authorize(db, token.strip(), household_id=household, write=request.method != 'GET')
-                match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete)?', request.path)
+                read_question = request.path in {'/api/chat', '/api/inventory/questions'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/questions', request.path))
+                identity = authorize(db, token.strip(), household_id=household, write=request.method != 'GET' and not read_question)
+                match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete|/questions)?', request.path)
                 resources = []
                 if match:
                     resources.append(('recommendation_requests' if match[1] == 'recommendations' else 'cooking_sessions', int(match[2])))

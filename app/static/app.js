@@ -425,14 +425,15 @@
     expiry.append(button("식재료 확인", () => go("inventory")));
 
     const purchases = panel(root, "KINI 맞춤 구매 제안");
-    purchases.append(connectionState("pending", "평소 자주 사용한 식재료와 현재 잔량을 바탕으로 제안할 영역이에요."));
-    purchases.append(button("구매 제안 자세히 보기", () => {
-      const details = node("dl", undefined, "readout");
-      for (const label of ["사용 빈도", "최근 사용일", "현재 잔량", "제안 이유"]) {
-        details.append(node("dt", label), node("dd", "—"));
+    purchases.append(note("최근 30일 확정 출고 이력이 있고 등록된 잔량이 0g인 식재료를 사용 빈도순으로 제안해요."),
+      button("구매 제안 확인", () => run(() => api.purchaseSuggestions())));
+    if (s.purchases) {
+      purchases.append(note(s.purchases.notice));
+      if (!s.purchases.items.length) purchases.append(connectionState("empty", "현재 기준에 해당하는 구매 제안이 없어요."));
+      for (const item of s.purchases.items) {
+        purchases.append(node("h3", item.name), note(`확정 출고 ${item.use_count}회 · 최근 ${item.last_used_at.slice(0, 10)} · 잔량 0g`), note(item.reason));
       }
-      openDialog("맞춤 구매 제안", connectionState("pending", "구매 제안 서버가 연동되면 품목별로 확인할 수 있어요."), details);
-    }));
+    }
     recentMeals(root);
   }
   function requestRecommendation(more) {
@@ -651,7 +652,15 @@
     nutrition(p, r.nutrition_per_serving);
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
     quality(p, r);
-    p.append(connectionState("pending", "이 메뉴의 상세 조리 순서는 연동 예정이에요."));
+    p.append(button("조리 순서 확인", () => run(async () => {
+      const result = await api.recipeInstructions(r.recipe_id);
+      const content = node("div");
+      content.append(note(result.message));
+      const steps = node("ol");
+      for (const step of result.steps) steps.append(node("li", step));
+      content.append(steps);
+      openDialog("조리 순서", content);
+    })));
     const confirm = checkbox("실제 재료·분량 및 데이터 품질을 확인했습니다");
     const start = button(
       "조리 시작",
@@ -916,7 +925,7 @@
       e.preventDefault();
       run(async () => { answer.textContent = (await api.chat(q.input.value)).answer; });
     };
-    openDialog("재고 질문", note("재고 질문 도우미는 별도의 예시 재고를 사용합니다."), form, answer);
+    openDialog("재고 질문", note("로그인한 가구의 등록된 재고 수량과 소비기한을 조회합니다."), form, answer);
   }
   function openInventoryForm() {
     const form = node("form"),
@@ -1508,10 +1517,25 @@
     const bottom = node("div", undefined, "grid-two nutrition-bottom");
     root.append(bottom);
     const supplement = panel(bottom, "보완이 필요한 영양소");
-    supplement.append(connectionState("pending", "섭취량을 권장량과 비교하는 분석은 연동 예정이에요."));
-    const suggestion = button("보완 메뉴 추천");
-    suggestion.disabled = true;
-    supplement.append(suggestion);
+    const needs = s.dailyNeeds?.members.find(member => member.member_id === person.id);
+    supplement.append(note("저장된 개인 목표와 오늘 기록된 섭취량을 비교합니다. 목표의 공식 기준·직접 설정 여부는 아직 등록되지 않았어요."));
+    supplement.append(button("오늘 기록 기준 확인", () => run(() => api.nutritionNeeds(person.id))));
+    if (needs) {
+      supplement.append(note(`${s.dailyNeeds.date} · ${s.dailyNeeds.notice}`));
+      for (const [key, label, unit] of reportNutrients) {
+        const item = needs.nutrients[key];
+        if (!item) continue;
+        const amount = item.remaining == null ? "확인할 기록 또는 목표가 부족해요" : `${item.remaining} ${unit}`;
+        supplement.append(note(`${label} ${key === 'sodium_mg' ? '남은 관리 예산' : '기록 기준 보완 필요량'}: ${amount}`));
+      }
+      const suggestion = button("이 구성원 메뉴 추천", () => {
+        api.selectMembers([person.id]);
+        go("recommend");
+        requestRecommendation(false);
+      });
+      suggestion.disabled = busy || active();
+      supplement.append(suggestion, note("선택한 구성원의 목표·알레르기·재고 제한을 적용한 메뉴를 확인할 수 있어요."));
+    }
 
     const meals = panel(bottom, "식사 기록 저장 확인");
     if (status !== "ready") {
