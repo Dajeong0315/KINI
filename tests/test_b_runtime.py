@@ -57,6 +57,30 @@ def test_bounded_authenticated_smoke_and_readiness(store):
     assert client.post('/api/voice/recommendations', headers=headers).status_code == 404
 
 
+def test_profile_edit_through_b_runtime_survives_new_login(store):
+    app = create_app()
+    client = app.test_client()
+    headers = login(client)
+    profile = client.post('/api/households/1/members', headers=headers,
+                          json={'name': '합성 프로필', 'age': 31})
+    assert profile.status_code == 201, profile.json
+    member_id = profile.json['id']
+    route = f'/api/households/1/members/{member_id}'
+    changes = {'age': 32, 'allergies': ['닭고기'], 'dislikes': ['당근']}
+    assert client.patch(route, json=changes).status_code == 401
+    foreign = login(client, 'synthetic-b-other', 2)
+    assert client.patch(route, headers=foreign, json=changes).status_code == 403
+    updated = client.patch(route, headers=headers, json=changes)
+    assert updated.status_code == 200, updated.json
+    fresh_client = app.test_client()
+    household = fresh_client.get('/api/households/1', headers=login(fresh_client))
+    saved = next(member for member in household.json['members'] if member['id'] == member_id)
+    assert saved == updated.json
+    assert saved['age'] == 32
+    assert saved['allergies'] == ['닭고기']
+    assert saved['preferences'] == [{'kind': 'dislike', 'value': '당근'}]
+
+
 def test_bounded_vision_pending_reject_and_foreign_household(store):
     from uuid import uuid4
     client = create_app().test_client()

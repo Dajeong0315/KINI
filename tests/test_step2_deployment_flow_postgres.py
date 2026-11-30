@@ -37,7 +37,16 @@ def test_reference_setup_login_recommendation_and_saved_provenance(monkeypatch):
         for table in PUBLIC_TABLES:
             db.execute(f'ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY')
         db.execute(build())
-        db.execute((Path(__file__).resolve().parents[1]/'deploy/step2_demo_references.sql').read_text(encoding='utf-8'))
+        root = Path(__file__).resolve().parents[1]
+        db.execute((root/'deploy/step2_demo_references.sql').read_text(encoding='utf-8'))
+        alias_query = "SELECT ingredient_id FROM kini_private.ingredient_aliases WHERE alias='당근'"
+        assert db.execute(alias_query).fetchall() == [(900003,)]
+        db.execute("DELETE FROM kini_private.ingredient_aliases WHERE alias='당근'")
+        db.execute('SET search_path TO kini_private, pg_catalog')
+        backfill = (root/'db/migrations/013_demo_carrot_alias.sql').read_text(encoding='utf-8')
+        db.execute(backfill)
+        db.execute(backfill)
+        assert db.execute(alias_query).fetchall() == [(900003,)]
     monkeypatch.setenv('KINI_DB_BACKEND','postgres')
     monkeypatch.setenv('KINI_DATABASE_URL',psycopg.conninfo.make_conninfo(url,user='kini_app'))
     monkeypatch.setenv('KINI_DB_SCHEMA','kini_private')
@@ -58,6 +67,24 @@ def test_reference_setup_login_recommendation_and_saved_provenance(monkeypatch):
     assert candidate['nutrition_per_serving']==dict(energy_kcal=397.,protein_g=28.14,carbohydrate_g=63.08,fat_g=1.85,sodium_mg=59.)
     assert response.json['ai_status']=='disabled' and candidate['data_quality']=='demo_data'
     assert {x['nutrition_food_id'] for x in candidate['inventory_usage']}=={'R101-008000301-0003','R109-008000401-0000','R106-041007601-0000'}
+    member_path = f"/api/households/{demo['household_id']}/members/{demo['participant_ids'][0]}"
+    recommendation_input = dict(household_id=demo['household_id'], participant_ids=demo['participant_ids'],
+                                meal_type='dinner', purchase_allowed=False)
+    for dislikes in (['당근'], ['당근', '당근, 뿌리, 생것']):
+        edited = client.patch(member_path, headers=headers, json={'dislikes': dislikes})
+        assert edited.status_code == 200, edited.json
+        reranked = client.post('/api/recommendations', headers=headers, json=recommendation_input)
+        assert reranked.status_code == 201, reranked.json
+        scores = reranked.json['recommendations'][0]['scores']
+        assert candidate['scores']['preference'] == 100
+        assert scores['preference'] == 80
+        assert scores['total'] < candidate['scores']['total']
+    edited = client.patch(member_path, headers=headers, json={'allergies': ['닭고기'], 'dislikes': []})
+    assert edited.status_code == 200, edited.json
+    blocked = client.post('/api/recommendations', headers=headers, json=recommendation_input)
+    assert blocked.status_code == 201 and blocked.json['status'] == 'no_safe_recommendation'
+    assert 'allergen_conflict' in blocked.json['excluded'][0]['reason_codes']
+    assert client.patch(member_path, headers=headers, json={'allergies': []}).status_code == 200
     saved=client.get('/api/recommendations/'+str(response.json['request_id']),headers=headers)
     assert saved.status_code==200 and saved.json['status']=='recommendations_available'
     household=client.get('/api/households/'+str(demo['household_id']),headers=headers)

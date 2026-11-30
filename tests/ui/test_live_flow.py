@@ -233,7 +233,11 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     page.get_by_role('button', name='전체 선택', exact=True).click()
     assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 4
     assert not page.evaluate('localStorage.length || sessionStorage.length')
+    page.context.clear_cookies()
     page.goto(base + '/fridge#profile')
+    page.reload()
+    page.get_by_label('가구 ID').fill(str(household_id))
+    sign_in(page, credentials['login_name'], credentials['password'])
     page.get_by_text('153.5 cm', exact=True).wait_for()
     assert page.get_by_text('48.2 kg', exact=True).is_visible()
     assert page.get_by_text('활동적', exact=True).is_visible()
