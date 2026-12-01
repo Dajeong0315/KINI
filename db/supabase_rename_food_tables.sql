@@ -20,8 +20,13 @@ DECLARE
 BEGIN
     FOREACH signature IN ARRAY ARRAY[
         'public.assert_catalog_capacity(bigint)'::regprocedure,
-        'public.catalog_capacity_status()'::regprocedure
+        'public.catalog_capacity_status()'::regprocedure,
+        to_regprocedure('public.assert_operational_capacity(bigint)')
     ] LOOP
+        -- Some deployments also gate private writes with the shared policy.
+        IF signature IS NULL THEN
+            CONTINUE;
+        END IF;
         definition := pg_get_functiondef(signature);
         definition := regexp_replace(
             definition,
