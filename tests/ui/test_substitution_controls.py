@@ -51,7 +51,7 @@ def test_goal_selection_comparison_and_explicit_apply(ui_server, device, width):
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.route('**/static/api_client.js', lambda route: route.fulfill(body=script, content_type='text/javascript'))
-        page.goto(ui_server + '/' + device + '#cook')
+        page.goto(ui_server + '/' + device + '?recipe=synthetic-public#cook')
         page.locator('body[aria-busy=false]').wait_for()
         page.get_by_role('button', name='대체 재료 찾기', exact=True).click()
         page.get_by_role('heading', name='합성 대체면 · 총 150g').wait_for()
@@ -73,7 +73,7 @@ def test_goal_selection_comparison_and_explicit_apply(ui_server, device, width):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.evaluate('__synthetic.cooking=null')
         page.locator('button[data-view-link="recommend"]').first.click()
-        page.get_by_role('button',name='합성 토마토파스타 조리법 보기',exact=True).click()
+        page.get_by_role('button',name='공유받은 레시피 보기',exact=True).click()
         modal=page.get_by_role('dialog')
         assert modal.get_by_role('button',name='가족별 조정안 만들기',exact=True).is_enabled()
         assert modal.get_by_role('button',name='검색으로 대체 재료 찾기',exact=True).is_enabled()

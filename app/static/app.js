@@ -6,6 +6,7 @@
   const views = [...document.querySelectorAll("[data-view]")];
   const intakeDraft = {};
   const publicRecipes = { status: "idle", page: null, offset: 0 };
+  const sharedRecipeId = new URLSearchParams(location.search).get('recipe');
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
   const inventoryDefaults = { query: "", category: "all", expiry: "all", page: 1 };
   const inventoryView = { ...inventoryDefaults };
@@ -581,6 +582,8 @@
     const card = panel(root, "식약처 레시피");
     const { status, page, offset } = publicRecipes;
     card.append(note("재료와 조리법을 둘러볼 수 있어요. 재고·알레르기 조건은 조리 전에 직접 확인해 주세요."));
+    if (sharedRecipeId && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(sharedRecipeId))
+      card.append(button('공유받은 레시피 보기',()=>showPublicRecipe(sharedRecipeId),'outline'));
     if (status === "idle" || status === "loading") {
       card.append(connectionState("loading", "레시피를 불러오고 있어요."));
     } else if (status === "error") {
