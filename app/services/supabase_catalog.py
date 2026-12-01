@@ -17,6 +17,25 @@ def _number(value):
 class SupabasePublicCatalog(PublicCatalog):
     _recipe_table = 'public.recipes'
 
+    def recommendation_rows(self, db):
+        """Two bounded-release reads; never one nutrition query per menu."""
+        pointer = self._pointer(db, 'mfds_recipe')
+        if not pointer:
+            return None, []
+        release = pointer['release_id']
+        rows = [dict(r) for r in db.execute('''SELECT r.* FROM public.recipes r
+            WHERE r.release_id=? AND EXISTS (SELECT 1 FROM public.recipe_steps s
+                WHERE s.release_id=r.release_id AND s.recipe_id=r.external_id)
+            ORDER BY r.external_id''', (release,))]
+        nutrients = {}
+        for r in db.execute('''SELECT recipe_id,nutrient,amount,basis_amount,basis_unit
+            FROM public.recipe_nutrients WHERE release_id=?''', (release,)):
+            nutrients.setdefault(r['recipe_id'], {})[r['nutrient']] = {
+                k: _number(r[k]) for k in ('amount', 'basis_amount', 'basis_unit')}
+        for row in rows:
+            row['nutrition'] = nutrients.get(row['external_id'], {})
+        return self.context(db, 'mfds_recipe'), rows
+
     def food_matches(self, db, term):
         """Search leads, not an automatic identity mapping or allergy approval."""
         if not isinstance(term, str) or not 1 <= len(term) <= 80:

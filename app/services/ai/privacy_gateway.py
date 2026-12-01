@@ -76,7 +76,7 @@ def _contains_forbidden(value: Any, key: str = "") -> str | None:
 
 def _unsafe_source_field(value: Any, key: str = "") -> str | None:
     """Local request IDs are consumed locally and removed, not sent or rejected."""
-    if key in {"household_id", "participant_ids", "excluded_recipe_ids"}:
+    if key in {"household_id", "participant_ids", "excluded_recipe_ids", "excluded_catalog_recipe_ids"}:
         return None
     if isinstance(value, dict):
         for child_key, child_value in value.items():

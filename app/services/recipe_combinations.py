@@ -138,6 +138,11 @@ class CombinationIndex:
         catalog=catalog or service()
         self.release_id,self.rows=catalog.combination_recipe_rows(db)
         self.parsed=[(row,parse_ingredients(row['ingredients_text'])) for row in self.rows]
+        self.by_family={}; self.by_ingredient={}
+        for index,(row,parsed) in enumerate(self.parsed):
+            self.by_family.setdefault(family(row['name']),set()).add(index)
+            for name in parsed.names:
+                self.by_ingredient.setdefault(name,set()).add(index)
 
     def check(self,context,*,source_term=None,target_term=None):
         core=core_combination(context,source_term=source_term,target_term=target_term)
@@ -148,7 +153,10 @@ class CombinationIndex:
             reason='recipe_release_changed'
         matches=[]; seen=set()
         if reason is None:
-            for row,other in self.parsed:
+            matching=self.by_family.get(dish,set()).copy()
+            for name in names: matching.intersection_update(self.by_ingredient.get(name,set()))
+            for index in sorted(matching):
+                row,other=self.parsed[index]
                 if str(row['external_id'])==str(current_id) or family(row['name'])!=dish or not names<=other.names:
                     continue
                 signature=hashlib.sha256((row['name'].strip()+'\n'+row['ingredients_text'].strip()).encode()).hexdigest()

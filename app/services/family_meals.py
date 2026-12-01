@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from .recommendation_repository import members, recipe_ingredient_rows
 from .recommendation_provider import RecommendationNutritionProvider
 from .public_catalog import service
-from .ai.private_ranking import GOALS, InspectionUnavailable
+from .ai.private_ranking import GOALS, InspectionUnavailable, profile_goal_codes
 from .ai.privacy_gateway import _contains_forbidden, DETAILED_HEALTH_PATTERN, ADDRESS_PATTERN
 from .ai.family_meal_schema import FamilyAdjustments
 
@@ -221,7 +221,7 @@ def profile_context(db, household_id, participant_ids):
         remaining = {n: interval(max(0, float(person['targets'][n]) - (consumed.get(n) or 0)), WIDTH[n]) for n in targets}
         wire.append({'participant_code': f'person_{i}', 'age_band': interval(age, 10),
             'bmi_band': bmi_band, 'bmi_status': bmi_status,
-            'goal_codes': sorted({p['value'] for p in person['preferences'] if p['kind'] == 'strategy' and p['value'] in GOALS}),
+            'goal_codes': sorted(profile_goal_codes(person)),
             'daily_target_intervals': targets, 'recorded_remaining_intervals': remaining,
             'intake_coverage': 'recorded_only_not_complete_diet'})
     return people, wire

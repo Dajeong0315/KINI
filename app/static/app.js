@@ -31,7 +31,7 @@
   const conditions = {
     meal_type: "dinner",
     cook_time_limit_minutes: 30,
-    purchase_allowed: false,
+    purchase_allowed: true,
     excluded_ingredients: [],
   };
   const preferenceLabels = {
@@ -275,6 +275,7 @@
     }
   }
   function selectedRecipe() {
+    if (s.picked == null) return undefined;
     return s.result?.status === "recommendations_available"
       ? s.result.recommendations.find((r) => r.recipe_id === s.picked)
       : null;
@@ -749,12 +750,24 @@
     const layout = node("div", undefined, "menu-grid");
     for (const r of s.result.recommendations) {
       const card = node("article", undefined, "card recipe-option");
-      const reason = s.result.ai_explanation?.candidate_explanations?.find(item => item.recipe_id === r.recipe_id)?.reason;
-      card.append(badge(`${r.cook_time_minutes}분`, "positive"), node("h3", r.name));
+      const reason = s.result.ai_explanation?.candidate_explanations?.find(item =>
+        r.catalog_recipe_id ? item.catalog_recipe_id === r.catalog_recipe_id : item.recipe_id === r.recipe_id)?.reason;
+      card.append(badge(r.cook_time_minutes == null ? "조리 시간 확인 필요" : `${r.cook_time_minutes}분`,
+        r.cook_time_minutes == null ? "warning" : "positive"), node("h3", r.name));
       if (reason) card.append(note(reason));
       nutrition(card, r.nutrition_per_serving);
+      if (r.catalog_recipe_id) {
+        card.append(note("공개 DB 레시피 · 1인분 영양 기준 · 부족한 재료 구매 가능 조건"));
+        if (r.matched_inventory_names?.length) card.append(note(`보유 재료와 일치: ${r.matched_inventory_names.join(", ")} (분량 확인 필요)`));
+        for (const warning of r.warnings || []) card.append(note(warning));
+      }
       if (r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
+        if (r.catalog_recipe_id) {
+          showPublicRecipe(r.catalog_recipe_id, {external_id:r.catalog_recipe_id, name:r.name,
+            matched:[], missing:[], unverified:["현재 가족 수에 맞춘 분량·재료와 제품 성분표 확인 필요"]});
+          return;
+        }
         s.picked = r.recipe_id;
         const detailContent = node("div", undefined, "recipe-detail");
         recipe(detailContent, true);

@@ -476,8 +476,13 @@ def get_recommendation(request_id):
             postgres_identity(db, row['household_id'])
         pointer=db.execute('SELECT nutrition_release_id,allergen_reference_version_id FROM data_release_pointers WHERE id=1').fetchone()
         current_catalog = catalog_context(db)
+        from .catalog_recommendations import recipe_context
+        current_recipe_catalog = recipe_context(db)
     if not row: return jsonify({'error':'추천 요청을 찾을 수 없습니다.'}),404
     result=json.loads(row[0])
+    if ('_recipe_catalog_context' in result and
+            result.pop('_recipe_catalog_context') != current_recipe_catalog):
+        result.update(status='stale_unvalidated', recommendations=[], requires_confirmation=True)
     if result.pop('_catalog_context', None) != current_catalog and result.get('status') == 'recommendations_available':
         result.update(status='stale_unvalidated', recommendations=[], requires_confirmation=True)
     if (result.get('status') == 'recommendations_available' and not result.get('ai_explanation')

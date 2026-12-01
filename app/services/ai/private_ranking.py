@@ -14,7 +14,8 @@ from .privacy_gateway import _contains_forbidden, _unsafe_source_field
 
 
 GOALS = frozenset({'protein_management', 'weight_management', 'inventory_efficiency',
-    'nutrition_balance', 'child_custom_diet', 'senior_healthy_diet', 'sodium_management'})
+    'nutrition_balance', 'child_custom_diet', 'senior_healthy_diet', 'sodium_management',
+    'carbohydrate_control', 'carbohydrate_awareness', 'sodium_awareness', 'vegetable_intake'})
 REASONS = ('time_fit', 'nutrient_support', 'inventory_use', 'preference_fit', 'variety')
 
 
@@ -36,11 +37,16 @@ class NutrientFacts(StrictModel):
 
 class CandidateFacts(StrictModel):
     candidate_code: str = Field(pattern=r'^candidate_[1-9][0-9]*$')
-    cook_time_minutes: int = Field(gt=0, le=600)
+    cook_time_minutes: int | None = Field(gt=0, le=600)
     nutrition_per_serving: NutrientFacts
-    stock: Literal['complete', 'purchase_required']
+    stock: Literal['complete', 'purchase_required', 'unverified']
     disliked_matches: int = Field(ge=0)
+    liked_matches: int = Field(default=0, ge=0)
+    inventory_matches: int = Field(default=0, ge=0)
+    vegetable_ingredient_mentions: int = Field(default=0, ge=0)
+    menu_role: Literal['main', 'side', 'soup', 'other'] = 'other'
     recent_meals_7d: int = Field(ge=0)
+    history_known: bool = True
 
 
 class RankingParticipant(StrictModel):
@@ -94,13 +100,30 @@ def local_profile_categories(people):
     return result
 
 
+def profile_goal_codes(person):
+    """Coarse comparison interests, never clinical targets or diagnoses.
+
+    The user's demo condition labels only enable nutrient awareness. No
+    disease-specific intake cutoff or treatment recommendation is inferred.
+    """
+    goals = {p['value'] for p in person.get('preferences', [])
+             if p.get('kind') == 'strategy' and p.get('value') in GOALS}
+    for p in person.get('preferences', []):
+        if p.get('kind') == 'nutrition_goal':
+            if p.get('value') == '탄수화물 섭취 줄이기': goals.add('carbohydrate_control')
+            if p.get('value') == '채소 섭취 확대': goals.add('vegetable_intake')
+        if p.get('kind') == 'health_condition':
+            if p.get('value') == '당뇨': goals.add('carbohydrate_awareness')
+            if p.get('value') == '고혈압': goals.add('sodium_awareness')
+    return goals
+
+
 def prepare_payload(request, result, inspector):
     if _unsafe_source_field(request):
         raise ValueError('private_source_rejected')
     people = result.get('profile_snapshot', [])
     categories = local_profile_categories(people)
-    goals = sorted({p['value'] for person in people for p in person.get('preferences', [])
-                    if p.get('value') in GOALS and p.get('kind') != 'dislike'})
+    goals = sorted(set().union(*(profile_goal_codes(person) for person in people)))
     candidates = []
     for index, candidate in enumerate(result['recommendations'], 1):
         facts = candidate['ranking_facts']
@@ -108,8 +131,12 @@ def prepare_payload(request, result, inspector):
             'cook_time_minutes': candidate['cook_time_minutes'],
             'nutrition_per_serving': {key: float(candidate['nutrition_per_serving'][key])
                                     for key in NutrientFacts.model_fields},
-            'stock': 'purchase_required' if candidate['purchase_missing_g'] else 'complete',
-            'disliked_matches': facts['disliked_matches'], 'recent_meals_7d': facts['recent_meals_7d']})
+            'stock': candidate.get('stock_status') or ('purchase_required' if candidate['purchase_missing_g'] else 'complete'),
+            'disliked_matches': facts['disliked_matches'], 'liked_matches': facts.get('liked_matches', 0),
+            'inventory_matches': facts.get('inventory_matches', 0),
+            'vegetable_ingredient_mentions': facts.get('vegetable_ingredient_mentions', 0),
+            'menu_role': facts.get('menu_role', 'other'),
+            'recent_meals_7d': facts['recent_meals_7d'], 'history_known': facts.get('history_known', True)})
     payload = RankingPayload.model_validate({'schema_version': 'private-ranking-v1',
         'meal_type': request['meal_type'], 'cook_time_limit_minutes': request.get('cook_time_limit_minutes'),
         'purchase_allowed': bool(request.get('purchase_allowed', False)),
@@ -117,21 +144,39 @@ def prepare_payload(request, result, inspector):
         'participant_context': [{'participant_code': f'person_{i}',
             'age_band_start': category['age_band_start'], 'bmi_interval_start': category['bmi_interval_start'],
             'bmi_reference_pending': category['age_band_start'] is not None and category['age_band_start'] < 20,
-            'goal_codes': sorted({p['value'] for p in person.get('preferences', [])
-                if p.get('kind') == 'strategy' and p.get('value') in GOALS})}
+            'goal_codes': sorted(profile_goal_codes(person))}
             for i,(person,category) in enumerate(zip(people,categories,strict=True),1)]}).model_dump()
     if set(payload['goal_codes']) - GOALS or _contains_forbidden(payload):
         raise ValueError('private_payload_rejected')
     if inspector is None:
         raise InspectionUnavailable('required_inspector_missing')
+    # Lossless tabular encoding for the local inspector: every field name and
+    # value is inspected, without repeating the same twelve keys for every row.
+    # The external payload stays unchanged and strictly validated above.
+    inspection = {k: deepcopy(v) for k,v in payload.items() if k != 'candidates'}
+    columns = [k for k in CandidateFacts.model_fields if k != 'nutrition_per_serving']
+    nutrient_columns = list(NutrientFacts.model_fields)
+    frames = [inspection]
+    for offset in range(0, len(payload['candidates']), 4):
+        frames.append({'schema_version': payload['schema_version'],
+            'candidate_columns': [*columns, *('nutrition_per_serving.' + k for k in nutrient_columns)],
+            'candidate_rows': [[*(candidate[k] for k in columns),
+                *(candidate['nutrition_per_serving'][k] for k in nutrient_columns)]
+                for candidate in payload['candidates'][offset:offset+4]]})
     try:
-        decision = inspector.inspect(deepcopy(payload))
-    except Exception:
-        raise InspectionUnavailable('required_inspector_failed') from None
-    if type(decision) is not bool:
-        raise InspectionUnavailable('required_inspector_invalid')
-    if decision is not True:
-        raise ValueError('required_inspector_rejected')
+        for frame in frames:
+            decision = inspector.inspect(deepcopy(frame))
+            if type(decision) is not bool:
+                raise InspectionUnavailable('required_inspector_invalid')
+            if decision is not True:
+                raise ValueError('required_inspector_rejected')
+    except (InspectionUnavailable, ValueError):
+        raise
+    except Exception as exc:
+        failure = InspectionUnavailable('required_inspector_failed')
+        failure.code = {'ReadTimeout':'inspector_read_timeout', 'ConnectTimeout':'inspector_connect_timeout',
+            'ConnectionError':'inspector_connection_failed'}.get(type(exc).__name__, 'inspector_unavailable')
+        raise failure from None
     return payload
 
 
@@ -149,9 +194,7 @@ def apply_selection(result, payload, selection):
         if entry.candidate_code not in mapping or len(entry.reason_codes) != len(set(entry.reason_codes)):
             raise ValueError('unknown_model_candidate_or_reason')
         facts, candidate = mapping[entry.candidate_code]
-        if facts['disliked_matches'] and any(row['disliked_matches'] == 0 for row in payload['candidates']):
-            raise ValueError('avoidable_disliked_candidate')
-        if payload['cook_time_limit_minutes'] is not None and facts['cook_time_minutes'] > payload['cook_time_limit_minutes']:
+        if payload['cook_time_limit_minutes'] is not None and facts['cook_time_minutes'] is not None and facts['cook_time_minutes'] > payload['cook_time_limit_minutes']:
             raise ValueError('time_constraint_violated')
         if not payload['purchase_allowed'] and facts['stock'] != 'complete':
             raise ValueError('inventory_constraint_violated')
@@ -161,12 +204,15 @@ def apply_selection(result, payload, selection):
                 if facts['disliked_matches']: raise ValueError('unsupported_preference_reason')
                 messages.append('선택한 가족의 등록된 비선호 재료와 일치하지 않습니다.')
             elif reason == 'variety':
-                if facts['recent_meals_7d']: raise ValueError('unsupported_variety_reason')
+                if facts['recent_meals_7d'] or not facts['history_known']: raise ValueError('unsupported_variety_reason')
                 messages.append('최근 7일의 기록된 식사에서 같은 메뉴가 확인되지 않았습니다.')
             elif reason == 'inventory_use':
-                if facts['stock'] != 'complete': raise ValueError('unsupported_inventory_reason')
-                messages.append('현재 검증된 재고 조건을 통과했습니다.')
+                if facts['stock'] == 'complete': messages.append('현재 검증된 재고 조건을 통과했습니다.')
+                elif facts['inventory_matches']:
+                    messages.append('보유 재료와 이름이 일치하는 메뉴입니다. 실제 분량·제품은 확인이 필요합니다.')
+                else: raise ValueError('unsupported_inventory_reason')
             elif reason == 'time_fit':
+                if facts['cook_time_minutes'] is None: raise ValueError('unsupported_time_reason')
                 messages.append(f"확인된 조리 시간은 {facts['cook_time_minutes']}분입니다.")
             elif reason == 'nutrient_support':
                 if not payload['goal_codes']: raise ValueError('unsupported_nutrition_reason')
@@ -176,7 +222,7 @@ def apply_selection(result, payload, selection):
             selected['warnings'] = [*selected.get('warnings', []), '등록된 비선호 재료가 포함된 후보입니다.']
             selected['requires_confirmation'] = True
         chosen.append(selected)
-        explanations.append({'recipe_id': candidate['recipe_id'], 'reason': ' '.join(messages),
+        explanations.append({'recipe_id': candidate['recipe_id'], 'catalog_recipe_id': candidate.get('catalog_recipe_id'), 'reason': ' '.join(messages),
                              'reason_codes': entry.reason_codes})
     updated = dict(result)
     updated['recommendations'] = chosen
