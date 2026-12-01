@@ -29,20 +29,20 @@ def test_private_migration_and_read_adapter_with_restricted_role(monkeypatch):
         admin.execute('''CREATE TABLE public.data_sources(code text PRIMARY KEY,rights_status text);
             CREATE TABLE public.data_releases(id uuid PRIMARY KEY,source_code text,status text);
             CREATE TABLE public.active_data_releases(source_code text,release_id uuid,cache_version bigint);
-            CREATE TABLE public.catalog_foods(release_id uuid,external_id text,name text,basis_amount numeric,
+            CREATE TABLE public.foods(release_id uuid,external_id text,name text,basis_amount numeric,
                 basis_unit text,energy_kcal numeric,protein_g numeric,carbohydrate_g numeric,
                 fat_g numeric,sodium_mg numeric,sugar_g numeric);
             CREATE ROLE step2_app LOGIN NOSUPERUSER NOBYPASSRLS;
             GRANT USAGE ON SCHEMA public,kini_step2 TO step2_app;
             GRANT SELECT ON public.data_sources,public.data_releases,public.active_data_releases,
-                public.catalog_foods,kini_step2.public_catalog_ingredient_links TO step2_app;
+                public.foods,kini_step2.public_catalog_ingredient_links TO step2_app;
             INSERT INTO public.data_sources VALUES ('mfds_nutrition','approved');
             INSERT INTO kini_step2.ingredients(id,name,canonical_name,category) VALUES (901,'synthetic','synthetic','vegetable');''')
         admin.execute("INSERT INTO public.data_releases VALUES (%s,'mfds_nutrition','published')", (release,))
         admin.execute("INSERT INTO public.active_data_releases VALUES ('mfds_nutrition',%s,1)", (release,))
-        admin.execute("INSERT INTO public.catalog_foods VALUES (%s,'SYNTHETIC','synthetic raw',100,'g',40,2,8,0,20,NULL)", (release,))
+        admin.execute("INSERT INTO public.foods VALUES (%s,'SYNTHETIC','synthetic raw',100,'g',40,2,8,0,20,NULL)", (release,))
         admin.execute("INSERT INTO kini_step2.public_catalog_ingredient_links VALUES (901,%s,'SYNTHETIC','synthetic raw','2026-11-27','synthetic evidence')", (release,))
-        for table in ('data_sources', 'data_releases', 'active_data_releases', 'catalog_foods'):
+        for table in ('data_sources', 'data_releases', 'active_data_releases', 'foods'):
             admin.execute(f'ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY')
             admin.execute(f'CREATE POLICY synthetic_read ON public.{table} FOR SELECT TO step2_app USING (true)')
 
@@ -55,7 +55,7 @@ def test_private_migration_and_read_adapter_with_restricted_role(monkeypatch):
         assert record.values == dict(energy_kcal=40., protein_g=2., carbohydrate_g=8.,
                                      fat_g=0., sodium_mg=20., basis_amount_g=100.)
         assert record.release_id == release and record.external_id == 'SYNTHETIC'
-        assert not db.execute("SELECT has_table_privilege(current_user,'public.catalog_foods','INSERT')").fetchone()[0]
+        assert not db.execute("SELECT has_table_privilege(current_user,'public.foods','INSERT')").fetchone()[0]
         assert not db.execute("SELECT rolbypassrls FROM pg_roles WHERE rolname=current_user").fetchone()[0]
         assert db.execute('SELECT current_schema()').fetchone()[0] == 'kini_step2'
     finally:

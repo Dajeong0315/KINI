@@ -15,7 +15,7 @@ def _number(value):
 
 
 class SupabasePublicCatalog(PublicCatalog):
-    _recipe_table = 'public.catalog_recipes'
+    _recipe_table = 'public.recipes'
 
     def context(self, db, source='mfds_nutrition'):
         row = db.execute('''SELECT a.release_id,a.cache_version,s.rights_status,r.status
@@ -46,7 +46,7 @@ class SupabasePublicCatalog(PublicCatalog):
 
     def _recipe_rows(self, db, release_id, limit, offset):
         # The app's public role can read projected recipe data.
-        return db.execute("""SELECT external_id,name,NULL AS payload_json FROM public.catalog_recipes
+        return db.execute("""SELECT external_id,name,NULL AS payload_json FROM public.recipes
             WHERE release_id=? ORDER BY external_id LIMIT ? OFFSET ?""",
                           (release_id, limit, offset)).fetchall()
 
@@ -54,12 +54,12 @@ class SupabasePublicCatalog(PublicCatalog):
         if not external_ids:
             return {}
         placeholders = ','.join('?' for _ in external_ids)
-        rows = db.execute(f'''SELECT * FROM public.catalog_recipes
+        rows = db.execute(f'''SELECT * FROM public.recipes
             WHERE release_id=? AND external_id IN ({placeholders})''', (release_id, *external_ids))
         return {row['external_id']: _recipe_image_url(dict(row).get('image_url')) for row in rows}
 
     def _load(self, db, source, release, version, kind, external_id):
-        table = 'catalog_foods' if kind == 'food' else 'catalog_recipes'
+        table = 'foods' if kind == 'food' else 'recipes'
         row = db.execute(f'SELECT * FROM public.{table} WHERE release_id=? AND external_id=?',
                          (release, external_id)).fetchone()
         if not row:
@@ -74,12 +74,12 @@ class SupabasePublicCatalog(PublicCatalog):
         else:
             result.update(servings=_number(row['servings']), cook_time_minutes=row['cook_time_minutes'],
                           ingredients_text=row['ingredients_text'],
-                          steps=[r[0] for r in db.execute('''SELECT instruction FROM public.catalog_recipe_steps
+                          steps=[r[0] for r in db.execute('''SELECT instruction FROM public.recipe_steps
                               WHERE release_id=? AND recipe_id=? ORDER BY step_no''', (release, external_id))],
                           nutrition={r['nutrient']: {'amount': _number(r['amount']),
                               'basis_amount': _number(r['basis_amount']), 'basis_unit': r['basis_unit']}
                               for r in db.execute('''SELECT nutrient,amount,basis_amount,basis_unit
-                                  FROM public.catalog_recipe_nutrients WHERE release_id=? AND recipe_id=?''',
+                                  FROM public.recipe_nutrients WHERE release_id=? AND recipe_id=?''',
                                   (release, external_id))})
             if (image := _recipe_image_url(dict(row).get('image_url'))):
                 result['image_url'] = image
