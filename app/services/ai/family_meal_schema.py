@@ -1,7 +1,7 @@
 """Schemas for proposals, never autonomous recipe or clinical changes."""
 from typing import Literal,Union
 from pydantic import Field,create_model
-from .private_ranking import StrictModel
+from .private_ranking import StrictModel, AWARENESS_GOALS
 
 
 class AdjustmentAction(StrictModel):
@@ -43,7 +43,7 @@ def family_adjustment_schema(payload):
             ('goal',bool(person.get('goal_codes'))),
             ('recorded_targets',bool(person.get('daily_target_intervals')))) if present)
         if not reasons:raise ValueError('family_context_unavailable')
-        quantitative=bool(person.get('goal_codes') or person.get('daily_target_intervals'))
+        quantitative=bool(set(person.get('goal_codes', [])) - AWARENESS_GOALS or person.get('daily_target_intervals'))
         protein='protein_management' in person.get('goal_codes',[])
         key=(reasons,quantitative,protein)
         if key not in variants:

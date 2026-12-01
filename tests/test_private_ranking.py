@@ -87,6 +87,24 @@ def test_demo_goals_are_minimized_without_diagnoses_or_numeric_prescriptions(rul
     assert '당뇨' not in json.dumps(payload, ensure_ascii=False)
 
 
+def test_awareness_alone_never_enables_numeric_family_adjustments():
+    from app.services.ai.family_meal_schema import family_adjustment_schema
+    from pydantic import ValidationError
+    payload = {'meal':{'ingredients':[], 'ingredients_text':'두부 100g, 당근 50g'},
+        'participants':[{'participant_code':'person_1', 'age_band':{'lower':40,'upper':50},
+            'bmi_band':None, 'goal_codes':['carbohydrate_awareness'], 'daily_target_intervals':{}}]}
+    schema = family_adjustment_schema(payload)
+    action = dict(kind='adjust_portion',ingredient_code=None,ingredient_term=None,
+                  delta_g=None,portion_multiplier=.5,reason_codes=['goal'])
+    with pytest.raises(ValidationError):
+        schema.model_validate({'people':{'person_1':{'actions':[action]}}})
+    action.update(kind='increase_vegetables', ingredient_term='당근', portion_multiplier=None, delta_g=20.)
+    with pytest.raises(ValidationError):
+        schema.model_validate({'people':{'person_1':{'actions':[action]}}})
+    action['delta_g'] = None
+    schema.model_validate({'people':{'person_1':{'actions':[action]}}})
+
+
 def test_substitution_ranking_uses_only_scoped_numeric_candidates(rules):
     facts = rules['recommendations'][0]['nutrition_per_serving']
     result = {'candidates': [{'ingredient_id': 99, 'name': 'private label', 'nutrition_per_serving': facts}]}

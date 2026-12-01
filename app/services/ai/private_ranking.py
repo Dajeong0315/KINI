@@ -17,6 +17,7 @@ GOALS = frozenset({'protein_management', 'weight_management', 'inventory_efficie
     'nutrition_balance', 'child_custom_diet', 'senior_healthy_diet', 'sodium_management',
     'carbohydrate_control', 'carbohydrate_awareness', 'sodium_awareness', 'vegetable_intake'})
 REASONS = ('time_fit', 'nutrient_support', 'inventory_use', 'preference_fit', 'variety')
+AWARENESS_GOALS = frozenset({'carbohydrate_awareness', 'sodium_awareness'})
 
 
 class InspectionUnavailable(RuntimeError):
