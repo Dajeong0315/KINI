@@ -182,3 +182,83 @@ def test_outer_b_dispatcher_accepts_dialogue(store):
                         json={'request_id': 'outer-start', 'action': 'start'})
     assert result.status_code == 200, result.json
     assert result.json['state']['cooking_session_id'] == sid
+
+
+@pytest.mark.parametrize('text,intent', [('다 했으니 이어서 알려줄래', 'next'),
+    ('아까 설명을 못 들었어', 'repeat'), ('좀 쉬었다 하자', 'pause'),
+    ('요리는 끝났고 사용량 확인하자', 'complete')])
+def test_natural_control_interpretation(context, text, intent):
+    state = turn(context, 'start')['state']
+    understood = {'intent': intent, 'ingredient_id': 0, 'quantity_text': '', 'step_index': -1}
+    result = advance(context, DialogueRequest(request_id='natural', action='utterance', text=text, state=state),
+                     interpret=lambda *_: understood)
+    assert result['intent'] == intent
+    assert result['interpretation_source'] == ('rules' if intent == 'pause' else 'local_ai')
+
+
+def test_ai_quantity_is_grounded_and_confirmed(context):
+    state = turn(context, 'start')['state']
+    parsed = {'intent': 'change_quantity', 'ingredient_id': 1, 'quantity_text': '반 모', 'step_index': -1}
+    def ask(text, state):
+        return advance(context, DialogueRequest(request_id='natural', action='utterance', text=text, state=state),
+                       interpret=lambda *_: parsed)
+    proposal = ask('두부 사용량을 반 모로 줄여줄래', state)
+    assert proposal['state']['draft'] == [] and proposal['state']['pending_ai_change']['quantity'] == .5
+    confirmed = turn(context, 'utterance', proposal['state'], '응')
+    assert confirmed['effect'] == 'draft_updated' and confirmed['state']['draft'][0]['quantity'] == .5
+    rejected = turn(context, 'utterance', proposal['state'], '아니요')
+    assert rejected['state']['draft'] == [] and rejected['state']['pending_ai_change'] is None
+    ambiguous = ask('두부 한 모 또는 반 모 쓸까', state)
+    assert ambiguous['state']['pending_ai_change'] is None and ambiguous['state']['draft'] == []
+    question = ask('두부 반 모면 충분해?', state)
+    assert question['state']['pending_ai_change'] is None
+
+
+def test_natural_negation_pause_and_missing_source_are_safe(context):
+    state = turn(context, 'start')['state']
+    result = advance(context, DialogueRequest(request_id='negative', action='utterance', text='다음 단계로 가지 말아줘', state=state),
+                     interpret=lambda *_: {'intent': 'next', 'ingredient_id': 0, 'quantity_text': '', 'step_index': -1})
+    assert result['state']['step_index'] == 0
+    result = advance(context, DialogueRequest(request_id='facts', action='utterance', text='뭐가 들어가는 요리야', state=state),
+                     interpret=lambda *_: {'intent': 'ingredients', 'ingredient_id': 0, 'quantity_text': '', 'step_index': -1})
+    assert '두부' in result['answer'] and result['sources'] == []
+    context['steps'] = []
+    context['instructions_status'] = 'unlinked'
+    result = advance(context, DialogueRequest(request_id='unsupported', action='utterance', text='몇 도로 익혀', state=state),
+                     interpret=lambda *_: {'intent': 'question', 'ingredient_id': 0, 'quantity_text': '', 'step_index': -1})
+    assert result['reason_code'] == 'question_not_grounded' and not result['sources']
+
+
+def test_quantity_unit_must_match_verified_inventory(context):
+    context['allowed_units'] = {1:['모'], 2:['송이']}
+    state = turn(context,'start')['state']
+    result = turn(context,'utterance',state,'두부 한 송이만 쓸게')
+    assert result['reason_code'] == 'unit_confirmation_required' and result['state']['draft'] == []
+    result = turn(context,'utterance',state,'두부 반 모만 쓸게')
+    assert result['effect'] == 'draft_updated'
+
+
+def test_busy_inference_does_not_block_local_dialogue_controls(store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    import app.b_runtime as runtime
+    monkeypatch.setenv('KINI_COOKING_LOCAL_AI','1')
+    entered, release = Event(), Event()
+    def bounded(operation, args, budget):
+        if args and args[1] == '/api/recommendations':
+            entered.set()
+            assert release.wait(5)
+        return ({'status':'test-only'},200)
+    monkeypatch.setattr(runtime,'bounded',bounded)
+    app=runtime.create_app()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending=pool.submit(lambda: app.test_client().post('/api/recommendations',json={}))
+        assert entered.wait(5)
+        try:
+            blocked=app.test_client().post('/api/cooking-sessions/17/dialogue',json={'action':'utterance','text':'어떤 재료들이 들어가'})
+            assert blocked.status_code==503 and blocked.json['ai_error_code']=='busy'
+            for body in ({'action':'pause'}, {'action':'utterance','text':'대화 종료'}, {'action':'silence'}):
+                assert app.test_client().post('/api/cooking-sessions/17/dialogue',json=body).status_code==200
+        finally:
+            release.set()
+        assert pending.result().status_code==200

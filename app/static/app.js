@@ -1030,6 +1030,16 @@
       const help = node("details", undefined, "options");
       help.open = !!lastAnswer;
       help.append(node("summary", "조리 도움말"), qform, answer);
+      if (s.cookingDialogue?.draft?.length) {
+        const draft = node("div", undefined, "notice");
+        draft.append(node("h3", "대화로 변경한 사용량 초안"));
+        for (const item of s.cookingDialogue.draft) {
+          const name = s.ingredientNames[item.ingredient_id] || `재료 ${item.ingredient_id}`;
+          draft.append(note(item.quantity === 0 ? `${name}: 제외` : `${name}: ${item.quantity}${item.unit}`));
+        }
+        draft.append(note("아직 저장하거나 재고를 차감하지 않았어요. 변경 후 영양정보는 반영 대기예요."));
+        help.append(draft);
+      }
       p.append(
         help,
         button("조리만 기록하기", () => openDialog("조리만 기록하기",

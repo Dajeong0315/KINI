@@ -17,6 +17,7 @@
       result: null,
       picked: null,
       cooking: null,
+      cookingDialogue: null,
       meal: null,
       recentMeals: { status: "idle", records: [] },
       inventory: null,
@@ -42,6 +43,7 @@
     let incoming = null;
     const visionConfirmations = new Map(), visionBusy = new Set();
     let sessionEpoch = 0, reportEpoch = 0, owner = null, saving = false;
+    let dialogueBusy = false;
     function eventKey() {
       const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
       bytes[6] = (bytes[6] & 15) | 64;
@@ -132,6 +134,7 @@
       reportEpoch++;
       token = null;
       state.session = null;
+      state.cookingDialogue = null;
       state.dailyNeeds = null;
       state.purchases = null;
       state.inventory = null;
@@ -404,6 +407,7 @@
         true,
       );
       state.picked = recipeId;
+      state.cookingDialogue = null;
       state.outflows = null;
       submittedMeal = null;
       return state.cooking;
@@ -429,6 +433,7 @@
         true,
       );
       state.outflows = null;
+      state.cookingDialogue = null;
       return state.cooking;
     }
     async function prepareOutflows() {
@@ -737,10 +742,38 @@
       chat(question) {
         return request("/api/inventory/questions", { question });
       },
-      question(question) {
-        return request(`/api/cooking-sessions/${state.cooking.id}/questions`, {
-          question,
-        });
+      async question(question) {
+        if (state.cooking?.status !== "active") throw new APIError("진행 중인 조리가 없습니다.");
+        if (dialogueBusy) throw new APIError("앞선 대화 응답을 기다려 주세요.");
+        dialogueBusy = true;
+        const id = state.cooking.id, epoch = sessionEpoch;
+        const path = `/api/cooking-sessions/${id}/dialogue`;
+        try {
+          let dialogue = state.cookingDialogue;
+          if (!dialogue || dialogue.cooking_session_id !== id || dialogue.mode === "ended") {
+            const previous = dialogue;
+            const started = await request(path, { request_id: eventKey(), action: "start" }, true);
+            dialogue = started.state;
+            if (previous?.cooking_session_id === id && previous.draft?.length) {
+              if (previous.context_version !== dialogue.context_version)
+                throw new APIError("조리 내용이 바뀌었습니다. 기존 대화 변경 초안을 먼저 확인해 주세요.", 409);
+              dialogue = { ...dialogue, draft: previous.draft, step_index: previous.step_index };
+            }
+          }
+          const result = await request(path, {
+            request_id: eventKey(), action: "utterance", text: question, state: dialogue,
+          }, true);
+          if (epoch !== sessionEpoch || state.cooking?.id !== id)
+            throw new APIError("조리 문맥이 변경되었습니다. 다시 확인해 주세요.", 409);
+          state.cookingDialogue = result.state;
+          return result;
+        } catch (error) {
+          // Keep structured edits visible on a stale-context failure. Never
+          // silently discard them or automatically replay them into new data.
+          throw error;
+        } finally {
+          dialogueBusy = false;
+        }
       },
       async addInventory(name, quantity, expiry_date, unit = "g") {
         unlocked();

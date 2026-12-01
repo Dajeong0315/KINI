@@ -621,6 +621,39 @@ def test_terminal_states_never_show_previous_candidates(live, browser_page):
     assert '서버 응답을 읽을 수 없습니다' in page.get_by_role('alert').inner_text()
 
 
+def test_cooking_help_dialogue_draft_survives_common_guide_integration(live, browser_page):
+    """The merged common cooking page keeps dialogue edits transient."""
+    from app.services.recommendation_repository import open_db
+    base, _ = live
+    page = browser_page
+    open_recommend(page, base, from_home=True)
+    page.locator('.recipe-option').filter(has_text='두부').first.get_by_role('button').click()
+    page.get_by_label('실제 재료·분량 및 데이터 품질을 확인했습니다').check()
+    page.get_by_role('button', name='조리 시작', exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    with closing(open_db()) as db:
+        before = db.execute('SELECT ingredients_json FROM cooking_sessions ORDER BY id DESC LIMIT 1').fetchone()[0]
+        stock = [tuple(row) for row in db.execute('SELECT id,quantity_g FROM inventory_items ORDER BY id')]
+    page.get_by_text('조리 도움말', exact=True).click()
+    page.get_by_label('조리 질문', exact=True).fill('버섯 빼줘')
+    with page.expect_response(lambda r: r.url.endswith('/dialogue') and r.request.post_data_json.get('action') == 'utterance') as response:
+        page.get_by_role('button', name='질문 보내기', exact=True).click()
+    result = response.value.json()
+    assert response.value.status == 200 and result['effect'] == 'draft_updated'
+    assert result['state']['draft'][0]['quantity'] == 0 and result['persisted'] is False
+    page.get_by_role('heading', name='대화로 변경한 사용량 초안', exact=True).wait_for()
+    assert page.get_by_text('버섯: 제외', exact=True).is_visible()
+    page.get_by_label('조리 질문', exact=True).fill('일시정지')
+    with page.expect_response(lambda r: r.url.endswith('/dialogue')) as response:
+        page.get_by_role('button', name='질문 보내기', exact=True).click()
+    assert response.value.json()['state']['mode'] == 'paused'
+    assert response.value.json()['state']['draft'] == result['state']['draft']
+    with closing(open_db()) as db:
+        assert db.execute('SELECT ingredients_json FROM cooking_sessions ORDER BY id DESC LIMIT 1').fetchone()[0] == before
+        assert [tuple(row) for row in db.execute('SELECT id,quantity_g FROM inventory_items ORDER BY id')] == stock
+        assert db.execute('SELECT COUNT(*) FROM meal_records').fetchone()[0] == 0
+
+
 def test_legacy_queries_data_state_and_stale_start(live,browser_page):
     base,_=live;page=browser_page
     page.route('**/api/data-quality/summary',lambda route:route.fulfill(status=404,json={'error':'contract pending'}))
