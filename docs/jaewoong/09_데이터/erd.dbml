@@ -4,7 +4,7 @@ Project kini_mvp {
 }
 
 Table kini_private.households {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
+  id bigint [not null, pk, increment]
   created_at timestamptz [not null, default: `now()`]
 
   Note: 'TBL-001 · 가구 · FR-136~FR-141'
@@ -12,7 +12,7 @@ Table kini_private.households {
 
 Table kini_private.household_accounts {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [not null, unique]
+  household_id bigint [not null, unique]
   auth_subject text [not null, unique]
   created_at timestamptz [not null, default: `now()`]
 
@@ -31,7 +31,7 @@ Table kini_private.account_sessions {
 
 Table kini_private.consent_records {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [not null]
+  household_id bigint [not null]
   notice_version text [not null]
   purpose_code text [not null]
   decision text [not null]
@@ -41,8 +41,8 @@ Table kini_private.consent_records {
 }
 
 Table kini_private.members {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [not null]
+  id bigint [not null, pk, increment]
+  household_id bigint [not null]
   alias text [not null]
   age_years smallint [not null]
   allergy_status text [not null]
@@ -70,7 +70,7 @@ Table kini_private.allergens {
 }
 
 Table kini_private.member_allergies {
-  member_id uuid [not null]
+  member_id bigint [not null]
   allergen_code text [not null]
 
   indexes {
@@ -81,7 +81,7 @@ Table kini_private.member_allergies {
 }
 
 Table kini_private.member_nutrition_targets {
-  member_id uuid [not null]
+  member_id bigint [not null]
   nutrient_code text [not null]
   target_value numeric(14,4) [not null]
   comparison_rule text [not null]
@@ -98,7 +98,7 @@ Table kini_private.member_nutrition_targets {
 }
 
 Table kini_private.ingredients {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
+  id bigint [not null, pk, increment]
   name text [not null]
   allergen_review_status text [not null, default: 'unknown']
   source_reference text [null]
@@ -107,7 +107,7 @@ Table kini_private.ingredients {
 }
 
 Table kini_private.ingredient_units {
-  ingredient_id uuid [not null]
+  ingredient_id bigint [not null]
   unit_code text [not null]
 
   indexes {
@@ -118,7 +118,7 @@ Table kini_private.ingredient_units {
 }
 
 Table kini_private.ingredient_allergens {
-  ingredient_id uuid [not null]
+  ingredient_id bigint [not null]
   allergen_code text [not null]
   source_reference text [not null]
   reviewed_at timestamptz [not null]
@@ -131,8 +131,8 @@ Table kini_private.ingredient_allergens {
 }
 
 Table kini_private.ingredient_substitutions {
-  ingredient_id uuid [not null]
-  alternative_id uuid [not null]
+  ingredient_id bigint [not null]
+  alternative_id bigint [not null]
   review_reference text [not null]
   reviewed_at timestamptz [not null]
 
@@ -144,9 +144,9 @@ Table kini_private.ingredient_substitutions {
 }
 
 Table kini_private.inventory_items {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [not null]
-  ingredient_id uuid [not null]
+  id bigint [not null, pk, increment]
+  household_id bigint [not null]
+  ingredient_id bigint [not null]
   unit_code text [not null]
   quantity numeric(14,4) [not null, default: 0]
   updated_at timestamptz [not null, default: `now()`]
@@ -163,12 +163,12 @@ Table kini_private.inventory_items {
 }
 
 Table kini_private.inventory_events {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [not null]
+  id bigint [not null, pk, increment]
+  household_id bigint [not null]
   client_request_id uuid [not null]
   event_type text [not null]
   status text [not null]
-  cooking_session_id uuid [null]
+  cooking_session_id bigint [null]
   created_at timestamptz [not null, default: `now()`]
   applied_at timestamptz [null]
 
@@ -182,12 +182,12 @@ Table kini_private.inventory_events {
 
 Table kini_private.inventory_event_lines {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  event_id uuid [not null]
+  event_id bigint [not null]
   line_no integer [not null]
-  proposed_ingredient_id uuid [null]
+  proposed_ingredient_id bigint [null]
   proposed_quantity numeric(14,4) [null]
   proposed_unit text [null]
-  inventory_item_id uuid [null]
+  inventory_item_id bigint [null]
   confirmed_delta numeric(14,4) [null]
   decision text [not null, default: 'pending']
   restore_of_line_id uuid [null]
@@ -241,7 +241,7 @@ Table kini_private.reference_nutrients {
 }
 
 Table kini_private.recipes {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
+  id bigint [not null, pk, increment]
   reference_item_id uuid [not null, unique]
   title text [not null]
   cook_minutes integer [null]
@@ -258,9 +258,9 @@ Table kini_private.recipes {
 }
 
 Table kini_private.recipe_ingredients {
-  recipe_id uuid [not null]
+  recipe_id bigint [not null]
   line_no integer [not null]
-  ingredient_id uuid [null]
+  ingredient_id bigint [null]
   source_label text [not null]
   amount numeric(14,4) [null]
   unit_code text [null]
@@ -274,7 +274,7 @@ Table kini_private.recipe_ingredients {
 }
 
 Table kini_private.recipe_steps {
-  recipe_id uuid [not null]
+  recipe_id bigint [not null]
   step_number integer [not null]
   instruction text [not null]
 
@@ -286,9 +286,9 @@ Table kini_private.recipe_steps {
 }
 
 Table kini_private.recommendation_requests {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [not null]
-  previous_request_id uuid [null]
+  id bigint [not null, pk, increment]
+  household_id bigint [not null]
+  previous_request_id bigint [null]
   max_cook_minutes integer [not null]
   policy_version text [not null]
   inventory_snapshot jsonb [not null]
@@ -303,8 +303,8 @@ Table kini_private.recommendation_requests {
 }
 
 Table kini_private.recommendation_participants {
-  request_id uuid [not null]
-  member_id uuid [not null]
+  request_id bigint [not null]
+  member_id bigint [not null]
 
   indexes {
     (request_id, member_id) [pk]
@@ -315,8 +315,8 @@ Table kini_private.recommendation_participants {
 
 Table kini_private.recommendation_candidates {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  request_id uuid [not null]
-  recipe_id uuid [not null]
+  request_id bigint [not null]
+  recipe_id bigint [not null]
   rank integer [not null]
   reason_codes jsonb [not null]
   coverage_state text [not null]
@@ -332,9 +332,9 @@ Table kini_private.recommendation_candidates {
 }
 
 Table kini_private.cooking_sessions {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [not null]
-  recipe_id uuid [not null]
+  id bigint [not null, pk, increment]
+  household_id bigint [not null]
+  recipe_id bigint [not null]
   candidate_id uuid [null]
   current_step integer [null]
   status text [not null]
@@ -347,9 +347,9 @@ Table kini_private.cooking_sessions {
 
 Table kini_private.cooking_changes {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  cooking_session_id uuid [not null]
-  ingredient_id uuid [not null]
-  replacement_id uuid [null]
+  cooking_session_id bigint [not null]
+  ingredient_id bigint [not null]
+  replacement_id bigint [null]
   quantity numeric(14,4) [null]
   unit_code text [null]
   status text [not null]
@@ -360,8 +360,8 @@ Table kini_private.cooking_changes {
 
 Table kini_private.meal_drafts {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [not null]
-  cooking_session_id uuid [null]
+  household_id bigint [not null]
+  cooking_session_id bigint [null]
   meal_date date [not null]
   meal_slot text [not null]
   confirmed_fields jsonb [not null]
@@ -373,7 +373,7 @@ Table kini_private.meal_drafts {
 
 Table kini_private.meal_save_requests {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [not null]
+  household_id bigint [not null]
   draft_id uuid [null]
   client_request_id uuid [not null]
   payload_digest text [not null]
@@ -389,9 +389,9 @@ Table kini_private.meal_save_requests {
 }
 
 Table kini_private.meal_records {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
-  member_id uuid [not null]
-  cooking_session_id uuid [null]
+  id bigint [not null, pk, increment]
+  member_id bigint [not null]
+  cooking_session_id bigint [null]
   meal_date date [not null]
   meal_slot text [not null]
   meal_type text [not null]
@@ -414,7 +414,7 @@ Table kini_private.meal_records {
 
 Table kini_private.meal_save_results {
   save_request_id uuid [not null]
-  meal_id uuid [not null]
+  meal_id bigint [not null]
   saved_revision integer [not null]
 
   indexes {
@@ -426,8 +426,8 @@ Table kini_private.meal_save_results {
 }
 
 Table kini_private.meal_record_items {
-  id uuid [not null, pk, default: `gen_random_uuid()`]
-  meal_id uuid [not null]
+  id bigint [not null, pk, increment]
+  meal_id bigint [not null]
   reference_item_id uuid [null]
   menu_name text [not null]
   quantity numeric(14,4) [not null]
@@ -445,7 +445,7 @@ Table kini_private.meal_record_items {
 }
 
 Table kini_private.nutrition_intakes {
-  meal_item_id uuid [not null]
+  meal_item_id bigint [not null]
   nutrient_code text [not null]
   reference_nutrient_id uuid [null]
   amount numeric(18,6) [null]
@@ -468,7 +468,7 @@ Table kini_private.nutrition_intakes {
 
 Table kini_private.nutrition_recalc_jobs {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  meal_item_id uuid [not null]
+  meal_item_id bigint [not null]
   nutrient_code text [not null]
   meal_revision integer [not null]
   status text [not null]
@@ -485,7 +485,7 @@ Table kini_private.nutrition_recalc_jobs {
 }
 
 Table kini_private.meal_reminder_settings {
-  member_id uuid [not null]
+  member_id bigint [not null]
   meal_slot text [not null]
   local_meal_time time [not null]
   updated_at timestamptz [not null, default: `now()`]
@@ -499,7 +499,7 @@ Table kini_private.meal_reminder_settings {
 
 Table kini_private.meal_reminders {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  member_id uuid [not null]
+  member_id bigint [not null]
   meal_date date [not null]
   meal_slot text [not null]
   status text [not null]
@@ -534,8 +534,8 @@ Table kini_private.meal_reminder_deliveries {
 
 Table kini_private.inventory_restore_offers {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  cooking_session_id uuid [not null, unique]
-  deduction_event_id uuid [not null, unique]
+  cooking_session_id bigint [not null, unique]
+  deduction_event_id bigint [not null, unique]
   status text [not null]
   created_at timestamptz [not null, default: `now()`]
   resolved_at timestamptz [null]
@@ -556,8 +556,8 @@ Table kini_private.evaluation_runs {
 
 Table kini_private.event_log {
   id uuid [not null, pk, default: `gen_random_uuid()`]
-  household_id uuid [null]
-  subject_member_id uuid [null]
+  household_id bigint [null]
+  subject_member_id bigint [null]
   evaluation_run_id uuid [null]
   case_key text [null]
   case_item_key text [null]
