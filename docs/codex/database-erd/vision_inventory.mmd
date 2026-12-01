@@ -1,0 +1,52 @@
+erDiagram
+    food_item ||--o{ fridge_stock : "품목"
+    food_item ||--o{ stock_event  : "품목"
+    capture   |o--o{ stock_event  : "촬영 근거"
+    stock_event |o--o{ fridge_stock : "넣은 이벤트 (in_event_id)"
+    stock_event |o--o{ fridge_stock : "꺼낸 이벤트 (out_event_id)"
+
+    food_item {
+        text food_id PK "milk"
+        text food_name "우유"
+        text unit "개"
+        smallint shelf_days "보관 가능 일수"
+        text default_loc_x "L / C / R"
+        smallint default_loc_y "1 / 2"
+        smallint demo_init_qty "초기화 개수"
+        text nutri_code "영양 DB 코드"
+        timestamptz created_at
+    }
+    capture {
+        text capture_id PK
+        text engine "yolo:yoloe-v8m-seg.pt / openai:... / mock"
+        text before_path
+        text after_path
+        jsonb result_json "AI 결과 원본"
+        boolean needs_confirmation
+        integer latency_ms
+        timestamptz created_at
+    }
+    stock_event {
+        bigint event_id PK
+        text capture_id FK "수동이면 NULL"
+        text food_id FK
+        smallint delta_qty "+2 / -1"
+        text loc_x "아는 경우만"
+        smallint loc_y "아는 경우만"
+        text source "vision / manual"
+        text status "pending / confirmed / rejected"
+        timestamptz created_at
+        timestamptz decided_at
+    }
+    fridge_stock {
+        bigint stock_id PK
+        text food_id FK
+        timestamptz date_in
+        timestamptz date_out "NULL = 냉장고 안"
+        date expire_date "소비기한"
+        text out_reason "consumed / discarded"
+        text loc_x
+        smallint loc_y
+        bigint in_event_id FK
+        bigint out_event_id FK
+    }

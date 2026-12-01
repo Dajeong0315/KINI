@@ -1,0 +1,54 @@
+erDiagram
+  data_sources ||--o{ data_releases : source_code
+  data_sources ||--o| active_data_releases : source_code
+  data_releases ||--o| active_data_releases : release_id_source_code_status
+  data_releases ||--o{ source_records : release_id
+  source_records ||--o| catalog_foods : release_id_external_id_kind
+  source_records ||--o| catalog_recipes : release_id_external_id_kind
+  catalog_foods ||--o{ catalog_food_nutrients : release_id_food_id
+  catalog_recipes ||--o{ catalog_recipe_steps : release_id_recipe_id
+  catalog_recipes ||--o{ catalog_recipe_ingredients : release_id_recipe_id
+  catalog_recipes ||--o{ catalog_recipe_nutrients : release_id_recipe_id
+  nutrient_definitions ||--o{ catalog_food_nutrients : nutrient
+  nutrient_definitions ||--o{ catalog_recipe_nutrients : nutrient
+  data_releases {
+    uuid id PK
+    text source_code FK
+    text source_revision
+    text status
+  }
+  source_records {
+    uuid release_id PK,FK
+    text external_id PK
+    text kind
+    jsonb payload_json
+    text payload_sha256
+  }
+  catalog_foods {
+    uuid release_id PK,FK
+    text external_id PK,FK
+    text kind FK
+    text name
+    numeric basis_amount
+    text basis_unit
+  }
+  catalog_food_nutrients {
+    uuid release_id PK,FK
+    text food_id PK,FK
+    text nutrient PK,FK
+    numeric amount
+  }
+  catalog_recipes {
+    uuid release_id PK,FK
+    text external_id PK,FK
+    text kind FK
+    text name
+    numeric servings
+    integer cook_time_minutes
+  }
+  active_data_releases {
+    text source_code PK,FK
+    uuid release_id FK
+    text release_status FK
+    bigint cache_version
+  }
