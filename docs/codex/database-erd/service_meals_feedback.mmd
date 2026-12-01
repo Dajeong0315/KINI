@@ -1,0 +1,88 @@
+erDiagram
+  households ||--o{ meal_sessions : household_id
+  meal_sessions ||--o{ meal_session_participants : session_id
+  members ||--o{ meal_session_participants : member_id
+  meal_sessions ||--o{ meal_data_context : meal_session_id
+  households |o--o{ recommendation_requests : household_id
+  recommendation_requests |o--o{ recommendation_candidates : request_id
+  recipes |o--o{ recommendation_candidates : recipe_id
+  households ||--o{ cooking_sessions : household_id
+  meal_sessions ||--o{ cooking_sessions : meal_session_id
+  recommendation_requests ||--o{ cooking_sessions : request_id
+  recipes ||--o{ cooking_sessions : recipe_id
+  meal_sessions |o--o{ meal_records : session_id
+  recipes |o--o{ meal_records : recipe_id
+  meal_records |o--o| cooking_sessions : meal_record_id
+  meal_records |o--o{ meal_record_items : record_id
+  members |o--o{ meal_record_items : member_id
+  meal_record_items |o--o{ nutrition_intakes : record_item_id
+  cooking_sessions ||--o{ cooking_inventory_event_links : cooking_session_id
+  inventory_events ||--o| cooking_inventory_event_links : event_id
+  meal_records ||--o| meal_feedback : record_id
+  members ||--o{ meal_feedback : member_id
+  meal_records ||--o{ meal_account_feedback : record_id
+  local_accounts ||--o{ meal_account_feedback : account_id
+  meal_sessions {
+    bigint id PK
+    bigint household_id FK
+    text meal_type
+    timestamptz created_at
+  }
+  meal_session_participants {
+    bigint session_id PK,FK
+    bigint member_id PK,FK
+  }
+  meal_data_context {
+    bigint meal_session_id PK,FK
+    text source_code PK
+    text release_id
+  }
+  cooking_sessions {
+    bigint id PK
+    bigint household_id FK
+    bigint meal_session_id FK
+    bigint request_id FK
+    bigint recipe_id FK
+    text ingredients_json
+    text status
+    bigint meal_record_id FK,UK
+    integer planned_servings
+  }
+  cooking_inventory_event_links {
+    bigint event_id PK,FK
+    bigint cooking_session_id FK
+  }
+  meal_records {
+    bigint id PK
+    bigint session_id FK
+    bigint recipe_id FK
+    text eaten_at
+  }
+  meal_record_items {
+    bigint id PK
+    bigint record_id FK
+    bigint member_id FK
+    double servings
+  }
+  nutrition_intakes {
+    bigint record_item_id FK
+    text nutrient
+    double amount
+  }
+  meal_feedback {
+    bigint record_id PK,FK
+    bigint member_id FK
+    text status
+    text taste
+    text seasoning
+    text difficulty
+    bigint revision
+  }
+  meal_account_feedback {
+    bigint record_id PK,FK
+    uuid account_id PK,FK
+    text taste
+    text salt
+    text difficulty
+    timestamptz updated_at
+  }
