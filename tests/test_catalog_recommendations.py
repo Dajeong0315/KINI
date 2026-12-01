@@ -1,0 +1,75 @@
+"""Synthetic fixtures; clinical/profile/stock uncertainty must survive retrieval."""
+from copy import deepcopy
+
+import pytest
+
+from app.services import catalog_recommendations as subject
+from app.services.recommendation_repository import open_db
+
+
+@pytest.fixture
+def fixture(tmp_path, monkeypatch):
+    monkeypatch.setenv('KINI_DB_BACKEND', 'sqlite')
+    monkeypatch.setenv('KINI_SEED_DEMO', '1')
+    db = open_db(tmp_path / 'synthetic.sqlite3')
+    nutrients = dict(energy_kcal=300., protein_g=20., carbohydrate_g=30., fat_g=10., sodium_mg=100.)
+    rows = [{'external_id':str(i), 'release_id':'synthetic-release', 'name':f'두부 버섯밥 {i}',
+        'ingredients_text':'두부 100g, 버섯 50g, 쌀 100g', 'servings':None, 'cook_time_minutes':None,
+        'nutrition':{k:{'amount':v, 'basis_amount':1., 'basis_unit':'serving'} for k,v in nutrients.items()}}
+        for i in range(1,16)]
+    class Catalog:
+        def recommendation_rows(self, _db): return ['synthetic-release',1,'approved','published'], rows
+    class Combinations:
+        def __init__(self, *_): pass
+        def check(self, context): return {'supported':True,'other_recipe_count':3}
+    monkeypatch.setattr(subject, 'service', Catalog)
+    monkeypatch.setattr(subject, 'CombinationIndex', Combinations)
+    monkeypatch.setattr(subject, 'catalog_context', lambda _: ['nutrition-release'])
+    people = [{'id':1,'age':39,'name':'synthetic-person','preferences':[
+        {'kind':'strategy','value':'protein_management'}], 'constraints':[], 'allergies':[]}]
+    request = {'household_id':1,'participant_ids':[1],'meal_type':'dinner',
+               'purchase_allowed':True, 'cook_time_limit_minutes':30}
+    yield db, rows, people, request
+    db.close()
+
+
+def test_catalog_identity_and_unknown_quantities_survive_to_response(fixture):
+    db, rows, people, request = fixture
+    result = subject.recommend_catalog(db, request, people)
+    assert result['catalog_read_count'] == 15
+    assert result['eligible_catalog_count'] == 15
+    assert len(result['recommendations']) == 8
+    for candidate in result['recommendations']:
+        assert candidate['recipe_id'] is None
+        assert candidate['catalog_release_id'] == 'synthetic-release'
+        assert candidate['cook_time_minutes'] is None
+        assert candidate['purchase_missing_g'] is None
+        assert candidate['stock_status'] == 'unverified'
+        assert candidate['requires_confirmation']
+    request['purchase_allowed'] = False
+    assert subject.recommend_catalog(db, request, people)['status'] == 'no_safe_recommendation'
+
+
+@pytest.mark.parametrize('mutation', ['missing_nutrient','wrong_basis','grossly_inconsistent','sodium_limit','exclusion','allergy'])
+def test_catalog_never_uses_unknown_nutrition_or_bypasses_hard_constraints(fixture, mutation):
+    db, rows, people, request = fixture
+    if mutation == 'missing_nutrient':
+        for row in rows: row['nutrition'].pop('protein_g')
+    elif mutation == 'wrong_basis':
+        for row in rows: row['nutrition']['protein_g']['basis_unit'] = '100g'
+    elif mutation == 'grossly_inconsistent':
+        for row in rows: row['nutrition']['protein_g']['amount'] = 807.
+    elif mutation == 'sodium_limit': people[0]['constraints'] = [{'kind':'meal_sodium_max_mg','value':'99'}]
+    elif mutation == 'exclusion': request['excluded_ingredients'] = ['두부']
+    elif mutation == 'allergy': people[0]['allergies'] = ['대두']
+    assert subject.recommend_catalog(db, request, people)['recommendations'] == []
+
+
+def test_more_excludes_public_ids_without_using_private_recipe_ids(fixture):
+    db, rows, people, request = fixture
+    result = subject.recommend_catalog(db, request, people)
+    seen = {c['catalog_recipe_id'] for c in result['recommendations']}
+    request['excluded_catalog_recipe_ids'] = sorted(seen)
+    more = subject.recommend_catalog(db, request, people)
+    assert not seen & {c['catalog_recipe_id'] for c in more['recommendations']}
+    assert len(more['recommendations']) == 7

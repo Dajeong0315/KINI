@@ -26,6 +26,10 @@ def recommend(db, req, *, persist=True, only_recipe_id=None):
     ids=sorted(set(req['participant_ids']))
     people=members(db,req['household_id'],ids,include_physical_profile=model_ranking)
     if not ids or len(people)!=len(ids): raise ValueError('참여자는 해당 가구의 구성원이어야 합니다.')
+    if model_ranking and only_recipe_id is None and getattr(db, 'is_postgres', False):
+        from .catalog_recommendations import recommend_catalog
+        return_value = recommend_catalog(db, req, people)
+        return persist_recommendation(db, req, return_value) if persist else return_value
     dislikes_by_member = [
         {pref['value'] for pref in person['preferences'] if pref['kind'] == 'dislike'}
         for person in people
@@ -202,6 +206,9 @@ def persist_recommendation(db, req, result):
     if result.get('status') == 'recommendations_available':
         pointer = db.execute('SELECT nutrition_release_id,allergen_reference_version_id FROM data_release_pointers WHERE id=1').fetchone()
         changed = result.get('_catalog_context') != catalog_context(db)
+        if '_recipe_catalog_context' in result:
+            from .catalog_recommendations import recipe_context
+            changed = changed or result['_recipe_catalog_context'] != recipe_context(db)
         changed = changed or (pointer is not None and (
             result.get('nutrition_data_release_id') != pointer['nutrition_release_id'] or
             result.get('allergen_reference_version_id') != pointer['allergen_reference_version_id']))
@@ -214,7 +221,11 @@ def persist_recommendation(db, req, result):
         result['request_id']=cur.lastrowid
         stored = dict(result)
         result.pop('_catalog_context', None)
+        result.pop('_recipe_catalog_context', None)
         db.execute('UPDATE recommendation_requests SET result_json=? WHERE id=?',(json.dumps(stored,ensure_ascii=False),cur.lastrowid))
-        db.executemany('INSERT INTO recommendation_candidates VALUES (?,?,?,?)',[(cur.lastrowid,c['recipe_id'],i,json.dumps(c,ensure_ascii=False)) for i,c in enumerate(candidates,1)])
-        db.executemany("INSERT INTO recommendation_feedback(recommendation_request_id,candidate_recipe_id,action) VALUES (?,?,'shown')", [(cur.lastrowid,c['recipe_id']) for c in candidates])
+        # Catalog IDs are not private recipe FKs. Preserve catalog candidates
+        # with their release in result_json; never invent an internal recipe ID.
+        internal = [(i,c) for i,c in enumerate(candidates,1) if c.get('recipe_id') is not None]
+        db.executemany('INSERT INTO recommendation_candidates VALUES (?,?,?,?)',[(cur.lastrowid,c['recipe_id'],i,json.dumps(c,ensure_ascii=False)) for i,c in internal])
+        db.executemany("INSERT INTO recommendation_feedback(recommendation_request_id,candidate_recipe_id,action) VALUES (?,?,'shown')", [(cur.lastrowid,c['recipe_id']) for _,c in internal])
     return result

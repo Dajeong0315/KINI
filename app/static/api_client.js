@@ -339,7 +339,7 @@
     async function recommend(c, more = false, { recipeExternalId } = {}) {
       unlocked();
       const prior =
-        state.result?.recommendations?.map((r) => r.recipe_id) || [];
+        state.result?.recommendations?.map((r) => r.catalog_recipe_id ? `catalog:${r.catalog_recipe_id}` : r.recipe_id) || [];
       state.result = null;
       state.picked = null;
       state.meal = null;
@@ -352,7 +352,8 @@
             cook_time_limit_minutes: c.cook_time_limit_minutes,
             purchase_allowed: !!c.purchase_allowed,
             excluded_ingredients: c.excluded_ingredients || [],
-            excluded_recipe_ids: seen,
+            excluded_recipe_ids: seen.filter(Number.isInteger),
+            excluded_catalog_recipe_ids: seen.filter(v => typeof v === "string" && v.startsWith("catalog:")).map(v => v.slice(8)),
             ...(recipeExternalId ? { inventory_recipe_external_id: recipeExternalId } : {}),
           },
           true,

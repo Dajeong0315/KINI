@@ -29,7 +29,7 @@ def test_only_allowlisted_numeric_facts_and_categories_reach_inspector(rules):
         def inspect(self, payload):
             wire = json.dumps(payload)
             assert all(s not in wire for s in ('sensitive-person', 'height_cm', 'weight_kg', 'private-label', 'household_id', 'member_id'))
-            payload['goal_codes'].append('tampered')
+            if 'goal_codes' in payload: payload['goal_codes'].append('tampered')
             return True
     payload = prepare_payload(REQUEST, rules, MutatingInspector())
     assert payload['goal_codes'] == ['protein_management']
@@ -55,11 +55,36 @@ def test_model_order_is_used_and_invented_or_duplicate_candidates_rejected(rules
         with pytest.raises(ValueError): apply_selection(rules, payload, output)
 
 
-def test_disliked_candidate_cannot_displace_available_non_disliked(rules):
+def test_dislike_is_soft_but_does_not_support_preference_fit_claim(rules):
     rules['recommendations'][0]['ranking_facts']['disliked_matches'] = 1
     payload = prepare_payload(REQUEST, rules, Inspector())
+    result = apply_selection(rules, payload, {'recommendations': [{'candidate_code': 'candidate_1', 'reason_codes': ['time_fit']}]})
+    assert result['recommendations'][0]['requires_confirmation']
     with pytest.raises(ValueError):
-        apply_selection(rules, payload, {'recommendations': [{'candidate_code': 'candidate_1', 'reason_codes': ['time_fit']}]})
+        apply_selection(rules, payload, {'recommendations': [{'candidate_code': 'candidate_1', 'reason_codes': ['preference_fit']}]})
+
+
+def test_catalog_unknowns_cannot_become_verified_reasons(rules):
+    candidate = rules['recommendations'][0]
+    candidate.update(recipe_id=None, catalog_recipe_id='663', cook_time_minutes=None,
+                     stock_status='unverified', purchase_missing_g=None)
+    candidate['ranking_facts'].update(inventory_matches=2, history_known=False)
+    payload = prepare_payload({**REQUEST, 'purchase_allowed': True}, rules, Inspector())
+    for reason in ('time_fit', 'variety'):
+        with pytest.raises(ValueError):
+            apply_selection(rules, payload, {'recommendations':[{'candidate_code':'candidate_1', 'reason_codes':[reason]}]})
+    result = apply_selection(rules, payload, {'recommendations':[{'candidate_code':'candidate_1', 'reason_codes':['inventory_use']}]})
+    assert result['ai_explanation']['candidate_explanations'][0]['catalog_recipe_id'] == '663'
+    assert '분량' in result['ai_explanation']['candidate_explanations'][0]['reason']
+
+
+def test_demo_goals_are_minimized_without_diagnoses_or_numeric_prescriptions(rules):
+    rules['profile_snapshot'][0]['preferences'] += [
+        {'kind':'health_condition','value':'당뇨'},
+        {'kind':'nutrition_goal','value':'탄수화물 섭취 줄이기'}]
+    payload = prepare_payload(REQUEST, rules, Inspector())
+    assert {'carbohydrate_awareness','carbohydrate_control'} <= set(payload['goal_codes'])
+    assert '당뇨' not in json.dumps(payload, ensure_ascii=False)
 
 
 def test_substitution_ranking_uses_only_scoped_numeric_candidates(rules):

@@ -11,6 +11,7 @@ class RecommendationRequest(BaseModel):
     desired_menu: Optional[str] = None
     excluded_ingredients: List[str] = Field(default_factory=list)
     excluded_recipe_ids: List[int] = Field(default_factory=list)
+    excluded_catalog_recipe_ids: List[Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=list, max_length=200)
 
 class InventoryRecommendationRequest(RecommendationRequest):
     inventory_recipe_external_id: str = Field(min_length=1, max_length=128)
