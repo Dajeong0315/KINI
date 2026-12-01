@@ -12,6 +12,9 @@ class RecommendationRequest(BaseModel):
     excluded_ingredients: List[str] = Field(default_factory=list)
     excluded_recipe_ids: List[int] = Field(default_factory=list)
 
+class InventoryRecommendationRequest(RecommendationRequest):
+    inventory_recipe_external_id: str = Field(min_length=1, max_length=128)
+
 class MealSessionRequest(BaseModel):
     household_id: int = Field(gt=0)
     participant_ids: List[int] = Field(min_length=1)
