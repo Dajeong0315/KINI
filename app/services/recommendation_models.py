@@ -103,6 +103,15 @@ class DiscoveryRequest(FamilyMealRequest):
     source_index: int = Field(default=0, ge=0, le=2)
     candidate_index: int = Field(default=0, ge=0, le=2)
 
+class DiscoveryPreviewRequest(FamilyMealRequest):
+    proposal_token: str = Field(pattern=r'^[a-f0-9]{64}$')
+    source_food_query: str | None = Field(default=None,min_length=1,max_length=80)
+    source_food_id: str | None = Field(default=None,pattern=r'^[A-Za-z0-9_.-]{1,128}$')
+    target_food_id: str | None = Field(default=None,pattern=r'^[A-Za-z0-9_.-]{1,128}$')
+    source_quantity_g: float | None = Field(default=None,gt=0,le=10000,allow_inf_nan=False)
+    target_quantity_g: float | None = Field(default=None,gt=0,le=10000,allow_inf_nan=False)
+    confirmed: bool = False
+
 class CookingMealItem(BaseModel):
     member_id: int = Field(gt=0)
     servings: float = Field(ge=0, le=10, allow_inf_nan=False)

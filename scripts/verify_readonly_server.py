@@ -141,7 +141,7 @@ def run():
     @app.before_request
     def read_paths_only():
         if request.method not in {'GET','HEAD'} and request.path not in {
-                '/api/meal-plans/adjustments','/api/meal-plans/substitutions'}:
+                '/api/meal-plans/adjustments','/api/meal-plans/substitutions','/api/meal-plans/substitutions/preview'}:
             return jsonify(error='읽기 전용 검증에서는 저장하지 않습니다.'),409
     @app.get('/__verification__/session')
     def bootstrap():

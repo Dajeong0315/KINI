@@ -31,9 +31,17 @@ def parsed_selection(output,output_model,max_output_tokens):
             'output_tokens':usage.get('output_tokens'),'output_limit':max_output_tokens})
     if metadata.get('status')=='failed':raise RankingCallError('ai_provider_unavailable')
     if output.get('parsing_error') or output.get('parsed') is None:
-        raise RankingCallError('ai_output_invalid')
+        raise RankingCallError('ai_output_invalid',diagnostics={
+            'parser_error_type':type(output.get('parsing_error')).__name__,
+            'output_tokens':(getattr(raw,'usage_metadata',{}) or {}).get('output_tokens')})
     try:return output_model.model_validate(output['parsed']).model_dump()
-    except ValueError:raise RankingCallError('ai_output_invalid') from None
+    except ValueError as exc:
+        from pydantic import ValidationError
+        errors=exc.errors(include_input=False,include_context=False) if isinstance(exc,ValidationError) else []
+        raise RankingCallError('ai_output_invalid',diagnostics={
+            'validation_types':sorted({e['type'] for e in errors}),
+            'validation_fields':sorted({str(p) for e in errors for p in e['loc'] if str(p) in {
+                'people','actions','kind','ingredient_code','ingredient_term','delta_g','portion_multiplier','reason_codes'}})}) from None
 
 
 def assert_no_external_tracing():

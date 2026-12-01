@@ -94,13 +94,18 @@ def macronutrient_ranges(profile):
     return ranges
 
 
-def nutrition_profiles(db, household_id):
+def nutrition_profiles(db, household_id, member_ids=None):
+    selected = tuple(member_ids) if member_ids is not None else None
+    if selected == ():
+        return
+    clause = ' AND m.id IN (' + ','.join('?' for _ in selected) + ')' if selected is not None else ''
+    params = (household_id, *(selected or ()))
     stored = {}
     for row in db.execute('''SELECT t.member_id, t.nutrient, t.amount, t.source_type
-        FROM member_nutrition_targets t JOIN members m ON m.id=t.member_id WHERE m.household_id=?''', (household_id,)):
+        FROM member_nutrition_targets t JOIN members m ON m.id=t.member_id WHERE m.household_id=?''' + clause, params):
         stored.setdefault(row['member_id'], []).append(row)
     for row in db.execute('''SELECT id, household_id, name, age, height_cm, weight_kg, activity_level, reference_sex
-        FROM members WHERE household_id=? ORDER BY id''', (household_id,)):
+        FROM members m WHERE household_id=?''' + clause + ' ORDER BY id', params):
         profile = dict(row)
         targets, sources = effective_targets(profile, stored.get(row['id'], ()))
         yield {**profile, 'targets': targets, 'target_sources': sources}

@@ -36,7 +36,7 @@ def interval(value, width):
     return {'lower': lower, 'upper': lower + width}
 
 
-def inspect_payload(payload, inspector):
+def inspect_payload(payload, inspector, *, reuse_approval=False):
     # These sections are constructed exclusively from approved public catalog
     # rows / approved-domain search evidence, never profile or request text.
     # Public nutrition references can discuss a disease without disclosing a
@@ -58,6 +58,16 @@ def inspect_payload(payload, inspector):
             if key in checked: checked[key]=public_reference(checked[key])
     if _contains_forbidden(checked):
         raise ValueError('private_meal_payload_rejected')
+    clearance=None
+    if reuse_approval:
+        # Store only a short-lived exact-input hash and approval, never profiles
+        # or model results. Changed facts/model/guard code require a new check.
+        from .substitution_discovery import clearance_key,cache_json
+        from .substitution_search import PublicEvidenceCache
+        cache=PublicEvidenceCache()
+        clearance=clearance_key(payload,inspector)
+        if cache_json(cache,clearance)=={'approved':True}:
+            return
     # Inspect complete fields/objects in bounded frames; never cut an identifier
     # or a source excerpt in half. Every transmitted field is covered and every
     # frame must pass before the external call. One long public excerpt must not
@@ -69,8 +79,14 @@ def inspect_payload(payload, inspector):
         frames.extend({'schema_version':payload['schema_version'],'evidence':[row]} for row in payload.get('evidence',[]))
     elif payload.get('schema_version')=='family-meal-v1':
         frames=[{k:v for k,v in payload.items() if k!='participants'}]
-        people=payload['participants']
-        frames.extend({'schema_version':payload['schema_version'],'participants':[person]} for person in people)
+        batch=[]
+        for person in payload['participants']:
+            frame={'schema_version':payload['schema_version'],'participants':[*batch,person]}
+            if batch and len(json.dumps(frame,ensure_ascii=False).encode())>750:
+                frames.append({'schema_version':payload['schema_version'],'participants':batch})
+                batch=[]
+            batch.append(person)
+        if batch:frames.append({'schema_version':payload['schema_version'],'participants':batch})
     for frame in frames:
         try:
             allowed = inspector.inspect(deepcopy(frame))
@@ -84,6 +100,10 @@ def inspect_payload(payload, inspector):
             raise InspectionUnavailable('required_meal_inspector_invalid')
         if not allowed:
             raise ValueError('meal_inspector_rejected')
+    if clearance:
+        from .integrations.cache import CacheUnavailable
+        try:cache.set(clearance,b'{"approved":true}',300)
+        except CacheUnavailable:pass
 
 
 def context_for_request(db, obj, *, catalog=None):
@@ -176,6 +196,15 @@ def profile_context(db, household_id, participant_ids):
     if not people or len(people) != len(participant_ids):
         raise ValueError('참여자는 해당 가구의 구성원이어야 합니다.')
     today = datetime.now(ZoneInfo('Asia/Seoul')).date().isoformat()
+    consumed_by_member={}
+    target_ids=tuple(p['id'] for p in people if p['targets'])
+    if target_ids:
+        marks=','.join('?' for _ in target_ids)
+        for row in db.execute(f'''SELECT member_id,nutrient,SUM(amount) total
+            FROM nutrition_intakes JOIN meal_record_items ON meal_record_items.id=record_item_id
+            JOIN meal_records ON meal_records.id=record_id
+            WHERE member_id IN ({marks}) AND substr(eaten_at,1,10)=? GROUP BY member_id,nutrient''',(*target_ids,today)):
+            consumed_by_member.setdefault(row['member_id'],{})[row['nutrient']]=number(row['total'])
     wire = []
     for i, person in enumerate(people, 1):
         age = number(person.get('age'))
@@ -187,10 +216,7 @@ def profile_context(db, household_id, participant_ids):
         elif age is not None and height and weight and 30 <= height <= 300 and weight <= 700:
             bmi_band = interval(weight / (height / 100) ** 2, 5)
             bmi_status = 'adult_disclosure_band'
-        consumed = {r['nutrient']: number(r['total']) for r in db.execute('''SELECT nutrient,SUM(amount) total
-            FROM nutrition_intakes JOIN meal_record_items ON meal_record_items.id=record_item_id
-            JOIN meal_records ON meal_records.id=record_id
-            WHERE member_id=? AND substr(eaten_at,1,10)=? GROUP BY nutrient''', (person['id'], today))}
+        consumed = consumed_by_member.get(person['id'],{})
         targets = {n: interval(value, WIDTH[n]) for n, value in person['targets'].items() if n in WIDTH and number(value) is not None}
         remaining = {n: interval(max(0, float(person['targets'][n]) - (consumed.get(n) or 0)), WIDTH[n]) for n in targets}
         wire.append({'participant_code': f'person_{i}', 'age_band': interval(age, 10),
@@ -246,7 +272,7 @@ def adjustments(db, obj, inspector, planner):
     terms=parse_ingredients(meal['ingredients_text']).raw_terms
     meal['ingredients_text']=(', '.join(terms) if terms else meal['ingredients_text']).encode('utf-8')[:700].decode('utf-8',errors='ignore')
     payload = {'schema_version': 'family-meal-v1', 'meal': meal, 'participants': profiles}
-    inspect_payload(payload, inspector)
+    inspect_payload(payload, inspector,reuse_approval=True)
     raw, _ = planner.family_adjustments(deepcopy(payload))
     output = FamilyAdjustments.model_validate(raw)
     if sum(len(p.actions) for p in output.adjustments)>8:

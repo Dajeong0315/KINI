@@ -284,6 +284,9 @@ def discover(db, obj, inspector, planner, search=None, cache=None):
             'catalog_matches':matches, 'sources':citations, 'tags':sorted(tags),
             'combination_support':support,
             'requires_confirmation':True, 'can_auto_apply':False})
+    from .substitution_preview import issue
+    for candidate in results:
+        candidate['preview_token']=issue(cache,obj,context,deepcopy(candidate))
     if obj.stage=='propose' and not analysis_cached:
         try:cache.set(analysis_key,json.dumps({'candidates':public_analysis},ensure_ascii=False).encode(),300)
         except CacheUnavailable:pass

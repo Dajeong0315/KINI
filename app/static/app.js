@@ -842,6 +842,7 @@
     food_identity_confirmation_required:'정확한 식품·제품 선택 필요',
     nutrition_database_match_pending:'식품 영양 DB 연결 필요',
     nutrition_effect_not_verified:'영양 개선 효과 미확정',
+    meal_portion_baseline_pending:'메뉴 전체 영양은 기존 개인 재료량 확인 후 계산 가능',
     evidence_excerpt_limited:'검색 근거 발췌 · 원문 확인 필요',
     catalog_translation_confirmation_required:'식품명 번역·동일성 확인 필요',
     manufacturer_source_confirmation_required:'제조사 자료 · 제품 일치와 조리 용도 확인 필요',
@@ -909,6 +910,7 @@
             card.append(link);
           }
           card.append(note('검색 제안은 자동 적용하지 않습니다. 정확한 식품 연결·성분·분량을 확인하기 전에는 제안 상태로 유지합니다.'));
+          if (candidate.preview_token) substitutionPreview(card,candidate,reference,renderResults,nutrients);
           output.append(card);
         }
       }
@@ -921,6 +923,61 @@
     familyButton.disabled=false;searchButton.disabled=false;
     section.append(node('h3','같은 메뉴를 가족별로 맞추기'),familyButton,goal,searchButton,output);
     renderResults(); root.append(section);
+  }
+  function substitutionPreview(card,candidate,reference,renderResults,nutrients) {
+    const saved=candidate.preview_form ||= {};
+    const resultPanel=node('div');let confirmation=null,calculation=null;
+    const invalidate=()=>{candidate.preview_result=null;resultPanel.replaceChildren();if (confirmation) confirmation.checked=false;if (calculation) calculation.disabled=true;};
+    const query=field('기존 식품 DB 검색어',{value:saved.source_food_query ?? candidate.source_term});
+    query.input.oninput=()=>{saved.source_food_query=query.input.value;candidate.preview_options=null;invalidate();};
+    const load=button('실제 식품·분량 선택',()=>run(async()=>{
+      candidate.preview_options=await api.previewMealSubstitution(reference,candidate.preview_token,{source_food_query:query.input.value});
+      candidate.preview_result=null;renderResults();
+    }),'outline');
+    load.disabled=false;card.append(query.wrap,load);
+    const options=candidate.preview_options;
+    if (options) {
+      card.append(note(options.message));
+      const source=node('select'),target=node('select');
+      for (const [select,label,items,key] of [[source,'기존 DB 식품',options.source_options,'source_food_id'],[target,'대체 DB 식품',options.target_options,'target_food_id']]) {
+        select.setAttribute('aria-label',label);
+        select.style.maxWidth='100%';
+        const empty=node('option',label+' 선택');empty.value='';select.append(empty);
+        for (const item of items) {const option=node('option',item.name);option.value=item.food_id;select.append(option);}
+        select.value=saved[key] || '';select.onchange=()=>{saved[key]=select.value;invalidate();};
+      }
+      const before=field('기존 개인 사용량(g)',{type:'number',min:0.1,max:10000,step:0.1,value:saved.source_quantity_g ?? ''});
+      const after=field('대체 개인 사용량(g)',{type:'number',min:0.1,max:10000,step:0.1,value:saved.target_quantity_g ?? ''});
+      before.input.oninput=()=>{saved.source_quantity_g=before.input.value;invalidate();};
+      after.input.oninput=()=>{saved.target_quantity_g=after.input.value;invalidate();};
+      const confirmed=checkbox('실제 식품·제품과 개인 1회 사용량을 확인했습니다');
+      confirmation=confirmed.input;
+      const calculate=button('선택한 분량으로 영양·제약 재계산',()=>run(async()=>{
+        candidate.preview_result=null;
+        candidate.preview_result=await api.previewMealSubstitution(reference,candidate.preview_token,{
+          source_food_query:query.input.value,source_food_id:source.value,target_food_id:target.value,
+          source_quantity_g:Number(before.input.value),target_quantity_g:Number(after.input.value),confirmed:confirmed.input.checked});
+        renderResults();
+      }),'primary');
+      calculate.disabled=true;confirmed.input.onchange=()=>{calculate.disabled=!confirmed.input.checked;};
+      calculation=calculate;
+      card.append(source,target,before.wrap,after.wrap,confirmed.wrap,calculate);
+      if (!options.source_options.length) card.append(note('기존 식품을 찾지 못했습니다. 실제 제품의 식품명으로 DB 검색어를 바꿔 주세요.'));
+    }
+    card.append(resultPanel);
+    const preview=candidate.preview_result;
+    if (preview) {
+      resultPanel.append(node('h4','선택한 개인 사용량의 영양 차이'),note(preview.message),
+        note(`${preview.source_food.name} ${preview.source_food.quantity_g}g → ${preview.target_food.name} ${preview.target_food.quantity_g}g`));
+      nutrition(resultPanel,preview.nutrition_change,nutrients);
+      for (const tag of preview.tags || []) resultPanel.append(badge(assistanceTags[tag] || tag,'warning'));
+      resultPanel.append(note(preview.goal_direction_met===true ? '선택한 분량에서 목표 방향의 변화가 확인됐습니다.' : preview.goal_direction_met===false ? '선택한 분량에서는 목표 방향의 변화가 없습니다.' : '목표 방향은 확인 대기입니다.'));
+      for (const check of preview.participant_checks) {
+        const member=s.household?.members.find(m=>m.id===check.member_id);
+        resultPanel.append(note(`${member?.name || '선택한 구성원'}: ${check.known_conflict ? '등록된 제한과 충돌하여 사용 보류' : '등록된 제한 재검사 완료 · 제품 표시 확인 필요'}`));
+        for (const tag of check.tags) resultPanel.append(badge(assistanceTags[tag] || tag,'warning'));
+      }
+    }
   }
   function openCookingGuide(guide) {
     stopCookingVoice();

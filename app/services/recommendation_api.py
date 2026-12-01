@@ -35,7 +35,7 @@ def postgres_supported_routes():
                  'create_session', 'cooking_create', 'cooking_get', 'cooking_change', 'cooking_complete',
                  'inventory_normalize', 'ingredient_search', 'cooking_question',
                  'substitution_candidates', 'substitution_apply', 'substitution_evidence',
-                 'family_meal_adjustments', 'meal_substitution_discovery'}
+                 'family_meal_adjustments', 'meal_substitution_discovery', 'meal_substitution_preview'}
     if os.getenv('KINI_DB_BACKEND', 'sqlite').lower() == 'postgres' and request.endpoint.rsplit('.', 1)[-1] not in supported:
         return jsonify({'error': '이 API의 PostgreSQL 이전은 아직 완료되지 않았습니다.',
                         'status': 'not_implemented'}), 501
@@ -271,6 +271,17 @@ def meal_substitution_discovery():
         except Exception:
             return jsonify({'status':'discovery_unavailable', 'candidates':[], 'sources':[],
                 'message':'검색형 대체 제안을 완료하지 못했습니다. 기존 메뉴는 유지됩니다.'}),503
+
+
+@api.post('/api/meal-plans/substitutions/preview')
+@errors
+def meal_substitution_preview():
+    from .recommendation_models import DiscoveryPreviewRequest
+    from .substitution_preview import preview
+    obj=validated(DiscoveryPreviewRequest)
+    with closing(open_db()) as db,db:
+        postgres_identity(db,obj.household_id)
+        return jsonify(preview(db,obj))
 
 
 @api.post('/api/cooking-sessions/<int:session_id>/substitutions')

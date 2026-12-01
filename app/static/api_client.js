@@ -536,6 +536,16 @@
       state.mealAssistance = {key, ...(state.mealAssistance?.key === key ? state.mealAssistance : {}), discovery:result};
       return result;
     }
+    async function previewMealSubstitution(reference, proposalToken, selection={}) {
+      const ticket=mealPlanEpoch,draft=state.cooking;
+      const result=await request('/api/meal-plans/substitutions/preview',{
+        ...familyMealBody(reference),proposal_token:proposalToken,...selection},true);
+      if (ticket!==mealPlanEpoch || (reference.cooking_session_id && state.cooking!==draft))
+        throw new APIError('가족 또는 조리안이 변경됐습니다. 다시 조회해 주세요.',409);
+      if (!['food_selection_required','substitution_preview'].includes(result.status))
+        throw new APIError('대체 영양 계산 응답을 확인해 주세요.');
+      return result;
+    }
     async function substitutions(sourceId, goal) {
       if (state.cooking?.status !== "active" || state.outflows?.started)
         throw new APIError("출고 전 진행 중인 조리에서 대체 재료를 선택해 주세요.");
@@ -798,6 +808,7 @@
       changeIngredient,
       familyAdjustments,
       discoverMealSubstitutions,
+      previewMealSubstitution,
       substitutions,
       applySubstitution,
       substitutionEvidence,

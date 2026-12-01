@@ -197,16 +197,30 @@ def members(db, household_id, ids=None, *, include_physical_profile=False):
     fields = ('id', 'household_id', 'name', 'age', 'targets')
     if include_physical_profile:
         fields += ('height_cm', 'weight_kg', 'activity_level', 'reference_sex', 'target_sources')
+    profiles=list(nutrition_profiles(db, household_id, ids))
+    if not profiles:
+        return []
+    selected=tuple(p['id'] for p in profiles)
+    marks=','.join('?' for _ in selected)
+    related={}
+    for table,columns,order in (
+        ('member_preferences','kind,value','kind,value'),
+        ('member_allergies','ingredient','ingredient'),
+        ('member_health_constraints','kind,value','kind')):
+        grouped={}
+        for row in db.execute(f'SELECT member_id,{columns} FROM {table} WHERE member_id IN ({marks}) ORDER BY member_id,{order}',selected):
+            grouped.setdefault(row['member_id'],[]).append({k:row[k] for k in columns.split(',')})
+        related[table]=grouped
     result=[]
-    for profile in nutrition_profiles(db, household_id):
+    for profile in profiles:
         mid = profile['id']
         if ids is not None and mid not in ids:
             continue
         m = {field: profile[field] for field in fields}
         if include_physical_profile:
             m['target_ranges'] = macronutrient_ranges(profile)
-        m['preferences']=[dict(x) for x in db.execute('SELECT kind,value FROM member_preferences WHERE member_id=? ORDER BY kind,value',(mid,))]
-        m['allergies']=[x[0] for x in db.execute('SELECT ingredient FROM member_allergies WHERE member_id=? ORDER BY ingredient',(mid,))]
-        m['constraints']=[dict(x) for x in db.execute('SELECT kind,value FROM member_health_constraints WHERE member_id=? ORDER BY kind',(mid,))]
+        m['preferences']=related['member_preferences'].get(mid,[])
+        m['allergies']=[x['ingredient'] for x in related['member_allergies'].get(mid,[])]
+        m['constraints']=related['member_health_constraints'].get(mid,[])
         result.append(m)
     return result

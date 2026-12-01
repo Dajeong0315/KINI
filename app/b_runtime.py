@@ -31,6 +31,7 @@ ROUTES = {
     ('GET', '/api/households'), ('POST', '/api/households'),
     ('POST', '/api/chat'),
     ('POST', '/api/meal-plans/adjustments'), ('POST', '/api/meal-plans/substitutions'),
+    ('POST', '/api/meal-plans/substitutions/preview'),
     ('POST', '/api/inventory/questions'),
     ('GET', '/api/reports/nutrition/needs'),
     ('GET', '/api/purchase-suggestions'),
@@ -171,11 +172,11 @@ def internal_app(mode):
                 household = body.get('household_id', request.args.get('household_id', type=int))
                 if request.path == '/api/members' and type(household) is not int:
                     return jsonify({'error': '가구를 지정해 주세요.'}), 400
-                read_question = request.path in {'/api/chat', '/api/inventory/questions', '/api/meal-plans/adjustments', '/api/meal-plans/substitutions'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/(?:questions|dialogue|substitutions(?:/evidence)?)', request.path))
+                read_question = request.path in {'/api/chat', '/api/inventory/questions', '/api/meal-plans/adjustments', '/api/meal-plans/substitutions', '/api/meal-plans/substitutions/preview'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/(?:questions|dialogue|substitutions(?:/evidence)?)', request.path))
                 identity = authorize(db, token.strip(), household_id=household, write=request.method != 'GET' and not read_question)
                 match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete|/questions|/dialogue|/substitutions(?:/apply|/evidence)?)?', request.path)
                 resources = []
-                if request.path in {'/api/meal-plans/adjustments','/api/meal-plans/substitutions'} and body.get('cooking_session_id') is not None:
+                if request.path in {'/api/meal-plans/adjustments','/api/meal-plans/substitutions','/api/meal-plans/substitutions/preview'} and body.get('cooking_session_id') is not None:
                     resources.append(('cooking_sessions', body['cooking_session_id']))
                 if match:
                     resources.append(('recommendation_requests' if match[1] == 'recommendations' else 'cooking_sessions', int(match[2])))
@@ -345,7 +346,9 @@ def create_app():
             return jsonify({'error': '조회 조건의 문자 인코딩을 확인해 주세요.'}), 400
         # Model-bearing dialogue shares inference capacity with recommendations.
         # Explicit local controls remain available while inference is busy.
-        needs_gate = request.method == 'POST' and request.path == '/api/recommendations'
+        needs_gate = request.method == 'POST' and (request.path in {
+            '/api/recommendations','/api/meal-plans/adjustments','/api/meal-plans/substitutions'} or
+            bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/substitutions(?:/evidence)?',request.path)))
         if (os.getenv('KINI_COOKING_LOCAL_AI', '0') == '1' and request.method == 'POST'
                 and re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/dialogue', request.path)):
             payload = request.get_json(silent=True)

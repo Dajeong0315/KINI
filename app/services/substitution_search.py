@@ -283,7 +283,7 @@ class TavilyPublicFoodSearch:
                         raw.extend(chunk)
                         if len(raw) > (524288 if recipe_evidence else 131072): raise ValueError('response_too_large')
                     data = json.loads(raw)
-            if not isinstance(data.get('results'), list): raise ValueError
+            if not isinstance(data,dict) or not isinstance(data.get('results'), list): raise ValueError
             sources = []
             for item in data['results'][:5 if recipe_evidence else 3]:
                 checker=approved_recipe_url if recipe_evidence else approved_url

@@ -97,6 +97,29 @@ def verify(base,output):
             candidate=discovery['candidates'][0]
             heading=dialog.get_by_role('heading',name=candidate['source_term']+' → '+candidate['target_term'],exact=True)
             heading.scroll_into_view_if_needed();assert heading.is_visible()
+            dialog.get_by_role('button',name='실제 식품·분량 선택',exact=True).first.click()
+            source=dialog.get_by_label('기존 DB 식품',exact=True).first
+            source.wait_for()
+            if source.locator('option').count()<2:
+                dialog.get_by_label('기존 식품 DB 검색어',exact=True).first.fill('파스타')
+                dialog.get_by_role('button',name='실제 식품·분량 선택',exact=True).first.click()
+                page.wait_for_function('!document.querySelector("#scenario-dialog button.outline")?.disabled',timeout=20000)
+                source=dialog.get_by_label('기존 DB 식품',exact=True).first
+            assert source.locator('option').count()>1,'source_food_identity_not_available'
+            source.select_option(index=1)
+            dialog.get_by_label('대체 DB 식품',exact=True).first.select_option(index=1)
+            dialog.get_by_label('기존 개인 사용량(g)',exact=True).first.fill('100')
+            dialog.get_by_label('대체 개인 사용량(g)',exact=True).first.fill('150')
+            dialog.get_by_label('실제 식품·제품과 개인 1회 사용량을 확인했습니다',exact=True).first.check()
+            dialog.get_by_role('button',name='선택한 분량으로 영양·제약 재계산',exact=True).first.click()
+            dialog.get_by_role('heading',name='선택한 개인 사용량의 영양 차이',exact=True).wait_for(timeout=20000)
+            preview=page.evaluate('globalThis.__liveClient.state.mealAssistance.discovery.candidates[0].preview_result')
+            assert preview['status']=='substitution_preview'
+            assert len(preview['participant_checks'])==2
+            report('selected_portion_preview',status=preview['status'],people=2,
+                nutrition_values=sum(v is not None for v in preview['nutrition_change'].values()),
+                goal_direction_met=preview['goal_direction_met'],can_auto_apply=preview['can_auto_apply'],
+                portion_input='tester_entered_100g_150g_no_db_write')
         dialog.screenshot(path=str(output/'pc-substitutions.png'))
         page.set_viewport_size({'width':390,'height':844})
         # A modal deliberately blocks pointer clicks on the shell beneath it.

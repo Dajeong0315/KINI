@@ -83,6 +83,25 @@ def test_inspection_denial_prevents_openai(db):
     with pytest.raises(ValueError): family_meals.adjustments(db,request(),Deny(),Never())
 
 
+def test_family_approval_reuse_is_exact_expires_and_stores_no_profiles(db):
+    import os,sqlite3
+    inspector=Inspector();obj=request()
+    family_meals.adjustments(db,obj,inspector,Planner())
+    count=len(inspector.payloads)
+    family_meals.adjustments(db,obj,inspector,Planner())
+    assert len(inspector.payloads)==count
+    with sqlite3.connect(os.environ['KINI_TAVILY_BUDGET_FILE']) as cache:
+        rows=cache.execute("SELECT payload FROM public_evidence_cache WHERE cache_key LIKE 'kini:v1:privacy-handoff:%'").fetchall()
+        assert rows and all(json.loads(row[0])=={'approved':True} for row in rows)
+        cache.execute("UPDATE public_evidence_cache SET expires_at=0")
+    family_meals.adjustments(db,obj,inspector,Planner())
+    assert len(inspector.payloads)>count
+    count=len(inspector.payloads)
+    db.execute('UPDATE members SET weight_kg=100 WHERE id=1')
+    family_meals.adjustments(db,obj,inspector,Planner())
+    assert len(inspector.payloads)>count
+
+
 def test_water_changes_taste_without_claiming_sodium_reduction(db):
     class Dilute:
         def family_adjustments(self,payload):
