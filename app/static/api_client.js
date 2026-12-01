@@ -17,6 +17,8 @@
       result: null,
       picked: null,
       cooking: null,
+      substitutions: null,
+      mealAssistance: null,
       cookingDialogue: null,
       meal: null,
       recentMeals: { status: "idle", records: [] },
@@ -42,7 +44,7 @@
     let submittedMeal = null;
     let incoming = null;
     const visionConfirmations = new Map(), visionBusy = new Set();
-    let sessionEpoch = 0, reportEpoch = 0, owner = null, saving = false;
+    let sessionEpoch = 0, reportEpoch = 0, mealPlanEpoch = 0, owner = null, saving = false;
     let dialogueBusy = false;
     function eventKey() {
       const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
@@ -60,7 +62,7 @@
         throw new APIError("다시 로그인해 주세요.", 401);
       }
       const c = new AbortController(),
-        timer = setTimeout(() => c.abort(), path === '/api/recommendations' ? 40000 : 20000);
+        timer = setTimeout(() => c.abort(), path === '/api/recommendations' || path.startsWith('/api/meal-plans/') ? 40000 : 20000);
       const cancel = () => c.abort();
       if (signal?.aborted) cancel();
       else signal?.addEventListener("abort", cancel, { once: true });
@@ -91,7 +93,7 @@
         if (authenticated && r.status === 401) clearSession();
         if (!r.ok)
           throw new APIError(
-            v.error || "서버 요청에 실패했습니다.",
+            v.error || v.message || "서버 요청에 실패했습니다.",
             r.status,
             v,
           );
@@ -113,6 +115,8 @@
         throw new APIError("진행 중인 조리를 먼저 완료해 주세요.");
     }
     function invalidate() {
+      mealPlanEpoch++;
+      state.mealAssistance = null;
       state.dailyNeeds = null;
       state.purchases = null;
       state.result = null;
@@ -130,6 +134,8 @@
       };
     }
     function clearSession() {
+      mealPlanEpoch++;
+      state.mealAssistance = null;
       sessionEpoch++;
       reportEpoch++;
       token = null;
@@ -145,6 +151,7 @@
       state.reportsError = "";
       state.receipts = [];
       state.recentMeals = { status: "idle", records: [] };
+      state.substitutions = null;
     }
     async function login(login_name, password, household_id) {
       if (
@@ -410,6 +417,7 @@
       state.cookingDialogue = null;
       state.outflows = null;
       submittedMeal = null;
+      state.substitutions = null;
       return state.cooking;
     }
     async function changeIngredient(ingredient, quantity) {
@@ -433,8 +441,148 @@
         true,
       );
       state.outflows = null;
+      state.substitutions = null;
+      state.mealAssistance = null;
+      mealPlanEpoch++;
       state.cookingDialogue = null;
       return state.cooking;
+    }
+    function familyMealBody(reference) {
+      if (!state.household || !state.selected.length)
+        throw new APIError("함께 먹을 가족을 먼저 선택해 주세요.");
+      return {household_id:state.household.id, participant_ids:[...state.selected], ...reference};
+    }
+    async function familyAdjustments(reference) {
+      const body = familyMealBody(reference), key = JSON.stringify(reference);
+      const ticket=mealPlanEpoch, draft=state.cooking;
+      state.mealAssistance = {key,...(state.mealAssistance?.key===key ? state.mealAssistance : {}),family:null};
+      const result = await request('/api/meal-plans/adjustments', body, true);
+      if (ticket!==mealPlanEpoch || (reference.cooking_session_id && state.cooking!==draft))
+        throw new APIError('가족 또는 조리안이 변경됐습니다. 다시 조회해 주세요.',409);
+      if (!['adjustments_proposed','meal_combination_unverified'].includes(result.status) || !Array.isArray(result.adjustments))
+        throw new APIError('가족별 조정 응답 형식을 확인해 주세요.');
+      state.mealAssistance = {key, ...(state.mealAssistance?.key === key ? state.mealAssistance : {}), family:result};
+      return result;
+    }
+    async function discoverMealSubstitutions(reference, goal='compare', sourceIngredientId=null) {
+      const body = {...familyMealBody(reference), goal, source_ingredient_id:sourceIngredientId};
+      const key = JSON.stringify(reference);
+      const ticket=mealPlanEpoch, draft=state.cooking;
+      state.mealAssistance = {key,...(state.mealAssistance?.key===key ? state.mealAssistance : {}),discovery:null};
+      const planned=await request('/api/meal-plans/substitutions',{...body,stage:'plan'},true);
+      if (ticket!==mealPlanEpoch || (reference.cooking_session_id && state.cooking!==draft))
+        throw new APIError('가족 또는 조리안이 변경됐습니다. 다시 조회해 주세요.',409);
+      if (['meal_combination_unverified','no_evidence_candidates'].includes(planned.status) && Array.isArray(planned.candidates) && !planned.candidates.length) {
+        state.mealAssistance={key,...state.mealAssistance,discovery:planned};
+        return planned;
+      }
+      if (!['search_plan_ready','evidence_ready'].includes(planned.status)) throw new APIError('대체할 재료를 확인하지 못했습니다. 다시 조회해 주세요.');
+      let result = planned.status==='evidence_ready' ? planned
+        : await request('/api/meal-plans/substitutions', {...body,stage:'evidence'}, true);
+      if (result.status==='evidence_ready') {
+        if (!Array.isArray(result.sources)) throw new APIError('검색 근거 응답 형식을 확인해 주세요.');
+        const candidates=[], sources=new Map(), seen=new Set();
+        const count=Math.min(result.sources.length,3);
+        const prepared=result.inspection_ready_sources ?? [];
+        if (!Array.isArray(prepared) || prepared.some(i=>!Number.isInteger(i)||i<0||i>=count) || new Set(prepared).size!==prepared.length)
+          throw new APIError('전송 검사 상태를 확인하지 못했습니다. 다시 조회해 주세요.');
+        for (let source_index=0;source_index<count;source_index++) {
+          if (ticket!==mealPlanEpoch || (reference.cooking_session_id && state.cooking!==draft))
+            throw new APIError('가족 또는 조리안이 변경됐습니다. 다시 조회해 주세요.',409);
+          if (!prepared.includes(source_index)) {
+            const ready=await request('/api/meal-plans/substitutions', {...body,stage:'prepare',source_index}, true);
+            if (ready.status==='no_evidence_candidates') continue;
+            if (ready.status!=='proposal_ready') throw new APIError('공개 근거 검사를 완료하지 못했습니다. 다시 조회해 주세요.');
+          }
+          let part=await request('/api/meal-plans/substitutions', {...body,stage:'propose',source_index}, true);
+          if (part.status==='combination_verification_required') {
+            if (!Number.isInteger(part.pending_candidate_count) || part.pending_candidate_count<1 || part.pending_candidate_count>3
+                || !Array.isArray(part.candidates) || !Array.isArray(part.sources))
+              throw new APIError('조합 확인 응답 형식을 확인해 주세요.');
+            const collected=[...part.candidates], verifiedSources=[...part.sources];
+            for (let candidate_index=0;candidate_index<part.pending_candidate_count;candidate_index++) {
+              if (ticket!==mealPlanEpoch || (reference.cooking_session_id && state.cooking!==draft))
+                throw new APIError('가족 또는 조리안이 변경됐습니다. 다시 조회해 주세요.',409);
+              const verified=await request('/api/meal-plans/substitutions',{...body,stage:'verify',source_index,candidate_index},true);
+              if (!['substitution_proposals','no_evidence_candidates'].includes(verified.status)
+                  || !Array.isArray(verified.candidates) || !Array.isArray(verified.sources))
+                throw new APIError('외부 레시피의 조합 사용 근거를 확인하지 못했습니다.');
+              collected.push(...verified.candidates); verifiedSources.push(...verified.sources);
+            }
+            part={status:collected.length ? 'substitution_proposals':'no_evidence_candidates',candidates:collected,sources:verifiedSources};
+          }
+          if (!['substitution_proposals','no_evidence_candidates'].includes(part.status)
+              || !Array.isArray(part.candidates) || !Array.isArray(part.sources))
+            throw new APIError('검색 근거 분석을 완료하지 못했습니다. 다시 조회해 주세요.');
+          for (const source of part.sources || []) sources.set(source.url,source);
+          for (const candidate of part.candidates || []) {
+            const identity=JSON.stringify([candidate.source_term,candidate.target_term]);
+            if (!seen.has(identity)) {seen.add(identity);candidates.push({...candidate,proposal_code:`proposal_${candidates.length+1}`});}
+          }
+          // Each admitted candidate already has repeated recipe support. Avoid
+          // analyzing more source documents just to reproduce the same option.
+          if (candidates.length) break;
+        }
+        result={status:candidates.length ? 'substitution_proposals' : 'no_evidence_candidates',
+          candidates,sources:[...sources.values()],message:candidates.length
+            ? '검색 근거에서 찾은 대체 제안입니다. 정확한 식품·성분·분량을 확인해 주세요.'
+            : '확인 가능한 대체 제안을 찾지 못했습니다. 기존 메뉴는 유지됩니다.'};
+      }
+      if (ticket!==mealPlanEpoch || (reference.cooking_session_id && state.cooking!==draft))
+        throw new APIError('가족 또는 조리안이 변경됐습니다. 다시 조회해 주세요.',409);
+      if (!['evidence_ready','substitution_proposals','no_evidence_candidates'].includes(result.status)
+          || !Array.isArray(result.candidates) || !Array.isArray(result.sources))
+        throw new APIError('검색형 대체 응답 형식을 확인해 주세요.');
+      state.mealAssistance = {key, ...(state.mealAssistance?.key === key ? state.mealAssistance : {}), discovery:result};
+      return result;
+    }
+    async function previewMealSubstitution(reference, proposalToken, selection={}) {
+      const ticket=mealPlanEpoch,draft=state.cooking;
+      const result=await request('/api/meal-plans/substitutions/preview',{
+        ...familyMealBody(reference),proposal_token:proposalToken,...selection},true);
+      if (ticket!==mealPlanEpoch || (reference.cooking_session_id && state.cooking!==draft))
+        throw new APIError('가족 또는 조리안이 변경됐습니다. 다시 조회해 주세요.',409);
+      if (!['food_selection_required','substitution_preview'].includes(result.status))
+        throw new APIError('대체 영양 계산 응답을 확인해 주세요.');
+      return result;
+    }
+    async function substitutions(sourceId, goal) {
+      if (state.cooking?.status !== "active" || state.outflows?.started)
+        throw new APIError("출고 전 진행 중인 조리에서 대체 재료를 선택해 주세요.");
+      state.substitutions = null;
+      const draft = state.cooking, cookingId = draft.id;
+      const v = await request(`/api/cooking-sessions/${cookingId}/substitutions`,
+        { source_ingredient_id: Number(sourceId), goal }, true);
+      if (state.cooking !== draft) throw new APIError("조리안이 변경됐습니다. 다시 조회해 주세요.");
+      state.substitutions = v;
+      return v;
+    }
+    async function applySubstitution(targetId) {
+      const choices = state.substitutions;
+      if (!choices?.candidates.some(c => c.ingredient_id === targetId) || state.outflows?.started)
+        throw new APIError("대체 재료를 다시 조회해 주세요.");
+      const v = await request(`/api/cooking-sessions/${state.cooking.id}/substitutions/apply`, {
+        source_ingredient_id: choices.source_ingredient_id, target_ingredient_id: targetId,
+        goal: choices.goal, snapshot: choices.snapshot, confirmed: true,
+      }, true);
+      for (const candidate of choices.candidates) state.ingredientNames[candidate.ingredient_id] = candidate.name;
+      state.cooking = v;
+      state.substitutions = null;
+      state.mealAssistance = null;
+      state.outflows = null;
+      return v;
+    }
+    async function substitutionEvidence(targetId) {
+      const choices = state.substitutions;
+      if (!choices?.candidates.some(c => c.ingredient_id === targetId))
+        throw new APIError("대체 재료를 다시 조회해 주세요.");
+      const result = await request(`/api/cooking-sessions/${state.cooking.id}/substitutions/evidence`, {
+        source_ingredient_id: choices.source_ingredient_id, target_ingredient_id: targetId,
+        goal: choices.goal,
+      }, true);
+      if (state.substitutions === choices)
+        choices.candidates.find(c => c.ingredient_id === targetId).search_evidence = result;
+      return result;
     }
     async function prepareOutflows() {
       if (state.outflows?.started) return;
@@ -658,6 +806,12 @@
       recommend,
       startCooking,
       changeIngredient,
+      familyAdjustments,
+      discoverMealSubstitutions,
+      previewMealSubstitution,
+      substitutions,
+      applySubstitution,
+      substitutionEvidence,
       complete,
       prepareOutflows,
       confirmOutflows,

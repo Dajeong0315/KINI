@@ -13,6 +13,9 @@ from .recommendation_llm import explain_recommendation, parse_recommendation_req
 from .ai.recommendation_chain import enrich_with_ai, is_current_rules_only_result
 from .personalization import add_evidence, aggregate, record_recipe, recipe_features, update_summary
 from . import cooking
+from . import substitutions
+from .recommendation_models import SubstitutionQuery, SubstitutionApplyRequest, SubstitutionEvidenceRequest
+from .recommendation_models import FamilyMealRequest, DiscoveryRequest
 from .errors import ServiceError
 from .local_stt import transcribe_audio
 from .local_identity import authorize, AuthenticationError, AuthorizationError
@@ -30,7 +33,9 @@ def postgres_supported_routes():
     supported = {'privacy_capabilities', 'demo', 'get_members', 'create_recommendation',
                  'get_recommendation', 'add_feedback', 'data_releases', 'data_release', 'data_quality_summary',
                  'create_session', 'cooking_create', 'cooking_get', 'cooking_change', 'cooking_complete',
-                 'inventory_normalize', 'ingredient_search', 'cooking_question'}
+                 'inventory_normalize', 'ingredient_search', 'cooking_question',
+                 'substitution_candidates', 'substitution_apply', 'substitution_evidence',
+                 'family_meal_adjustments', 'meal_substitution_discovery', 'meal_substitution_preview'}
     if os.getenv('KINI_DB_BACKEND', 'sqlite').lower() == 'postgres' and request.endpoint.rsplit('.', 1)[-1] not in supported:
         return jsonify({'error': '이 API의 PostgreSQL 이전은 아직 완료되지 않았습니다.',
                         'status': 'not_implemented'}), 501
@@ -222,6 +227,111 @@ def cooking_change(session_id):
     with closing(open_db()) as db, db:
         postgres_cooking_identity(db, session_id, write=True)
         return jsonify(cooking.change(db,session_id,obj))
+
+def meal_planning_dependencies():
+    from .ai.langchain_ranker import LangChainRanker
+    from .ai.runtime_inspector import OllamaPrivacyInspector
+    inspector = current_app.config.get('B_RANKING_INSPECTOR')
+    planner = current_app.config.get('B_RANKING_CLIENT')
+    if (inspector is None or planner is None) and os.getenv('KINI_B_AI_MODE') != 'real':
+        raise RuntimeError('real_meal_planning_not_configured')
+    return (inspector if inspector is not None else OllamaPrivacyInspector(timeout=10),
+            planner if planner is not None else LangChainRanker())
+
+
+@api.post('/api/meal-plans/adjustments')
+@errors
+def family_meal_adjustments():
+    obj = validated(FamilyMealRequest)
+    with closing(open_db()) as db, db:
+        postgres_identity(db, obj.household_id)
+        try:
+            from .family_meals import adjustments
+            inspector, planner = meal_planning_dependencies()
+            return jsonify(adjustments(db, obj, inspector, planner))
+        except Exception as exc:
+            from .family_planning_errors import failure
+            body,status=failure(exc)
+            current_app.logger.warning('family_adjustments_failed stage=%s code=%s rule=%s',
+                body['failure_stage'],body['ai_error_code'],body.get('validation_rule'))
+            return jsonify(body),status
+
+
+@api.post('/api/meal-plans/substitutions')
+@errors
+def meal_substitution_discovery():
+    obj = validated(DiscoveryRequest)
+    with closing(open_db()) as db, db:
+        postgres_identity(db, obj.household_id)
+        try:
+            from .substitution_discovery import discover
+            inspector, planner = meal_planning_dependencies()
+            return jsonify(discover(db, obj, inspector, planner,
+                search=current_app.config.get('B_PUBLIC_FOOD_SEARCH')))
+        except Exception:
+            return jsonify({'status':'discovery_unavailable', 'candidates':[], 'sources':[],
+                'message':'검색형 대체 제안을 완료하지 못했습니다. 기존 메뉴는 유지됩니다.'}),503
+
+
+@api.post('/api/meal-plans/substitutions/preview')
+@errors
+def meal_substitution_preview():
+    from .recommendation_models import DiscoveryPreviewRequest
+    from .substitution_preview import preview
+    obj=validated(DiscoveryPreviewRequest)
+    with closing(open_db()) as db,db:
+        postgres_identity(db,obj.household_id)
+        return jsonify(preview(db,obj))
+
+
+@api.post('/api/cooking-sessions/<int:session_id>/substitutions')
+@errors
+def substitution_candidates(session_id):
+    obj = validated(SubstitutionQuery)
+    with closing(open_db()) as db, db:
+        postgres_cooking_identity(db, session_id)
+        result = substitutions.candidates(db, session_id, obj.source_ingredient_id, obj.goal)
+        if os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') == 'langchain' and result['candidates']:
+            try:
+                from .ai.substitution_ranking import rank_candidates
+                from .ai.langchain_ranker import LangChainRanker
+                from .ai.runtime_inspector import OllamaPrivacyInspector
+                before = cooking.validate(db, cooking._session(db, session_id))
+                inspector = current_app.config.get('B_RANKING_INSPECTOR')
+                ranker = current_app.config.get('B_RANKING_CLIENT')
+                result = rank_candidates(result, before, obj.goal,
+                    inspector if inspector is not None else OllamaPrivacyInspector(timeout=10),
+                    ranker if ranker is not None else LangChainRanker())
+            except Exception:
+                return jsonify({'status': 'substitution_unavailable', 'candidates': [],
+                    'message': '대체 재료 추천을 완료하지 못했습니다. 기존 조리안은 유지됩니다.'}), 503
+        return jsonify(result)
+
+
+@api.post('/api/cooking-sessions/<int:session_id>/substitutions/apply')
+@errors
+def substitution_apply(session_id):
+    obj = validated(SubstitutionApplyRequest)
+    with closing(open_db()) as db, db:
+        postgres_cooking_identity(db, session_id, write=True)
+        return jsonify(substitutions.apply(db, session_id, obj))
+
+
+@api.post('/api/cooking-sessions/<int:session_id>/substitutions/evidence')
+@errors
+def substitution_evidence(session_id):
+    obj = validated(SubstitutionEvidenceRequest)
+    with closing(open_db()) as db, db:
+        postgres_cooking_identity(db, session_id)
+        try:
+            return jsonify(substitutions.evidence(db, session_id, obj))
+        except ValueError:
+            raise
+        except Exception:
+            # Neither SDK errors nor inspection/model output reach the client.
+            return jsonify({'status': 'evidence_unavailable', 'sources': [],
+                'message': '공개 검색 근거를 가져오지 못했습니다. 조리안은 유지됩니다.'}), 503
+
 
 @api.post('/api/cooking-sessions/<int:session_id>/complete')
 @errors

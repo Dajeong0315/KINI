@@ -17,6 +17,9 @@ def is_current_rules_only_result(result):
 
 def enrich_with_ai(request: dict[str, Any], rule_result: dict[str, Any], *, gateway: PrivacyGateway | None = None, client: OpenAIRecommendationClient | None = None) -> dict[str, Any]:
     from flask import has_app_context, current_app
+    import os
+    if os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') == 'langchain':
+        return _rank_with_langchain(request, rule_result)
     if has_app_context():
         if current_app.config.get('B_RULES_ONLY') is True:
             # Explicit deployment choice; never an AI exception fallback.
@@ -56,6 +59,43 @@ def enrich_with_ai(request: dict[str, Any], rule_result: dict[str, Any], *, gate
                       ai_model=os.environ.get('OPENAI_RECOMMENDATION_MODEL'),
                       privacy_inspector='ollama')
     return result
+
+
+def _rank_with_langchain(request, rule_result):
+    from flask import has_app_context, current_app
+    import os
+    from .private_ranking import prepare_payload, apply_selection
+    from .langchain_ranker import LangChainRanker
+    from .runtime_inspector import OllamaPrivacyInspector
+    if rule_result.get('status') != 'recommendations_available':
+        return rule_result
+    pool = rule_result.get('recommendations', [])
+    if len(pool) < 2 or len(pool) > 24:
+        result = dict(rule_result)
+        result.update(status='no_safe_recommendation', recommendations=[], requires_confirmation=True,
+            ranking_source='insufficient_verified_candidates',
+            message='현재 비교 가능한 검증된 레시피가 부족하거나 후보 범위 검토가 필요합니다. 같은 시연 메뉴를 맞춤 추천으로 반복하지 않습니다.')
+        return result
+    try:
+        inspector = current_app.config.get('B_RANKING_INSPECTOR') if has_app_context() else None
+        ranker = current_app.config.get('B_RANKING_CLIENT') if has_app_context() else None
+        inspector = inspector if inspector is not None else OllamaPrivacyInspector(timeout=10)
+        ranker = ranker if ranker is not None else LangChainRanker()
+        payload = prepare_payload(request, rule_result, inspector)
+        from copy import deepcopy
+        selection, metadata = ranker.rank(deepcopy(payload))
+        result = apply_selection(rule_result, payload, selection)
+        result['ai_explanation'].update(metadata)
+        result.update(ai_mode='real', ai_status='completed', ai_provider='openai',
+                      ai_model=os.environ.get('OPENAI_RECOMMENDATION_MODEL'), privacy_inspector='ollama')
+        return result
+    except ValueError:
+        return _terminal('privacy_blocked', '외부 전송 정보 또는 AI 추천 근거를 확인할 수 없어 추천을 보류합니다.', rule_result, 'ranking_policy_rejected')
+    except Exception as exc:
+        # All dependency/model/inspection failures are terminal, no legacy/fake
+        # order is returned as a successful personalized recommendation.
+        code = getattr(exc, 'code', 'ranking_unavailable')
+        return _terminal('api_error', API_ERROR_MESSAGE, rule_result, code)
 
 
 def _validated_explanations(candidates: list[dict[str, Any]], explanations: list[dict[str, Any]]) -> list[dict[str, Any]]:

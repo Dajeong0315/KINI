@@ -12,6 +12,48 @@ from app.services.recommendation_provider import RecommendationNutritionProvider
 RELEASE = '10000000-0000-4000-8000-000000000001'
 
 
+def test_public_workflow_cache_survives_workers_but_rechecks_version_and_rights(catalog_db,tmp_path,monkeypatch):
+    from app.services.substitution_search import PublicEvidenceCache
+    from app.services.substitution_discovery import workflow_catalog
+    db,_=catalog_db
+    monkeypatch.setenv('KINI_TAVILY_BUDGET_FILE',str(tmp_path/'public.sqlite3'))
+    shared=PublicEvidenceCache()
+    first=workflow_catalog(SupabasePublicCatalog(MemoryCache()),shared)
+    assert first.read(db,'mfds_nutrition','food','SYNTHETIC-FOOD').item['nutrients']['energy_kcal']==40
+    queries=[];db.set_trace_callback(queries.append)
+    second=workflow_catalog(SupabasePublicCatalog(MemoryCache()),shared)
+    assert second.read(db,'mfds_nutrition','food','SYNTHETIC-FOOD').cache_status=='hit'
+    assert not any('FROM public.foods' in sql for sql in queries)
+    db.execute('UPDATE public.foods SET energy_kcal=99')
+    db.execute('UPDATE public.active_data_releases SET cache_version=2')
+    assert second.read(db,'mfds_nutrition','food','SYNTHETIC-FOOD').item['nutrients']['energy_kcal']==99
+    db.execute("UPDATE public.data_sources SET rights_status='review_required'")
+    with pytest.raises(PublicRecordMissing):second.read(db,'mfds_nutrition','food','SYNTHETIC-FOOD')
+
+
+def test_workflow_cache_preserves_explicitly_disabled_policy(catalog_db):
+    from app.services.substitution_discovery import workflow_catalog
+    _,catalog=catalog_db
+    assert workflow_catalog(catalog,MemoryCache()) is catalog
+
+
+def test_combination_rows_are_bound_to_approved_active_recipe_release(catalog_db):
+    db,catalog=catalog_db
+    recipe_release='10000000-0000-4000-8000-000000000002'
+    db.execute("INSERT INTO public.data_sources VALUES ('mfds_recipe','approved')")
+    db.execute("INSERT INTO public.data_releases VALUES (?,'mfds_recipe','published')",(recipe_release,))
+    db.execute("INSERT INTO public.active_data_releases VALUES ('mfds_recipe',?,1)",(recipe_release,))
+    db.execute("INSERT INTO public.recipes VALUES (?,'r1','토마토 파스타',NULL,NULL,'면 100g, 토마토 50g',NULL)",(recipe_release,))
+    db.execute("INSERT INTO public.recipes VALUES ('inactive','r2','다른 파스타',NULL,NULL,'면 100g',NULL)")
+    statements=[]; db.set_trace_callback(statements.append)
+    release,rows=catalog.combination_recipe_rows(db)
+    assert release==recipe_release and [r['external_id'] for r in rows]==['r1']
+    assert all(s.lstrip().upper().startswith('SELECT') for s in statements)
+    db.set_trace_callback(None)
+    db.execute("UPDATE public.data_sources SET rights_status='pending' WHERE code='mfds_recipe'")
+    assert catalog.combination_recipe_rows(db)==(None,[])
+
+
 @pytest.fixture
 def catalog_db(tmp_path, monkeypatch):
     monkeypatch.setenv('KINI_DB_BACKEND', 'sqlite')
@@ -53,6 +95,15 @@ def test_reads_compact_values_without_private_catalog_copy(catalog_db):
     assert db.execute('SELECT count(*) FROM catalog_foods').fetchone()[0] == 0
     assert _number(Decimal('0.78')) == .78
     assert _number(None) is None
+
+
+def test_food_search_keeps_nulls_and_requires_identity_confirmation(catalog_db):
+    db,catalog=catalog_db
+    result=catalog.food_matches(db,'vegetable')
+    assert len(result)==1 and not result[0]['identity_confirmed']
+    assert result[0]['nutrients']['sugar_g'] is None
+    db.execute("UPDATE public.data_sources SET rights_status='review_required'")
+    assert catalog.food_matches(db,'vegetable')==[]
 
 
 @pytest.mark.parametrize('mutation', [

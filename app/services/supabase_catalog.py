@@ -17,6 +17,23 @@ def _number(value):
 class SupabasePublicCatalog(PublicCatalog):
     _recipe_table = 'public.recipes'
 
+    def food_matches(self, db, term):
+        """Search leads, not an automatic identity mapping or allergy approval."""
+        if not isinstance(term, str) or not 1 <= len(term) <= 80:
+            raise ValueError('공개 식품 검색어를 확인해 주세요.')
+        pointer = self._pointer(db, 'mfds_nutrition')
+        if not pointer: return []
+        contains = 'POSITION(lower(?) IN lower(name))' if getattr(db, 'is_postgres', False) else 'instr(lower(name),lower(?))'
+        rows = db.execute(f'''SELECT external_id,name,basis_amount,basis_unit,
+            energy_kcal,protein_g,carbohydrate_g,fat_g,sodium_mg,sugar_g
+            FROM public.foods WHERE release_id=? AND {contains}>0
+            ORDER BY CASE WHEN name=? THEN 0 ELSE 1 END,name,external_id LIMIT 5''',
+            (pointer['release_id'], term, term))
+        return [{'food_id': r['external_id'], 'release_id': str(pointer['release_id']),
+            'name': r['name'], 'basis_amount': _number(r['basis_amount']), 'basis_unit': r['basis_unit'],
+            'nutrients': {n: _number(r[n]) for n in NUTRIENTS},
+            'identity_confirmed': False} for r in rows]
+
     def context(self, db, source='mfds_nutrition'):
         row = db.execute('''SELECT a.release_id,a.cache_version,s.rights_status,r.status
             FROM public.active_data_releases a

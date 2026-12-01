@@ -28,6 +28,124 @@ const response = (body, status = 200) => ({
   json: async () => body,
 });
 
+test('goal substitutions preserve draft until explicit apply and clear after session changes', async () => {
+  const candidate={ingredient_id:2,name:'synthetic replacement',quantity_g:100};
+  const choices={source_ingredient_id:1,goal:'higher_protein',snapshot:'a'.repeat(64),candidates:[candidate]};
+  const changed={id:7,status:'active',ingredients:[{ingredient_id:2,quantity_g:100}]};
+  const {api,calls}=client(path => identity(path) || response(path.endsWith('/apply') ? changed : choices));
+  await api.login('synthetic','synthetic-password',1);
+  const draft={id:7,status:'active',ingredients:[{ingredient_id:1,quantity_g:100}]};
+  api.state.cooking=draft;
+  await api.substitutions(1,'higher_protein');
+  assert.equal(api.state.cooking,draft);
+  assert.equal(calls.at(-1).body.goal,'higher_protein');
+  await api.applySubstitution(2);
+  assert.equal(calls.at(-1).body.confirmed,true);
+  assert.equal(calls.at(-1).body.snapshot,choices.snapshot);
+  assert.equal(api.state.cooking.ingredients[0].ingredient_id,2);
+  assert.equal(api.state.substitutions,null);
+  api.state.substitutions=choices;
+  api.clearSession();
+  assert.equal(api.state.substitutions,null);
+});
+
+test('a delayed substitution response cannot populate an edited cooking draft', async () => {
+  let release;
+  const {api}=client(path => identity(path) || new Promise(resolve => {release=()=>resolve(response({candidates:[]}));}));
+  await api.login('synthetic','synthetic-password',1);
+  api.state.cooking={id:7,status:'active'};
+  const pending=api.substitutions(1,'higher_protein');
+  api.state.cooking={id:7,status:'active',ingredients:[]};
+  release();
+  await assert.rejects(pending);
+  assert.equal(api.state.substitutions,null);
+});
+
+test('family adjustments and discovery send selected household context and clear on logout', async () => {
+  const {api,calls}=client((path,options) => identity(path) || response(path.endsWith('/adjustments')
+    ? {status:'adjustments_proposed',adjustments:[]} : JSON.parse(options.body).stage==='plan'
+      ? {status:'search_plan_ready',candidates:[],sources:[]} : {status:'substitution_proposals',candidates:[],sources:[]}));
+  await api.login('synthetic','synthetic-password',1);
+  api.selectMembers([3]);
+  await api.familyAdjustments({catalog_recipe_id:'public-recipe'});
+  assert.equal(calls.at(-1).headers.Authorization,'Bearer synthetic-token');
+  assert.equal(calls.at(-1).body.catalog_recipe_id,'public-recipe');
+  assert.deepEqual(Array.from(calls.at(-1).body.participant_ids),[3]);
+  assert.ok(!('height_cm' in calls.at(-1).body));
+  await api.discoverMealSubstitutions({recipe_id:7},'higher_protein');
+  assert.equal(calls.at(-1).body.goal,'higher_protein');
+  assert.ok(api.state.mealAssistance.discovery);
+  api.clearSession(); assert.equal(api.state.mealAssistance,null);
+});
+
+test('discovery continues from evidence to proposals as distinct bounded stages', async () => {
+  const {api,calls}=client((path,options) => {
+    if (identity(path)) return identity(path);
+    const stage=JSON.parse(options.body).stage;
+    return response(stage==='plan' ? {status:'search_plan_ready',candidates:[],sources:[]}
+      : stage==='evidence' ? {status:'evidence_ready',sources:[{url:'https://www.usda.gov/'}],candidates:[]}
+      : stage==='prepare' ? {status:'proposal_ready',sources:[],candidates:[]}
+      : {status:'substitution_proposals',sources:[],candidates:[{source_term:'rice',target_term:'tofu'}]});
+  });
+  await api.login('synthetic','synthetic-password',1); api.selectMembers([3]);
+  await api.discoverMealSubstitutions({catalog_recipe_id:'public-recipe'},'higher_protein');
+  const stages=calls.filter(c=>c.path==='/api/meal-plans/substitutions');
+  assert.equal(stages.length,4);
+  assert.equal(stages[0].body.stage,'plan'); assert.equal(stages[1].body.stage,'evidence');
+  assert.equal(stages[2].body.stage,'prepare'); assert.equal(stages[3].body.stage,'propose');
+  assert.equal(api.state.mealAssistance.discovery.status,'substitution_proposals');
+});
+
+test('unsupported recipe combinations are displayed without continuing search stages', async () => {
+  const {api,calls}=client(path=>identity(path) || response(path.endsWith('/adjustments')
+    ? {status:'meal_combination_unverified',adjustments:[],message:'조합 근거 부족'}
+    : {status:'meal_combination_unverified',candidates:[],sources:[],message:'조합 근거 부족'}));
+  await api.login('synthetic','synthetic-password',1);
+  api.selectMembers([3]);
+  assert.equal((await api.familyAdjustments({recipe_id:7})).status,'meal_combination_unverified');
+  const before=calls.length;
+  assert.equal((await api.discoverMealSubstitutions({recipe_id:7})).status,'meal_combination_unverified');
+  assert.equal(calls.length-before,1);
+  assert.equal(api.state.mealAssistance.discovery.candidates.length,0);
+});
+
+test('missing DB combination is verified in a separate external recipe request', async () => {
+  const {api,calls}=client((path,options)=>{
+    if(identity(path)) return identity(path);
+    const stage=JSON.parse(options.body).stage;
+    return response(stage==='plan' ? {status:'search_plan_ready',candidates:[],sources:[]}
+      :stage==='evidence' ? {status:'evidence_ready',candidates:[],sources:[{url:'https://www.usda.gov/'},{url:'https://www.10000recipe.com/recipe/2'}]}
+      :stage==='prepare' ? {status:'proposal_ready',candidates:[],sources:[]}
+      :stage==='propose' ? {status:'combination_verification_required',pending_candidate_count:1,candidates:[],sources:[]}
+      :{status:'substitution_proposals',candidates:[{source_term:'면',target_term:'두부면',combination_support:{supported:true}}],sources:[]});
+  });
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+  await api.discoverMealSubstitutions({catalog_recipe_id:'public-recipe'});
+  assert.equal(calls.at(-1).body.stage,'verify');
+  assert.equal(calls.at(-1).body.candidate_index,0);
+  assert.equal(api.state.mealAssistance.discovery.candidates.length,1);
+  assert.equal(calls.filter(call=>call.body?.stage==='prepare').length,1);
+});
+
+test('valid cached inspection uses two calls and expired inspection still fails closed', async () => {
+  for (const expired of [false,true]) {
+    const {api,calls}=client((path,options)=>{
+      if(identity(path))return identity(path);
+      const stage=JSON.parse(options.body).stage;
+      if(stage==='plan')return response({status:'evidence_ready',candidates:[],sources:[{url:'https://www.usda.gov/'}],inspection_ready_sources:[0]});
+      assert.equal(stage,'propose');
+      return response(expired ? {status:'inspection_required',candidates:[],sources:[]}
+        :{status:'substitution_proposals',candidates:[{source_term:'면',target_term:'두부면'}],sources:[]});
+    });
+    await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+    if(expired)await assert.rejects(api.discoverMealSubstitutions({catalog_recipe_id:'public-recipe'}));
+    else assert.equal((await api.discoverMealSubstitutions({catalog_recipe_id:'public-recipe'})).candidates.length,1);
+    const requests=calls.filter(call=>call.path==='/api/meal-plans/substitutions');
+    assert.deepEqual(requests.map(call=>call.body.stage),['plan','propose']);
+    if(expired)assert.equal(api.state.mealAssistance.discovery,null);
+  }
+});
+
 test("meal feedback uses authenticated PUT and invalidates old recommendation", async () => {
   const {api,calls}=client(path => identity(path) || response({record_id:7,member_id:3,scope:"meal",revision:1}));
   await api.login("synthetic","synthetic-password",1);
