@@ -8,8 +8,8 @@ import argparse
 import hashlib
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_TABLES = ('data_sources', 'data_releases', 'active_data_releases', 'catalog_foods',
-                 'catalog_recipes', 'catalog_recipe_steps', 'catalog_recipe_nutrients')
+PUBLIC_TABLES = ('data_sources', 'data_releases', 'active_data_releases', 'foods',
+                 'recipes', 'recipe_steps', 'recipe_nutrients')
 WRITE_TABLES = ('households', 'members', 'local_accounts', 'account_households', 'auth_sessions',
     'local_account_sessions', 'member_preferences', 'member_allergies', 'member_health_constraints',
     'member_nutrition_targets', 'inventory_items', 'inventory_events', 'inventory_sync_state',
@@ -45,7 +45,7 @@ SET LOCAL ROLE kini_migrator;
 SET LOCAL search_path = kini_private, pg_catalog;
 '''
     migrations = sorted((ROOT / 'db/migrations').glob('*.sql'))
-    if len(migrations) != 14:
+    if len(migrations) != 15 or migrations[-1].name != '015_mvp_data_foundation.sql':
         raise ValueError('Review a new migration set before deployment')
     for path in migrations:
         contents = path.read_text(encoding='utf-8')
@@ -57,6 +57,9 @@ SET LOCAL search_path = kini_private, pg_catalog;
 -- Household isolation remains the server's authenticated object checks.
 DO $rls$ DECLARE t record; BEGIN
     FOR t IN SELECT tablename FROM pg_tables WHERE schemaname='kini_private' LOOP
+        IF t.tablename IN ('consent_records', 'member_profile_state', 'evaluation_runs', 'event_log', 'ai_call_log', 'meal_drafts', 'meal_draft_items', 'meal_save_requests', 'meal_intake_state', 'meal_save_results', 'nutrition_intake_status', 'nutrition_recalc_jobs', 'member_meal_skips', 'meal_reminder_settings', 'meal_reminders', 'meal_reminder_deliveries', 'inventory_restore_offers', 'inventory_restore_items') THEN
+            CONTINUE;
+        END IF;
         EXECUTE format('ALTER TABLE kini_private.%I ENABLE ROW LEVEL SECURITY', t.tablename);
         IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname='kini_private'
             AND tablename=t.tablename AND policyname='kini_app_backend_access') THEN
@@ -68,7 +71,13 @@ RESET ROLE;
 REVOKE ALL ON ALL TABLES IN SCHEMA kini_private FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA kini_private FROM PUBLIC, anon, authenticated, service_role;
 GRANT USAGE ON SCHEMA kini_private, public TO kini_app;
-GRANT SELECT ON ALL TABLES IN SCHEMA kini_private TO kini_app;
+-- Only the existing backend-policy tables are readable by the legacy app.
+DO $read_grants$ DECLARE t record; BEGIN
+    FOR t IN SELECT tablename FROM pg_policies
+        WHERE schemaname='kini_private' AND policyname='kini_app_backend_access' LOOP
+        EXECUTE format('GRANT SELECT ON kini_private.%I TO kini_app', t.tablename);
+    END LOOP;
+END $read_grants$;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA kini_private TO kini_app;
 GRANT INSERT ON kini_private.meal_data_context TO kini_app;
 GRANT INSERT, UPDATE ON kini_private.meal_feedback TO kini_app;

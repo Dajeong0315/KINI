@@ -1,0 +1,101 @@
+erDiagram
+  local_accounts ||--o{ account_households : account_id
+  households ||--o{ account_households : household_id
+  account_households ||--o{ auth_sessions : account_id_household_id
+  local_accounts ||--o{ local_account_sessions : account_id
+  households ||--o{ members : household_id
+  members ||--o{ member_allergies : member_id
+  members ||--o{ member_health_constraints : member_id
+  members ||--o{ member_preferences : member_id
+  members ||--o{ member_nutrition_targets : member_id
+  households ||--o{ inventory_items : household_id
+  ingredients |o--o{ inventory_items : ingredient_id
+  households ||--o{ inventory_events : household_id
+  inventory_items |o--o{ inventory_events : inventory_item_id
+  households ||--o| inventory_sync_state : household_id
+  inventory_events ||--o| inventory_event_changes : event_id
+  inventory_items ||--o{ inventory_event_changes : inventory_item_id
+  ingredients ||--o{ inventory_event_changes : ingredient_id
+  local_accounts ||--o{ inventory_event_changes : confirmed_by
+  local_accounts {
+    uuid id PK
+    text login_name UK
+    text password_hash
+    boolean active
+  }
+  account_households {
+    uuid account_id PK,FK
+    bigint household_id PK,FK
+    text role
+  }
+  auth_sessions {
+    text token_hash PK
+    uuid account_id FK
+    bigint household_id FK
+    bigint expires_at
+    bigint revoked_at
+  }
+  local_account_sessions {
+    text token_hash PK
+    uuid account_id FK
+    bigint expires_at
+    bigint revoked_at
+  }
+  households {
+    bigint id PK
+    text name
+  }
+  members {
+    bigint id PK
+    bigint household_id FK
+    text name
+    integer age
+    double height_cm
+    double weight_kg
+    text activity_level
+    text reference_sex
+  }
+  member_nutrition_targets {
+    bigint member_id PK,FK
+    text nutrient PK
+    double amount
+    text source_type
+  }
+  ingredients {
+    bigint id PK
+    text name UK
+  }
+  inventory_items {
+    bigint id PK
+    bigint household_id FK
+    bigint ingredient_id FK
+    double quantity
+    text unit
+    double quantity_g
+    text data_status
+    boolean label_confirmed
+    text storage_location
+    text package_state
+  }
+  inventory_events {
+    bigint id PK
+    bigint household_id FK
+    uuid client_event_id
+    text action
+    text status
+    bigint inventory_item_id FK
+    text payload_sha256
+  }
+  inventory_event_changes {
+    bigint event_id PK,FK
+    bigint ingredient_id FK
+    bigint inventory_item_id FK
+    double quantity_g
+    double before_quantity_g
+    double after_quantity_g
+    uuid confirmed_by FK
+  }
+  inventory_sync_state {
+    bigint household_id PK,FK
+    bigint inventory_version
+  }

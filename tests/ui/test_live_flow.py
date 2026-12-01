@@ -133,13 +133,29 @@ def test_published_recipes_are_visible_on_menu_screen(live, browser_page):
     page = browser_page
     image = bytes.fromhex('47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b')
     page.route(photo, lambda route: route.fulfill(body=image, content_type='image/gif'))
+    estimate_label = '예상 조리시간 약 1시간 5분 · 준비·대기 포함'
+
+    def add_recipe_estimate(route):
+        response = route.fetch()
+        payload = response.json()
+        items = payload['items'] if 'items' in payload else [payload['item']]
+        for item in items:
+            if item['external_id'] == 'R1':
+                item['estimated_cook_time_minutes'] = 65
+        route.fulfill(response=response, json=payload)
+
+    page.route(lambda url: url in (
+        f'{base}/api/data/catalog/recipes?offset=0', f'{base}/api/data/catalog/recipes/R1',
+    ), add_recipe_estimate)
     page.goto(base + '/fridge#recommend')
     sign_in(page)
     catalog = page.get_by_role('heading', name='식약처 레시피', exact=True).locator('..')
     assert catalog.locator('img').get_attribute('src') == photo
+    assert catalog.get_by_text(estimate_label, exact=True).is_visible()
     catalog.get_by_role('button', name='공개 레시피 1 조리법 보기', exact=True).click()
     dialog = page.get_by_role('dialog')
     dialog.get_by_text('두부 100g', exact=True).wait_for()
+    assert dialog.get_by_text(estimate_label, exact=True).is_visible()
     assert dialog.get_by_text('두부를 찐다.', exact=True).is_visible()
     assert dialog.get_by_text('식약처 제공 · 1인분 기준', exact=True).is_visible()
     assert dialog.get_by_text('110 kcal', exact=True).is_visible()
