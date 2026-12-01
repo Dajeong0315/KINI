@@ -51,13 +51,18 @@
       ).join("");
       return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     }
-    async function request(path, body, authenticated = path !== "/api/auth/login" && Boolean(token), method) {
+    async function request(path, body, authenticated = path !== "/api/auth/login" && Boolean(token), method,
+      { signal, binary = false } = {}) {
       if (authenticated && (!token || Date.now() >= state.session.expiresAt)) {
         clearSession();
         throw new APIError("다시 로그인해 주세요.", 401);
       }
       const c = new AbortController(),
         timer = setTimeout(() => c.abort(), path === '/api/recommendations' ? 40000 : 20000);
+      const cancel = () => c.abort();
+      if (signal?.aborted) cancel();
+      else signal?.addEventListener("abort", cancel, { once: true });
+      const multipart = typeof FormData !== "undefined" && body instanceof FormData;
       const issuedEpoch = sessionEpoch;
       try {
         const r = await fetchImpl(path, {
@@ -65,17 +70,17 @@
           headers: {
             Accept: "application/json",
             ...(authenticated ? { Authorization: `Bearer ${token}` } : {}),
-            ...(body === undefined
+            ...(body === undefined || multipart
               ? {}
               : { "Content-Type": "application/json" }),
           },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          ...(body === undefined ? {} : { body: multipart ? body : JSON.stringify(body) }),
           signal: c.signal,
           cache: "no-store",
         });
         let v;
         try {
-          v = await r.json();
+          v = binary && r.ok ? await r.arrayBuffer() : await r.json();
         } catch {
           throw new APIError("서버 응답을 읽을 수 없습니다.", r.status);
         }
@@ -98,6 +103,7 @@
         );
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
       }
     }
     function unlocked() {
@@ -320,7 +326,7 @@
       state.recordDetail = result;
       return result;
     }
-    async function recommend(c, more = false) {
+    async function recommend(c, more = false, { recipeExternalId } = {}) {
       unlocked();
       const prior =
         state.result?.recommendations?.map((r) => r.recipe_id) || [];
@@ -337,6 +343,7 @@
             purchase_allowed: !!c.purchase_allowed,
             excluded_ingredients: c.excluded_ingredients || [],
             excluded_recipe_ids: seen,
+            ...(recipeExternalId ? { inventory_recipe_external_id: recipeExternalId } : {}),
           },
           true,
         );

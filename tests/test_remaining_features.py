@@ -94,6 +94,7 @@ def test_recipe_instructions_require_review_and_unchanged_ingredients(store, tmp
         recipe = db.execute('SELECT id,name,servings FROM recipes ORDER BY id LIMIT 1').fetchone()
         link_file.write_text('{"version":1,"links":[]}', encoding='utf-8')
         assert module.instructions(db, recipe['id'])['status'] == 'unlinked'
+        assert module.linked_recipe_id(db, 'synthetic-recipe') is None
         link = dict(recipe_id=recipe['id'], expected_recipe_name=recipe['name'], servings=recipe['servings'],
                     ingredients_sha256=module.ingredient_fingerprint(db, recipe['id']),
                     reviewed_at='2030-01-01', review_evidence='synthetic review', external_id='synthetic-recipe',
@@ -105,6 +106,8 @@ def test_recipe_instructions_require_review_and_unchanged_ingredients(store, tmp
                 return SimpleNamespace(item=dict(external_id=external_id, release_id='synthetic-release', name='synthetic source', steps=['synthetic instruction']))
         monkeypatch.setattr(module, 'service', Catalog)
         assert module.instructions(db, recipe['id'])['steps'] == ['synthetic instruction']
+        assert module.linked_recipe_id(db, 'synthetic-recipe') == recipe['id']
         with db:
             db.execute('UPDATE recipe_ingredients SET quantity_g=quantity_g+1 WHERE recipe_id=?', (recipe['id'],))
         assert module.instructions(db, recipe['id'])['status'] == 'unlinked'
+        assert module.linked_recipe_id(db, 'synthetic-recipe') is None

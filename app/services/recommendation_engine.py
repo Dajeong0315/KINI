@@ -15,7 +15,7 @@ from .meal_feedback_personalization import current_facts, recipe_effect, POLICY_
 RULES_VERSION='1.4-preference-aliases'
 NUTRIENTS=('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg')
 
-def recommend(db, req, *, persist=True):
+def recommend(db, req, *, persist=True, only_recipe_id=None):
     nutrition_provider = RecommendationNutritionProvider()
     initial_catalog = catalog_context(db)
     release_pointer=db.execute('SELECT nutrition_release_id,allergen_reference_version_id FROM data_release_pointers WHERE id=1').fetchone()
@@ -52,6 +52,8 @@ def recommend(db, req, *, persist=True):
     candidates=[]; excluded=[]
     for recipe_row in recipe_candidates(db):
         recipe=dict(recipe_row)
+        if only_recipe_id is not None and recipe['id'] != only_recipe_id:
+            continue
         if recipe['id'] in req.get('excluded_recipe_ids', []):
             excluded.append({'recipe_id':recipe['id'],'name':recipe['name'],'reasons':['이전에 표시한 메뉴 제외']})
             continue
