@@ -599,6 +599,7 @@
       appendRecipePhoto(preview, item);
       const content = node("div");
       content.append(node("h3", item.name), ...describe(item));
+      appendRecipeTimeEstimate(content, item);
       preview.append(content);
       const detail = button("조리법 보기", () => showPublicRecipe(item.external_id));
       detail.setAttribute("aria-label", `${item.name} 조리법 보기`);
@@ -613,6 +614,7 @@
       const { item } = await api.publicRecipe(id);
       const content = node("div", undefined, "recipe-detail");
       appendRecipePhoto(content, item, true);
+      appendRecipeTimeEstimate(content, item);
       content.append(node("h3", "영양 정보"));
       publicRecipeNutrition(content, item.nutrition);
       const steps = node("ol");
@@ -620,6 +622,17 @@
       content.append(node("h3", "재료"), note(item.ingredients_text), node("h3", "조리 순서"), steps);
       openDialog(item.name, content);
     });
+  }
+
+  function appendRecipeTimeEstimate(root, item) {
+    const minutes = item.estimated_cook_time_minutes;
+    if (!Number.isInteger(minutes) || minutes <= 0) return;
+    const days = Math.floor(minutes / 1440);
+    const hours = Math.floor((minutes % 1440) / 60);
+    const remainder = minutes % 60;
+    const duration = [days && `${days}일`, hours && `${hours}시간`, remainder && `${remainder}분`]
+      .filter(Boolean).join(" ");
+    root.append(note(`예상 조리시간 약 ${duration} · 준비·대기 포함`));
   }
 
   function appendRecipePhoto(root, item, detail = false) {
