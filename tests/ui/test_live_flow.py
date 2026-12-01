@@ -133,24 +133,200 @@ def test_published_recipes_are_visible_on_menu_screen(live, browser_page):
     page = browser_page
     image = bytes.fromhex('47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b')
     page.route(photo, lambda route: route.fulfill(body=image, content_type='image/gif'))
+    estimate_label = '예상 조리시간 약 1시간 5분 · 준비·대기 포함'
+
+    def add_recipe_estimate(route):
+        response = route.fetch()
+        payload = response.json()
+        items = payload['items'] if 'items' in payload else [payload['item']]
+        for item in items:
+            if item['external_id'] == 'R1':
+                item['estimated_cook_time_minutes'] = 65
+        route.fulfill(response=response, json=payload)
+
+    page.route(lambda url: url in (
+        f'{base}/api/data/catalog/recipes?offset=0', f'{base}/api/data/catalog/recipes/R1',
+    ), add_recipe_estimate)
     page.goto(base + '/fridge#recommend')
     sign_in(page)
     catalog = page.get_by_role('heading', name='식약처 레시피', exact=True).locator('..')
     assert catalog.locator('img').get_attribute('src') == photo
+    assert catalog.get_by_text(estimate_label, exact=True).is_visible()
     catalog.get_by_role('button', name='공개 레시피 1 조리법 보기', exact=True).click()
     dialog = page.get_by_role('dialog')
     dialog.get_by_text('두부 100g', exact=True).wait_for()
+    assert dialog.get_by_text(estimate_label, exact=True).is_visible()
     assert dialog.get_by_text('두부를 찐다.', exact=True).is_visible()
     assert dialog.get_by_text('식약처 제공 · 1인분 기준', exact=True).is_visible()
     assert dialog.get_by_text('110 kcal', exact=True).is_visible()
     assert dialog.get_by_text('2.1 g', exact=True).is_visible()
     assert dialog.get_by_role('img', name='공개 레시피 1 완성 사진', exact=True).get_attribute('src') == photo
+    assert dialog.get_by_role('button', name='조리 시작', exact=True).count() == 0
     page.keyboard.press('Escape')
     catalog.get_by_role('button', name='다음 레시피', exact=True).click()
     catalog.get_by_role('heading', name='공개 레시피 7', exact=True).wait_for()
     assert catalog.get_by_role('button', name='다음 레시피', exact=True).is_disabled()
     assert page.locator('.recipe-option').count() == 0
     assert page.request.get(base + '/api/data/catalog/recipes?member_id=3').status == 400
+
+
+@pytest.mark.parametrize('device, extra_ingredients', [
+    ('fridge', ', 우유 30g, 소금 약간'),
+    ('mobile', ''),
+])
+def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browser_page, device, extra_ingredients):
+    from app.services.catalog_repository import publish, stage, validate
+    from app.services.recommendation_repository import open_db
+
+    ingredients = '두부 100g' + extra_ingredients
+    steps = ['두부를 자른다.', '두부를 찐다.']
+    with closing(open_db(seed_demo=False)) as db:
+        release = stage(db, 'mfds_recipe', [{
+            'kind': 'recipe', 'external_id': 'inventory-tofu', 'name': '두부찜',
+            'ingredients_text': ingredients, 'steps': [f'{index}. {step}' for index, step in enumerate(steps, 1)],
+            'nutrition': {'basis_amount': 1, 'basis_unit': 'serving',
+                          'nutrients': {'energy_kcal': 110, 'protein_g': 2.1, 'sodium_mg': 8}},
+        }], source_revision='fixture')
+        assert validate(db, release) == []
+        db.execute("UPDATE catalog_data_sources SET rights_status='approved' WHERE code='mfds_recipe'")
+        publish(db, release)
+
+    base, _ = live
+    page = browser_page
+    page.add_init_script("""
+      const voice = window.testCookingVoice = {
+        opened: 0, stopped: 0, playing: 0, closed: 0, speaking: false, calls: [],
+        async transport({ action, recipeExternalId, state, recording, signal, apiRequest }) {
+          voice.signal = signal;
+          voice.calls.push({
+            action, recipeExternalId, previousStep: state?.step_index ?? null,
+            recording: recording ? await recording.text() : null,
+            hasApiRequest: typeof apiRequest === "function",
+          });
+          return {
+            state: { mode: "listening", step_index: action === "start" ? 0 : 1 },
+            answer: action === "start" ? "조리 안내를 시작할게요." : "2단계. 두부를 찐다.",
+            audio: { listen: true },
+            speech: new ArrayBuffer(1),
+          };
+        },
+      };
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        value: async () => {
+          voice.opened++;
+          const track = { stop: () => voice.stopped++ };
+          return { getTracks: () => [track], getAudioTracks: () => [track] };
+        },
+      });
+      window.MediaRecorder = class {
+        static isTypeSupported() { return true; }
+        constructor() { this.state = "inactive"; this.mimeType = "audio/webm"; }
+        start() { this.state = "recording"; }
+        stop() {
+          this.state = "inactive";
+          this.ondataavailable({ data: new Blob(["microphone capture"]) });
+          this.onstop();
+        }
+      };
+      window.AudioContext = class {
+        constructor() { this.state = "running"; }
+        async resume() {}
+        async close() { this.state = "closed"; voice.closed++; }
+        async decodeAudioData() { return {}; }
+        createMediaStreamSource() { return { connect() {} }; }
+        createAnalyser() {
+          return { fftSize: 8, getFloatTimeDomainData: samples => samples.fill(voice.speaking ? 0.1 : 0) };
+        }
+        createBufferSource() {
+          return {
+            connect() {},
+            disconnect() { voice.playing = 0; },
+            start() {
+              voice.playing++;
+              if (voice.playing === 1 && !voice.welcomeHeard) {
+                voice.welcomeHeard = true;
+                setTimeout(() => { voice.playing--; this.onended(); }, 10);
+              }
+            },
+          };
+        }
+      };
+    """)
+    if device == 'fridge':
+        page.set_viewport_size({'width': 1280, 'height': 800})
+    page.goto(f'{base}/{device}#recommend')
+    if device == 'fridge':
+        page.evaluate('() => { window.KiniCookingVoiceApi = window.testCookingVoice.transport; }')
+    sign_in(page)
+    writes = []
+
+    def capture_write(request):
+        if request.method == 'POST' and '/api/' in request.url:
+            writes.append(request.url)
+
+    page.on('request', capture_write)
+    inventory = page.get_by_role('heading', name='냉장고 속 재료로 만들 수 있는 메뉴').locator('..')
+    inventory.get_by_role('button', name='두부찜 조리법 보기').click()
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_text(ingredients, exact=True).wait_for()
+    if extra_ingredients:
+        assert dialog.get_by_text('부족한 재료 · 우유 30g', exact=True).is_visible()
+        assert dialog.get_by_text('원문 확인 · 소금 약간', exact=True).is_visible()
+
+    start = dialog.get_by_role('button', name='조리 시작', exact=True)
+    assert start.is_disabled()
+    assert page.evaluate('window.testCookingVoice.opened') == 0
+    dialog.get_by_role('checkbox', name='사용할 재료·분량과 알레르기 조건을 확인했습니다').check()
+    start.click()
+
+    page.wait_for_url(f'{base}/{device}#cook')
+    assert not dialog.is_visible()
+    cooking = page.locator('[data-view=cook]')
+    assert cooking.get_by_role('heading', name='두부찜', exact=True).is_visible()
+    materials = cooking.get_by_role('heading', name='사용할 재료', exact=True).locator('..')
+    assert materials.get_by_text('원문 인분 미제공', exact=True).is_visible()
+    assert materials.get_by_text('식약처 제공 · 1인분 기준', exact=True).is_visible()
+    assert materials.get_by_text('110 kcal', exact=True).is_visible()
+    assert materials.get_by_text('2.1 g', exact=True).is_visible()
+    assert materials.get_by_text('8 mg', exact=True).is_visible()
+    assert materials.get_by_text(ingredients, exact=True).is_visible()
+    if extra_ingredients:
+        assert materials.get_by_text('부족한 재료 · 우유 30g', exact=True).is_visible()
+        assert materials.get_by_text('원문 확인 · 소금 약간', exact=True).is_visible()
+    assert materials.get_by_label('변경할 정확한 재료명').is_disabled()
+    assert materials.get_by_role('button', name='변경 및 영양 재검증').is_disabled()
+    assert cooking.get_by_role('listitem').all_text_contents() == steps
+    assert cooking.get_by_role('button', name='다음 단계', exact=True).count() == 0
+    if device == 'mobile':
+        cooking.get_by_text('음성 서비스 연결 대기 중', exact=True).wait_for()
+        assert page.evaluate('window.testCookingVoice.opened') == 0
+        cooking.get_by_role('button', name='안내 종료', exact=True).click()
+        page.wait_for_url(f'{base}/{device}#recommend')
+        assert not writes
+        return
+
+    cooking.get_by_text('듣는 중', exact=True).wait_for()
+    assert page.evaluate('window.testCookingVoice.opened') == 1
+    page.evaluate("""
+      window.testCookingVoice.speaking = true;
+      setTimeout(() => { window.testCookingVoice.speaking = false; }, 180);
+    """)
+    cooking.get_by_text(f'2단계. {steps[1]}', exact=True).wait_for()
+    cooking.get_by_text('음성 안내 중', exact=True).wait_for()
+    assert cooking.get_by_role('listitem').all_text_contents() == steps
+    assert page.evaluate('window.testCookingVoice.playing') == 1
+    cooking.get_by_role('button', name='안내 종료', exact=True).click()
+    page.wait_for_url(f'{base}/{device}#recommend')
+    assert page.evaluate('([window.testCookingVoice.stopped, window.testCookingVoice.playing, window.testCookingVoice.closed])') == [1, 0, 1]
+    assert page.get_by_role('button', name='진행 중인 조리 보기').count() == 0
+    assert page.evaluate('window.testCookingVoice.signal.aborted')
+    assert page.evaluate('window.testCookingVoice.calls') == [
+        {'action': 'start', 'recipeExternalId': 'inventory-tofu', 'previousStep': None,
+         'recording': None, 'hasApiRequest': True},
+        {'action': 'utterance', 'recipeExternalId': 'inventory-tofu', 'previousStep': 0,
+         'recording': 'microphone capture', 'hasApiRequest': True},
+    ]
+    assert not writes
 
 
 @pytest.mark.parametrize('viewport_width', [390, 1280])
@@ -247,21 +423,65 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     assert dialog.get_by_label('비선호 음식 (쉼표 구분)', exact=True).input_value() == '고수, 버섯'
 
 
-@pytest.mark.parametrize('width', [390, 1280])
-def test_real_api_cooking_and_saved_nutrition(live, browser_page, width):
+@pytest.mark.parametrize('width, from_inventory', [(390, False), (1280, False), (1280, True)])
+def test_real_api_cooking_and_saved_nutrition(live, browser_page, tmp_path, monkeypatch, width, from_inventory):
     base, _ = live
     page = browser_page
     page.set_viewport_size({'width': width, 'height': 844 if width == 390 else 800})
-    open_recommend(page, base, from_home=True)
-    assert page.locator('#recommendation-status').get_attribute('data-state') == 'recommendations_available'
-    assert page.locator('.recipe-option').count() > 0
-    Path('output/ui').mkdir(parents=True,exist_ok=True)
-    page.screenshot(path=f'output/ui/live-recommend-{width}.png',full_page=True)
-    recipe = page.locator('.recipe-option').filter(has_text='두부').first
-    recipe_name = recipe.get_by_role('heading').inner_text()
-    recipe.get_by_role('button').click()
-    page.get_by_label('실제 재료·분량 및 데이터 품질을 확인했습니다').check()
+    if from_inventory:
+        from app.services import recipe_instructions
+        from app.services.catalog_repository import publish, stage, validate
+        from app.services.recommendation_repository import open_db
+
+        recipe_name = '두부 버섯밥'
+        instructions = ['쌀을 씻는다.', '두부와 버섯을 넣어 익힌다.']
+        recipe_external_id = 'approved-inventory-tofu'
+        with closing(open_db(seed_demo=False)) as db:
+            recipe = db.execute('SELECT id, name, servings FROM recipes WHERE name=?', (recipe_name,)).fetchone()
+            release = stage(db, 'mfds_recipe', [{
+                'kind': 'recipe', 'external_id': recipe_external_id, 'name': recipe_name,
+                'ingredients_text': '쌀 400g, 두부 400g, 버섯 300g',
+                'servings': recipe['servings'], 'steps': instructions,
+            }], source_revision='fixture')
+            assert validate(db, release) == []
+            db.execute("UPDATE catalog_data_sources SET rights_status='approved' WHERE code='mfds_recipe'")
+            publish(db, release)
+            link = {
+                'recipe_id': recipe['id'], 'expected_recipe_name': recipe['name'],
+                'servings': recipe['servings'], 'external_id': recipe_external_id,
+                'ingredients_sha256': recipe_instructions.ingredient_fingerprint(db, recipe['id']),
+                'reviewed_at': '2026-12-01', 'review_evidence': 'synthetic test mapping',
+                'release_id': release, 'expected_public_name': recipe_name,
+            }
+        links = tmp_path / 'instruction-links.json'
+        links.write_text(json.dumps({'version': 1, 'links': [link]}), encoding='utf-8')
+        monkeypatch.setattr(recipe_instructions, 'LINKS', links)
+        open_recommend(page, base)
+        stock = page.get_by_role('heading', name='냉장고 속 재료로 만들 수 있는 메뉴').locator('..')
+        stock.get_by_role('button', name=f'{recipe_name} 조리법 보기').click()
+        page.get_by_label('사용할 재료·분량과 알레르기 조건을 확인했습니다').check()
+    else:
+        open_recommend(page, base, from_home=True)
+        assert page.locator('#recommendation-status').get_attribute('data-state') == 'recommendations_available'
+        assert page.locator('.recipe-option').count() > 0
+        Path('output/ui').mkdir(parents=True,exist_ok=True)
+        page.screenshot(path=f'output/ui/live-recommend-{width}.png',full_page=True)
+        recipe = page.locator('.recipe-option').filter(has_text='두부').first
+        recipe_name = recipe.get_by_role('heading').inner_text()
+        recipe.get_by_role('button').click()
+        page.get_by_label('실제 재료·분량 및 데이터 품질을 확인했습니다').check()
     page.get_by_role('button', name='조리 시작', exact=True).click()
+    page.get_by_text('음성 서비스 연결 대기 중', exact=True).wait_for()
+    materials = page.get_by_role('heading', name='사용할 재료', exact=True).locator('..')
+    assert materials.get_by_text('서버 계산 1인분 영양', exact=True).is_visible()
+    assert materials.get_by_role('button', name='변경 및 영양 재검증').is_enabled()
+    if from_inventory:
+        assert page.locator('#cooking-guide-steps li').all_text_contents() == instructions
+    page.get_by_role('button', name='안내 종료', exact=True).click()
+    page.wait_for_url(f'{base}/mobile#recommend')
+    page.get_by_role('button', name='진행 중인 조리 보기', exact=True).click()
+    page.wait_for_url(f'{base}/mobile#cook')
+    assert page.get_by_text('음성 안내가 종료되었어요.', exact=True).is_visible()
     page.get_by_label('변경할 정확한 재료명').fill('버섯')
     page.get_by_label('이번 조리 총 사용량').fill('0')
     page.get_by_role('button', name='변경 및 영양 재검증').click()

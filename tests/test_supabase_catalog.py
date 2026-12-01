@@ -21,12 +21,12 @@ def catalog_db(tmp_path, monkeypatch):
         CREATE TABLE public.data_sources(code TEXT PRIMARY KEY,rights_status TEXT);
         CREATE TABLE public.data_releases(id TEXT PRIMARY KEY,source_code TEXT,status TEXT);
         CREATE TABLE public.active_data_releases(source_code TEXT,release_id TEXT,cache_version INTEGER);
-        CREATE TABLE public.catalog_foods(release_id TEXT,external_id TEXT,name TEXT,basis_amount REAL,
+        CREATE TABLE public.foods(release_id TEXT,external_id TEXT,name TEXT,basis_amount REAL,
             basis_unit TEXT,energy_kcal REAL,protein_g REAL,carbohydrate_g REAL,fat_g REAL,sodium_mg REAL,sugar_g REAL);
-        CREATE TABLE public.catalog_recipes(release_id TEXT,external_id TEXT,name TEXT,servings REAL,
+        CREATE TABLE public.recipes(release_id TEXT,external_id TEXT,name TEXT,servings REAL,
             cook_time_minutes INTEGER,ingredients_text TEXT,image_url TEXT);
-        CREATE TABLE public.catalog_recipe_steps(release_id TEXT,recipe_id TEXT,step_no INTEGER,instruction TEXT);
-        CREATE TABLE public.catalog_recipe_nutrients(release_id TEXT,recipe_id TEXT,nutrient TEXT,
+        CREATE TABLE public.recipe_steps(release_id TEXT,recipe_id TEXT,step_no INTEGER,instruction TEXT);
+        CREATE TABLE public.recipe_nutrients(release_id TEXT,recipe_id TEXT,nutrient TEXT,
             amount REAL,basis_amount REAL,basis_unit TEXT);
         CREATE TABLE public_catalog_ingredient_links(ingredient_id INTEGER PRIMARY KEY,release_id TEXT,
             food_id TEXT,expected_name TEXT,reviewed_at TEXT,review_evidence TEXT);
@@ -34,7 +34,7 @@ def catalog_db(tmp_path, monkeypatch):
     db.execute("INSERT INTO public.data_sources VALUES ('mfds_nutrition','approved')")
     db.execute("INSERT INTO public.data_releases VALUES (?,'mfds_nutrition','published')", (RELEASE,))
     db.execute("INSERT INTO public.active_data_releases VALUES ('mfds_nutrition',?,1)", (RELEASE,))
-    db.execute("INSERT INTO public.catalog_foods VALUES (?,'SYNTHETIC-FOOD','synthetic raw vegetable',100,'g',40,2,8,0,20,NULL)", (RELEASE,))
+    db.execute("INSERT INTO public.foods VALUES (?,'SYNTHETIC-FOOD','synthetic raw vegetable',100,'g',40,2,8,0,20,NULL)", (RELEASE,))
     db.execute("INSERT INTO public_catalog_ingredient_links VALUES (3,?,'SYNTHETIC-FOOD','synthetic raw vegetable','2026-11-27','synthetic review')", (RELEASE,))
     db.commit()
     yield db, SupabasePublicCatalog(DisabledCache())
@@ -63,10 +63,10 @@ def test_reads_compact_values_without_private_catalog_copy(catalog_db):
     "DELETE FROM public_catalog_ingredient_links",
     "UPDATE public_catalog_ingredient_links SET expected_name='different product'",
     "UPDATE public_catalog_ingredient_links SET release_id='stale-release'",
-    "UPDATE public.catalog_foods SET basis_unit='ml'",
-    "UPDATE public.catalog_foods SET basis_amount=0",
-    "UPDATE public.catalog_foods SET sodium_mg=NULL",
-    "UPDATE public.catalog_foods SET protein_g=-1",
+    "UPDATE public.foods SET basis_unit='ml'",
+    "UPDATE public.foods SET basis_amount=0",
+    "UPDATE public.foods SET sodium_mg=NULL",
+    "UPDATE public.foods SET protein_g=-1",
 ])
 def test_cloud_rejects_invalid_or_missing_data_without_demo_success(catalog_db, mutation):
     db, catalog = catalog_db
@@ -96,10 +96,10 @@ def test_recipe_unknown_servings_are_preserved(catalog_db):
     db.execute("INSERT INTO public.data_releases VALUES (?,'mfds_recipe','published')", (recipe_release,))
     db.execute("INSERT INTO public.active_data_releases VALUES ('mfds_recipe',?,1)", (recipe_release,))
     image = 'https://www.foodsafetykorea.go.kr/example/recipe.jpg'
-    db.execute("""INSERT INTO public.catalog_recipes VALUES
+    db.execute("""INSERT INTO public.recipes VALUES
         (?,'SYNTHETIC-RECIPE','synthetic recipe',NULL,NULL,'synthetic vegetable 10g',?)""", (recipe_release, image))
-    db.execute("INSERT INTO public.catalog_recipe_steps VALUES (?,'SYNTHETIC-RECIPE',1,'synthetic instruction')", (recipe_release,))
-    db.execute("INSERT INTO public.catalog_recipe_nutrients VALUES (?,'SYNTHETIC-RECIPE','energy_kcal',25,100,'g')", (recipe_release,))
+    db.execute("INSERT INTO public.recipe_steps VALUES (?,'SYNTHETIC-RECIPE',1,'synthetic instruction')", (recipe_release,))
+    db.execute("INSERT INTO public.recipe_nutrients VALUES (?,'SYNTHETIC-RECIPE','energy_kcal',25,100,'g')", (recipe_release,))
     page = catalog.recipe_page(db, 0)
     assert page['items'] == [{'external_id': 'SYNTHETIC-RECIPE', 'name': 'synthetic recipe', 'image_url': None}]
     assert catalog.recipe_images(db, recipe_release, ['SYNTHETIC-RECIPE']) == {'SYNTHETIC-RECIPE': image}
@@ -107,6 +107,23 @@ def test_recipe_unknown_servings_are_preserved(catalog_db):
     assert result['image_url'] == image
     assert result['servings'] is None and result['cook_time_minutes'] is None
     assert result['nutrition']['energy_kcal'] == dict(amount=25, basis_amount=100, basis_unit='g')
+    assert 'estimated_cook_time_minutes' not in result
+
+    db.execute('ALTER TABLE public.recipes ADD COLUMN estimated_cook_time_minutes INTEGER')
+    db.execute('UPDATE public.recipes SET estimated_cook_time_minutes=35')
+    db.execute("UPDATE public.active_data_releases SET cache_version=2 WHERE source_code='mfds_recipe'")
+    assert catalog.recipe_page(db, 0)['items'][0]['estimated_cook_time_minutes'] == 35
+    for _ in range(2):
+        detail = catalog.read(db, 'mfds_recipe', 'recipe', 'SYNTHETIC-RECIPE').item
+        assert detail['estimated_cook_time_minutes'] == 35
+        assert detail['cook_time_minutes'] is None
+
+    db.execute('UPDATE public.recipes SET cook_time_minutes=20')
+    db.execute("UPDATE public.active_data_releases SET cache_version=3 WHERE source_code='mfds_recipe'")
+    detail = catalog.read(db, 'mfds_recipe', 'recipe', 'SYNTHETIC-RECIPE').item
+    assert detail['cook_time_minutes'] == 20 and 'estimated_cook_time_minutes' not in detail
+    assert 'estimated_cook_time_minutes' not in catalog.recipe_page(db, 0)['items'][0]
+
     with pytest.raises(PublicRecordMissing):
         catalog.read(db, 'mfds_recipe', 'recipe', 'MISSING')
 

@@ -52,7 +52,7 @@ def check():
             if not catalog._pointer(db, 'mfds_nutrition'):
                 raise RuntimeError('approved_public_nutrition_release_required')
             catalog.mapping_revision(db)
-            for table in ('catalog_foods', 'catalog_recipes', 'catalog_recipe_steps', 'catalog_recipe_nutrients'):
+            for table in ('foods', 'recipes', 'recipe_steps', 'recipe_nutrients'):
                 db.execute(f'SELECT * FROM public.{table} LIMIT 0')
         return {'status': 'ok', 'database': 'reachable', 'migrations': len(expected)}
     finally:

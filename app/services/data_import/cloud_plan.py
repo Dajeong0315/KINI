@@ -12,13 +12,13 @@ from .storage_budget import batches, policy
 
 COLUMNS = {
     'source_records': ('release_id','external_id','kind','payload_json','payload_sha256'),
-    'catalog_foods': ('release_id','external_id','name','category','basis_amount','basis_unit','energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg','sugar_g'),
-    'catalog_food_nutrients': ('release_id','food_id','nutrient','amount'),
-    'catalog_recipes': ('release_id','external_id','name','servings','cook_time_minutes','ingredients_text','method','category','image_url','source_url'),
-    'catalog_recipe_steps': ('release_id','recipe_id','step_no','instruction'),
-    'catalog_recipe_ingredients': ('release_id','recipe_id','line_no','ingredient_name','original_text'),
-    'catalog_recipe_nutrients': ('release_id','recipe_id','nutrient','amount','basis_amount','basis_unit'),
-    'catalog_import_quarantine': ('release_id','external_id','kind','reason_code','safe_detail'),
+    'foods': ('release_id','external_id','name','category','basis_amount','basis_unit','energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg','sugar_g'),
+    'food_nutrients': ('release_id','food_id','nutrient','amount'),
+    'recipes': ('release_id','external_id','name','servings','cook_time_minutes','ingredients_text','method','category','image_url','source_url'),
+    'recipe_steps': ('release_id','recipe_id','step_no','instruction'),
+    'recipe_ingredients': ('release_id','recipe_id','line_no','ingredient_name','original_text'),
+    'recipe_nutrients': ('release_id','recipe_id','nutrient','amount','basis_amount','basis_unit'),
+    'import_quarantine': ('release_id','external_id','kind','reason_code','safe_detail'),
 }
 
 
@@ -57,19 +57,19 @@ def prepare(records, source, revision, directory, *, quarantined_records=None, c
         provenance = {}
         tables['source_records'].append((release,external_id,kind,provenance,digest))
         if kind=='food':
-            tables['catalog_foods'].append((release,external_id,record['name'],record.get('category'),record['basis_amount'],record['basis_unit'],
+            tables['foods'].append((release,external_id,record['name'],record.get('category'),record['basis_amount'],record['basis_unit'],
                 *(record['nutrients'].get(n) for n in ('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg','sugar_g'))))
         else:
             metadata = record.get('source_metadata',{})
-            tables['catalog_recipes'].append((release,external_id,record['name'],record.get('servings'),record.get('cook_time_minutes'),
+            tables['recipes'].append((release,external_id,record['name'],record.get('servings'),record.get('cook_time_minutes'),
                 record['ingredients_text'],metadata.get('RCP_WAY2'),metadata.get('RCP_PAT2'),metadata.get('ATT_FILE_NO_MAIN'),
                 'https://www.foodsafetykorea.go.kr/api/newDatasetDetail.do?svc_no=COOKRCP01'))
-            tables['catalog_recipe_steps'].extend((release,external_id,i,step) for i,step in enumerate(record['steps'],1))
+            tables['recipe_steps'].extend((release,external_id,i,step) for i,step in enumerate(record['steps'],1))
             # Keep whole original text unreviewed; never invent quantities or split a recipe unsafely.
-            tables['catalog_recipe_ingredients'].append((release,external_id,1,'미분해 재료 목록',record['ingredients_text']))
+            tables['recipe_ingredients'].append((release,external_id,1,'미분해 재료 목록',record['ingredients_text']))
             nutrition = record.get('nutrition')
             if nutrition:
-                tables['catalog_recipe_nutrients'].extend((release,external_id,n,v,nutrition['basis_amount'],nutrition['basis_unit'])
+                tables['recipe_nutrients'].extend((release,external_id,n,v,nutrition['basis_amount'],nutrition['basis_unit'])
                     for n,v in nutrition['nutrients'].items() if v is not None)
     accepted_count=len(seen)
     for rejected in quarantined_records or []:
@@ -77,7 +77,7 @@ def prepare(records, source, revision, directory, *, quarantined_records=None, c
         if not external_id or external_id in seen: raise ValueError('격리 ID가 없거나 중복입니다.')
         seen.add(external_id)
         tables['source_records'].append((release,external_id,rejected['kind'],{},rejected['payload_sha256']))
-        tables['catalog_import_quarantine'].append((release,external_id,rejected['kind'],rejected['reason_code'],rejected['safe_detail']))
+        tables['import_quarantine'].append((release,external_id,rejected['kind'],rejected['reason_code'],rejected['safe_detail']))
     if not accepted_count:
         raise ValueError('빈 데이터는 배포할 수 없습니다.')
     counts = {table:len(rows) for table,rows in tables.items()}

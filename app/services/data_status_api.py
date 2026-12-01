@@ -178,7 +178,11 @@ def _public_detail(kind,external_id):
     try:
         with closing(open_db()) as db:
             result=catalog_service().read(db,source,kind,external_id)
-        return jsonify({'item':result.item,'cache':{'status':result.cache_status,'backend':result.backend}})
+            response = {'item': result.item, 'cache': {'status': result.cache_status, 'backend': result.backend}}
+            if kind == 'recipe' and source == 'mfds_recipe':
+                from .recipe_instructions import linked_recipe_id
+                response['cooking_available'] = linked_recipe_id(db, external_id) is not None
+        return jsonify(response)
     except PublicRecordMissing:
         return jsonify({'error':'배포 승인된 공개 자료를 찾을 수 없습니다.'}),404
     except ValueError:
