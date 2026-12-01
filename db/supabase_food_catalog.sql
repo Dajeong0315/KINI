@@ -29,7 +29,7 @@ CREATE TABLE public.source_records (
   payload_sha256 text NOT NULL CHECK(payload_sha256 ~ '^[0-9a-f]{64}$'),
   PRIMARY KEY(release_id,external_id), UNIQUE(release_id,external_id,kind)
 );
-CREATE TABLE public.catalog_foods (
+CREATE TABLE public.foods (
   release_id uuid NOT NULL, external_id text NOT NULL,
   kind text NOT NULL DEFAULT 'food' CHECK(kind='food'),
   name text NOT NULL CHECK(length(trim(name))>0), category text,
@@ -38,16 +38,16 @@ CREATE TABLE public.catalog_foods (
   PRIMARY KEY(release_id,external_id),
   FOREIGN KEY(release_id,external_id,kind) REFERENCES public.source_records(release_id,external_id,kind)
 );
-CREATE INDEX catalog_foods_name_idx ON public.catalog_foods(name);
-CREATE TABLE public.catalog_food_nutrients (
+CREATE INDEX catalog_foods_name_idx ON public.foods(name);
+CREATE TABLE public.food_nutrients (
   release_id uuid NOT NULL, food_id text NOT NULL,
   nutrient text NOT NULL REFERENCES public.nutrient_definitions(code),
   amount numeric NOT NULL CHECK(amount>=0 AND amount<=1000000000000),
   PRIMARY KEY(release_id,food_id,nutrient),
-  FOREIGN KEY(release_id,food_id) REFERENCES public.catalog_foods(release_id,external_id)
+  FOREIGN KEY(release_id,food_id) REFERENCES public.foods(release_id,external_id)
 );
-CREATE INDEX catalog_food_nutrients_code_idx ON public.catalog_food_nutrients(nutrient);
-CREATE TABLE public.catalog_recipes (
+CREATE INDEX catalog_food_nutrients_code_idx ON public.food_nutrients(nutrient);
+CREATE TABLE public.recipes (
   release_id uuid NOT NULL, external_id text NOT NULL,
   kind text NOT NULL DEFAULT 'recipe' CHECK(kind='recipe'),
   name text NOT NULL CHECK(length(trim(name))>0),
@@ -58,32 +58,32 @@ CREATE TABLE public.catalog_recipes (
   PRIMARY KEY(release_id,external_id),
   FOREIGN KEY(release_id,external_id,kind) REFERENCES public.source_records(release_id,external_id,kind)
 );
-CREATE INDEX catalog_recipes_name_idx ON public.catalog_recipes(name);
-CREATE TABLE public.catalog_recipe_steps (
+CREATE INDEX catalog_recipes_name_idx ON public.recipes(name);
+CREATE TABLE public.recipe_steps (
   release_id uuid NOT NULL, recipe_id text NOT NULL,
   step_no integer NOT NULL CHECK(step_no>0), instruction text NOT NULL CHECK(length(trim(instruction))>0),
   image_url text, PRIMARY KEY(release_id,recipe_id,step_no),
-  FOREIGN KEY(release_id,recipe_id) REFERENCES public.catalog_recipes(release_id,external_id)
+  FOREIGN KEY(release_id,recipe_id) REFERENCES public.recipes(release_id,external_id)
 );
-CREATE TABLE public.catalog_recipe_ingredients (
+CREATE TABLE public.recipe_ingredients (
   release_id uuid NOT NULL, recipe_id text NOT NULL,
   line_no integer NOT NULL CHECK(line_no>0), ingredient_name text NOT NULL CHECK(length(trim(ingredient_name))>0),
   original_text text NOT NULL, quantity numeric CHECK(quantity>0 AND quantity<=1000000000), unit text,
   mapping_status text NOT NULL DEFAULT 'unreviewed' CHECK(mapping_status IN ('unreviewed','reviewed')),
   PRIMARY KEY(release_id,recipe_id,line_no),
-  FOREIGN KEY(release_id,recipe_id) REFERENCES public.catalog_recipes(release_id,external_id),
+  FOREIGN KEY(release_id,recipe_id) REFERENCES public.recipes(release_id,external_id),
   CHECK((quantity IS NULL AND unit IS NULL) OR (quantity IS NOT NULL AND unit IS NOT NULL AND length(trim(unit))>0))
 );
-CREATE TABLE public.catalog_recipe_nutrients (
+CREATE TABLE public.recipe_nutrients (
   release_id uuid NOT NULL, recipe_id text NOT NULL,
   nutrient text NOT NULL REFERENCES public.nutrient_definitions(code),
   amount numeric NOT NULL CHECK(amount>=0 AND amount<=1000000000000),
   basis_amount numeric NOT NULL CHECK(basis_amount>0 AND basis_amount<=1000000000),
   basis_unit text NOT NULL CHECK(basis_unit IN ('g','ml','serving')),
   PRIMARY KEY(release_id,recipe_id,nutrient),
-  FOREIGN KEY(release_id,recipe_id) REFERENCES public.catalog_recipes(release_id,external_id)
+  FOREIGN KEY(release_id,recipe_id) REFERENCES public.recipes(release_id,external_id)
 );
-CREATE INDEX catalog_recipe_nutrients_code_idx ON public.catalog_recipe_nutrients(nutrient);
+CREATE INDEX catalog_recipe_nutrients_code_idx ON public.recipe_nutrients(nutrient);
 CREATE TABLE public.active_data_releases (
   source_code text PRIMARY KEY REFERENCES public.data_sources(code),
   release_id uuid NOT NULL,
@@ -95,17 +95,17 @@ CREATE TABLE public.active_data_releases (
 CREATE INDEX active_data_releases_release_idx ON public.active_data_releases(release_id,source_code,release_status);
 
 COMMENT ON TABLE public.source_records IS 'Normalized snapshots of public/licensed food data only. No credentials, household, member, device, session or health data.';
-COMMENT ON TABLE public.catalog_foods IS 'Food nutrition basis is explicit g/ml; missing values are absent nutrient rows, never assumed zero.';
-COMMENT ON TABLE public.catalog_recipes IS 'Reference recipes; nullable serving/time means unknown, never inferred.';
-COMMENT ON TABLE public.catalog_recipe_ingredients IS 'Public ingredient lines; reviewed does not certify allergen safety or map to a local household.';
+COMMENT ON TABLE public.foods IS 'Food nutrition basis is explicit g/ml; missing values are absent nutrient rows, never assumed zero.';
+COMMENT ON TABLE public.recipes IS 'Reference recipes; nullable serving/time means unknown, never inferred.';
+COMMENT ON TABLE public.recipe_ingredients IS 'Public ingredient lines; reviewed does not certify allergen safety or map to a local household.';
 COMMENT ON TABLE public.active_data_releases IS 'Per-source published release pointer. Writer increments cache_version on publish and rollback.';
 DO $$
 DECLARE table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY[
     'data_sources','nutrient_definitions','data_releases','source_records',
-    'catalog_foods','catalog_food_nutrients','catalog_recipes','catalog_recipe_steps',
-    'catalog_recipe_ingredients','catalog_recipe_nutrients','active_data_releases'
+    'foods','food_nutrients','recipes','recipe_steps',
+    'recipe_ingredients','recipe_nutrients','active_data_releases'
   ] LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY',table_name);
     EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC,anon,authenticated,service_role',table_name);

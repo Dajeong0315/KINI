@@ -7,6 +7,7 @@ from flask import Blueprint, current_app, jsonify, request
 from pydantic import ValidationError
 from .recommendation_repository import open_db, members
 from .recommendation_models import RecommendationRequest, MealSessionRequest, MealRecordRequest, ConversationRequest, MessageRequest, FeedbackRequest, CookingAdjustmentRequest, CookingSessionRequest, CookingChangeRequest, CookingCompleteRequest, CookingQuestionRequest, InventoryNormalizeRequest, InventoryItemRequest
+from .recommendation_models import InventoryRecommendationRequest
 from .recommendation_engine import recommend, persist_recommendation, NUTRIENTS
 from .recommendation_llm import explain_recommendation, parse_recommendation_request, extract_preference_signal
 from .ai.recommendation_chain import enrich_with_ai, is_current_rules_only_result
@@ -425,15 +426,32 @@ def create_recommendation():
         with closing(open_db()) as db, db:
             postgres_identity(db, write=True)
     payload=request.get_json(silent=True) or {}
-    if 'text' in payload:
+    if isinstance(payload, dict) and 'inventory_recipe_external_id' in payload:
+        if 'text' in payload:
+            return jsonify(error='재고 레시피의 조리 조건을 항목으로 지정해 주세요.'), 400
+        obj = InventoryRecommendationRequest.model_validate(payload)
+    elif 'text' in payload:
         try: obj=parse_recommendation_request(payload['text'])
         except Exception: return jsonify({'error':'자연어 해석에 실패했습니다. 구조화된 요청을 입력해 주세요.'}),400
     else: obj=RecommendationRequest.model_validate(payload)
     with closing(open_db()) as db, db:
-        postgres_identity(db, obj.household_id, write=True)
-        result=recommend(db,obj.model_dump(),persist=False)
-        result=enrich_with_ai(obj.model_dump(),result)
-        result=persist_recommendation(db,obj.model_dump(),result)
+        recipe_id = None
+        if isinstance(obj, InventoryRecommendationRequest):
+            scheme, _, token = request.headers.get('Authorization', '').partition(' ')
+            if scheme.lower() != 'bearer' or not token.strip():
+                raise AuthenticationError('가구 세션이 필요합니다.')
+            authorize(db, token.strip(), household_id=obj.household_id, write=True)
+            from .recipe_instructions import linked_recipe_id
+            recipe_id = linked_recipe_id(db, obj.inventory_recipe_external_id)
+            if recipe_id is None:
+                return jsonify(error='조리 기록에 연결된 레시피를 확인할 수 없어요.',
+                               code='recipe_link_required'), 409
+        else:
+            postgres_identity(db, obj.household_id, write=True)
+        conditions = obj.model_dump(exclude={'inventory_recipe_external_id'})
+        result = recommend(db, conditions, persist=False, only_recipe_id=recipe_id)
+        result = enrich_with_ai(conditions, result)
+        result = persist_recommendation(db, conditions, result)
     return jsonify(result),201
 
 @api.get('/api/recommendations/<int:request_id>')

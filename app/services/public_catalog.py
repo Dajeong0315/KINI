@@ -27,7 +27,8 @@ def cache_key(source,release,version,kind,external_id):
         raise ValueError('허용된 공개 자료 ID가 필요합니다.')
     if type(version) is not int or version<1: raise ValueError('잘못된 캐시 버전입니다.')
     release=str(UUID(release))
-    return f'kini:v1:public:{source}:{release}:cv{version}:{kind}:{external_id}'
+    format_version = 'v2' if kind == 'recipe' else 'v1'
+    return f'kini:{format_version}:public:{source}:{release}:cv{version}:{kind}:{external_id}'
 
 
 class PatternStats:
@@ -91,6 +92,11 @@ def _validate(value):
         if not image or _recipe_image_url(image) != image:
             raise ValueError('공개 레시피 이미지 주소 오류')
         recipe.add('image_url')
+    if value['kind'] == 'recipe' and 'estimated_cook_time_minutes' in value:
+        estimate = value['estimated_cook_time_minutes']
+        if type(estimate) is not int or estimate <= 0 or value.get('cook_time_minutes') is not None:
+            raise ValueError('추정 조리시간 형식 오류')
+        recipe.add('estimated_cook_time_minutes')
     fields=common|(food if value['kind']=='food' else recipe)
     if set(value)!=fields: raise ValueError('허용되지 않은 공개 자료 필드')
     cache_key(value['source'],value['release_id'],value['cache_version'],value['kind'],value['external_id'])
@@ -185,8 +191,15 @@ class PublicCatalog:
         if not release:
             return {'items': [], 'offset': offset, 'limit': limit, 'has_more': False}
         rows = self._recipe_rows(db, release['release_id'], limit + 1, offset)
-        items = [{'external_id': row['external_id'], 'name': row['name'],
-                  'image_url': _recipe_image(row['payload_json'])} for row in rows[:limit]]
+        items = []
+        for row in rows[:limit]:
+            fields = dict(row)
+            item = {'external_id': row['external_id'], 'name': row['name'],
+                    'image_url': _recipe_image(row['payload_json'])}
+            estimate = fields.get('estimated_cook_time_minutes')
+            if fields.get('cook_time_minutes') is None and type(estimate) is int and estimate > 0:
+                item['estimated_cook_time_minutes'] = estimate
+            items.append(item)
         return {'items': items, 'offset': offset,
                 'limit': limit, 'has_more': len(rows) > limit}
 

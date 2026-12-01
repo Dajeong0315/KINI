@@ -164,6 +164,33 @@ function identity(path) {
   if (path === "/api/households/1") return response({id:1,members:[{id:3}]});
 }
 
+test('cooking questions use transient dialogue state and clear it on logout', async () => {
+  let turns=0;
+  const {api,calls}=client((path,options) => {
+    if(identity(path)) return identity(path);
+    if(path==='/api/cooking-sessions/17/dialogue') {
+      const body=JSON.parse(options.body);
+      if(body.action==='utterance') {
+        assert.equal(body.state.cooking_session_id,17);
+        assert.equal(body.text,'현재 재료가 뭐야');
+        turns++;
+      }
+      return response({answer:'합성 재료',state:{cooking_session_id:17,mode:'listening',step_index:turns,draft:[]}});
+    }
+    return response({});
+  });
+  await api.login('synthetic','synthetic-password',1);
+  api.state.cooking={id:17,status:'active'};
+  await api.question('현재 재료가 뭐야');
+  await api.question('현재 재료가 뭐야');
+  const requests=calls.filter(call=>call.path.endsWith('/dialogue'));
+  assert.equal(requests.length,3);
+  assert.ok(requests.every(call=>call.headers.Authorization==='Bearer synthetic-token'));
+  assert.equal(api.state.cookingDialogue.step_index,2);
+  api.clearSession();
+  assert.equal(api.state.cookingDialogue,null);
+});
+
 test('purchase, daily needs and inventory questions use the household token and clear on logout', async () => {
   const {api,calls}=client(path => identity(path) || response({items:[],members:[],basis:'recorded_intake_only'}));
   await api.login('synthetic','synthetic-password',1);

@@ -1,0 +1,13 @@
+erDiagram
+  local_accounts ||--o{ account_households : belongs
+  households ||--o{ account_households : grants
+  account_households ||--o{ auth_sessions : authorizes
+  households ||--o{ members : contains
+  households ||--o{ meal_sessions : owns
+  meal_sessions ||--|{ meal_session_participants : selects
+  members ||--o{ meal_session_participants : participates
+  meal_sessions ||--o{ cooking_sessions : prepares
+  meal_sessions ||--o{ meal_records : records
+  meal_records ||--|{ meal_record_items : portions
+  members ||--o{ meal_record_items : eats
+  meal_record_items ||--o{ nutrition_intakes : snapshots

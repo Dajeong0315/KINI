@@ -1,0 +1,56 @@
+# 식자재·음식·레시피 데이터 조회
+
+KINI 서버는 `kini_app` 역할로 세 조회 뷰를 읽습니다. 식약처 조회에는 이용 승인된 활성 릴리스를 사용합니다.
+
+| 용도 | 조회 뷰 | 데이터와 기준 |
+|---|---|---|
+| 식자재의 재고·섭취 영양 계산 | `kini_private.ingredient_nutrition_lookup` | 식약처 원재료 3,602건과 USDA 개당 분량 43건. `portion_kind`, `basis_amount`, `basis_unit`으로 기준을 구분합니다. USDA 행의 `edible_grams`는 가식부 추정 중량입니다. |
+| 음식 사진에서 인식한 음식명 조회 | `kini_private.food_photo_lookup` | 식약처 음식 항목 19,792건. 사진 인식이 반환한 이름으로 후보를 찾고 사용자 확인과 섭취량을 받습니다. |
+| 레시피 추천 후보 검색 | `kini_private.recipe_recommendation_lookup` | 식약처 COOKRCP01 중 재료 설명과 조리 단계가 있는 1,152건. 상세는 기존 레시피 제공자에서 `release_id`, `recipe_id`로 조회합니다. |
+
+원본은 [식약처 식품영양성분 API](https://www.data.go.kr/data/15127578/openapi.do), [식품안전나라 COOKRCP01](https://www.foodsafetykorea.go.kr/api/newDatasetDetail.do?svc_no=COOKRCP01), [USDA FoodData Central](https://fdc.nal.usda.gov/api-guide/)입니다. 원본 영양값의 `NULL`은 미확인으로 유지합니다.
+
+## 적용과 확인
+
+기존 Supabase 식약처 데이터와 `kini_private`, `kini_app` 설정을 전제로 합니다. 새 환경에서는 DB 관리자 역할로 [USDA 적재 SQL](../../db/supabase_usda_portions.sql)을 먼저 실행하고, [조회 SQL](../../db/supabase_food_lookups.sql)을 한 번 적용합니다. 운영 프로젝트에는 두 단계가 적용되어 있습니다. 뷰는 서버의 제한된 DB 역할에서 조회합니다.
+
+```sql
+-- 예시. 실제 입력은 서버에서 바인딩합니다.
+SELECT name, size_label, edible_grams, energy_kcal
+FROM kini_private.ingredient_nutrition_lookup
+WHERE name = '사과' AND portion_kind = 'piece'
+ORDER BY edible_grams;
+
+SELECT food_id, name, basis_amount, basis_unit, energy_kcal
+FROM kini_private.food_photo_lookup
+WHERE name = '김밥'
+ORDER BY food_id
+LIMIT 10;
+
+SELECT recipe_id, name, ingredients_text
+FROM kini_private.recipe_recommendation_lookup
+WHERE name LIKE '%두부%'
+ORDER BY name, recipe_id
+LIMIT 10;
+```
+
+2026년 11월 30일 `kini_app` 권한으로 중간 사과 182g, 김밥 후보 3건, 추천 후보 1,152건을 확인했습니다. 익명 역할에 음식 조회 권한이 없고, 앱 역할에는 USDA 영양 테이블의 쓰기 권한이 없습니다.
+
+## 앱 연동 결정
+
+- [먼저 결정] 사진 인식 후 후보 선택 및 실제 섭취량 확인을 어떤 화면에서 처리할지 정합니다. 사진만으로 중량을 확정할 수 없습니다.
+- USDA 식품·분량을 재고의 식자재 ID에 연결할 때는 품종과 생것·조리 상태, 가식부 기준을 확인합니다.
+- 레시피 후보의 원문 재료 목록을 바탕으로 재고·알레르기를 확정하려면 검토된 식자재 연결이 필요합니다. 현재 조회 뷰는 후보 조회까지 담당합니다.
+
+## public 테이블 이름 전환
+
+Supabase Table Editor의 식품·레시피 객체 9개에서 `catalog_`를 제거합니다. 예를 들어 `public.catalog_foods`는 `public.foods`, `public.catalog_recipes`는 `public.recipes`가 됩니다. 앱 전용 스키마의 객체 이름은 이 전환 범위 밖입니다.
+
+기존 배포와 적재 배치는 이전 테이블명을 호출합니다. 전환 작업은 DB와 서버를 함께 다룹니다.
+
+1. 새 서버 버전을 준비하고 기존 조회 앱과 식약처 적재 작업을 일시 중지합니다.
+2. DB 관리자 권한으로 [이름 전환 SQL](../../db/supabase_rename_food_tables.sql)을 실행합니다. 기존 객체를 이름 변경하므로 데이터, FK, RLS 정책이 보존되며 용량 확인 함수도 새 이름을 사용합니다.
+3. 새 서버 버전을 시작해 음식 검색과 레시피 조회를 확인합니다. 전환 전에 생성해 둔 미실행 적재 SQL은 새 버전으로 다시 생성하세요.
+4. Table Editor를 새로고침해 `foods`, `recipes` 등 새 이름을 확인합니다.
+
+2026년 11월 30일 운영 DB 트랜잭션에서 이름 변경, 용량 확인 함수, `kini_app`의 기존 조회 뷰를 검증하고 롤백했습니다. 실제 전환은 서버 배포와 함께 진행합니다.

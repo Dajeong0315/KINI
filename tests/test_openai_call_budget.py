@@ -105,3 +105,24 @@ def test_http_error_exposes_only_sanitized_code(budget, monkeypatch):
         HttpOpenAIRecommendationClient().explain(PrivacyGateway().prepare(_request(), _rules()).payload)
     assert caught.value.code == 'openai_http_429_insufficient_quota'
     assert 'never expose' not in str(caught.value)
+
+
+def test_unlimited_preserves_existing_usage_and_can_restore_limit(budget, monkeypatch):
+    reserve(1000, 768, 'gpt-6-luna')
+    monkeypatch.setenv('KINI_OPENAI_BUDGET_MODE', 'unlimited')
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_CALLS', '1')
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_USD', '0.000001')
+    for _ in range(4):
+        reserve(1000, 768, 'gpt-6-luna')
+    with sqlite3.connect(budget) as db:
+        calls, used = db.execute('SELECT calls,reserved_usd FROM budget').fetchone()
+    assert calls == 5 and float(used) > 0
+    monkeypatch.setenv('KINI_OPENAI_BUDGET_MODE', 'limited')
+    with pytest.raises(OpenAIClientError):
+        reserve(1000, 768, 'gpt-6-luna')
+
+
+def test_invalid_budget_mode_does_not_disable_limits(budget, monkeypatch):
+    monkeypatch.setenv('KINI_OPENAI_BUDGET_MODE', 'typo')
+    with pytest.raises(OpenAIClientError):
+        reserve(1000, 768, 'gpt-6-luna')

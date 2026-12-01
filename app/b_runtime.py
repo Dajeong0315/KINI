@@ -54,6 +54,7 @@ RESOURCE_ROUTES = (
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/questions'),
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/substitutions'),
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/substitutions/(?:apply|evidence)'),
+    ('POST', r'/api/cooking-sessions/[1-9][0-9]*/dialogue'),
 )
 FEEDBACK_ROUTES = (
     ('GET', r'/api/meal-records/[1-9][0-9]*/participants/[1-9][0-9]*/feedback'),
@@ -170,9 +171,9 @@ def internal_app(mode):
                 household = body.get('household_id', request.args.get('household_id', type=int))
                 if request.path == '/api/members' and type(household) is not int:
                     return jsonify({'error': '가구를 지정해 주세요.'}), 400
-                read_question = request.path in {'/api/chat', '/api/inventory/questions', '/api/meal-plans/adjustments', '/api/meal-plans/substitutions'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/(?:questions|substitutions(?:/evidence)?)', request.path))
+                read_question = request.path in {'/api/chat', '/api/inventory/questions', '/api/meal-plans/adjustments', '/api/meal-plans/substitutions'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/(?:questions|dialogue|substitutions(?:/evidence)?)', request.path))
                 identity = authorize(db, token.strip(), household_id=household, write=request.method != 'GET' and not read_question)
-                match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete|/questions|/substitutions(?:/apply|/evidence)?)?', request.path)
+                match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete|/questions|/dialogue|/substitutions(?:/apply|/evidence)?)?', request.path)
                 resources = []
                 if request.path in {'/api/meal-plans/adjustments','/api/meal-plans/substitutions'} and body.get('cooking_session_id') is not None:
                     resources.append(('cooking_sessions', body['cooking_session_id']))
@@ -204,6 +205,8 @@ def internal_app(mode):
     # dispatcher still excludes all A inventory mutation endpoints.
     app.register_blueprint(data_status)
     app.register_blueprint(api.api)
+    from app.services.cooking_dialogue_api import api as cooking_dialogue
+    app.register_blueprint(cooking_dialogue)
     if feedback_enabled():
         from app.meal_feedback_app import load_feedback_options
         from app.services.meal_feedback import MealFeedbackService
@@ -340,9 +343,17 @@ def create_app():
             query = request.query_string.decode('utf-8')
         except UnicodeDecodeError:
             return jsonify({'error': '조회 조건의 문자 인코딩을 확인해 주세요.'}), 400
-        # Read-only screen queries can run together. Only model-bearing
-        # recommendation generation shares the inference admission gate.
+        # Model-bearing dialogue shares inference capacity with recommendations.
+        # Explicit local controls remain available while inference is busy.
         needs_gate = request.method == 'POST' and request.path == '/api/recommendations'
+        if (os.getenv('KINI_COOKING_LOCAL_AI', '0') == '1' and request.method == 'POST'
+                and re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/dialogue', request.path)):
+            payload = request.get_json(silent=True)
+            if isinstance(payload, dict) and payload.get('action') == 'utterance':
+                from app.services.cooking_dialogue import COMMANDS, compact
+                controls = {value for values in COMMANDS.values() for value in values}
+                controls.update({'네', '응', '맞아', '확인', '그렇게해', '그렇게해줘', '아니', '아니요', '취소', '적용하지마'})
+                needs_gate = not isinstance(payload.get('text'), str) or compact(payload['text']) not in controls
         if needs_gate and not gate.acquire(blocking=False):
             return jsonify(failure('busy')), 503
         try:

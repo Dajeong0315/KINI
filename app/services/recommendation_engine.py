@@ -16,7 +16,7 @@ from .meal_feedback_personalization import current_facts, recipe_effect, POLICY_
 RULES_VERSION='1.4-preference-aliases'
 NUTRIENTS=('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg')
 
-def recommend(db, req, *, persist=True):
+def recommend(db, req, *, persist=True, only_recipe_id=None):
     model_ranking = os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') == 'langchain'
     nutrition_provider = RecommendationNutritionProvider()
     initial_catalog = catalog_context(db)
@@ -58,6 +58,8 @@ def recommend(db, req, *, persist=True):
         combinations=CombinationIndex(db)
     for recipe_row in recipe_candidates(db):
         recipe=dict(recipe_row)
+        if only_recipe_id is not None and recipe['id'] != only_recipe_id:
+            continue
         combination_support=None
         if model_ranking:
             combination_support=combinations.check(meal_context(db,recipe_id=recipe['id']))

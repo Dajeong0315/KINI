@@ -90,6 +90,8 @@
 .recipe-option > .outline:last-child { margin-top: auto; }
 .recipe-detail { display: grid; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
 .recipe-detail ul, .recipe-detail ol { padding-left: 22px; }
+.cooking-instructions { padding-inline-start: 1.5em; line-height: 1.6; overflow-wrap: anywhere; }
+[data-view="cook"] .cooking-instructions { display: grid; gap: 10px; font-size: clamp(1rem, 1.8vw, 1.25rem); }
 .public-recipe-preview { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .public-recipe-thumbnail {
   width: 72px;
