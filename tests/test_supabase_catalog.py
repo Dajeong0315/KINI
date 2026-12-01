@@ -107,6 +107,23 @@ def test_recipe_unknown_servings_are_preserved(catalog_db):
     assert result['image_url'] == image
     assert result['servings'] is None and result['cook_time_minutes'] is None
     assert result['nutrition']['energy_kcal'] == dict(amount=25, basis_amount=100, basis_unit='g')
+    assert 'estimated_cook_time_minutes' not in result
+
+    db.execute('ALTER TABLE public.recipes ADD COLUMN estimated_cook_time_minutes INTEGER')
+    db.execute('UPDATE public.recipes SET estimated_cook_time_minutes=35')
+    db.execute("UPDATE public.active_data_releases SET cache_version=2 WHERE source_code='mfds_recipe'")
+    assert catalog.recipe_page(db, 0)['items'][0]['estimated_cook_time_minutes'] == 35
+    for _ in range(2):
+        detail = catalog.read(db, 'mfds_recipe', 'recipe', 'SYNTHETIC-RECIPE').item
+        assert detail['estimated_cook_time_minutes'] == 35
+        assert detail['cook_time_minutes'] is None
+
+    db.execute('UPDATE public.recipes SET cook_time_minutes=20')
+    db.execute("UPDATE public.active_data_releases SET cache_version=3 WHERE source_code='mfds_recipe'")
+    detail = catalog.read(db, 'mfds_recipe', 'recipe', 'SYNTHETIC-RECIPE').item
+    assert detail['cook_time_minutes'] == 20 and 'estimated_cook_time_minutes' not in detail
+    assert 'estimated_cook_time_minutes' not in catalog.recipe_page(db, 0)['items'][0]
+
     with pytest.raises(PublicRecordMissing):
         catalog.read(db, 'mfds_recipe', 'recipe', 'MISSING')
 

@@ -46,7 +46,7 @@ class SupabasePublicCatalog(PublicCatalog):
 
     def _recipe_rows(self, db, release_id, limit, offset):
         # The app's public role can read projected recipe data.
-        return db.execute("""SELECT external_id,name,NULL AS payload_json FROM public.recipes
+        return db.execute("""SELECT r.*, NULL AS payload_json FROM public.recipes AS r
             WHERE release_id=? ORDER BY external_id LIMIT ? OFFSET ?""",
                           (release_id, limit, offset)).fetchall()
 
@@ -81,6 +81,9 @@ class SupabasePublicCatalog(PublicCatalog):
                               for r in db.execute('''SELECT nutrient,amount,basis_amount,basis_unit
                                   FROM public.recipe_nutrients WHERE release_id=? AND recipe_id=?''',
                                   (release, external_id))})
+            estimate = dict(row).get('estimated_cook_time_minutes')
+            if row['cook_time_minutes'] is None and type(estimate) is int and estimate > 0:
+                result['estimated_cook_time_minutes'] = estimate
             if (image := _recipe_image_url(dict(row).get('image_url'))):
                 result['image_url'] = image
         return _validate(result)
