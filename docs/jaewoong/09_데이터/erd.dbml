@@ -1,0 +1,684 @@
+Project kini_mvp {
+  database_type: 'PostgreSQL'
+  Note: 'KINI MVP data design proposal'
+}
+
+Table kini_private.households {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'TBL-001 · 가구 · FR-136~FR-141'
+}
+
+Table kini_private.household_accounts {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [not null, unique]
+  auth_subject text [not null, unique]
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'TBL-002 · 대표 계정 · FR-136~FR-143'
+}
+
+Table kini_private.account_sessions {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  account_id uuid [not null]
+  session_digest text [not null, unique]
+  expires_at timestamptz [not null]
+  revoked_at timestamptz [null]
+
+  Note: 'TBL-003 · 대표 계정 인증 세션 · FR-136~FR-142'
+}
+
+Table kini_private.consent_records {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [not null]
+  notice_version text [not null]
+  purpose_code text [not null]
+  decision text [not null]
+  decided_at timestamptz [not null, default: `now()`]
+
+  Note: 'TBL-004 · 수집 안내·동의 이력 · FR-126, FR-128, FR-140~FR-142, FR-166, FR-169~FR-170'
+}
+
+Table kini_private.members {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [not null]
+  alias text [not null]
+  age_years smallint [not null]
+  allergy_status text [not null]
+  preference_codes jsonb [null]
+  health_goal_code text [null]
+  reference_sex_code text [null]
+  height_cm numeric(6,2) [null]
+  weight_kg numeric(6,2) [null]
+  activity_code text [null]
+  updated_at timestamptz [not null, default: `now()`]
+
+  checks {
+    `age_years >= 0`
+    `allergy_status in ('unknown','none','declared')`
+  }
+
+  Note: 'TBL-005 · 구성원 프로필 · FR-001~FR-004, FR-008, FR-010, FR-014, FR-138~FR-139'
+}
+
+Table kini_private.allergens {
+  code text [not null, pk]
+  name text [not null]
+
+  Note: 'TBL-006 · 관리 알레르기 코드 · FR-003, FR-029~FR-030, FR-053'
+}
+
+Table kini_private.member_allergies {
+  member_id uuid [not null]
+  allergen_code text [not null]
+
+  indexes {
+    (member_id, allergen_code) [pk]
+  }
+
+  Note: 'TBL-007 · 구성원 알레르기 목록 · FR-003, FR-008, FR-010, FR-029~FR-030, FR-139'
+}
+
+Table kini_private.member_nutrition_targets {
+  member_id uuid [not null]
+  nutrient_code text [not null]
+  target_value numeric(14,4) [not null]
+  comparison_rule text [not null]
+  range_upper numeric(14,4) [null]
+  source_type text [not null]
+  basis_reference text [null]
+  confirmed_at timestamptz [not null]
+
+  indexes {
+    (member_id, nutrient_code) [pk]
+  }
+
+  Note: 'TBL-008 · 구성원 영양 목표와 출처 · FR-005~FR-009, FR-013, FR-087, FR-094, FR-132'
+}
+
+Table kini_private.ingredients {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  name text [not null]
+  allergen_review_status text [not null, default: 'unknown']
+  source_reference text [null]
+
+  Note: 'TBL-009 · 표준 식자재 · FR-016~FR-018, FR-020, FR-024~FR-025, FR-030, FR-150~FR-151'
+}
+
+Table kini_private.ingredient_units {
+  ingredient_id uuid [not null]
+  unit_code text [not null]
+
+  indexes {
+    (ingredient_id, unit_code) [pk]
+  }
+
+  Note: 'TBL-010 · 식자재별 허용 단위 · FR-018~FR-022, FR-024~FR-025, FR-156~FR-157'
+}
+
+Table kini_private.ingredient_allergens {
+  ingredient_id uuid [not null]
+  allergen_code text [not null]
+  source_reference text [not null]
+  reviewed_at timestamptz [not null]
+
+  indexes {
+    (ingredient_id, allergen_code) [pk]
+  }
+
+  Note: 'TBL-011 · 검토한 식자재 성분 · FR-029~FR-030, FR-053~FR-055'
+}
+
+Table kini_private.ingredient_substitutions {
+  ingredient_id uuid [not null]
+  alternative_id uuid [not null]
+  review_reference text [not null]
+  reviewed_at timestamptz [not null]
+
+  indexes {
+    (ingredient_id, alternative_id) [pk]
+  }
+
+  Note: 'TBL-012 · 검토한 식자재 대체안 · FR-053~FR-055, FR-064~FR-065'
+}
+
+Table kini_private.inventory_items {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [not null]
+  ingredient_id uuid [not null]
+  unit_code text [not null]
+  quantity numeric(14,4) [not null, default: 0]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (household_id, ingredient_id, unit_code) [unique]
+  }
+
+  checks {
+    `quantity >= 0`
+  }
+
+  Note: 'TBL-013 · 가구·식자재·단위별 현재 재고 · FR-018~FR-026, FR-137, FR-150~FR-157'
+}
+
+Table kini_private.inventory_events {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [not null]
+  client_request_id uuid [not null]
+  event_type text [not null]
+  status text [not null]
+  cooking_session_id uuid [null]
+  created_at timestamptz [not null, default: `now()`]
+  applied_at timestamptz [null]
+
+  indexes {
+    (household_id, client_request_id) [unique]
+    cooking_session_id
+  }
+
+  Note: 'TBL-014 · 영상·직접 입력·조리·복구 재고 이벤트 · FR-015~FR-026, FR-147~FR-160, FR-167~FR-170'
+}
+
+Table kini_private.inventory_event_lines {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  event_id uuid [not null]
+  line_no integer [not null]
+  proposed_ingredient_id uuid [null]
+  proposed_quantity numeric(14,4) [null]
+  proposed_unit text [null]
+  inventory_item_id uuid [null]
+  confirmed_delta numeric(14,4) [null]
+  decision text [not null, default: 'pending']
+  restore_of_line_id uuid [null]
+
+  indexes {
+    (event_id, line_no) [unique]
+    restore_of_line_id [unique]
+  }
+
+  checks {
+    `line_no > 0`
+    `confirmed_delta is null or confirmed_delta <> 0`
+  }
+
+  Note: 'TBL-015 · 재고 후보·확정 증감·복구 원본 연결 · FR-016~FR-026, FR-150~FR-160, FR-168~FR-170'
+}
+
+Table kini_private.reference_items {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  source_code text [not null]
+  source_release text [not null]
+  external_id text [not null]
+  item_type text [not null]
+  name text [not null]
+
+  indexes {
+    (source_code, source_release, external_id) [unique]
+  }
+
+  Note: 'TBL-016 · 식약처 식품·외식과 레시피 기준 연결 · FR-030~FR-033, FR-037~FR-040, FR-064~FR-065, FR-068, FR-078~FR-082, FR-095'
+}
+
+Table kini_private.reference_nutrients {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  reference_item_id uuid [not null]
+  nutrient_code text [not null]
+  basis_quantity numeric(14,4) [not null]
+  basis_unit text [not null]
+  amount numeric(18,6) [null]
+
+  indexes {
+    (reference_item_id, nutrient_code, basis_quantity, basis_unit) [unique]
+  }
+
+  checks {
+    `basis_quantity > 0`
+    `amount is null or amount >= 0`
+  }
+
+  Note: 'TBL-017 · 출처·제공 기준별 영양 원값 · FR-033, FR-037, FR-064~FR-065, FR-068, FR-078~FR-105, FR-133'
+}
+
+Table kini_private.recipes {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  reference_item_id uuid [not null, unique]
+  title text [not null]
+  cook_minutes integer [null]
+  cook_time_source text [null]
+  servings numeric(14,4) [null]
+  status text [not null]
+
+  checks {
+    `cook_minutes is null or cook_minutes > 0`
+    `servings is null or servings > 0`
+  }
+
+  Note: 'TBL-018 · 레시피·시간·원본 근거 · FR-029~FR-040, FR-045~FR-046, FR-053~FR-055'
+}
+
+Table kini_private.recipe_ingredients {
+  recipe_id uuid [not null]
+  line_no integer [not null]
+  ingredient_id uuid [null]
+  source_label text [not null]
+  amount numeric(14,4) [null]
+  unit_code text [null]
+  review_status text [not null, default: 'unknown']
+
+  indexes {
+    (recipe_id, line_no) [pk]
+  }
+
+  Note: 'TBL-019 · 레시피 재료와 연결 확인 · FR-029~FR-032, FR-038~FR-040, FR-042, FR-053~FR-055'
+}
+
+Table kini_private.recipe_steps {
+  recipe_id uuid [not null]
+  step_number integer [not null]
+  instruction text [not null]
+
+  indexes {
+    (recipe_id, step_number) [pk]
+  }
+
+  Note: 'TBL-020 · 레시피 조리 단계 · FR-045~FR-046, FR-050~FR-051, FR-062'
+}
+
+Table kini_private.recommendation_requests {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [not null]
+  previous_request_id uuid [null]
+  max_cook_minutes integer [not null]
+  policy_version text [not null]
+  inventory_snapshot jsonb [not null]
+  status text [not null]
+  created_at timestamptz [not null, default: `now()`]
+
+  checks {
+    `max_cook_minutes > 0`
+  }
+
+  Note: 'TBL-021 · 가족 추천 요청과 적용 조건 · FR-027~FR-041, FR-091~FR-092, FR-171~FR-172'
+}
+
+Table kini_private.recommendation_participants {
+  request_id uuid [not null]
+  member_id uuid [not null]
+
+  indexes {
+    (request_id, member_id) [pk]
+  }
+
+  Note: 'TBL-022 · 추천에 적용할 가구 구성원 · FR-027, FR-029~FR-030, FR-033~FR-037, FR-139'
+}
+
+Table kini_private.recommendation_candidates {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  request_id uuid [not null]
+  recipe_id uuid [not null]
+  rank integer [not null]
+  reason_codes jsonb [not null]
+  coverage_state text [not null]
+  shown_at timestamptz [null]
+  selected_at timestamptz [null]
+
+  indexes {
+    (request_id, recipe_id) [unique]
+    (request_id, rank) [unique]
+  }
+
+  Note: 'TBL-023 · 추천 노출용 확인 후보 · FR-029~FR-042, FR-091~FR-092, FR-171'
+}
+
+Table kini_private.cooking_sessions {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [not null]
+  recipe_id uuid [not null]
+  candidate_id uuid [null]
+  current_step integer [null]
+  status text [not null]
+  draft_version integer [not null, default: 1]
+  created_at timestamptz [not null, default: `now()`]
+  completed_at timestamptz [null]
+
+  Note: 'TBL-024 · 조리 진행·일시정지·완료 문맥 · FR-035, FR-043~FR-065, FR-147~FR-160'
+}
+
+Table kini_private.cooking_changes {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  cooking_session_id uuid [not null]
+  ingredient_id uuid [not null]
+  replacement_id uuid [null]
+  quantity numeric(14,4) [null]
+  unit_code text [null]
+  status text [not null]
+  confirmed_at timestamptz [null]
+
+  Note: 'TBL-025 · 조리 변경 초안의 구조화 항목 · FR-047~FR-049, FR-051, FR-054, FR-063~FR-067, FR-156, FR-160'
+}
+
+Table kini_private.meal_drafts {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [not null]
+  cooking_session_id uuid [null]
+  meal_date date [not null]
+  meal_slot text [not null]
+  confirmed_fields jsonb [not null]
+  revision integer [not null, default: 1]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'TBL-026 · 최종 확인 전 보존할 식사 입력 · FR-066~FR-073, FR-077, FR-142, FR-173~FR-177'
+}
+
+Table kini_private.meal_save_requests {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [not null]
+  draft_id uuid [null]
+  client_request_id uuid [not null]
+  payload_digest text [not null]
+  status text [not null]
+  created_at timestamptz [not null, default: `now()`]
+  resolved_at timestamptz [null]
+
+  indexes {
+    (household_id, client_request_id) [unique]
+  }
+
+  Note: 'TBL-027 · 식사 저장 멱등·결과 확인 · FR-072~FR-077, FR-123, FR-142, FR-173~FR-177'
+}
+
+Table kini_private.meal_records {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  member_id uuid [not null]
+  cooking_session_id uuid [null]
+  meal_date date [not null]
+  meal_slot text [not null]
+  meal_type text [not null]
+  status text [not null]
+  revision integer [not null, default: 1]
+  confirmed_at timestamptz [not null]
+
+  indexes {
+    (member_id, meal_date, meal_slot) [unique]
+    cooking_session_id
+  }
+
+  checks {
+    `status in ('confirmed','skipped')`
+    `revision > 0`
+  }
+
+  Note: 'TBL-028 · 구성원별 확정 끼니 · FR-066~FR-077, FR-084~FR-090, FR-106~FR-115, FR-134~FR-135, FR-139, FR-144~FR-149, FR-158'
+}
+
+Table kini_private.meal_save_results {
+  save_request_id uuid [not null]
+  meal_id uuid [not null]
+  saved_revision integer [not null]
+
+  indexes {
+    (save_request_id, meal_id) [pk]
+    meal_id
+  }
+
+  Note: 'TBL-029 · 원요청에 대응하는 최초·수정 식사 결과 · FR-076~FR-077, FR-142, FR-145, FR-173~FR-177'
+}
+
+Table kini_private.meal_record_items {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  meal_id uuid [not null]
+  reference_item_id uuid [null]
+  menu_name text [not null]
+  quantity numeric(14,4) [not null]
+  quantity_type text [not null]
+  total_cooked_servings numeric(14,4) [null]
+
+  checks {
+    `quantity > 0`
+    `quantity_type in ('servings','portion_ratio','whole_recipe_ratio')`
+    `quantity_type = 'servings' or quantity <= 1`
+    `total_cooked_servings is null or total_cooked_servings > 0`
+  }
+
+  Note: 'TBL-030 · 확정 메뉴별 개인 섭취량·분모 · FR-066~FR-083, FR-085, FR-097~FR-105, FR-145~FR-146'
+}
+
+Table kini_private.nutrition_intakes {
+  meal_item_id uuid [not null]
+  nutrient_code text [not null]
+  reference_nutrient_id uuid [null]
+  amount numeric(18,6) [null]
+  status text [not null]
+  pending_reason text [null]
+  meal_revision integer [not null]
+  calculated_at timestamptz [null]
+
+  indexes {
+    (meal_item_id, nutrient_code) [pk]
+  }
+
+  checks {
+    `meal_revision > 0`
+    `(status = 'calculated' and amount is not null and amount >= 0 and pending_reason is null) or (status = 'pending' and amount is null and pending_reason is not null)`
+  }
+
+  Note: 'TBL-031 · 확정 항목별 6종 영양·대기 상태 · FR-074, FR-078~FR-105, FR-131, FR-133, FR-145~FR-146'
+}
+
+Table kini_private.nutrition_recalc_jobs {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  meal_item_id uuid [not null]
+  nutrient_code text [not null]
+  meal_revision integer [not null]
+  status text [not null]
+  due_at timestamptz [not null, default: `now()`]
+  finished_at timestamptz [null]
+  reason_code text [null]
+
+  indexes {
+    (meal_item_id, nutrient_code, meal_revision) [unique]
+    (status, due_at)
+  }
+
+  Note: 'TBL-032 · 대기 영양 재계산 예약·동시성 키 · FR-079, FR-095~FR-100, FR-131, FR-139, FR-142, FR-145'
+}
+
+Table kini_private.meal_reminder_settings {
+  member_id uuid [not null]
+  meal_slot text [not null]
+  local_meal_time time [not null]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (member_id, meal_slot) [pk]
+  }
+
+  Note: 'TBL-033 · 끼니별 알림 설정 · FR-106~FR-108, FR-139, FR-141, FR-161~FR-162'
+}
+
+Table kini_private.meal_reminders {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  member_id uuid [not null]
+  meal_date date [not null]
+  meal_slot text [not null]
+  status text [not null]
+  next_due_at timestamptz [null]
+  attempt_seq integer [not null, default: 0]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (member_id, meal_date, meal_slot) [unique]
+    (status, next_due_at)
+  }
+
+  Note: 'TBL-034 · 식사 누락 안내와 접점 공유 상태 · FR-107~FR-120, FR-139, FR-142, FR-161~FR-165'
+}
+
+Table kini_private.meal_reminder_deliveries {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  reminder_id uuid [not null]
+  attempt_seq integer [not null]
+  surface text [not null]
+  delivery_no integer [not null]
+  outcome text [not null]
+  reason_code text [null]
+  attempted_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (reminder_id, attempt_seq, surface, delivery_no) [unique]
+  }
+
+  Note: 'TBL-035 · 접점별 전달 성공·실패 · FR-109~FR-120, FR-161~FR-165'
+}
+
+Table kini_private.inventory_restore_offers {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  cooking_session_id uuid [not null, unique]
+  deduction_event_id uuid [not null, unique]
+  status text [not null]
+  created_at timestamptz [not null, default: `now()`]
+  resolved_at timestamptz [null]
+
+  Note: 'TBL-036 · 실제 차감에 대한 비차단 복구 안내 · FR-147~FR-155, FR-158'
+}
+
+Table kini_private.evaluation_runs {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  suite_version text [not null]
+  cohort_code text [not null]
+  environment_code text [not null]
+  app_version text [not null]
+  started_at timestamptz [not null, default: `now()`]
+
+  Note: 'TBL-037 · 성과 검수 회차와 정답 기준 · FR-121, FR-126, FR-166, FR-169~FR-170'
+}
+
+Table kini_private.event_log {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  household_id uuid [null]
+  subject_member_id uuid [null]
+  evaluation_run_id uuid [null]
+  case_key text [null]
+  case_item_key text [null]
+  attempt_id uuid [not null]
+  event_name text [not null]
+  surface text [not null]
+  input_mode text [null]
+  outcome text [null]
+  reason_code text [null]
+  duration_ms integer [null]
+  related_attempt_id uuid [null]
+  item_count integer [null]
+  occurred_at timestamptz [not null]
+  received_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (attempt_id, occurred_at)
+    related_attempt_id
+    (evaluation_run_id, case_key, occurred_at)
+    (event_name, occurred_at)
+  }
+
+  checks {
+    `duration_ms is null or duration_ms >= 0`
+    `item_count is null or item_count >= 0`
+    `case_key is null or evaluation_run_id is not null`
+    `case_item_key is null or case_key is not null`
+  }
+
+  Note: 'TBL-038 · 사용자 행동·흐름 결과 기록 · FR-018, FR-034~FR-035, FR-043~FR-063, FR-072~FR-077, FR-095~FR-098, FR-107~FR-120, FR-122~FR-128, FR-166~FR-177'
+}
+
+Table kini_private.ai_call_log {
+  id uuid [not null, pk, default: `gen_random_uuid()`]
+  trigger_event_id uuid [not null]
+  call_type text [not null]
+  provider_code text [not null]
+  model_version text [not null]
+  attempt_no integer [not null, default: 1]
+  retry_origin text [null]
+  outcome text [not null]
+  error_code text [null]
+  input_tokens integer [null]
+  output_tokens integer [null]
+  duration_ms integer [null]
+  started_at timestamptz [not null]
+  finished_at timestamptz [null]
+
+  indexes {
+    (trigger_event_id, call_type, attempt_no) [unique]
+    (call_type, started_at)
+  }
+
+  checks {
+    `attempt_no > 0`
+    `duration_ms is null or duration_ms >= 0`
+    `input_tokens is null or input_tokens >= 0`
+    `output_tokens is null or output_tokens >= 0`
+    `finished_at is null or finished_at >= started_at`
+    `(outcome = 'pending' and finished_at is null) or (outcome in ('success','error','timeout','cancelled') and finished_at is not null)`
+  }
+
+  Note: 'TBL-039 · AI 호출 1회당 지연·성공·토큰 기록 · FR-012, FR-015~FR-016, FR-040~FR-041, FR-043~FR-046, FR-062~FR-063, FR-102~FR-103, FR-121~FR-125, FR-128, FR-166~FR-170'
+}
+
+Ref: kini_private.household_accounts.household_id > kini_private.households.id
+Ref: kini_private.account_sessions.account_id > kini_private.household_accounts.id
+Ref: kini_private.consent_records.household_id > kini_private.households.id
+Ref: kini_private.members.household_id > kini_private.households.id
+Ref: kini_private.member_allergies.member_id > kini_private.members.id
+Ref: kini_private.member_allergies.allergen_code > kini_private.allergens.code
+Ref: kini_private.member_nutrition_targets.member_id > kini_private.members.id
+Ref: kini_private.ingredient_units.ingredient_id > kini_private.ingredients.id
+Ref: kini_private.ingredient_allergens.ingredient_id > kini_private.ingredients.id
+Ref: kini_private.ingredient_allergens.allergen_code > kini_private.allergens.code
+Ref: kini_private.ingredient_substitutions.ingredient_id > kini_private.ingredients.id
+Ref: kini_private.ingredient_substitutions.alternative_id > kini_private.ingredients.id
+Ref: kini_private.inventory_items.household_id > kini_private.households.id
+Ref: kini_private.inventory_events.household_id > kini_private.households.id
+Ref: kini_private.inventory_events.cooking_session_id > kini_private.cooking_sessions.id
+Ref: kini_private.inventory_event_lines.event_id > kini_private.inventory_events.id
+Ref: kini_private.inventory_event_lines.proposed_ingredient_id > kini_private.ingredients.id
+Ref: kini_private.inventory_event_lines.inventory_item_id > kini_private.inventory_items.id
+Ref: kini_private.inventory_event_lines.restore_of_line_id > kini_private.inventory_event_lines.id
+Ref: kini_private.reference_nutrients.reference_item_id > kini_private.reference_items.id
+Ref: kini_private.recipes.reference_item_id > kini_private.reference_items.id
+Ref: kini_private.recipe_ingredients.recipe_id > kini_private.recipes.id
+Ref: kini_private.recipe_ingredients.ingredient_id > kini_private.ingredients.id
+Ref: kini_private.recipe_steps.recipe_id > kini_private.recipes.id
+Ref: kini_private.recommendation_requests.household_id > kini_private.households.id
+Ref: kini_private.recommendation_requests.previous_request_id > kini_private.recommendation_requests.id
+Ref: kini_private.recommendation_participants.request_id > kini_private.recommendation_requests.id
+Ref: kini_private.recommendation_participants.member_id > kini_private.members.id
+Ref: kini_private.recommendation_candidates.request_id > kini_private.recommendation_requests.id
+Ref: kini_private.recommendation_candidates.recipe_id > kini_private.recipes.id
+Ref: kini_private.cooking_sessions.household_id > kini_private.households.id
+Ref: kini_private.cooking_sessions.recipe_id > kini_private.recipes.id
+Ref: kini_private.cooking_sessions.candidate_id > kini_private.recommendation_candidates.id
+Ref: kini_private.cooking_changes.cooking_session_id > kini_private.cooking_sessions.id
+Ref: kini_private.cooking_changes.ingredient_id > kini_private.ingredients.id
+Ref: kini_private.cooking_changes.replacement_id > kini_private.ingredients.id
+Ref: kini_private.meal_drafts.household_id > kini_private.households.id
+Ref: kini_private.meal_drafts.cooking_session_id > kini_private.cooking_sessions.id
+Ref: kini_private.meal_save_requests.household_id > kini_private.households.id
+Ref: kini_private.meal_save_requests.draft_id > kini_private.meal_drafts.id
+Ref: kini_private.meal_records.member_id > kini_private.members.id
+Ref: kini_private.meal_records.cooking_session_id > kini_private.cooking_sessions.id
+Ref: kini_private.meal_save_results.save_request_id > kini_private.meal_save_requests.id
+Ref: kini_private.meal_save_results.meal_id > kini_private.meal_records.id
+Ref: kini_private.meal_record_items.meal_id > kini_private.meal_records.id
+Ref: kini_private.meal_record_items.reference_item_id > kini_private.reference_items.id
+Ref: kini_private.nutrition_intakes.meal_item_id > kini_private.meal_record_items.id
+Ref: kini_private.nutrition_intakes.reference_nutrient_id > kini_private.reference_nutrients.id
+Ref: kini_private.meal_reminder_settings.member_id > kini_private.members.id
+Ref: kini_private.meal_reminders.member_id > kini_private.members.id
+Ref: kini_private.meal_reminder_deliveries.reminder_id > kini_private.meal_reminders.id
+Ref: kini_private.inventory_restore_offers.cooking_session_id > kini_private.cooking_sessions.id
+Ref: kini_private.inventory_restore_offers.deduction_event_id > kini_private.inventory_events.id
+Ref: kini_private.event_log.household_id > kini_private.households.id
+Ref: kini_private.event_log.subject_member_id > kini_private.members.id
+Ref: kini_private.event_log.evaluation_run_id > kini_private.evaluation_runs.id
+Ref: kini_private.ai_call_log.trigger_event_id > kini_private.event_log.id
+Ref: kini_private.inventory_items.(ingredient_id, unit_code) > kini_private.ingredient_units.(ingredient_id, unit_code)
+Ref: kini_private.nutrition_recalc_jobs.(meal_item_id, nutrient_code) > kini_private.nutrition_intakes.(meal_item_id, nutrient_code)
