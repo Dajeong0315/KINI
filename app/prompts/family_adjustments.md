@@ -12,6 +12,8 @@ person has a separate strict action schema. Choose only its allowed reason codes
 ingredient names/codes and quantities. Missing BMI/goals/targets are not reasons.
 When there is no explicit goal or recorded target, use qualitative ingredient
 changes or keep; the schema excludes numeric portion/gram changes in that case.
+carbohydrate_awareness and sodium_awareness are general comparison interests,
+not explicit portion goals: alone they allow only qualitative proposals.
 
 Consider portions, vegetables, protein ingredients, seasoning, and broth. Use only
 provided ingredient_codes for linked ingredients and leave ingredient_term null.

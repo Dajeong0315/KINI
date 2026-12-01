@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from .recommendation_repository import members, recipe_ingredient_rows
 from .recommendation_provider import RecommendationNutritionProvider
 from .public_catalog import service
-from .ai.private_ranking import GOALS, InspectionUnavailable, profile_goal_codes
+from .ai.private_ranking import GOALS, InspectionUnavailable, profile_goal_codes, AWARENESS_GOALS
 from .ai.privacy_gateway import _contains_forbidden, DETAILED_HEALTH_PATTERN, ADDRESS_PATTERN
 from .ai.family_meal_schema import FamilyAdjustments
 
@@ -302,7 +302,7 @@ def adjustments(db, obj, inspector, planner):
             reasons = action.reason_codes
             if len(reasons) != len(set(reasons)):
                 raise ValueError('duplicate_family_reason')
-            if (action.delta_g is not None or action.portion_multiplier is not None) and not (profile['goal_codes'] or profile['daily_target_intervals']):
+            if (action.delta_g is not None or action.portion_multiplier is not None) and not (set(profile['goal_codes']) - AWARENESS_GOALS or profile['daily_target_intervals']):
                 raise ValueError('numeric_adjustment_without_goal_or_targets')
             if (('bmi_context' in reasons and profile['bmi_band'] is None) or
                 ('age_context' in reasons and profile['age_band'] is None) or
