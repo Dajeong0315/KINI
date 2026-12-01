@@ -22,6 +22,7 @@ class DialogueState(StrictModel):
     step_index: int = Field(default=0, ge=0, le=1000)
     draft: list[DraftQuantity] = Field(default_factory=list, max_length=100)
     pending_ingredient_id: int | None = Field(default=None, gt=0)
+    pending_ai_change: DraftQuantity | None = None
 
     @model_validator(mode='after')
     def unique_ingredients(self):
@@ -33,7 +34,8 @@ class DialogueState(StrictModel):
 class DialogueRequest(StrictModel):
     request_id: str = Field(min_length=1, max_length=80, pattern=r'^[A-Za-z0-9_-]+$')
     action: Literal['start', 'utterance', 'next', 'previous', 'repeat', 'details',
-                    'pause', 'resume', 'end', 'interrupt', 'silence', 'complete']
+                    'pause', 'resume', 'end', 'interrupt', 'silence', 'complete',
+                    'confirm_change', 'reject_change']
     text: str = Field(default='', max_length=500)
     state: DialogueState | None = None
 
@@ -59,9 +61,9 @@ def compact(text):
 COMMANDS = {
     'next': ('다음', '다음단계', '다음단계로', '다음단계로가줘', '다음단계알려줘'),
     'previous': ('이전단계', '이전단계로', '이전단계로가줘'),
-    'repeat': ('다시말해줘', '다시설명해줘', '현재단계', '지금뭐해야해'),
+    'repeat': ('다시말해줘', '다시설명해줘', '현재단계', '지금뭐해야해', '못들었어', '한번더말해줘'),
     'details': ('자세히', '자세히알려줘', '자세히설명해줘'),
-    'pause': ('일시정지', '잠깐멈춰', '잠깐멈춰줘'),
+    'pause': ('일시정지', '잠깐멈춰', '잠깐멈춰줘', '좀쉬었다하자', '잠시쉬자', '잠깐만기다려줘'),
     'resume': ('다시시작', '다시시작해줘', '재개', '계속하자'),
     'end': ('대화종료', '대화끝내줘', '음성종료', '종료'),
     'complete': ('조리완료', '요리끝났어', '요리다했어'),
@@ -108,7 +110,7 @@ def _absolute_quantity(text, target, *, pending=False):
     return _quantity(body)
 
 
-def advance(context, request, *, select_step=None):
+def advance(context, request, *, select_step=None, interpret=None):
     """Pure, replayable reducer. `context` is supplied by the authenticated API.
 
     State is an untrusted browser draft, not a confirmed server record. All
@@ -120,11 +122,18 @@ def advance(context, request, *, select_step=None):
             state.context_version != context['version']):
         raise StaleDialogue('조리 내용이 변경되었습니다. 최신 내용을 확인하고 다시 시작해 주세요.')
     ingredients = {item['ingredient_id']: item for item in context['ingredients']}
+    def unit_supported(ingredient_id, quantity, unit):
+        units = context.get('allowed_units')
+        return quantity == 0 or units is None or unit in units.get(ingredient_id, [])
     if any(item.ingredient_id not in ingredients for item in state.draft) or (
             state.pending_ingredient_id is not None and state.pending_ingredient_id not in ingredients):
         raise ValueError('Unknown draft ingredient')
     if any(item.quantity > 0 and item.ingredient_id in context['blocked_ids'] for item in state.draft):
         raise ValueError('Restricted draft ingredient')
+    if any(not unit_supported(item.ingredient_id, item.quantity, item.unit) for item in state.draft):
+        raise ValueError('Unsupported ingredient unit')
+    if state.pending_ai_change and state.pending_ai_change.ingredient_id not in ingredients:
+        raise ValueError('Unknown pending ingredient')
     steps = context['steps']
     if state.step_index >= max(1, len(steps)):
         raise ValueError('Invalid step index')
@@ -134,6 +143,8 @@ def advance(context, request, *, select_step=None):
     intent = request.action
     answer = ''
     reason = None
+    understanding = None
+    interpretation_source = 'rules'
 
     def step_reply(index, detailed=False):
         if not steps:
@@ -147,6 +158,36 @@ def advance(context, request, *, select_step=None):
     if intent == 'utterance':
         normalized = compact(text)
         intent = next((key for key, values in COMMANDS.items() if normalized in values), 'question')
+        if state.pending_ai_change and normalized in {'네', '응', '맞아', '확인', '그렇게해', '그렇게해줘'}:
+            intent = 'confirm_change'
+        elif state.pending_ai_change and normalized in {'아니', '아니요', '취소', '적용하지마'}:
+            intent = 'reject_change'
+        direct_quantity = any(_absolute_quantity(text, item) for item in ingredients.values())
+        direct_removal = any(re.fullmatch(re.escape(compact(alias)) + r'[은는을를]?(?:빼줘|빼고|제외해줘|제외할게)', normalized)
+                             for item in ingredients.values() for alias in item['aliases'])
+        if (intent == 'question' and state.mode != 'ended' and interpret
+                and not direct_quantity and not direct_removal):
+            understanding = interpret(text, context, state)
+            interpretation_source = 'local_ai' if understanding else 'ai_unavailable'
+            if understanding:
+                proposed = understanding['intent']
+                negated = bool(re.search(r'안\s|않|말고|말아|아니|취소|지\s*마', text))
+                control_evidence = {
+                    'next': r'다음|넘어|넘겨|계속|이어서', 'previous': r'이전|앞|직전|돌아|전\s*단계',
+                    'repeat': r'다시|못.*들|못.*알아|한\s*번\s*더|반복', 'details': r'자세|상세|구체|길게',
+                    'pause': r'쉬|기다|잠깐|멈|잠시', 'resume': r'이어|계속|재개|다시\s*시작|하던',
+                    'end': r'종료|끝|그만|닫|마칠|꺼', 'interrupt': r'멈|잠깐|그만|들어',
+                    'complete': r'요리|조리|다\s*했|마쳤',
+                }
+                if proposed in control_evidence and re.search(control_evidence[proposed], text) and not negated:
+                    if state.mode != 'paused' or proposed in {'resume', 'end'}:
+                        intent = proposed
+                elif proposed == 'ingredients':
+                    intent = 'ingredients'
+                elif proposed == 'change_quantity' and not negated and not re.search(r'충분|먹어도|안전|몇|얼마|될까|맞아', text):
+                    intent = 'ai_change_quantity'
+        if intent not in {'confirm_change', 'reject_change'} and state.mode == 'listening':
+            state.pending_ai_change = None
 
     if state.mode == 'ended':
         # Only a new explicit start with no previous state can reopen capture.
@@ -154,6 +195,7 @@ def advance(context, request, *, select_step=None):
     elif intent == 'end':
         state.mode = 'ended'
         state.pending_ingredient_id = None
+        state.pending_ai_change = None
         answer = '음성 대화를 종료했어요. 조리 변경 초안은 화면에서 확인할 수 있어요.'
     elif intent == 'pause':
         state.mode = 'paused'
@@ -175,8 +217,59 @@ def advance(context, request, *, select_step=None):
     elif intent == 'complete':
         effect = 'review_usage'
         answer = '실제 사용한 재료와 개수를 확인해 주세요. 확인 전에는 재고를 차감하거나 식사를 저장하지 않아요.'
+    elif intent == 'ingredients':
+        answer = '현재 조리 재료는 ' + ', '.join(item['name'] for item in ingredients.values()) + '예요.'
+        if state.draft:
+            answer += ' 변경한 사용량과 제외 항목은 화면의 변경 초안을 함께 확인해 주세요.'
+    elif intent == 'reject_change':
+        state.pending_ai_change = None
+        answer = '확인 중인 변경은 적용하지 않았어요.'
+    elif intent == 'confirm_change':
+        item = state.pending_ai_change
+        if item is None:
+            reason = 'no_pending_change'
+            answer = '확인할 변경 요청이 없어요. 변경할 재료와 사용량을 알려주세요.'
+        elif item.ingredient_id in context['blocked_ids'] and item.quantity > 0:
+            reason = 'allergy_or_constraint'
+            state.pending_ai_change = None
+            answer = '가족의 제한 조건에 해당해 적용할 수 없어요.'
+        elif not unit_supported(item.ingredient_id, item.quantity, item.unit):
+            state.pending_ai_change = None
+            reason = 'unit_confirmation_required'
+            answer = '현재 확인된 재고 단위와 달라 반영하지 않았어요. 재료의 개수 단위를 먼저 확인해 주세요.'
+        else:
+            state.draft = [entry for entry in state.draft if entry.ingredient_id != item.ingredient_id] + [item]
+            if len(state.draft) > 100:
+                raise ValueError('Too many draft ingredients')
+            state.pending_ai_change = None
+            original_only = True
+            effect = 'draft_updated'
+            answer = f"{ingredients[item.ingredient_id]['name']} {item.quantity:g}{item.unit} 사용으로 초안에 반영했어요. 영양정보는 반영 대기예요."
+    elif intent == 'ai_change_quantity':
+        target = ingredients.get(understanding['ingredient_id'])
+        grounded = bool(target and (any(compact(alias) in compact(text) for alias in target['aliases'])
+                                   or state.pending_ingredient_id == target['ingredient_id']))
+        quantity = _quantity(understanding['quantity_text']) if understanding['quantity_text'] else None
+        if not grounded:
+            reason = 'ingredient_required'
+            answer = '변경할 재료를 하나만 알려주세요.'
+        elif not quantity or _quantity(text) != quantity or re.search(r'더|추가|정도|쯤|절반으로|[~∼/\-]', text):
+            state.pending_ingredient_id = target['ingredient_id']
+            reason = 'absolute_count_required'
+            answer = f"{target['name']}의 최종 사용량을 개수와 단위로 알려주세요."
+        elif target['ingredient_id'] in context['blocked_ids'] and quantity[0] > 0:
+            reason = 'allergy_or_constraint'
+            answer = '가족의 제한 조건에 해당해 적용할 수 없어요.'
+        elif not unit_supported(target['ingredient_id'], quantity[0], quantity[1]):
+            reason = 'unit_confirmation_required'
+            answer = '이 재료에 확인된 개수 단위가 없거나 입력 단위와 달라요. 재고 단위를 먼저 확인해 주세요.'
+        else:
+            state.pending_ai_change = DraftQuantity(ingredient_id=target['ingredient_id'], quantity=quantity[0], unit=quantity[1])
+            reason = 'ai_change_confirmation_required'
+            answer = f"{target['name']}를 최종 {quantity[0]:g}{quantity[1]} 사용으로 이해했어요. 이렇게 변경할까요?"
     elif intent == 'cancel_change':
         state.pending_ingredient_id = None
+        state.pending_ai_change = None
         answer = '확인 중인 변경 요청을 취소했어요. 이미 반영한 초안은 화면에서 수정할 수 있어요.'
     else:
         mentioned = [item for item in ingredients.values() if any(
@@ -191,7 +284,7 @@ def advance(context, request, *, select_step=None):
             target = ingredients[state.pending_ingredient_id]
             change = True
             pending_reply = True
-        if re.search(r'대체|대신|바꿔', text):
+        if re.search(r'대체|대신|바꿔', text) or understanding and understanding['intent'] == 'substitute':
             intent = 'substitute'
             reason = 'reviewed_substitution_unavailable'
             answer = '현재 연결된 검토·검증 완료 대체안이 없어요. 재료를 임의로 바꾸지 않을게요.'
@@ -218,6 +311,9 @@ def advance(context, request, *, select_step=None):
                 reason = 'allergy_or_constraint'
                 state.pending_ingredient_id = None
                 answer = '참여자의 알레르기 또는 식이 제한에 해당해 적용할 수 없어요. 재료와 성분을 확인해 주세요.'
+            elif not unit_supported(target['ingredient_id'], quantity[0], quantity[1]):
+                reason = 'unit_confirmation_required'
+                answer = '현재 확인된 재고 단위와 달라 반영하지 않았어요. 재료의 개수 단위를 먼저 확인해 주세요.'
             else:
                 item = DraftQuantity(ingredient_id=target['ingredient_id'], quantity=quantity[0], unit=quantity[1])
                 state.draft = [entry for entry in state.draft if entry.ingredient_id != item.ingredient_id] + [item]
@@ -238,7 +334,9 @@ def advance(context, request, *, select_step=None):
         else:
             # The optional local model may select source evidence only. It
             # cannot generate instructions, mutate state, or authorize actions.
-            selected = select_step(text, steps) if select_step and steps else None
+            selected = understanding['step_index'] if understanding else None
+            if selected is None and not interpret:
+                selected = select_step(text, steps) if select_step and steps else None
             if type(selected) is int and 0 <= selected < len(steps):
                 answer = step_reply(selected)
             else:
@@ -257,4 +355,5 @@ def advance(context, request, *, select_step=None):
         'instructions_status': context['instructions_status'],
         'nutrition_status': 'pending' if original_only else 'unchanged',
         'persisted': False,
+        'interpretation_source': interpretation_source,
     }

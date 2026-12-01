@@ -334,9 +334,17 @@ def create_app():
             query = request.query_string.decode('utf-8')
         except UnicodeDecodeError:
             return jsonify({'error': '조회 조건의 문자 인코딩을 확인해 주세요.'}), 400
-        # Read-only screen queries can run together. Only model-bearing
-        # recommendation generation shares the inference admission gate.
+        # Model-bearing dialogue shares inference capacity with recommendations.
+        # Explicit local controls remain available while inference is busy.
         needs_gate = request.method == 'POST' and request.path == '/api/recommendations'
+        if (os.getenv('KINI_COOKING_LOCAL_AI', '0') == '1' and request.method == 'POST'
+                and re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/dialogue', request.path)):
+            payload = request.get_json(silent=True)
+            if isinstance(payload, dict) and payload.get('action') == 'utterance':
+                from app.services.cooking_dialogue import COMMANDS, compact
+                controls = {value for values in COMMANDS.values() for value in values}
+                controls.update({'네', '응', '맞아', '확인', '그렇게해', '그렇게해줘', '아니', '아니요', '취소', '적용하지마'})
+                needs_gate = not isinstance(payload.get('text'), str) or compact(payload['text']) not in controls
         if needs_gate and not gate.acquire(blocking=False):
             return jsonify(failure('busy')), 503
         try:

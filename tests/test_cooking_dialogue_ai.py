@@ -48,3 +48,23 @@ def test_model_timeout_has_no_automatic_retry(monkeypatch):
     monkeypatch.setattr(ai.requests, 'post', post)
     assert ai.select_step('synthetic question', ['synthetic step']) is None
     assert calls == [1]
+
+
+@pytest.mark.parametrize('decision,expected', [
+    ({'intent':'next','ingredient_id':0,'quantity_text':'','step_index':-1}, True),
+    ({'intent':'change_quantity','ingredient_id':999,'quantity_text':'','step_index':-1}, False),
+    ({'intent':'change_quantity','ingredient_id':1,'quantity_text':'두 모','step_index':-1}, False),
+    ({'intent':'question','ingredient_id':0,'quantity_text':'','step_index':12}, False),
+    ({'intent':'execute_sql','ingredient_id':0,'quantity_text':'','step_index':-1}, False),
+])
+def test_natural_interpretation_schema_and_grounding(monkeypatch, decision, expected):
+    monkeypatch.setenv('KINI_COOKING_LOCAL_AI','1')
+    monkeypatch.setenv('OLLAMA_BASE_URL','http://127.0.0.1:11434')
+    def post(url, **kwargs):
+        assert url.endswith('/api/generate') and kwargs['timeout'] == (1,8)
+        assert kwargs['proxies']['http'] == '' and kwargs['allow_redirects'] is False
+        return SimpleNamespace(status_code=200, json=lambda: {'done':True,'response':json.dumps(decision)})
+    monkeypatch.setattr(ai.requests,'post',post)
+    context={'ingredients':[{'ingredient_id':1,'name':'두부','aliases':['두부']}],'steps':['두부를 썬다.']}
+    state=SimpleNamespace(mode='listening',pending_ingredient_id=None,step_index=0)
+    assert (ai.understand('두부 반 모만 쓸게',context,state) is not None) is expected
