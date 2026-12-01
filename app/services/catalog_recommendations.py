@@ -49,7 +49,7 @@ def _contains(term, text):
     return bool(normalized) and normalized in canonical(text)
 
 
-def recommend_catalog(db, req, people):
+def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointer=None):
     catalog = service()
     context, rows = catalog.recommendation_rows(db)
     today = kst_today()
@@ -58,7 +58,7 @@ def recommend_catalog(db, req, people):
         WHERE x.household_id=? AND i.active=TRUE ORDER BY x.id''', (req['household_id'],))]
     usable = [x for x in stock if assess_inventory(x, today, None)['usable'] and
               (x['quantity_g'] is None or x['quantity_g'] > 0)]
-    combinations = CombinationIndex(db, catalog)
+    combinations = CombinationIndex(db, catalog, records=(context[0], rows)) if context else CombinationIndex(db, catalog)
     candidates, excluded = [], []
     goals = set().union(*(profile_goal_codes(p) for p in people))
     for row in rows:
@@ -142,13 +142,13 @@ def recommend_catalog(db, req, people):
     criteria.append(lambda c: (c['ranking_facts']['disliked_matches'], -c['ranking_facts']['liked_matches']))
     ordered = [iter(sorted(candidates, key=lambda c: (criterion(c), c['candidate_key']))) for criterion in criteria]
     pool, seen = [], set()
-    while len(pool) < min(8, len(candidates)):
+    while len(pool) < min(6, len(candidates)):
         for iterator in ordered:
             candidate = next((c for c in iterator if c['candidate_key'] not in seen), None)
             if candidate is not None:
                 seen.add(candidate['candidate_key']); pool.append(candidate)
-            if len(pool) >= min(8, len(candidates)): break
-    pointer = db.execute('SELECT nutrition_release_id,allergen_reference_version_id FROM data_release_pointers WHERE id=1').fetchone()
+            if len(pool) >= min(6, len(candidates)): break
+    pointer = release_pointer if release_pointer is not None else db.execute('SELECT nutrition_release_id,allergen_reference_version_id FROM data_release_pointers WHERE id=1').fetchone()
     snapshot = {'request': req, 'people': people, 'inventory': stock, 'catalog': context,
                 'pool': pool, 'policy': 'catalog-menu-v1'}
     return {'rules_version': 'catalog-menu-v1', 'prompt_version': 'private-ranking-v1',
@@ -159,7 +159,7 @@ def recommend_catalog(db, req, people):
         'excluded': excluded, 'excluded_candidates': excluded, 'as_of': today.isoformat(),
         'nutrition_data_release_id': pointer['nutrition_release_id'] if pointer else None,
         'allergen_reference_version_id': pointer['allergen_reference_version_id'] if pointer else None,
-        '_catalog_context': catalog_context(db), '_recipe_catalog_context': context,
+        '_catalog_context': nutrition_context if nutrition_context is not None else catalog_context(db), '_recipe_catalog_context': context,
         'candidate_pool_count': len(pool), 'eligible_catalog_count': len(candidates),
         'catalog_read_count': len(rows), 'retrieval_policy': 'round_robin_inventory_preference_goal_density_v1',
         'ranking_source': 'pending_langchain', 'requires_confirmation': True, 'data_quality': 'confirmation_required',

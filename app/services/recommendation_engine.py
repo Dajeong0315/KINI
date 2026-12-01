@@ -28,7 +28,7 @@ def recommend(db, req, *, persist=True, only_recipe_id=None):
     if not ids or len(people)!=len(ids): raise ValueError('참여자는 해당 가구의 구성원이어야 합니다.')
     if model_ranking and only_recipe_id is None and getattr(db, 'is_postgres', False):
         from .catalog_recommendations import recommend_catalog
-        return_value = recommend_catalog(db, req, people)
+        return_value = recommend_catalog(db, req, people, nutrition_context=initial_catalog, release_pointer=release_pointer)
         return persist_recommendation(db, req, return_value) if persist else return_value
     dislikes_by_member = [
         {pref['value'] for pref in person['preferences'] if pref['kind'] == 'dislike'}

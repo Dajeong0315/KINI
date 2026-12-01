@@ -34,7 +34,7 @@ class SupabasePublicCatalog(PublicCatalog):
                 k: _number(r[k]) for k in ('amount', 'basis_amount', 'basis_unit')}
         for row in rows:
             row['nutrition'] = nutrients.get(row['external_id'], {})
-        return self.context(db, 'mfds_recipe'), rows
+        return [str(release), pointer['cache_version'], 'approved', 'published'], rows
 
     def food_matches(self, db, term):
         """Search leads, not an automatic identity mapping or allergy approval."""

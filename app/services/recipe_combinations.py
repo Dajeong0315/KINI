@@ -134,9 +134,9 @@ def core_combination(context,*,source_term=None,target_term=None):
 
 
 class CombinationIndex:
-    def __init__(self,db,catalog=None):
+    def __init__(self,db,catalog=None,*,records=None):
         catalog=catalog or service()
-        self.release_id,self.rows=catalog.combination_recipe_rows(db)
+        self.release_id,self.rows=records if records is not None else catalog.combination_recipe_rows(db)
         self.parsed=[(row,parse_ingredients(row['ingredients_text'])) for row in self.rows]
         self.by_family={}; self.by_ingredient={}
         for index,(row,parsed) in enumerate(self.parsed):
