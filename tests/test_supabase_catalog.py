@@ -12,6 +12,48 @@ from app.services.recommendation_provider import RecommendationNutritionProvider
 RELEASE = '10000000-0000-4000-8000-000000000001'
 
 
+def test_public_workflow_cache_survives_workers_but_rechecks_version_and_rights(catalog_db,tmp_path,monkeypatch):
+    from app.services.substitution_search import PublicEvidenceCache
+    from app.services.substitution_discovery import workflow_catalog
+    db,_=catalog_db
+    monkeypatch.setenv('KINI_TAVILY_BUDGET_FILE',str(tmp_path/'public.sqlite3'))
+    shared=PublicEvidenceCache()
+    first=workflow_catalog(SupabasePublicCatalog(MemoryCache()),shared)
+    assert first.read(db,'mfds_nutrition','food','SYNTHETIC-FOOD').item['nutrients']['energy_kcal']==40
+    queries=[];db.set_trace_callback(queries.append)
+    second=workflow_catalog(SupabasePublicCatalog(MemoryCache()),shared)
+    assert second.read(db,'mfds_nutrition','food','SYNTHETIC-FOOD').cache_status=='hit'
+    assert not any('FROM public.foods' in sql for sql in queries)
+    db.execute('UPDATE public.foods SET energy_kcal=99')
+    db.execute('UPDATE public.active_data_releases SET cache_version=2')
+    assert second.read(db,'mfds_nutrition','food','SYNTHETIC-FOOD').item['nutrients']['energy_kcal']==99
+    db.execute("UPDATE public.data_sources SET rights_status='review_required'")
+    with pytest.raises(PublicRecordMissing):second.read(db,'mfds_nutrition','food','SYNTHETIC-FOOD')
+
+
+def test_workflow_cache_preserves_explicitly_disabled_policy(catalog_db):
+    from app.services.substitution_discovery import workflow_catalog
+    _,catalog=catalog_db
+    assert workflow_catalog(catalog,MemoryCache()) is catalog
+
+
+def test_combination_rows_are_bound_to_approved_active_recipe_release(catalog_db):
+    db,catalog=catalog_db
+    recipe_release='10000000-0000-4000-8000-000000000002'
+    db.execute("INSERT INTO public.data_sources VALUES ('mfds_recipe','approved')")
+    db.execute("INSERT INTO public.data_releases VALUES (?,'mfds_recipe','published')",(recipe_release,))
+    db.execute("INSERT INTO public.active_data_releases VALUES ('mfds_recipe',?,1)",(recipe_release,))
+    db.execute("INSERT INTO public.recipes VALUES (?,'r1','토마토 파스타',NULL,NULL,'면 100g, 토마토 50g',NULL)",(recipe_release,))
+    db.execute("INSERT INTO public.recipes VALUES ('inactive','r2','다른 파스타',NULL,NULL,'면 100g',NULL)")
+    statements=[]; db.set_trace_callback(statements.append)
+    release,rows=catalog.combination_recipe_rows(db)
+    assert release==recipe_release and [r['external_id'] for r in rows]==['r1']
+    assert all(s.lstrip().upper().startswith('SELECT') for s in statements)
+    db.set_trace_callback(None)
+    db.execute("UPDATE public.data_sources SET rights_status='pending' WHERE code='mfds_recipe'")
+    assert catalog.combination_recipe_rows(db)==(None,[])
+
+
 @pytest.fixture
 def catalog_db(tmp_path, monkeypatch):
     monkeypatch.setenv('KINI_DB_BACKEND', 'sqlite')
@@ -21,12 +63,12 @@ def catalog_db(tmp_path, monkeypatch):
         CREATE TABLE public.data_sources(code TEXT PRIMARY KEY,rights_status TEXT);
         CREATE TABLE public.data_releases(id TEXT PRIMARY KEY,source_code TEXT,status TEXT);
         CREATE TABLE public.active_data_releases(source_code TEXT,release_id TEXT,cache_version INTEGER);
-        CREATE TABLE public.catalog_foods(release_id TEXT,external_id TEXT,name TEXT,basis_amount REAL,
+        CREATE TABLE public.foods(release_id TEXT,external_id TEXT,name TEXT,basis_amount REAL,
             basis_unit TEXT,energy_kcal REAL,protein_g REAL,carbohydrate_g REAL,fat_g REAL,sodium_mg REAL,sugar_g REAL);
-        CREATE TABLE public.catalog_recipes(release_id TEXT,external_id TEXT,name TEXT,servings REAL,
+        CREATE TABLE public.recipes(release_id TEXT,external_id TEXT,name TEXT,servings REAL,
             cook_time_minutes INTEGER,ingredients_text TEXT,image_url TEXT);
-        CREATE TABLE public.catalog_recipe_steps(release_id TEXT,recipe_id TEXT,step_no INTEGER,instruction TEXT);
-        CREATE TABLE public.catalog_recipe_nutrients(release_id TEXT,recipe_id TEXT,nutrient TEXT,
+        CREATE TABLE public.recipe_steps(release_id TEXT,recipe_id TEXT,step_no INTEGER,instruction TEXT);
+        CREATE TABLE public.recipe_nutrients(release_id TEXT,recipe_id TEXT,nutrient TEXT,
             amount REAL,basis_amount REAL,basis_unit TEXT);
         CREATE TABLE public_catalog_ingredient_links(ingredient_id INTEGER PRIMARY KEY,release_id TEXT,
             food_id TEXT,expected_name TEXT,reviewed_at TEXT,review_evidence TEXT);
@@ -34,7 +76,7 @@ def catalog_db(tmp_path, monkeypatch):
     db.execute("INSERT INTO public.data_sources VALUES ('mfds_nutrition','approved')")
     db.execute("INSERT INTO public.data_releases VALUES (?,'mfds_nutrition','published')", (RELEASE,))
     db.execute("INSERT INTO public.active_data_releases VALUES ('mfds_nutrition',?,1)", (RELEASE,))
-    db.execute("INSERT INTO public.catalog_foods VALUES (?,'SYNTHETIC-FOOD','synthetic raw vegetable',100,'g',40,2,8,0,20,NULL)", (RELEASE,))
+    db.execute("INSERT INTO public.foods VALUES (?,'SYNTHETIC-FOOD','synthetic raw vegetable',100,'g',40,2,8,0,20,NULL)", (RELEASE,))
     db.execute("INSERT INTO public_catalog_ingredient_links VALUES (3,?,'SYNTHETIC-FOOD','synthetic raw vegetable','2026-11-27','synthetic review')", (RELEASE,))
     db.commit()
     yield db, SupabasePublicCatalog(DisabledCache())
@@ -55,6 +97,15 @@ def test_reads_compact_values_without_private_catalog_copy(catalog_db):
     assert _number(None) is None
 
 
+def test_food_search_keeps_nulls_and_requires_identity_confirmation(catalog_db):
+    db,catalog=catalog_db
+    result=catalog.food_matches(db,'vegetable')
+    assert len(result)==1 and not result[0]['identity_confirmed']
+    assert result[0]['nutrients']['sugar_g'] is None
+    db.execute("UPDATE public.data_sources SET rights_status='review_required'")
+    assert catalog.food_matches(db,'vegetable')==[]
+
+
 @pytest.mark.parametrize('mutation', [
     "UPDATE public.data_sources SET rights_status='review_required'",
     "UPDATE public.data_releases SET status='staging'",
@@ -63,10 +114,10 @@ def test_reads_compact_values_without_private_catalog_copy(catalog_db):
     "DELETE FROM public_catalog_ingredient_links",
     "UPDATE public_catalog_ingredient_links SET expected_name='different product'",
     "UPDATE public_catalog_ingredient_links SET release_id='stale-release'",
-    "UPDATE public.catalog_foods SET basis_unit='ml'",
-    "UPDATE public.catalog_foods SET basis_amount=0",
-    "UPDATE public.catalog_foods SET sodium_mg=NULL",
-    "UPDATE public.catalog_foods SET protein_g=-1",
+    "UPDATE public.foods SET basis_unit='ml'",
+    "UPDATE public.foods SET basis_amount=0",
+    "UPDATE public.foods SET sodium_mg=NULL",
+    "UPDATE public.foods SET protein_g=-1",
 ])
 def test_cloud_rejects_invalid_or_missing_data_without_demo_success(catalog_db, mutation):
     db, catalog = catalog_db
@@ -96,10 +147,10 @@ def test_recipe_unknown_servings_are_preserved(catalog_db):
     db.execute("INSERT INTO public.data_releases VALUES (?,'mfds_recipe','published')", (recipe_release,))
     db.execute("INSERT INTO public.active_data_releases VALUES ('mfds_recipe',?,1)", (recipe_release,))
     image = 'https://www.foodsafetykorea.go.kr/example/recipe.jpg'
-    db.execute("""INSERT INTO public.catalog_recipes VALUES
+    db.execute("""INSERT INTO public.recipes VALUES
         (?,'SYNTHETIC-RECIPE','synthetic recipe',NULL,NULL,'synthetic vegetable 10g',?)""", (recipe_release, image))
-    db.execute("INSERT INTO public.catalog_recipe_steps VALUES (?,'SYNTHETIC-RECIPE',1,'synthetic instruction')", (recipe_release,))
-    db.execute("INSERT INTO public.catalog_recipe_nutrients VALUES (?,'SYNTHETIC-RECIPE','energy_kcal',25,100,'g')", (recipe_release,))
+    db.execute("INSERT INTO public.recipe_steps VALUES (?,'SYNTHETIC-RECIPE',1,'synthetic instruction')", (recipe_release,))
+    db.execute("INSERT INTO public.recipe_nutrients VALUES (?,'SYNTHETIC-RECIPE','energy_kcal',25,100,'g')", (recipe_release,))
     page = catalog.recipe_page(db, 0)
     assert page['items'] == [{'external_id': 'SYNTHETIC-RECIPE', 'name': 'synthetic recipe', 'image_url': None}]
     assert catalog.recipe_images(db, recipe_release, ['SYNTHETIC-RECIPE']) == {'SYNTHETIC-RECIPE': image}

@@ -30,6 +30,7 @@ ROUTES = {
     ('POST', '/api/auth/register'), ('POST', '/api/auth/account-login'),
     ('GET', '/api/households'), ('POST', '/api/households'),
     ('POST', '/api/chat'),
+    ('POST', '/api/meal-plans/adjustments'), ('POST', '/api/meal-plans/substitutions'),
     ('POST', '/api/inventory/questions'),
     ('GET', '/api/reports/nutrition/needs'),
     ('GET', '/api/purchase-suggestions'),
@@ -51,6 +52,8 @@ RESOURCE_ROUTES = (
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/ingredients'),
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/complete'),
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/questions'),
+    ('POST', r'/api/cooking-sessions/[1-9][0-9]*/substitutions'),
+    ('POST', r'/api/cooking-sessions/[1-9][0-9]*/substitutions/(?:apply|evidence)'),
 )
 FEEDBACK_ROUTES = (
     ('GET', r'/api/meal-records/[1-9][0-9]*/participants/[1-9][0-9]*/feedback'),
@@ -72,8 +75,12 @@ def failure(code):
 
 
 def settings():
+    if os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') not in {'legacy', 'langchain'}:
+        raise RuntimeError('Unknown recommendation pipeline')
     feedback_enabled()
     mode = os.environ.get('KINI_B_AI_MODE')
+    if os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') == 'langchain' and mode != 'real':
+        raise RuntimeError('LangChain ranking requires the real AI mode')
     storage = os.environ.get('KINI_B_STORAGE')
     if mode not in MODES or storage not in {'synthetic-sqlite', 'postgres'}:
         raise RuntimeError('Explicit B AI and storage modes are required')
@@ -163,10 +170,12 @@ def internal_app(mode):
                 household = body.get('household_id', request.args.get('household_id', type=int))
                 if request.path == '/api/members' and type(household) is not int:
                     return jsonify({'error': '가구를 지정해 주세요.'}), 400
-                read_question = request.path in {'/api/chat', '/api/inventory/questions'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/questions', request.path))
+                read_question = request.path in {'/api/chat', '/api/inventory/questions', '/api/meal-plans/adjustments', '/api/meal-plans/substitutions'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/(?:questions|substitutions(?:/evidence)?)', request.path))
                 identity = authorize(db, token.strip(), household_id=household, write=request.method != 'GET' and not read_question)
-                match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete|/questions)?', request.path)
+                match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete|/questions|/substitutions(?:/apply|/evidence)?)?', request.path)
                 resources = []
+                if request.path in {'/api/meal-plans/adjustments','/api/meal-plans/substitutions'} and body.get('cooking_session_id') is not None:
+                    resources.append(('cooking_sessions', body['cooking_session_id']))
                 if match:
                     resources.append(('recommendation_requests' if match[1] == 'recommendations' else 'cooking_sessions', int(match[2])))
                 if request.path == '/api/cooking-sessions':

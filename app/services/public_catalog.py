@@ -117,6 +117,13 @@ def _validate(value):
 class PublicCatalog:
     _recipe_table = 'catalog_recipes'
 
+    def combination_recipe_rows(self,db):
+        pointer=self._pointer(db,'mfds_recipe')
+        if not pointer: return None,[]
+        rows=db.execute(f'''SELECT external_id,name,ingredients_text FROM {self._recipe_table}
+            WHERE release_id=? ORDER BY external_id''',(pointer['release_id'],))
+        return str(pointer['release_id']),[dict(row) for row in rows]
+
     def __init__(self,cache=None,ttl=86400,jitter=None,stats=None):
         self.cache=cache or MemoryCache(); self.ttl=ttl
         self.jitter=jitter or (lambda:random.uniform(.9,1.1)); self.stats=stats or PatternStats()

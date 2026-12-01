@@ -38,6 +38,34 @@ def payload(**changes):
     return {'household_id': 1, 'participant_ids': [1, 3], 'meal_type': 'dinner', **changes}
 
 
+def test_substitution_resource_routes_keep_household_scope(store, monkeypatch):
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE', 'legacy')
+    client = internal_app('synthetic-fake').test_client()
+    headers = login(client)
+    body = payload(participant_ids=[3])
+    rec = client.post('/api/recommendations', json=body, headers=headers).json
+    meal = client.post('/api/meal-sessions', json=body, headers=headers).json
+    created = client.post('/api/cooking-sessions', headers=headers, json={
+        'meal_session_id': meal['session_id'], 'recommendation_request_id': rec['request_id'], 'recipe_id': 2})
+    assert created.status_code == 201
+    base = f"/api/cooking-sessions/{created.json['id']}/substitutions"
+    foreign = login(client, 'synthetic-b-other', 2)
+    for suffix in ('', '/apply', '/evidence'):
+        assert client.post(base + suffix, json={'source_ingredient_id': 4}, headers=foreign).status_code == 403
+        assert client.post(base + suffix, json={'source_ingredient_id': 4}).status_code == 401
+    own = client.post(base, json={'source_ingredient_id': 4}, headers=headers)
+    assert own.status_code == 200 and own.json['status'] == 'no_verified_substitution'
+
+
+def test_family_planning_routes_require_matching_household_before_ai(store):
+    client=internal_app('synthetic-fake').test_client()
+    foreign=login(client,'synthetic-b-other',2)
+    body={'household_id':1,'participant_ids':[1],'recipe_id':1}
+    for path in ('/api/meal-plans/adjustments','/api/meal-plans/substitutions'):
+        assert client.post(path,json=body).status_code==401
+        assert client.post(path,json=body,headers=foreign).status_code==403
+
+
 def test_bounded_authenticated_smoke_and_readiness(store):
     client = create_app().test_client()
     assert client.get('/health/live').json['status'] == 'alive'

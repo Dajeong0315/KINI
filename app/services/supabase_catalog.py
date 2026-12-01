@@ -15,7 +15,24 @@ def _number(value):
 
 
 class SupabasePublicCatalog(PublicCatalog):
-    _recipe_table = 'public.catalog_recipes'
+    _recipe_table = 'public.recipes'
+
+    def food_matches(self, db, term):
+        """Search leads, not an automatic identity mapping or allergy approval."""
+        if not isinstance(term, str) or not 1 <= len(term) <= 80:
+            raise ValueError('공개 식품 검색어를 확인해 주세요.')
+        pointer = self._pointer(db, 'mfds_nutrition')
+        if not pointer: return []
+        contains = 'POSITION(lower(?) IN lower(name))' if getattr(db, 'is_postgres', False) else 'instr(lower(name),lower(?))'
+        rows = db.execute(f'''SELECT external_id,name,basis_amount,basis_unit,
+            energy_kcal,protein_g,carbohydrate_g,fat_g,sodium_mg,sugar_g
+            FROM public.foods WHERE release_id=? AND {contains}>0
+            ORDER BY CASE WHEN name=? THEN 0 ELSE 1 END,name,external_id LIMIT 5''',
+            (pointer['release_id'], term, term))
+        return [{'food_id': r['external_id'], 'release_id': str(pointer['release_id']),
+            'name': r['name'], 'basis_amount': _number(r['basis_amount']), 'basis_unit': r['basis_unit'],
+            'nutrients': {n: _number(r[n]) for n in NUTRIENTS},
+            'identity_confirmed': False} for r in rows]
 
     def context(self, db, source='mfds_nutrition'):
         row = db.execute('''SELECT a.release_id,a.cache_version,s.rights_status,r.status
@@ -46,7 +63,7 @@ class SupabasePublicCatalog(PublicCatalog):
 
     def _recipe_rows(self, db, release_id, limit, offset):
         # The app's public role can read projected recipe data.
-        return db.execute("""SELECT external_id,name,NULL AS payload_json FROM public.catalog_recipes
+        return db.execute("""SELECT external_id,name,NULL AS payload_json FROM public.recipes
             WHERE release_id=? ORDER BY external_id LIMIT ? OFFSET ?""",
                           (release_id, limit, offset)).fetchall()
 
@@ -54,12 +71,12 @@ class SupabasePublicCatalog(PublicCatalog):
         if not external_ids:
             return {}
         placeholders = ','.join('?' for _ in external_ids)
-        rows = db.execute(f'''SELECT * FROM public.catalog_recipes
+        rows = db.execute(f'''SELECT * FROM public.recipes
             WHERE release_id=? AND external_id IN ({placeholders})''', (release_id, *external_ids))
         return {row['external_id']: _recipe_image_url(dict(row).get('image_url')) for row in rows}
 
     def _load(self, db, source, release, version, kind, external_id):
-        table = 'catalog_foods' if kind == 'food' else 'catalog_recipes'
+        table = 'foods' if kind == 'food' else 'recipes'
         row = db.execute(f'SELECT * FROM public.{table} WHERE release_id=? AND external_id=?',
                          (release, external_id)).fetchone()
         if not row:
@@ -74,12 +91,12 @@ class SupabasePublicCatalog(PublicCatalog):
         else:
             result.update(servings=_number(row['servings']), cook_time_minutes=row['cook_time_minutes'],
                           ingredients_text=row['ingredients_text'],
-                          steps=[r[0] for r in db.execute('''SELECT instruction FROM public.catalog_recipe_steps
+                          steps=[r[0] for r in db.execute('''SELECT instruction FROM public.recipe_steps
                               WHERE release_id=? AND recipe_id=? ORDER BY step_no''', (release, external_id))],
                           nutrition={r['nutrient']: {'amount': _number(r['amount']),
                               'basis_amount': _number(r['basis_amount']), 'basis_unit': r['basis_unit']}
                               for r in db.execute('''SELECT nutrient,amount,basis_amount,basis_unit
-                                  FROM public.catalog_recipe_nutrients WHERE release_id=? AND recipe_id=?''',
+                                  FROM public.recipe_nutrients WHERE release_id=? AND recipe_id=?''',
                                   (release, external_id))})
             if (image := _recipe_image_url(dict(row).get('image_url'))):
                 result['image_url'] = image

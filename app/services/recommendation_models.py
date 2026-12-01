@@ -1,5 +1,5 @@
 ﻿from typing import Annotated, List, Optional
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Literal
 
 class RecommendationRequest(BaseModel):
@@ -64,6 +64,41 @@ class CookingChangeRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     ingredient: str = Field(min_length=1, max_length=100)
     quantity_g: float = Field(ge=0, le=10000, allow_inf_nan=False)
+
+class SubstitutionQuery(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    source_ingredient_id: int = Field(gt=0)
+    goal: Literal['higher_protein', 'lower_carbohydrate', 'lower_sodium', 'compare'] = 'compare'
+
+class SubstitutionEvidenceRequest(SubstitutionQuery):
+    target_ingredient_id: int = Field(gt=0)
+
+class SubstitutionApplyRequest(SubstitutionEvidenceRequest):
+    snapshot: str = Field(pattern=r'^[a-f0-9]{64}$')
+    confirmed: Literal[True]
+
+class FamilyMealRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    household_id: int = Field(gt=0)
+    participant_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(min_length=1, max_length=8)
+    recipe_id: int | None = Field(default=None, gt=0)
+    catalog_recipe_id: str | None = Field(default=None, pattern=r'^[A-Za-z0-9_.-]{1,128}$')
+    cooking_session_id: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode='after')
+    def one_recipe(self):
+        if sum(v is not None for v in (self.recipe_id, self.catalog_recipe_id, self.cooking_session_id)) != 1:
+            raise ValueError('one_recipe_required')
+        if len(self.participant_ids) != len(set(self.participant_ids)):
+            raise ValueError('duplicate_participant')
+        return self
+
+class DiscoveryRequest(FamilyMealRequest):
+    source_ingredient_id: int | None = Field(default=None, gt=0)
+    goal: Literal['higher_protein', 'lower_carbohydrate', 'lower_sodium', 'compare'] = 'compare'
+    stage: Literal['plan','evidence','prepare','propose','verify'] = 'propose'
+    source_index: int = Field(default=0, ge=0, le=2)
+    candidate_index: int = Field(default=0, ge=0, le=2)
 
 class CookingMealItem(BaseModel):
     member_id: int = Field(gt=0)

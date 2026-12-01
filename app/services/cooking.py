@@ -64,7 +64,10 @@ def validate(db, session, *, inspection=None):
     nutrients = per_serving_nutrition(weighted_rows)
     for person in people:
         for constraint in person['constraints']:
-            if constraint['kind']=='meal_sodium_max_mg' and nutrients['sodium_mg']>float(constraint['value']): raise ValueError('참여자의 식사 나트륨 제한을 초과합니다.')
+            if constraint['kind']=='meal_sodium_max_mg':
+                limit=float(constraint['value'])
+                if not math.isfinite(limit) or limit<=0: raise ValueError('식사 나트륨 제한 값을 확인해 주세요.')
+                if nutrients['sodium_mg']>limit: raise ValueError('참여자의 식사 나트륨 제한을 초과합니다.')
     return {n:round(v,2) for n,v in nutrients.items()}
 
 

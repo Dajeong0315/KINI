@@ -618,6 +618,7 @@
       const steps = node("ol");
       for (const step of item.steps) steps.append(node("li", step));
       content.append(node("h3", "재료"), note(item.ingredients_text), node("h3", "조리 순서"), steps);
+      mealAssistance(content, {catalog_recipe_id:id});
       openDialog(item.name, content);
     });
   }
@@ -712,6 +713,7 @@
       );
     p.append(note("이번 식사에 필요한 재료량입니다. 조리 중 재료를 변경하면 총 조리량을 다시 확인할 수 있어요."));
     nutrition(p, r.nutrition_per_serving);
+    mealAssistance(p, {recipe_id:r.recipe_id});
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
     quality(p, r);
     p.append(button("조리 순서 확인", () => run(async () => {
@@ -743,6 +745,104 @@
     start.disabled = busy || active();
     p.append(confirm.wrap, start);
   }
+  const assistanceTags = {
+    recipe_author_independence_not_verified:'서로 다른 레시피 확인 · 작성자 독립성 미확인',
+    user_confirmation_required:'사용자 확인 필요',
+    recorded_intake_may_be_incomplete:'섭취 기록이 일부일 수 있음',
+    child_bmi_reference_pending:'아동 성장도표 기준 연결 필요',
+    bmi_information_pending:'BMI 정보 입력·확인 필요',
+    ingredient_provenance_pending:'재료 출처 확인 필요',
+    nutrition_partially_pending:'일부 영양정보 반영 대기',
+    recipe_total_servings_pending:'레시피 전체 인분 확인 필요',
+    cook_time_pending:'조리 시간 확인 필요',
+    structured_ingredients_pending:'재료별 분량 연결 필요',
+    culinary_suitability_confirmation_required:'조리 적합성 확인 필요',
+    portion_confirmation_required:'대체 분량 확인 필요',
+    quantity_confirmation_required:'개인 사용량 확인 필요',
+    allergen_label_confirmation_required:'알레르기·제품 성분표 확인 필요',
+    food_identity_confirmation_required:'정확한 식품·제품 선택 필요',
+    nutrition_database_match_pending:'식품 영양 DB 연결 필요',
+    nutrition_effect_not_verified:'영양 개선 효과 미확정',
+    evidence_excerpt_limited:'검색 근거 발췌 · 원문 확인 필요',
+    catalog_translation_confirmation_required:'식품명 번역·동일성 확인 필요',
+    manufacturer_source_confirmation_required:'제조사 자료 · 제품 일치와 조리 용도 확인 필요',
+    dilution_does_not_reduce_total_sodium:'물 추가만으로 총 나트륨이 줄지는 않음',
+    broth_consumption_quantity_pending:'실제 국물 섭취량 확인 필요',
+    sodium_limit_exceeded:'등록된 나트륨 상한 초과로 제안 보류',
+    sodium_limit_check_pending:'나트륨 상한 비교 대기',
+    unsupported_constraint_review_required:'추가 섭취 제한 검토 필요',
+    ingredient_constraint_conflict:'재료 제한과 충돌',
+    base_meal_allergen_or_exclusion_conflict:'기존 메뉴의 알레르기·제외 재료 확인 필요',
+  };
+  function mealAssistance(root, reference) {
+    const nutrients=[...reportNutrients,['sugar_g','당류','g']];
+    const section = node('section'), output = node('div');
+    const goal = node('select'); goal.setAttribute('aria-label','검색형 대체 영양 목표');
+    for (const [value,label] of [['higher_protein','단백질 늘리기'],['lower_carbohydrate','탄수화물 줄이기'],['lower_sodium','나트륨 줄이기'],['compare','영양 비교']]) {
+      const option=node('option',label); option.value=value; goal.append(option);
+    }
+    const renderResults = () => {
+      output.replaceChildren();
+      const state = s.mealAssistance?.key === JSON.stringify(reference) ? s.mealAssistance : null;
+      if (state?.family) {
+        output.append(note(state.family.message));
+        for (const person of state.family.adjustments || []) {
+          const card=node('section'), member=s.household?.members.find(m=>m.id===person.member_id);
+          card.append(node('h4', `${member?.name || '선택한 구성원'}의 조정안`));
+          const basis=person.basis;
+          if (basis?.age_band) card.append(note(`연령대 ${basis.age_band.lower}~${basis.age_band.upper-1}세 참고`));
+          if (basis?.bmi_band) card.append(note(`BMI ${basis.bmi_band.lower} 이상 ${basis.bmi_band.upper} 미만 구간 참고 · 진단 기준 아님`));
+          for (const action of person.actions) {
+            const quantity = action.delta_g == null ? '' : ` ${action.delta_g > 0 ? '+' : ''}${action.delta_g}g`;
+            card.append(note(`${action.label}${action.ingredient_name ? ' · '+action.ingredient_name : ''}${quantity}${action.portion_multiplier == null ? '' : ' · 기준 1인분의 '+action.portion_multiplier+'배'}`));
+            const reasons={goal:'등록한 영양 목표',age_context:'연령대',bmi_context:'성인 BMI 구간',recorded_targets:'기록된 섭취와 목표량'};
+            card.append(note(`참고한 정보: ${(action.reason_codes || []).map(code=>reasons[code]).join(' · ')}`));
+          }
+          if (!person.actions.length) card.append(note('확인 가능한 개별 조정안을 보류했습니다.'));
+          nutrition(card, person.nutrition_per_serving_after,nutrients);
+          for (const tag of person.tags || []) card.append(badge(assistanceTags[tag] || tag, 'warning'));
+          output.append(card);
+        }
+      }
+      if (state?.discovery) {
+        output.append(note(state.discovery.message));
+        for (const candidate of state.discovery.candidates || []) {
+          const card=node('section');
+          card.append(node('h4', `${candidate.source_term} → ${candidate.target_term}`),
+            note(candidate.proposed_quantity_g == null ? '대체 분량은 확인이 필요합니다.' : `AI 제안 분량 ${candidate.proposed_quantity_g}g · 적용 전 확인 필요`));
+          if (candidate.combination_support?.supported) {
+            card.append(note(`같은 요리 종류의 다른 레시피 ${candidate.combination_support.other_recipe_count}개에서 핵심 재료 조합 확인 · 인기 순위 아님`));
+            for (const ref of candidate.combination_support.references || []) {
+              if (ref.url) {
+                const link=node('a',`조합 근거 레시피: ${ref.recipe_name}`);
+                link.href=ref.url; link.target='_blank'; link.rel='noopener noreferrer'; card.append(link);
+              } else card.append(note(`근거 레시피: ${ref.recipe_name} (공개 DB ${ref.recipe_external_id})`));
+            }
+          }
+          for (const tag of candidate.tags) card.append(badge(assistanceTags[tag] || tag, 'warning'));
+          for (const match of candidate.catalog_matches || []) {
+            const details=node('details'); details.append(node('summary',`DB 식품 후보: ${match.name} · 제품 일치 미확인`));
+            details.append(note(match.basis_unit === 'g' ? '동일 100g 기준 공개 영양' : 'g 기준 환산 근거 확인 필요'));
+            nutrition(details, match.nutrition_per_100g,nutrients); card.append(details);
+          }
+          for (const source of candidate.sources) {
+            const link=node('a',source.title); link.href=source.url; link.target='_blank'; link.rel='noopener noreferrer';
+            card.append(link);
+          }
+          card.append(note('검색 제안은 자동 적용하지 않습니다. 정확한 식품 연결·성분·분량을 확인하기 전에는 제안 상태로 유지합니다.'));
+          output.append(card);
+        }
+      }
+    };
+    const familyButton=button('가족별 조정안 만들기',()=>run(async()=>{await api.familyAdjustments(reference);renderResults();}),'outline');
+    const searchButton=button('검색으로 대체 재료 찾기',()=>run(async()=>{await api.discoverMealSubstitutions(reference,goal.value);renderResults();}),'outline');
+    // A recipe dialog is created at the end of an async run. These new controls
+    // were not in that run's disabled-control snapshot; don't leave them locked.
+    // run() still prevents concurrent actions and disables them on each request.
+    familyButton.disabled=false;searchButton.disabled=false;
+    section.append(node('h3','같은 메뉴를 가족별로 맞추기'),familyButton,goal,searchButton,output);
+    renderResults(); root.append(section);
+  }
   function cook(root) {
     const c = s.cooking;
     heading(root, "조리 기록", "이번에 조리할 재료와 총 사용량을 확인하세요.");
@@ -763,6 +863,7 @@
     for (const advice of r?.cooking_guidance || []) p.append(note(advice.message));
     p.append(note("서버 계산 1인분 영양"));
     nutrition(p, c.nutrition_per_serving);
+    mealAssistance(p, {cooking_session_id:c.id});
     p.append(node("h3", "이번 조리에 사용할 총량"));
     for (const i of c.ingredients)
       p.append(
@@ -791,6 +892,53 @@
         p.append(note("출고를 시작해 재료 변경이 잠겼습니다. 섭취량 기록 화면에서 이어서 진행하세요."));
       else
         p.append(form, note("최종 재료를 확인한 뒤 재고 출고와 섭취 기록으로 진행합니다."));
+      if (!s.outflows?.started) {
+        const alternatives = node("section"), source = node("select"), goal = node("select");
+        source.setAttribute("aria-label", "대체할 재료");
+        goal.setAttribute("aria-label", "대체 재료 영양 목표");
+        for (const item of c.ingredients) {
+          const option = node("option", s.ingredientNames[item.ingredient_id] || `재료 ${item.ingredient_id}`);
+          option.value = item.ingredient_id;
+          source.append(option);
+        }
+        for (const [value, label] of [["higher_protein", "단백질 늘리기"], ["lower_carbohydrate", "탄수화물 줄이기"],
+          ["lower_sodium", "나트륨 줄이기"], ["compare", "영양 비교하기"]]) {
+          const option = node("option", label); option.value = value; goal.append(option);
+        }
+        alternatives.append(node("h3", "목표에 맞는 대체 재료"), source, goal,
+          button("대체 재료 찾기", () => run(() => api.substitutions(source.value, goal.value)), "outline"));
+        const choices = s.substitutions, choicesPanel = node("div");
+        alternatives.append(choicesPanel);
+        if (choices) { source.value = choices.source_ingredient_id; goal.value = choices.goal; }
+        source.onchange = goal.onchange = () => { s.substitutions = null; choicesPanel.replaceChildren(); };
+        if (choices) {
+          choicesPanel.append(note(choices.message));
+          for (const candidate of choices.candidates || []) {
+            const card = node("section"), delta = candidate.nutrition_change_per_serving;
+            card.append(node("h4", `${candidate.name} · 총 ${candidate.quantity_g}g`),
+              note(`대체 후 1인분 변화: 단백질 ${delta.protein_g > 0 ? "+" : ""}${delta.protein_g}g, 탄수화물 ${delta.carbohydrate_g > 0 ? "+" : ""}${delta.carbohydrate_g}g, 나트륨 ${delta.sodium_mg > 0 ? "+" : ""}${delta.sodium_mg}mg`),
+              note("검토된 조리 용도와 분량의 후보입니다. 제품 성분과 알레르기 표시를 확인하세요. 당류는 영양정보 반영 대기입니다."));
+            const detail = node("details");
+            detail.append(node("summary", "같은 100g 기준으로 비교"), node("p", "기존 재료"));
+            nutrition(detail, candidate.original_nutrition_per_100g);
+            detail.append(node("p", "대체 재료")); nutrition(detail, candidate.nutrition_per_100g);
+            card.append(detail);
+            const evidence = node("div");
+            if (candidate.search_evidence) {
+              const result = candidate.search_evidence;
+              evidence.replaceChildren(note(result.message));
+              for (const item of result.sources || []) {
+                const link = node("a", item.title); link.href = item.url; link.target = "_blank";
+                link.rel = "noopener noreferrer"; evidence.append(link);
+              }
+            }
+            card.append(button("공개 식품 근거 검색", () => run(() => api.substitutionEvidence(candidate.ingredient_id)), "outline"), evidence,
+            button("이 재료로 변경하고 영양 다시 계산", () => run(() => api.applySubstitution(candidate.ingredient_id)), "primary"));
+            choicesPanel.append(card);
+          }
+        }
+        p.append(alternatives);
+      }
       const question = field("조리 질문"),
         answer = node("div", undefined, "ai-answer"),
         qform = node("form"),

@@ -2,6 +2,7 @@ from __future__ import annotations
 import json
 import hashlib
 import math
+import os
 from datetime import date, timedelta
 from .recommendation_repository import members, recipe_candidates, recipe_ingredient_rows
 from .personalization import aggregate, score_personalization
@@ -16,13 +17,14 @@ RULES_VERSION='1.4-preference-aliases'
 NUTRIENTS=('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg')
 
 def recommend(db, req, *, persist=True):
+    model_ranking = os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') == 'langchain'
     nutrition_provider = RecommendationNutritionProvider()
     initial_catalog = catalog_context(db)
     release_pointer=db.execute('SELECT nutrition_release_id,allergen_reference_version_id FROM data_release_pointers WHERE id=1').fetchone()
     nutrition_release_id=release_pointer['nutrition_release_id'] if release_pointer else None
     allergen_reference_version_id=release_pointer['allergen_reference_version_id'] if release_pointer else None
     ids=sorted(set(req['participant_ids']))
-    people=members(db,req['household_id'],ids)
+    people=members(db,req['household_id'],ids,include_physical_profile=model_ranking)
     if not ids or len(people)!=len(ids): raise ValueError('참여자는 해당 가구의 구성원이어야 합니다.')
     dislikes_by_member = [
         {pref['value'] for pref in person['preferences'] if pref['kind'] == 'dislike'}
@@ -50,13 +52,30 @@ def recommend(db, req, *, persist=True):
         consumed={r['nutrient']:r['total'] for r in db.execute('SELECT nutrient,SUM(amount) total FROM nutrition_intakes JOIN meal_record_items ON meal_record_items.id=record_item_id JOIN meal_records ON meal_records.id=record_id WHERE member_id=? AND substr(eaten_at,1,10)=? GROUP BY nutrient',(p['id'],today))}
         remaining[p['id']]={n:round(max(0,v-consumed.get(n,0)),2) for n,v in p['targets'].items()}
     candidates=[]; excluded=[]
+    if model_ranking:
+        from .recipe_combinations import CombinationIndex
+        from .family_meals import meal_context
+        combinations=CombinationIndex(db)
     for recipe_row in recipe_candidates(db):
         recipe=dict(recipe_row)
+        combination_support=None
+        if model_ranking:
+            combination_support=combinations.check(meal_context(db,recipe_id=recipe['id']))
+            if not combination_support['supported']:
+                excluded.append({'recipe_id':recipe['id'],'name':recipe['name'],
+                    'reasons':['다른 레시피에서 반복된 조합 근거 부족'],
+                    'reason_codes':['meal_combination_unverified'],'combination_support':combination_support})
+                continue
         if recipe['id'] in req.get('excluded_recipe_ids', []):
             excluded.append({'recipe_id':recipe['id'],'name':recipe['name'],'reasons':['이전에 표시한 메뉴 제외']})
             continue
         if not recipe['servings'] or not math.isfinite(recipe['servings']) or recipe['servings']<=0:
             excluded.append({'recipe_id':recipe['id'],'name':recipe['name'],'reasons':['인분 확인 필요'],'reason_codes':['unit_confirmation_required']})
+            continue
+        if (type(recipe['cook_time_minutes']) is not int or
+                not 0 < recipe['cook_time_minutes'] <= 600):
+            excluded.append({'recipe_id':recipe['id'],'name':recipe['name'],
+                'reasons':['조리 시간 확인 필요'],'reason_codes':['unit_confirmation_required']})
             continue
         ingredients=recipe_ingredient_rows(db, recipe['id'])
         reasons=[]; reason_codes=[]; warnings=[]; qualities=[]; usage=[]; missing=0; urgency=0
@@ -93,7 +112,11 @@ def recommend(db, req, *, persist=True):
         nutrition = per_serving_nutrition((q, x['quantity_g']/recipe['servings']) for x,q in zip(ingredients,qualities)) if not reasons else dict.fromkeys(NUTRIENTS, 0)
         for p in people:
             for c in p['constraints']:
-                if c['kind']=='meal_sodium_max_mg' and nutrition['sodium_mg']>float(c['value']): reasons.append('식사 나트륨 제한 초과'); reason_codes.append('health_constraint')
+                if c['kind']=='meal_sodium_max_mg':
+                    limit=float(c['value'])
+                    if not math.isfinite(limit) or limit<=0:
+                        raise ValueError('식사 나트륨 제한 값을 확인해 주세요.')
+                    if nutrition['sodium_mg']>limit: reasons.append('식사 나트륨 제한 초과'); reason_codes.append('health_constraint')
         if req.get('cook_time_limit_minutes') and recipe['cook_time_minutes']>req['cook_time_limit_minutes']: reasons.append('조리 시간 초과'); reason_codes.append('cook_time_limit')
         if missing and not req.get('purchase_allowed',False): reasons.append('재료 부족'); reason_codes.append('inventory_insufficient')
         if reasons:
@@ -128,7 +151,14 @@ def recommend(db, req, *, persist=True):
         quality_status='demo_data' if any(q['source_type']=='demo' or q['nutrition_source']=='demo' for q in qualities) else 'confirmation_required' if warnings else 'verified'
         candidates[-1].update({'data_quality':quality_status,'warnings':sorted(set(warnings)),'requires_confirmation':bool(warnings)})
         candidates[-1]['cooking_guidance'] = cooking_guidance
-    candidates.sort(key=lambda c:(-c['scores']['total'],-sum(x['needed_g'] for x in c['inventory_usage'] if x['priority']==1),-c['scores']['primary_strategy'],c['purchase_missing_g'],c['cook_time_minutes'],c['recipe_id']))
+        candidates[-1]['ranking_facts'] = {'disliked_matches': dislike_count, 'recent_meals_7d': recent}
+        if combination_support is not None: candidates[-1]['combination_support']=combination_support
+    if model_ranking:
+        # Model ranking receives every eligible DB candidate up to the explicit
+        # wire budget. Never use the legacy weighted score as a hidden shortlist.
+        candidates.sort(key=lambda c: c['recipe_id'])
+    else:
+        candidates.sort(key=lambda c:(-c['scores']['total'],-sum(x['needed_g'] for x in c['inventory_usage'] if x['priority']==1),-c['scores']['primary_strategy'],c['purchase_missing_g'],c['cook_time_minutes'],c['recipe_id']))
     for candidate in candidates:
         for adjustment in candidate['adjustments']:
             adjustment['meal_target_estimate']={n:round(v/3,2) for n,v in adjustment['remaining_targets'].items()}
@@ -153,6 +183,14 @@ def recommend(db, req, *, persist=True):
     result={'rules_version':RULES_VERSION,'prompt_version':PROMPT_VERSION,'db_version':db.execute("SELECT value FROM metadata WHERE key='db_version'").fetchone()[0], 'input_snapshot_hash':fingerprint, 'participant_ids':ids,'profile_snapshot':people,'inventory_snapshot':inventory,'recommendations':candidates[:3],'excluded':excluded,'as_of':today,'nutrition_data_release_id':nutrition_release_id,'allergen_reference_version_id':allergen_reference_version_id,'data_provenance_summary':provenance,'validated_constraint_codes':sorted(set(validated_constraint_codes))}
     result.update({'status':'recommendations_available' if candidates else 'no_safe_recommendation', 'data_quality':'demo_data' if any(c['data_quality']=='demo_data' for c in candidates[:3]) else 'confirmation_required' if not candidates or any(c['requires_confirmation'] for c in candidates[:3]) else 'verified', 'requires_confirmation':not candidates or any(c['requires_confirmation'] for c in candidates[:3]), 'warnings':sorted({w for c in candidates[:3] for w in c['warnings']}), 'excluded_candidates':excluded})
     result['_catalog_context'] = initial_catalog
+    if model_ranking:
+        result['recommendations'] = candidates
+        result['candidate_pool_count'] = len(candidates)
+        result['ranking_source'] = 'pending_langchain'
+        # Legacy scores remain compatibility facts only; they do not select the
+        # model's pool/order. Do not expose the old total as an AI ranking score.
+        for candidate in candidates:
+            candidate['scores'] = {}
     return persist_recommendation(db, req, result) if persist else result
 
 

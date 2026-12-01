@@ -1,0 +1,352 @@
+"""Read actual meal/profile data, disclose bounded facts, validate AI proposals.
+
+No schema, inventory, shared cooking draft or intake writes occur here. Proposal
+quantities are individual-serving suggestions requiring explicit confirmation.
+"""
+from copy import deepcopy
+from datetime import datetime
+import json
+import math
+from zoneinfo import ZoneInfo
+
+from .recommendation_repository import members, recipe_ingredient_rows
+from .recommendation_provider import RecommendationNutritionProvider
+from .public_catalog import service
+from .ai.private_ranking import GOALS, InspectionUnavailable
+from .ai.privacy_gateway import _contains_forbidden, DETAILED_HEALTH_PATTERN, ADDRESS_PATTERN
+from .ai.family_meal_schema import FamilyAdjustments
+
+NUTRIENTS = ('energy_kcal', 'protein_g', 'carbohydrate_g', 'fat_g', 'sodium_mg', 'sugar_g')
+WIDTH = dict(energy_kcal=100, protein_g=5, carbohydrate_g=10, fat_g=5, sodium_mg=100, sugar_g=5)
+
+
+def number(value):
+    try:
+        result = float(value)
+        return result if math.isfinite(result) and result >= 0 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def interval(value, width):
+    value = number(value)
+    if value is None:
+        return None
+    lower = math.floor(value / width) * width
+    return {'lower': lower, 'upper': lower + width}
+
+
+def inspect_payload(payload, inspector):
+    # These sections are constructed exclusively from approved public catalog
+    # rows / approved-domain search evidence, never profile or request text.
+    # Public nutrition references can discuss a disease without disclosing a
+    # participant diagnosis. Keep key/identifier/secret checks on every field.
+    def public_reference(value):
+        if isinstance(value,str):
+            value=DETAILED_HEALTH_PATTERN.sub('[public-health-topic]',value)
+            # The legacy address regex also matches normal public cooking text
+            # such as "...로 1g". On proven public references, let the required
+            # inspector distinguish real addresses from culinary measurements.
+            # Private participant fields retain every deterministic check.
+            return ADDRESS_PATTERN.sub('[public-reference-pattern]',value)
+        if isinstance(value,list): return [public_reference(v) for v in value]
+        if isinstance(value,dict): return {k:public_reference(v) for k,v in value.items()}
+        return value
+    checked=deepcopy(payload)
+    if payload.get('schema_version') in {'family-meal-v1','substitution-discovery-v1'}:
+        for key in ('meal','evidence'):
+            if key in checked: checked[key]=public_reference(checked[key])
+    if _contains_forbidden(checked):
+        raise ValueError('private_meal_payload_rejected')
+    # Inspect complete fields/objects in bounded frames; never cut an identifier
+    # or a source excerpt in half. Every transmitted field is covered and every
+    # frame must pass before the external call. One long public excerpt must not
+    # starve the local privacy model's existing timeout budget.
+    frames=[payload]
+    if payload.get('schema_version')=='substitution-discovery-v1':
+        base={k:v for k,v in payload.items() if k!='evidence'}
+        frames=[base] if len(base)>1 else []
+        frames.extend({'schema_version':payload['schema_version'],'evidence':[row]} for row in payload.get('evidence',[]))
+    elif payload.get('schema_version')=='family-meal-v1':
+        frames=[{k:v for k,v in payload.items() if k!='participants'}]
+        people=payload['participants']
+        frames.extend({'schema_version':payload['schema_version'],'participants':[person]} for person in people)
+    for frame in frames:
+        try:
+            allowed = inspector.inspect(deepcopy(frame))
+        except Exception as exc:
+            failure = InspectionUnavailable('required_meal_inspector_failed')
+            failure.code = {'ReadTimeout':'inspector_read_timeout','ConnectTimeout':'inspector_connect_timeout',
+                'ConnectionError':'inspector_connection_failed','ValueError':'inspector_invalid_response',
+                'JSONDecodeError':'inspector_invalid_response'}.get(type(exc).__name__,'inspector_unavailable')
+            raise failure from None
+        if type(allowed) is not bool:
+            raise InspectionUnavailable('required_meal_inspector_invalid')
+        if not allowed:
+            raise ValueError('meal_inspector_rejected')
+
+
+def context_for_request(db, obj, *, catalog=None):
+    if obj.cooking_session_id is not None:
+        from .cooking import _session
+        draft = _session(db, obj.cooking_session_id)
+        ids = {r[0] for r in db.execute('SELECT member_id FROM meal_session_participants WHERE session_id=?', (draft['meal_session_id'],))}
+        if draft['household_id'] != obj.household_id or ids != set(obj.participant_ids):
+            raise ValueError('조리안과 가구·참여자가 일치해야 합니다.')
+        return meal_context(db, recipe_id=draft['recipe_id'], draft=draft)
+    return meal_context(db, recipe_id=obj.recipe_id, catalog_recipe_id=obj.catalog_recipe_id,catalog=catalog)
+
+
+def meal_context(db, *, recipe_id=None, catalog_recipe_id=None, draft=None,catalog=None):
+    if (recipe_id is None) == (catalog_recipe_id is None):
+        raise ValueError('메뉴를 하나 선택해 주세요.')
+    nutrients = dict.fromkeys(NUTRIENTS)
+    ingredients = []
+    tags = []
+    if catalog_recipe_id is not None:
+        item = (catalog or service()).read(db, 'mfds_recipe', 'recipe', catalog_recipe_id).item
+        for nutrient, fact in item['nutrition'].items():
+            if nutrient in nutrients and fact['basis_unit'] == 'serving':
+                amount, basis = number(fact['amount']), number(fact['basis_amount'])
+                if amount is not None and basis:
+                    nutrients[nutrient] = round(amount / basis, 4)
+        title, parts, steps = item['name'], item['ingredients_text'], item['steps']
+        if item['servings'] is None: tags.append('recipe_total_servings_pending')
+        if item['cook_time_minutes'] is None: tags.append('cook_time_pending')
+        tags.append('structured_ingredients_pending')
+        provenance = {'source': item['source'], 'release_id': item['release_id'], 'recipe_external_id': item['external_id']}
+    else:
+        recipe = db.execute('SELECT * FROM recipes WHERE id=?', (recipe_id,)).fetchone()
+        if not recipe: raise ValueError('레시피를 찾을 수 없습니다.')
+        servings = number(recipe['servings'])
+        rows = recipe_ingredient_rows(db, recipe_id)
+        if draft is not None:
+            servings = number(draft.get('planned_servings'))
+            rows = []
+            for entry in draft['ingredients']:
+                row = db.execute('SELECT id,name,category FROM ingredients WHERE id=?', (entry['ingredient_id'],)).fetchone()
+                if not row: raise ValueError('조리 재료를 확인해 주세요.')
+                rows.append({**dict(row), 'quantity_g':entry['quantity_g']})
+        provider = RecommendationNutritionProvider()
+        weighted = []
+        for i, row in enumerate(rows, 1):
+            legacy = db.execute('''SELECT i.*,n.basis_amount_g,n.source_type AS nutrition_source,
+                n.energy_kcal,n.protein_g,n.carbohydrate_g,n.fat_g,n.sodium_mg
+                FROM ingredients i LEFT JOIN ingredient_nutrition n ON n.ingredient_id=i.id WHERE i.id=?''', (row['id'],)).fetchone()
+            record = provider.get(db, row['id'], legacy)
+            public_title = f'재료 {i}'
+            if record and record.source == 'catalog_published':
+                food = provider.catalog.read(db, 'mfds_nutrition', 'food', record.external_id).item
+                public_title = food['name']
+            quantity = number(row['quantity_g'])
+            per_person = quantity / servings if quantity is not None and servings else None
+            values = {n: number(record.values.get(n)) if record else None for n in NUTRIENTS}
+            basis = number(record.values.get('basis_amount_g')) if record else None
+            # Legacy provider values retain their explicit basis on the row.
+            basis = basis or (number(legacy['basis_amount_g']) if legacy and record else None)
+            entry = {'ingredient_code': f'ingredient_{i}', 'ingredient_id': row['id'],
+                'display_name': row['name'], 'public_title': public_title,
+                'category': row['category'] if row['category'] in {'protein','vegetable','grain','seasoning'} else 'unknown',
+                'grams_per_serving': per_person, 'nutrients': values, 'basis_g': basis}
+            ingredients.append(entry)
+            weighted.append(entry)
+            if legacy and legacy['source_type'] in ('demo', 'unknown'): tags.append('ingredient_provenance_pending')
+        for n in NUTRIENTS:
+            if weighted and all(e['nutrients'][n] is not None and e['basis_g'] and e['grams_per_serving'] is not None for e in weighted):
+                nutrients[n] = round(sum(e['nutrients'][n] * e['grams_per_serving'] / e['basis_g'] for e in weighted), 4)
+        # Internal names may be user-entered. Only public catalog labels leave.
+        title = '재료 기반 공동 메뉴'
+        parts = ', '.join(e['public_title'] for e in ingredients)
+        steps = []
+        provenance = {'source': 'internal_recipe_with_explicit_food_links'}
+        if not servings: tags.append('recipe_total_servings_pending')
+    if any(value is None for value in nutrients.values()): tags.append('nutrition_partially_pending')
+    wire = {'recipe_title': title[:120], 'ingredients_text': parts[:1800],
+        'steps': [step[:250] for step in steps[:4]],
+        'nutrition_per_serving': nutrients,
+        'ingredients': [{k: e[k] for k in ('ingredient_code','public_title','category','grams_per_serving')} for e in ingredients]}
+    return {'wire': wire, 'ingredients': ingredients, 'tags': sorted(set(tags)), 'provenance': provenance,
+        'display_recipe_title':item['name'] if catalog_recipe_id is not None else recipe['name']}
+
+
+def profile_context(db, household_id, participant_ids):
+    if len(participant_ids) != len(set(participant_ids)):
+        raise ValueError('중복 참여자를 확인해 주세요.')
+    people = members(db, household_id, participant_ids, include_physical_profile=True)
+    if not people or len(people) != len(participant_ids):
+        raise ValueError('참여자는 해당 가구의 구성원이어야 합니다.')
+    today = datetime.now(ZoneInfo('Asia/Seoul')).date().isoformat()
+    wire = []
+    for i, person in enumerate(people, 1):
+        age = number(person.get('age'))
+        height, weight = number(person.get('height_cm')), number(person.get('weight_kg'))
+        bmi_band = None
+        bmi_status = 'unavailable'
+        if age is not None and age < 20:
+            bmi_status = 'growth_reference_required'
+        elif age is not None and height and weight and 30 <= height <= 300 and weight <= 700:
+            bmi_band = interval(weight / (height / 100) ** 2, 5)
+            bmi_status = 'adult_disclosure_band'
+        consumed = {r['nutrient']: number(r['total']) for r in db.execute('''SELECT nutrient,SUM(amount) total
+            FROM nutrition_intakes JOIN meal_record_items ON meal_record_items.id=record_item_id
+            JOIN meal_records ON meal_records.id=record_id
+            WHERE member_id=? AND substr(eaten_at,1,10)=? GROUP BY nutrient''', (person['id'], today))}
+        targets = {n: interval(value, WIDTH[n]) for n, value in person['targets'].items() if n in WIDTH and number(value) is not None}
+        remaining = {n: interval(max(0, float(person['targets'][n]) - (consumed.get(n) or 0)), WIDTH[n]) for n in targets}
+        wire.append({'participant_code': f'person_{i}', 'age_band': interval(age, 10),
+            'bmi_band': bmi_band, 'bmi_status': bmi_status,
+            'goal_codes': sorted({p['value'] for p in person['preferences'] if p['kind'] == 'strategy' and p['value'] in GOALS}),
+            'daily_target_intervals': targets, 'recorded_remaining_intervals': remaining,
+            'intake_coverage': 'recorded_only_not_complete_diet'})
+    return people, wire
+
+
+def known_food_conflict(db, person, food_names, ingredient_id=None):
+    terms = set(person['allergies'])
+    terms.update(c['value'] for c in person['constraints'] if c['kind'] == 'excluded_ingredient')
+    if ingredient_id is not None:
+        item = db.execute('SELECT name,category FROM ingredients WHERE id=?', (ingredient_id,)).fetchone()
+        if item: food_names = [*food_names, item['name'], item['category']]
+        tags = {r[0] for r in db.execute('SELECT allergen_code FROM ingredient_allergen_tags WHERE ingredient_id=?', (ingredient_id,))}
+        for term in list(terms):
+            aliases = {r[0] for r in db.execute('SELECT allergen_code FROM allergen_aliases WHERE alias=?', (term,))}
+            if tags & (aliases | {term}): return True
+    for term in list(terms):
+        aliases = [r[0] for r in db.execute('SELECT alias FROM allergen_aliases WHERE allergen_code=?', (term,))]
+        terms.update(aliases)
+    normalized = [str(name).replace(' ', '').casefold() for name in food_names]
+    return any(term and any(term.replace(' ', '').casefold() in name for name in normalized) for term in terms)
+
+
+LABELS = {'increase_vegetables':'채소 재료를 더 먹는 방법', 'increase_protein':'단백질 재료를 더 먹는 방법',
+    'adjust_portion':'개인 배식량 조정', 'reduce_seasoning':'양념 사용량 줄이기',
+    'limit_broth':'국물 섭취량을 따로 확인해 줄이기', 'dilute_taste':'물을 추가해 짠맛 조절', 'keep':'현재 구성 유지'}
+
+
+def adjustments(db, obj, inspector, planner):
+    context = context_for_request(db, obj)
+    people, profiles = profile_context(db, obj.household_id, obj.participant_ids)
+    from .recipe_combinations import CombinationIndex
+    support=CombinationIndex(db).check(context)
+    # An explicitly selected, approved published recipe already provides its
+    # base preparation. Adjusting amounts of its existing ingredients does not
+    # invent a new ingredient combination. New substitutes still need repeated
+    # DB/external co-use evidence in substitution_discovery.
+    existing_public_recipe=context['provenance'].get('source')=='mfds_recipe'
+    support['existing_published_recipe']=existing_public_recipe
+    if not support['supported'] and not existing_public_recipe:
+        return {'status':'meal_combination_unverified','adjustments':[],'combination_support':support,
+            'message':'다른 레시피에서 반복 사용된 재료 조합 근거가 부족해 개별 조정 제안을 보류합니다.'}
+    meal=deepcopy(context['wire'])
+    # Portion/ingredient adjustment needs the public ingredient list and known
+    # nutrition, not a full cooking transcript. Inspect exactly this smaller
+    # payload, then send the same fields to OpenAI.
+    meal['steps']=[]
+    from .recipe_combinations import parse_ingredients
+    terms=parse_ingredients(meal['ingredients_text']).raw_terms
+    meal['ingredients_text']=(', '.join(terms) if terms else meal['ingredients_text']).encode('utf-8')[:700].decode('utf-8',errors='ignore')
+    payload = {'schema_version': 'family-meal-v1', 'meal': meal, 'participants': profiles}
+    inspect_payload(payload, inspector)
+    raw, _ = planner.family_adjustments(deepcopy(payload))
+    output = FamilyAdjustments.model_validate(raw)
+    if sum(len(p.actions) for p in output.adjustments)>8:
+        raise ValueError('family_action_budget_exceeded')
+    codes = [p.participant_code for p in output.adjustments]
+    expected = {p['participant_code']: (person, p) for person, p in zip(people, profiles, strict=True)}
+    if len(codes) != len(set(codes)) or set(codes) != set(expected):
+        raise ValueError('family_participant_output_mismatch')
+    mapping = {e['ingredient_code']: e for e in context['ingredients']}
+    result = []
+    for proposed in output.adjustments:
+        person, profile = expected[proposed.participant_code]
+        after = dict(context['wire']['nutrition_per_serving'])
+        tags = set(context['tags']) | {'user_confirmation_required', 'recorded_intake_may_be_incomplete',
+            'allergen_label_confirmation_required'}
+        if profile['bmi_status'] == 'growth_reference_required': tags.add('child_bmi_reference_pending')
+        elif profile['bmi_band'] is None: tags.add('bmi_information_pending')
+        base_conflict = any(known_food_conflict(db, person, [e['public_title']], e['ingredient_id']) for e in context['ingredients'])
+        base_conflict = base_conflict or known_food_conflict(db, person, [context['wire']['ingredients_text']])
+        if base_conflict:
+            tags.add('base_meal_allergen_or_exclusion_conflict')
+        if not context['ingredients']: tags.add('allergen_label_confirmation_required')
+        actions, seen = [], set()
+        if any(a.kind == 'adjust_portion' for a in proposed.actions) and len(proposed.actions) != 1:
+            raise ValueError('ambiguous_combined_portion_change')
+        for action in proposed.actions:
+            reasons = action.reason_codes
+            if len(reasons) != len(set(reasons)):
+                raise ValueError('duplicate_family_reason')
+            if (action.delta_g is not None or action.portion_multiplier is not None) and not (profile['goal_codes'] or profile['daily_target_intervals']):
+                raise ValueError('numeric_adjustment_without_goal_or_targets')
+            if (('bmi_context' in reasons and profile['bmi_band'] is None) or
+                ('age_context' in reasons and profile['age_band'] is None) or
+                ('goal' in reasons and not profile['goal_codes']) or
+                ('recorded_targets' in reasons and not profile['daily_target_intervals'])):
+                raise ValueError('unsupported_family_reason')
+            if action.kind == 'increase_protein' and 'protein_management' not in profile['goal_codes']:
+                raise ValueError('protein_increase_without_explicit_goal')
+            entry = mapping.get(action.ingredient_code)
+            ingredient_action = action.kind in {'increase_vegetables','increase_protein','reduce_seasoning'}
+            if ingredient_action:
+                category = {'increase_vegetables':'vegetable','increase_protein':'protein','reduce_seasoning':'seasoning'}[action.kind]
+                if (entry is None and action.ingredient_code is None and action.ingredient_term
+                    and action.ingredient_term in context['wire']['ingredients_text']):
+                    if action.portion_multiplier is not None or action.ingredient_term in seen:
+                        raise ValueError('unsupported_family_quantity')
+                    seen.add(action.ingredient_term)
+                    if known_food_conflict(db,person,[action.ingredient_term]):
+                        tags.add('ingredient_constraint_conflict'); continue
+                    if action.delta_g is not None and (action.delta_g == 0 or (action.delta_g > 0) != (action.kind != 'reduce_seasoning')):
+                        raise ValueError('invalid_family_change_direction')
+                    tags.update({'food_identity_confirmation_required','quantity_confirmation_required',
+                        'culinary_suitability_confirmation_required','nutrition_effect_not_verified'})
+                    after = dict.fromkeys(NUTRIENTS)
+                    actions.append({**action.model_dump(),'label':LABELS[action.kind], 'ingredient_name':action.ingredient_term})
+                    continue
+                if not entry or action.ingredient_term is not None or entry['category'] != category or action.portion_multiplier is not None or action.ingredient_code in seen:
+                    raise ValueError('unsupported_family_ingredient')
+                seen.add(action.ingredient_code)
+                if known_food_conflict(db, person, [entry['public_title']], entry['ingredient_id']):
+                    tags.add('ingredient_constraint_conflict'); continue
+                if action.delta_g is None:
+                    tags.add('quantity_confirmation_required')
+                    after = dict.fromkeys(NUTRIENTS)
+                else:
+                    if action.delta_g == 0 or (action.delta_g > 0) != (action.kind != 'reduce_seasoning'):
+                        raise ValueError('invalid_family_change_direction')
+                    if entry['grams_per_serving'] is None or entry['grams_per_serving'] + action.delta_g < 0:
+                        raise ValueError('invalid_family_ingredient_quantity')
+                    for n in NUTRIENTS:
+                        value = entry['nutrients'][n]
+                        after[n] = round(after[n] + value * action.delta_g / entry['basis_g'], 4) if after[n] is not None and value is not None and entry['basis_g'] else None
+            elif action.kind == 'adjust_portion':
+                if action.ingredient_code is not None or action.ingredient_term is not None or action.delta_g is not None or action.portion_multiplier is None:
+                    raise ValueError('invalid_portion_change')
+                after = {n: round(v * action.portion_multiplier, 4) if v is not None else None for n,v in after.items()}
+            else:
+                if action.ingredient_code is not None or action.ingredient_term is not None or action.delta_g is not None or action.portion_multiplier is not None:
+                    raise ValueError('unsupported_family_quantity')
+                if action.kind == 'limit_broth':
+                    tags.add('broth_consumption_quantity_pending'); after = dict.fromkeys(NUTRIENTS)
+                if action.kind == 'dilute_taste': tags.add('dilution_does_not_reduce_total_sodium')
+            actions.append({**action.model_dump(), 'label': LABELS[action.kind],
+                'ingredient_name': entry['display_name'] if entry else None})
+        invalid = False
+        for constraint in person['constraints']:
+            if constraint['kind'] == 'meal_sodium_max_mg':
+                limit = number(constraint['value'])
+                if not limit or after['sodium_mg'] is None:
+                    tags.add('sodium_limit_check_pending')
+                    if not limit: invalid=True
+                elif after['sodium_mg'] > limit: invalid = True; tags.add('sodium_limit_exceeded')
+            elif constraint['kind'] != 'excluded_ingredient':
+                invalid=True; tags.add('unsupported_constraint_review_required')
+        if invalid or base_conflict: actions = []; after = dict.fromkeys(NUTRIENTS)
+        if any(v is None for v in after.values()): tags.add('nutrition_partially_pending')
+        result.append({'member_id': person['id'], 'actions': actions,
+            'basis': {k: profile[k] for k in ('age_band','bmi_band','bmi_status','goal_codes')},
+            'nutrition_per_serving_after': after, 'tags': sorted(tags), 'requires_confirmation': True})
+    return {'status': 'adjustments_proposed', 'adjustments': result, 'context_tags': context['tags'],
+        'combination_support':support,
+        'provenance': context['provenance'], 'source': 'langchain_openai',
+        'message': '같은 메뉴의 개인별 배식·재료 조정 제안입니다. 실제 분량을 확인하기 전에는 조리안이나 섭취 기록을 바꾸지 않습니다.'}
