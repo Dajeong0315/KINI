@@ -8,7 +8,7 @@ from flask import Blueprint, jsonify, request
 from pydantic import ValidationError
 
 from .cooking_dialogue import DialogueRequest, StaleDialogue, advance
-from .cooking_dialogue_ai import select_step
+from .cooking_dialogue_ai import select_step, understand
 from .local_identity import authorize, AuthenticationError, AuthorizationError
 from .public_catalog import PublicRecordMissing
 from .recommendation_repository import open_db, members
@@ -20,6 +20,7 @@ api = Blueprint('cooking_dialogue', __name__)
 
 def context_for(db, session):
     ingredients = []
+    allowed_units = {}
     entries = json.loads(session['ingredients_json'])
     for entry in entries:
         row = db.execute('SELECT id,name,canonical_name,category FROM ingredients WHERE id=?',
@@ -29,6 +30,10 @@ def context_for(db, session):
         ingredients.append({'ingredient_id': row['id'], 'name': row['name'],
                             'aliases': sorted({row['name'], row['canonical_name']} - {None, ''}),
                             'category': row['category']})
+        units = db.execute('SELECT unit FROM inventory_items WHERE household_id=? AND ingredient_id=? AND data_status=?',
+                           (session['household_id'], row['id'], 'verified')).fetchall()
+        allowed_units[row['id']] = sorted({value['unit'] for value in units if value['unit'] in
+            {'개','모','통','봉','팩','장','알','송이','줄기','쪽'}})
     ids = [row[0] for row in db.execute('SELECT member_id FROM meal_session_participants WHERE session_id=?',
                                       (session['meal_session_id'],))]
     people = members(db, session['household_id'], ids)
@@ -71,6 +76,7 @@ def context_for(db, session):
         actual[key] is None or abs(actual[key] - value) > 1e-6 for key, value in expected.items())
     source = {key: linked[key] for key in ('source', 'external_id', 'release_id') if key in linked}
     context = {'session_id': session['id'], 'ingredients': ingredients, 'blocked_ids': blocked,
+               'allowed_units': allowed_units,
                'steps': steps, 'source': source, 'instructions_status': linked['status'],
                'recipe_changed': changed}
     context['version'] = hashlib.sha256(json.dumps(
@@ -100,7 +106,7 @@ def dialogue(session_id):
             if session['status'] != 'active':
                 return jsonify({'error': '이미 완료된 조리입니다.', 'code': 'cooking_not_active'}), 409
             context = context_for(db, session)
-        return jsonify(advance(context, obj, select_step=select_step))
+        return jsonify(advance(context, obj, select_step=select_step, interpret=understand))
     except AuthenticationError:
         return jsonify({'error': '가구 로그인이 필요합니다.'}), 401
     except AuthorizationError:
