@@ -51,6 +51,7 @@ RESOURCE_ROUTES = (
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/ingredients'),
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/complete'),
     ('POST', r'/api/cooking-sessions/[1-9][0-9]*/questions'),
+    ('POST', r'/api/cooking-sessions/[1-9][0-9]*/dialogue'),
 )
 FEEDBACK_ROUTES = (
     ('GET', r'/api/meal-records/[1-9][0-9]*/participants/[1-9][0-9]*/feedback'),
@@ -163,9 +164,9 @@ def internal_app(mode):
                 household = body.get('household_id', request.args.get('household_id', type=int))
                 if request.path == '/api/members' and type(household) is not int:
                     return jsonify({'error': '가구를 지정해 주세요.'}), 400
-                read_question = request.path in {'/api/chat', '/api/inventory/questions'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/questions', request.path))
+                read_question = request.path in {'/api/chat', '/api/inventory/questions'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/(?:questions|dialogue)', request.path))
                 identity = authorize(db, token.strip(), household_id=household, write=request.method != 'GET' and not read_question)
-                match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete|/questions)?', request.path)
+                match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete|/questions|/dialogue)?', request.path)
                 resources = []
                 if match:
                     resources.append(('recommendation_requests' if match[1] == 'recommendations' else 'cooking_sessions', int(match[2])))
@@ -195,6 +196,8 @@ def internal_app(mode):
     # dispatcher still excludes all A inventory mutation endpoints.
     app.register_blueprint(data_status)
     app.register_blueprint(api.api)
+    from app.services.cooking_dialogue_api import api as cooking_dialogue
+    app.register_blueprint(cooking_dialogue)
     if feedback_enabled():
         from app.meal_feedback_app import load_feedback_options
         from app.services.meal_feedback import MealFeedbackService
