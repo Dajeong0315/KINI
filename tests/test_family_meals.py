@@ -49,6 +49,8 @@ def db(tmp_path, monkeypatch):
     connection = open_db()
     connection.execute("UPDATE members SET height_cm=180,weight_kg=90 WHERE id=1")
     connection.execute("UPDATE members SET height_cm=140,weight_kg=40 WHERE id=3")
+    # Synthetic reviewed-product arithmetic fixture, never an actual DB mapping.
+    connection.execute("UPDATE ingredient_nutrition SET source_type='verified_product'")
     connection.commit()
     yield connection
     connection.close()
@@ -103,6 +105,7 @@ def test_family_approval_reuse_is_exact_expires_and_stores_no_profiles(db):
 
 
 def test_water_changes_taste_without_claiming_sodium_reduction(db):
+    db.execute("INSERT INTO member_preferences VALUES (1,'strategy','sodium_management')")
     class Dilute:
         def family_adjustments(self,payload):
             return {'adjustments':[{'participant_code':'person_1','actions':[action('dilute_taste')]}]},{}
@@ -349,10 +352,58 @@ def test_public_ingredient_proposal_preserves_unknown_nutrition(db,monkeypatch):
     monkeypatch.setattr(family_meals,'context_for_request',lambda *_:context)
     class PublicPlanner:
         def family_adjustments(self,payload):
-            proposed=action('increase_protein',delta=20.,reasons=['goal'])
+            proposed=action('increase_protein',reasons=['goal'])
             proposed['ingredient_term']='우유'
             return {'adjustments':[{'participant_code':'person_1','actions':[proposed]}]},{}
     result=family_meals.adjustments(db,request((1,)),Inspector(),PublicPlanner())['adjustments'][0]
     assert result['actions'][0]['ingredient_name']=='우유'
     assert all(v is None for v in result['nutrition_per_serving_after'].values())
     assert 'food_identity_confirmation_required' in result['tags']
+    assert result['nutrition_per_serving_before']['protein_g'] == 100.
+    assert result['nutrition_delta']['protein_g'] is None
+    assert 'confirmed_change_quantity_missing' in result['calculation_gaps']
+
+
+def test_public_numeric_amount_is_rejected_even_with_registered_goal(db,monkeypatch):
+    context={'wire':{'recipe_title':'공개 닭 요리','ingredients_text':'닭고기 100g',
+        'ingredients':[],'steps':[], 'nutrition_per_serving':dict.fromkeys(family_meals.NUTRIENTS,100.)},
+        'ingredients':[], 'tags':[], 'provenance':{'source':'mfds_recipe'}}
+    monkeypatch.setattr(family_meals,'context_for_request',lambda *_:context)
+    class Numeric:
+        def family_adjustments(self,payload):
+            proposed=action('increase_protein',delta=20.,reasons=['goal'])
+            proposed['ingredient_term']='닭고기'
+            return {'adjustments':[{'participant_code':'person_1','actions':[proposed]}]},{}
+    with pytest.raises(ValueError,match='numeric_adjustment_without_verified_ingredient'):
+        family_meals.adjustments(db,request((1,)),Inspector(),Numeric())
+
+
+def test_disliked_mushroom_increase_is_blocked_after_inference(db,monkeypatch):
+    db.execute("INSERT INTO member_preferences VALUES (3,'dislike','버섯')")
+    db.execute("INSERT INTO member_preferences VALUES (3,'nutrition_goal','채소 섭취 확대')")
+    context={'wire':{'recipe_title':'버섯 요리','ingredients_text':'새송이버섯 50g, 양파 50g',
+        'ingredients':[],'steps':[], 'nutrition_per_serving':dict.fromkeys(family_meals.NUTRIENTS,100.)},
+        'ingredients':[], 'tags':[], 'provenance':{'source':'mfds_recipe'}}
+    monkeypatch.setattr(family_meals,'context_for_request',lambda *_:context)
+    class Disliked:
+        def family_adjustments(self,payload):
+            assert any(e['ingredient_term']=='새송이버섯' and e['disliked'] for e in payload['participants'][0]['ingredient_preferences'])
+            proposed=action('increase_vegetables',reasons=['goal'])
+            proposed['ingredient_term']='새송이버섯'
+            return {'adjustments':[{'participant_code':'person_1','actions':[proposed]}]},{}
+    result=family_meals.adjustments(db,request((3,)),Inspector(),Disliked())['adjustments'][0]
+    assert not result['actions']
+    assert 'disliked_ingredient_increase_blocked' in result['tags']
+    assert all(v is None for v in result['nutrition_per_serving_after'].values())
+
+
+def test_unknown_daily_intake_does_not_become_zero_consumption(db):
+    _,profiles=family_meals.profile_context(db,1,[1])
+    assert profiles[0]['daily_target_intervals']
+    assert all(v is None for v in profiles[0]['recorded_remaining_intervals'].values())
+
+
+def test_compound_sauce_is_not_classified_as_a_protein_ingredient():
+    assert family_meals.food_category('간장새우소스')=='unknown'
+    assert family_meals.food_category('닭가슴살')=='protein'
+    assert family_meals.food_category('새송이버섯')=='vegetable'

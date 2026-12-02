@@ -5,6 +5,12 @@ from app.services.recipe_combinations import CombinationIndex, parse_ingredients
 from app.services import family_meals, substitution_discovery
 
 
+def test_count_and_fraction_units_extract_names_without_inventing_grams():
+    parsed=parse_ingredients('닭(1마리), 미나리(½줌), 두부(1모)')
+    assert parsed.raw_terms==('닭','미나리','두부')
+    assert parsed.grams==()
+
+
 def context(text='스파게티면 100g, 토마토 50g, 마늘 5g',title='토마토 파스타'):
     return {'wire':{'recipe_title':title,'ingredients_text':text},'ingredients':[],
             'provenance':{'recipe_external_id':'current','release_id':'r1'}}
