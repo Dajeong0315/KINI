@@ -8,6 +8,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.postgres_repository import connect_postgres, database_schema
 
 
+def pending_optional_migrations(expected, applied):
+    """Only stock-capacity persistence has a tested read-only fallback."""
+    optional={'018_quantity_details'}
+    missing=expected-applied
+    if applied-expected or missing-optional:
+        raise RuntimeError('migration_version_mismatch')
+    return sorted(missing)
+
+
 def check():
     if os.getenv('KINI_DB_BACKEND') != 'postgres' or os.getenv('KINI_SEED_DEMO') != '0':
         raise RuntimeError('postgres_required_and_demo_seed_must_be_disabled')
@@ -40,8 +49,13 @@ def check():
             '009_meal_feedback', '010_member_measurements', '011_member_activity_level',
             '013_profile_nutrition_targets',
         }
-        if applied - retired_preview_versions != expected:
-            raise RuntimeError('migration_version_mismatch')
+        active=applied-retired_preview_versions
+        pending=pending_optional_migrations(expected,active)
+        capacity_column=db.execute('''SELECT EXISTS (SELECT 1 FROM information_schema.columns
+            WHERE table_schema=? AND table_name='inventory_items' AND column_name='quantity_details_json')''',
+            (schema,)).fetchone()[0]
+        if '018_quantity_details' in active and not capacity_column:
+            raise RuntimeError('quantity_storage_schema_mismatch')
         # Verify a representative authenticated data read with this runtime role.
         db.execute('SELECT id FROM households LIMIT 0')
         if os.getenv('KINI_PUBLIC_CATALOG_BACKEND', 'app') == 'supabase':
@@ -54,7 +68,8 @@ def check():
             catalog.mapping_revision(db)
             for table in ('foods', 'recipes', 'recipe_steps', 'recipe_nutrients'):
                 db.execute(f'SELECT * FROM public.{table} LIMIT 0')
-        return {'status': 'ok', 'database': 'reachable', 'migrations': len(expected)}
+        return {'status': 'ok', 'database': 'reachable', 'migrations': len(active),
+            'pending_optional_migrations':pending,'capacity_storage_available':bool(capacity_column)}
     finally:
         db.rollback()
         db.close()

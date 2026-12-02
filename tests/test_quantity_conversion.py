@@ -116,3 +116,28 @@ def test_revoked_catalog_release_does_not_turn_into_demo_nutrition(setup,monkeyp
     r=quantity_service.preview(setup[0],1,UsagePreviewRequest(inventory_item_id=50,quantity=10.,unit='g'))
     assert r['nutrition_status']=='pending' and r['nutrition_pending_reason']=='reviewed_nutrition_link_missing'
     assert all(v is None for v in r['nutrition_per_usage'].values())
+
+
+def test_legacy_db_supports_preview_and_returns_pending_for_capacity_without_ddl(setup,monkeypatch):
+    import sqlite3
+    from app.services import data_status_api
+    db,token=setup
+    path=db.execute('PRAGMA database_list').fetchone()['file']
+    db.execute('ALTER TABLE inventory_items DROP COLUMN quantity_details_json');db.commit()
+    before=[dict(r) for r in db.execute('SELECT * FROM inventory_items')]
+    def old_db(*args,**kwargs):
+        connection=sqlite3.connect(path);connection.row_factory=sqlite3.Row
+        return connection
+    monkeypatch.setattr(data_status_api,'open_db',old_db)
+    app=Flask(__name__);app.register_blueprint(data_status_api.api);client=app.test_client()
+    headers={'Authorization':'Bearer '+token}
+    stock=client.get('/api/data/inventory',headers=headers)
+    assert stock.status_code==200 and all(not i['capacity_storage_available'] for i in stock.json['items'])
+    result=client.post('/api/inventory/usage-preview',headers=headers,json={
+        'inventory_item_id':50,'quantity':.5,'unit':'팩','package_capacity':capacity()})
+    assert result.status_code==200 and result.json['conversion']['quantity']==500
+    assert not result.json['capacity_storage_available']
+    saved=client.put('/api/data/inventory/items/50/capacity',headers=headers,json={'package_capacity':capacity()})
+    assert saved.status_code==409 and saved.json['code']=='quantity_storage_not_ready'
+    assert [dict(r) for r in db.execute('SELECT * FROM inventory_items')]==before
+    assert 'quantity_details_json' not in {r['name'] for r in db.execute('PRAGMA table_info(inventory_items)')}

@@ -174,6 +174,7 @@ def snapshot(db, token):
         WHERE x.household_id=? ORDER BY x.id''', (household,))]
     from .quantity_service import details
     for item in items:
+        item['capacity_storage_available']='quantity_details_json' in item
         item['quantity_details']=details(item)
         item.pop('quantity_details_json',None)
     pending = db.execute("SELECT count(*) FROM inventory_events WHERE household_id=? AND status='pending_confirmation'", (household,)).fetchone()[0]
