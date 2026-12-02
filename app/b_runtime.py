@@ -22,6 +22,7 @@ ROUTES = {
     ('POST', '/api/cooking-sessions'),
     ('GET', '/api/data/inventory'), ('GET', '/api/data/inventory/recipes'), ('POST', '/api/data/inventory/events'),
     ('POST', '/api/inventory/normalize'),
+    ('POST', '/api/inventory/usage-preview'),
     ('GET', '/api/meal-records'), ('GET', '/api/reports/nutrition'),
     ('GET', '/api/data-releases'), ('GET', '/api/data-quality/summary'), ('GET', '/api/data/status'),
     ('GET', '/api/nutrition'), ('GET', '/api/ingredients/search'),
@@ -37,6 +38,7 @@ ROUTES = {
     ('GET', '/api/purchase-suggestions'),
 }
 RESOURCE_ROUTES = (
+    ('PUT', r'/api/data/inventory/items/[1-9][0-9]*/capacity'),
     ('GET', r'/api/recipes/[1-9][0-9]*/instructions'),
     ('GET', r'/api/data/catalog/(?:foods|recipes)/[A-Za-z0-9_.-]{1,128}'),
     ('GET', r'/api/meal-records/[1-9][0-9]*/feedback'),
@@ -176,7 +178,7 @@ def internal_app(mode):
                 household = body.get('household_id', request.args.get('household_id', type=int))
                 if request.path == '/api/members' and type(household) is not int:
                     return jsonify({'error': '가구를 지정해 주세요.'}), 400
-                read_question = request.path in {'/api/chat', '/api/inventory/questions', '/api/meal-plans/adjustments', '/api/meal-plans/substitutions', '/api/meal-plans/substitutions/preview'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/(?:questions|dialogue|substitutions(?:/evidence)?)', request.path))
+                read_question = request.path in {'/api/chat', '/api/inventory/questions', '/api/inventory/usage-preview', '/api/meal-plans/adjustments', '/api/meal-plans/substitutions', '/api/meal-plans/substitutions/preview'} or bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/(?:questions|dialogue|substitutions(?:/evidence)?)', request.path))
                 identity = authorize(db, token.strip(), household_id=household, write=request.method != 'GET' and not read_question)
                 match = re.fullmatch(r'/api/(recommendations|cooking-sessions)/([1-9][0-9]*)(?:/ingredients|/complete|/questions|/dialogue|/substitutions(?:/apply|/evidence)?)?', request.path)
                 resources = []

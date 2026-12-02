@@ -1,0 +1,15 @@
+{
+  "version": "fda-raw-vegetables-20261202",
+  "source_url": "https://www.fda.gov/food/nutrition-food-labeling-and-critical-foods/nutrition-information-raw-vegetables",
+  "scope": "raw_edible_portion",
+  "rows": [
+    {"ingredient": "브로콜리", "unit": "개", "grams": 148, "assumption": "생것·중간 크기 줄기 1개·가식부"},
+    {"ingredient": "브로콜리", "unit": "줄기", "grams": 148, "assumption": "생것·중간 크기 줄기 1개·가식부"},
+    {"ingredient": "당근", "unit": "개", "grams": 78, "assumption": "생것·길이 약 18cm, 지름 약 3cm·가식부"},
+    {"ingredient": "양파", "unit": "개", "grams": 148, "assumption": "생것·중간 크기·가식부"},
+    {"ingredient": "감자", "unit": "개", "grams": 148, "assumption": "생것·중간 크기·가식부"},
+    {"ingredient": "토마토", "unit": "개", "grams": 148, "assumption": "생것·중간 크기·가식부"},
+    {"ingredient": "피망", "unit": "개", "grams": 148, "assumption": "생것·중간 크기 bell pepper·가식부"},
+    {"ingredient": "고구마", "unit": "개", "grams": 130, "assumption": "생것·길이 약 13cm, 지름 약 5cm·가식부"}
+  ]
+}

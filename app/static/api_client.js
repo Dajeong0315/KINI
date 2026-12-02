@@ -818,6 +818,13 @@
       prepareOutflows,
       confirmOutflows,
       inventory,
+      previewUsage(inventoryItemId, body) {
+        return request('/api/inventory/usage-preview', { ...body, inventory_item_id: inventoryItemId }, true);
+      },
+      confirmCapacity(inventoryItemId, packageCapacity) {
+        return request(`/api/data/inventory/items/${inventoryItemId}/capacity`,
+          { package_capacity: packageCapacity }, true, 'PUT');
+      },
       async resolveVisionIngredient(name) {
         const normalized = await request('/api/inventory/normalize', { name, quantity: 1, unit: 'g' }, true);
         if (!normalized.ingredient?.ingredient_id || normalized.ingredient.match_status !== 'matched')

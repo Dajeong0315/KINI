@@ -1,6 +1,7 @@
 ﻿from typing import Annotated, List, Optional
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Literal
+from .quantity_models import QuantityInput
 
 class RecommendationRequest(BaseModel):
     household_id: int = Field(gt=0)
@@ -128,7 +129,7 @@ class CookingCompleteRequest(BaseModel):
 class CookingQuestionRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
 
-class InventoryNormalizeRequest(BaseModel):
+class InventoryNormalizeRequest(QuantityInput):
     name: str = Field(min_length=1, max_length=150)
     quantity: float = Field(gt=0, le=1000000, allow_inf_nan=False)
     unit: str = Field(min_length=1, max_length=30)
