@@ -110,6 +110,29 @@ def inventory_snapshot(db, token):
     return jsonify(inventory_events.snapshot(db, token))
 
 
+@api.post('/api/inventory/usage-preview')
+@local_session
+def inventory_usage_preview(db, token):
+    from .local_identity import authorize
+    from .quantity_models import UsagePreviewRequest
+    from .quantity_service import preview
+    obj=UsagePreviewRequest.model_validate(request.get_json(silent=True))
+    return jsonify(preview(db,authorize(db,token)['household_id'],obj))
+
+
+@api.put('/api/data/inventory/items/<int:item_id>/capacity')
+@local_session
+def inventory_capacity(db, token, item_id):
+    from .local_identity import authorize
+    from .quantity_models import CapacityConfirmation
+    from .quantity_service import confirm_capacity
+    obj=CapacityConfirmation.model_validate(request.get_json(silent=True))
+    with db:
+        db.execute('BEGIN' if getattr(db,'is_postgres',False) else 'BEGIN IMMEDIATE')
+        identity=authorize(db,token,write=True)
+        return jsonify(confirm_capacity(db,identity['household_id'],item_id,obj))
+
+
 @api.get('/api/purchase-suggestions')
 @local_session
 def purchase_suggestions(db, token):

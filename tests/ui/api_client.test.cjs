@@ -28,6 +28,21 @@ const response = (body, status = 200) => ({
   json: async () => body,
 });
 
+test('quantity previews retain natural units and capacity saves require the household token', async () => {
+  const {api,calls}=client(path => identity(path) || response({nutrition_status:'pending'}));
+  await api.login('synthetic','synthetic-password',1);
+  await api.previewUsage(7,{quantity:.5,unit:'팩',input_status:'USER_ESTIMATED'});
+  assert.equal(calls.at(-1).body.quantity,.5);
+  assert.equal(calls.at(-1).body.unit,'팩');
+  assert.equal(calls.at(-1).body.quantity_g,undefined);
+  assert.equal(calls.at(-1).headers.Authorization,'Bearer synthetic-token');
+  const capacity={amount:1000,unit:'ml',per_unit:'팩',source:'package_label',confirmed:true};
+  await api.confirmCapacity(7,capacity);
+  assert.equal(calls.at(-1).method,'PUT');
+  assert.equal(calls.at(-1).body.package_capacity.confirmed,true);
+  assert.equal(api.state.cooking,null);
+});
+
 test('goal substitutions preserve draft until explicit apply and clear after session changes', async () => {
   const candidate={ingredient_id:2,name:'synthetic replacement',quantity_g:100};
   const choices={source_ingredient_id:1,goal:'higher_protein',snapshot:'a'.repeat(64),candidates:[candidate]};

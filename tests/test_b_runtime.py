@@ -38,6 +38,21 @@ def payload(**changes):
     return {'household_id': 1, 'participant_ids': [1, 3], 'meal_type': 'dinner', **changes}
 
 
+def test_quantity_preview_and_capacity_use_b_household_boundary(store):
+    client=create_app().test_client();headers=login(client)
+    before=client.get('/api/data/inventory',headers=headers).json
+    item=before['items'][0]
+    preview=client.post('/api/inventory/usage-preview',headers=headers,json={
+        'inventory_item_id':item['id'],'quantity':.5,'unit':'팩'})
+    assert preview.status_code==200 and preview.json['nutrition_status']=='pending'
+    saved=client.put(f"/api/data/inventory/items/{item['id']}/capacity",headers=headers,json={
+        'package_capacity':{'amount':1000.,'unit':'ml','per_unit':'팩','source':'package_label','confirmed':True}})
+    assert saved.status_code==200 and saved.json['stock_quantity_unchanged']
+    after=client.get('/api/data/inventory',headers=headers).json
+    assert [i['quantity_g'] for i in before['items']]==[i['quantity_g'] for i in after['items']]
+    assert client.put(f"/api/data/inventory/items/{item['id']}/capacity",json={}).status_code==401
+
+
 def test_substitution_resource_routes_keep_household_scope(store, monkeypatch):
     monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE', 'legacy')
     client = internal_app('synthetic-fake').test_client()
