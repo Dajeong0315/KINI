@@ -371,6 +371,26 @@ async function signedInClient(handler) {
   calls.length = 0;
   return { api, calls };
 }
+test("cancelled or mismatched voice replies leave the current recommendations visible", async () => {
+  const { api } = await signedInClient(() => response(success));
+  const conditions = { meal_type: "dinner", cook_time_limit_minutes: 30 };
+  await api.recommend(conditions);
+  const recommendation = { ...success, request_id: 2, participant_ids: [3, 4] };
+
+  const controller = new AbortController();
+  let respond;
+  const pending = api.recommendByVoice(() => new Promise(resolve => { respond = resolve; }),
+    conditions, { signal: controller.signal });
+  controller.abort();
+  respond({ recommendation });
+  await assert.rejects(pending);
+  assert.equal(api.state.result, success);
+
+  const mismatched = { ...recommendation, participant_ids: [3] };
+  await assert.rejects(api.recommendByVoice(async () => ({ recommendation: mismatched }),
+    conditions, { signal: new AbortController().signal }));
+  assert.equal(api.state.result, success);
+});
 test("login authenticates member lookup and clears a rejected session", async () => {
   for (const status of [200, 401, 403]) {
     const { api, calls } = client((path) =>

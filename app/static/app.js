@@ -6,6 +6,7 @@
   const views = [...document.querySelectorAll("[data-view]")];
   const intakeDraft = {};
   const publicRecipes = { status: "idle", page: null, offset: 0 };
+  const menuVoice = { capture: null, label: "", message: "" };
   const sharedRecipeId = new URLSearchParams(location.search).get('recipe');
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
   const inventoryDefaults = { query: "", category: "all", expiry: "all", page: 1 };
@@ -196,6 +197,7 @@
     const next = views.some((v) => v.dataset.view === name) ? name : "home";
     if (current !== next) {
       if (current === "cook") stopCookingVoice();
+      if (current === "recommend") stopMenuVoice();
       if ($("#scenario-dialog").open) closeDialog();
       current = next;
       errorMessage = "";
@@ -298,7 +300,10 @@
     group.setAttribute("aria-label", "식사 대상 선택");
     const members = s.household.members;
     const toggle = (name, selected, next) => {
-      const choice = button(name, () => run(() => api.selectMembers(next)), "member");
+      const choice = button(name, () => {
+        stopMenuVoice();
+        return run(() => api.selectMembers(next));
+      }, "member");
       choice.setAttribute("aria-pressed", String(selected));
       choice.disabled = busy || active();
       group.append(choice);
@@ -455,6 +460,7 @@
     recentMeals(root);
   }
   function requestRecommendation(more) {
+    stopMenuVoice();
     return run(() => {
       if (!Number.isInteger(conditions.cook_time_limit_minutes) || conditions.cook_time_limit_minutes < 1)
         throw Error("조리 시간을 확인해 주세요.");
@@ -492,6 +498,7 @@
     for (const f of [meal, time, exclude, purchase]) {
       f.input.disabled = busy || active();
       f.input.oninput = () => {
+        stopMenuVoice();
         conditions.meal_type = meal.input.value;
         conditions.cook_time_limit_minutes = Number(time.input.value);
         conditions.purchase_allowed = purchase.input.checked;
@@ -626,6 +633,7 @@
   }
 
   async function showPublicRecipe(id, inventoryMatch) {
+    stopMenuVoice();
     let item, cookingAvailable;
     await run(async () => {
       ({ item, cooking_available: cookingAvailable } = await api.publicRecipe(id));
@@ -727,6 +735,81 @@
       sharedBasis ? `${row.amount} ${unit}` : `${row.amount} ${unit} · ${basis(row)}`);
   }
 
+  function updateMenuVoice() {
+    const toggle = $("#menu-voice-toggle");
+    if (!toggle) return;
+    toggle.setAttribute("aria-pressed", String(Boolean(menuVoice.capture)));
+    toggle.lastElementChild.textContent = menuVoice.capture
+      ? `${menuVoice.label || "음성 준비 중"} · 중지` : "음성으로 메뉴 변경";
+    $("#recommendation-status").textContent = menuVoice.message ||
+      s.result?.message || messages[s.result?.status] || "";
+  }
+
+  function stopMenuVoice() {
+    if (!menuVoice.capture && !menuVoice.message) return;
+    menuVoice.capture?.stop();
+    Object.assign(menuVoice, { capture: null, label: "", message: "" });
+    updateMenuVoice();
+  }
+
+  function toggleMenuVoice() {
+    if (menuVoice.capture) {
+      stopMenuVoice();
+      return;
+    }
+    const transport = window.KiniMenuVoiceApi;
+    if (typeof transport !== "function") {
+      menuVoice.message = "음성 메뉴 변경은 서비스 연결 후 사용할 수 있어요.";
+      updateMenuVoice();
+      return;
+    }
+    menuVoice.message = "";
+    menuVoice.capture = window.createCookingVoice({
+      listenImmediately: true,
+      async transport(turn) {
+        const reply = await api.recommendByVoice(transport, conditions, turn);
+        if (reply.recommendation && !turn.signal.aborted) {
+          const next = reply.conditions;
+          if (next && ["breakfast", "lunch", "dinner"].includes(next.meal_type)) conditions.meal_type = next.meal_type;
+          if (Number.isInteger(next?.cook_time_limit_minutes) &&
+              next.cook_time_limit_minutes >= 1 && next.cook_time_limit_minutes <= 240)
+            conditions.cook_time_limit_minutes = next.cook_time_limit_minutes;
+          if (typeof next?.purchase_allowed === "boolean") conditions.purchase_allowed = next.purchase_allowed;
+          if (Array.isArray(next?.excluded_ingredients) && next.excluded_ingredients.every(value => typeof value === "string"))
+            conditions.excluded_ingredients = [...next.excluded_ingredients];
+          const restoreFocus = document.activeElement?.id === "menu-voice-toggle";
+          render();
+          if (restoreFocus) $("#menu-voice-toggle")?.focus({ preventScroll: true });
+        }
+        return reply;
+      },
+      onStatus(message, _answer, finished) {
+        if (finished) {
+          stopMenuVoice();
+          return;
+        }
+        menuVoice.label = message;
+        updateMenuVoice();
+      },
+      onEnd: stopMenuVoice,
+      onError(error) {
+        stopMenuVoice();
+        menuVoice.message = ["NotAllowedError", "SecurityError", "NotFoundError"].includes(error?.name)
+          ? "마이크를 사용할 수 없어요. 브라우저 권한을 확인해 주세요."
+          : error instanceof KINIAPI.APIError ? error.message : "음성으로 메뉴를 변경하지 못했어요. 다시 시도해 주세요.";
+        updateMenuVoice();
+      },
+      onUnauthorized() {
+        stopMenuVoice();
+        api.clearSession();
+        errorMessage = "세션이 만료되었어요. 다시 로그인해 주세요.";
+        errorStatus = 401;
+        render();
+      },
+    });
+    menuVoice.capture.start();
+  }
+
   function recommendationResult(root) {
     root.replaceChildren();
     const notice = node("div", undefined, "recommendation-notice");
@@ -746,7 +829,15 @@
       return;
     }
     const names = s.household.members.filter(member => s.selected.includes(member.id)).map(member => member.name);
-    root.append(node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title"));
+    const title = node("div", undefined, "recommendation-heading");
+    const voice = button("", toggleMenuVoice, "outline menu-voice-toggle");
+    voice.id = "menu-voice-toggle";
+    voice.disabled = busy || active() || hasStandaloneGuide();
+    voice.append(node("span", undefined, "menu-voice-icon"), node("span"));
+    voice.firstElementChild.setAttribute("aria-hidden", "true");
+    title.append(node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title"), voice);
+    root.append(title);
+    updateMenuVoice();
     const layout = node("div", undefined, "menu-grid");
     for (const r of s.result.recommendations) {
       const card = node("article", undefined, "card recipe-option");
@@ -763,6 +854,7 @@
       }
       if (r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
+        stopMenuVoice();
         if (r.catalog_recipe_id) {
           showPublicRecipe(r.catalog_recipe_id, {external_id:r.catalog_recipe_id, name:r.name,
             matched:[], missing:[], unverified:["현재 가족 수에 맞춘 분량·재료와 제품 성분표 확인 필요"]});
@@ -869,39 +961,100 @@
     unsupported_constraint_review_required:'추가 섭취 제한 검토 필요',
     ingredient_constraint_conflict:'재료 제한과 충돌',
     base_meal_allergen_or_exclusion_conflict:'기존 메뉴의 알레르기·제외 재료 확인 필요',
+    disliked_ingredient_increase_blocked:'선호하지 않는 재료를 더 담는 제안을 보류했어요.',
   };
+  const familyAdjustmentReasons = {
+    goal: '등록한 영양 목표',
+    age_context: '연령대',
+    bmi_context: '성인 BMI 구간',
+    recorded_targets: '기록된 섭취와 목표량',
+    preference: '등록한 재료 취향',
+  };
+  const menuAdjustmentWarnings = [
+    'base_meal_allergen_or_exclusion_conflict',
+    'ingredient_constraint_conflict',
+    'disliked_ingredient_increase_blocked',
+    'sodium_limit_exceeded',
+    'sodium_limit_check_pending',
+    'unsupported_constraint_review_required',
+    'dilution_does_not_reduce_total_sodium',
+  ];
+
+  function familyAdjustmentText(action, menuDetail) {
+    if (menuDetail) {
+      if (action.ingredient_name && Number.isFinite(action.delta_g)) {
+        const instruction = action.delta_g > 0 ? '더 담기' : '덜 사용하기';
+        return `${action.ingredient_name} ${Math.abs(action.delta_g)}g ${instruction}`;
+      }
+      if (Number.isFinite(action.portion_multiplier)) return `${action.portion_multiplier}인분 담기`;
+    }
+    const quantity = action.delta_g == null ? '' : ` ${action.delta_g > 0 ? '+' : ''}${action.delta_g}g`;
+    const portion = action.portion_multiplier == null ? '' : ` · 기준 1인분의 ${action.portion_multiplier}배`;
+    return `${action.label}${action.ingredient_name ? ' · ' + action.ingredient_name : ''}${quantity}${portion}`;
+  }
+
+  function menuAdjustmentNutrition(card, changes, nutrients) {
+    const changedMetrics = nutrients.filter(([key]) => Number.isFinite(changes?.[key]) && changes[key] !== 0);
+    if (!changedMetrics.length) return;
+    card.append(note('예상 영양 변화'));
+    nutrition(card, changes, changedMetrics, (amount, unit) => `${amount > 0 ? '+' : ''}${amount} ${unit}`);
+  }
+
   function mealAssistance(root, reference) {
     const nutrients=[...reportNutrients,['sugar_g','당류','g']];
-    const section = node('section'), output = node('div');
+    const menuDetail = reference.cooking_session_id == null;
+    const section = node('section', undefined, menuDetail ? 'menu-assistance' : undefined);
+    const familyOutput = node('div', undefined, menuDetail ? 'menu-family-results' : undefined);
+    const discoveryOutput = node('div', undefined, menuDetail ? 'menu-substitution-results' : undefined);
+    if (menuDetail) familyOutput.setAttribute('aria-live', 'polite');
     const goal = node('select'); goal.setAttribute('aria-label','검색형 대체 영양 목표');
     for (const [value,label] of [['higher_protein','단백질 늘리기'],['lower_carbohydrate','탄수화물 줄이기'],['lower_sodium','나트륨 줄이기'],['compare','영양 비교']]) {
       const option=node('option',label); option.value=value; goal.append(option);
     }
     const renderResults = () => {
-      output.replaceChildren();
+      familyOutput.replaceChildren();
+      discoveryOutput.replaceChildren();
       const state = s.mealAssistance?.key === JSON.stringify(reference) ? s.mealAssistance : null;
+      familyOutput.hidden = !state?.family;
+      discoveryOutput.hidden = !state?.discovery;
       if (state?.family) {
-        output.append(note(state.family.message));
-        for (const person of state.family.adjustments || []) {
-          const card=node('section'), member=s.household?.members.find(m=>m.id===person.member_id);
+        const people = state.family.adjustments || [];
+        if (!menuDetail || !people.length) familyOutput.append(note(state.family.message));
+        for (const person of people) {
+          const card = node('section', undefined, menuDetail ? 'menu-adjustment-card' : undefined);
+          const member = s.household?.members.find(m => m.id === person.member_id);
           card.append(node('h4', `${member?.name || '선택한 구성원'}의 조정안`));
-          const basis=person.basis;
-          if (basis?.age_band) card.append(note(`연령대 ${basis.age_band.lower}~${basis.age_band.upper-1}세 참고`));
-          if (basis?.bmi_band) card.append(note(`BMI ${basis.bmi_band.lower} 이상 ${basis.bmi_band.upper} 미만 구간 참고 · 진단 기준 아님`));
-          for (const action of person.actions) {
-            const quantity = action.delta_g == null ? '' : ` ${action.delta_g > 0 ? '+' : ''}${action.delta_g}g`;
-            card.append(note(`${action.label}${action.ingredient_name ? ' · '+action.ingredient_name : ''}${quantity}${action.portion_multiplier == null ? '' : ' · 기준 1인분의 '+action.portion_multiplier+'배'}`));
-            const reasons={goal:'등록한 영양 목표',age_context:'연령대',bmi_context:'성인 BMI 구간',recorded_targets:'기록된 섭취와 목표량'};
-            card.append(note(`참고한 정보: ${(action.reason_codes || []).map(code=>reasons[code]).join(' · ')}`));
+          if (!menuDetail) {
+            const basis = person.basis;
+            if (basis?.age_band) card.append(note(`연령대 ${basis.age_band.lower}~${basis.age_band.upper-1}세 참고`));
+            if (basis?.bmi_band) card.append(note(`BMI ${basis.bmi_band.lower} 이상 ${basis.bmi_band.upper} 미만 구간 참고 · 진단 기준 아님`));
           }
-          if (!person.actions.length) card.append(note('확인 가능한 개별 조정안을 보류했습니다.'));
-          nutrition(card, person.nutrition_per_serving_after,nutrients);
-          for (const tag of person.tags || []) card.append(badge(assistanceTags[tag] || tag, 'warning'));
-          output.append(card);
+          for (const action of person.actions) {
+            const change = familyAdjustmentText(action, menuDetail);
+            card.append(menuDetail ? node('p', change, 'menu-adjustment-change') : note(change));
+            const reasons = (action.reason_codes || []).map(code => familyAdjustmentReasons[code]).filter(Boolean).join(' · ');
+            const reason = menuDetail ? action.reason_text?.trim() || reasons : reasons;
+            if (reason) card.append(note(`${menuDetail ? '이유 · ' : '참고한 정보: '}${reason}`));
+          }
+          if (menuDetail) {
+            if (person.actions.length) {
+              menuAdjustmentNutrition(card, person.nutrition_delta, nutrients);
+            } else {
+              card.append(node('p', '조정안 보류', 'menu-adjustment-change'));
+            }
+            for (const tag of person.tags || []) {
+              if (menuAdjustmentWarnings.includes(tag)) card.append(node('p', assistanceTags[tag], 'inline-warning'));
+            }
+          } else {
+            if (!person.actions.length) card.append(note('확인 가능한 개별 조정안을 보류했습니다.'));
+            nutrition(card, person.nutrition_per_serving_after,nutrients);
+            for (const tag of person.tags || []) card.append(badge(assistanceTags[tag] || tag, 'warning'));
+          }
+          familyOutput.append(card);
         }
       }
       if (state?.discovery) {
-        output.append(note(state.discovery.message));
+        discoveryOutput.append(note(state.discovery.message));
         for (const candidate of state.discovery.candidates || []) {
           const card=node('section');
           card.append(node('h4', `${candidate.source_term} → ${candidate.target_term}`),
@@ -927,17 +1080,34 @@
           }
           card.append(note('검색 제안은 자동 적용하지 않습니다. 정확한 식품 연결·성분·분량을 확인하기 전에는 제안 상태로 유지합니다.'));
           if (candidate.preview_token) substitutionPreview(card,candidate,reference,renderResults,nutrients);
-          output.append(card);
+          discoveryOutput.append(card);
         }
       }
     };
-    const familyButton=button('가족별 조정안 만들기',()=>run(async()=>{await api.familyAdjustments(reference);renderResults();}),'outline');
-    const searchButton=button('검색으로 대체 재료 찾기',()=>run(async()=>{await api.discoverMealSubstitutions(reference,goal.value);renderResults();}),'outline');
+    const familyButton = button('가족별 조정안 만들기', () => run(async () => {
+      await api.familyAdjustments(reference);
+      renderResults();
+    }), menuDetail ? 'primary' : 'outline');
+    const searchButton = button(menuDetail ? '대체 재료 검색' : '검색으로 대체 재료 찾기', () => run(async () => {
+      await api.discoverMealSubstitutions(reference, goal.value);
+      renderResults();
+    }));
     // A recipe dialog is created at the end of an async run. These new controls
     // were not in that run's disabled-control snapshot; don't leave them locked.
     // run() still prevents concurrent actions and disables them on each request.
     familyButton.disabled=false;searchButton.disabled=false;
-    section.append(node('h3','같은 메뉴를 가족별로 맞추기'),familyButton,goal,searchButton,output);
+    section.append(node('h3', '같은 메뉴를 가족별로 맞추기'), familyButton);
+    if (menuDetail) {
+      const search = node('details', undefined, 'options menu-substitution-search');
+      const controls = node('div', undefined, 'menu-substitution-controls');
+      const target = node('label', '검색 목표');
+      target.append(goal);
+      controls.append(target, searchButton);
+      search.append(node('summary', '직접 대체 재료 찾기'), controls, discoveryOutput);
+      section.append(familyOutput, search);
+    } else {
+      section.append(goal, searchButton, familyOutput, discoveryOutput);
+    }
     renderResults(); root.append(section);
   }
   function substitutionPreview(card,candidate,reference,renderResults,nutrients) {
@@ -2466,6 +2636,7 @@
   }
 
   function resetScreenContext() {
+    stopMenuVoice();
     $("#dialog-body").replaceChildren();
     stopCookingVoice();
     cookingGuide = null;
@@ -2476,6 +2647,7 @@
   }
 
   function signOut() {
+    stopMenuVoice();
     stopCookingVoice();
     return run(async () => {
       await api.logout();
@@ -2523,6 +2695,7 @@
         root.append(button("다시 로그인", signOut));
     }
     if (!s.session) {
+      stopMenuVoice();
       stopCookingVoice();
       cookingGuide = null;
       if (restoringSession) root.append(connectionState("loading", "로그인 확인 중…"));
@@ -2551,6 +2724,7 @@
   window.addEventListener("hashchange", handleLocation);
   window.addEventListener("popstate", handleLocation);
   window.addEventListener("pagehide", stopCookingVoice);
+  window.addEventListener("pagehide", stopMenuVoice);
   const dialog = $("#scenario-dialog");
   $("#dialog-close").onclick = closeDialog;
   dialog.addEventListener("cancel", event => {

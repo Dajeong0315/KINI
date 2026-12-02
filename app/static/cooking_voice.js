@@ -5,6 +5,7 @@
 
   window.createCookingVoice = function ({
     transport, apiRequest, recipeExternalId, cookingSessionId, onStatus, onEnd, onUnauthorized,
+    listenImmediately = false, onError,
   }) {
     const request = new AbortController();
     const isActive = () => !request.signal.aborted;
@@ -28,6 +29,8 @@
       stop();
       if (error?.status === 401) {
         onUnauthorized();
+      } else if (onError) {
+        onError(error);
       } else if (["NotAllowedError", "SecurityError", "NotFoundError"].includes(error?.name)) {
         onStatus("마이크를 사용할 수 없어요. 권한을 확인하거나 화면의 조리 순서를 이용해 주세요.", "", true);
       } else {
@@ -142,7 +145,8 @@
         analyser = context.createAnalyser();
         samples = new Float32Array(analyser.fftSize);
         context.createMediaStreamSource(microphone).connect(analyser);
-        await runTurn("start");
+        if (listenImmediately) listen();
+        else await runTurn("start");
       } catch (error) {
         fail(error);
       }

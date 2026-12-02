@@ -170,29 +170,7 @@ def test_published_recipes_are_visible_on_menu_screen(live, browser_page):
     assert page.request.get(base + '/api/data/catalog/recipes?member_id=3').status == 400
 
 
-@pytest.mark.parametrize('device, extra_ingredients', [
-    ('fridge', ', 우유 30g, 소금 약간'),
-    ('mobile', ''),
-])
-def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browser_page, device, extra_ingredients):
-    from app.services.catalog_repository import publish, stage, validate
-    from app.services.recommendation_repository import open_db
-
-    ingredients = '두부 100g' + extra_ingredients
-    steps = ['두부를 자른다.', '두부를 찐다.']
-    with closing(open_db(seed_demo=False)) as db:
-        release = stage(db, 'mfds_recipe', [{
-            'kind': 'recipe', 'external_id': 'inventory-tofu', 'name': '두부찜',
-            'ingredients_text': ingredients, 'steps': [f'{index}. {step}' for index, step in enumerate(steps, 1)],
-            'nutrition': {'basis_amount': 1, 'basis_unit': 'serving',
-                          'nutrients': {'energy_kcal': 110, 'protein_g': 2.1, 'sodium_mg': 8}},
-        }], source_revision='fixture')
-        assert validate(db, release) == []
-        db.execute("UPDATE catalog_data_sources SET rights_status='approved' WHERE code='mfds_recipe'")
-        publish(db, release)
-
-    base, _ = live
-    page = browser_page
+def install_test_voice_capture(page):
     page.add_init_script("""
       const voice = window.testCookingVoice = {
         opened: 0, stopped: 0, playing: 0, closed: 0, speaking: false, calls: [],
@@ -252,6 +230,76 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
         }
       };
     """)
+
+
+def test_menu_voice_updates_recommendations_without_confirmation(live, browser_page):
+    base, _ = live
+    page = browser_page
+    install_test_voice_capture(page)
+    open_recommend(page, base, from_home=True)
+
+    results = page.locator('.recommendation-results')
+    trigger = results.get_by_role('button', name='음성으로 메뉴 변경', exact=True)
+    trigger.click()
+    results.get_by_role('status').get_by_text('음성 메뉴 변경은 서비스 연결 후 사용할 수 있어요.').wait_for()
+    assert page.evaluate('window.testCookingVoice.opened') == 0
+
+    page.evaluate("""() => {
+      window.KiniMenuVoiceApi = async ({ recording, conditions, requestId }) => {
+        window.menuVoiceRequest = { recording: await recording.text(), conditions, requestId };
+        return {
+          recommendation: {
+            status: "recommendations_available", request_id: requestId + 1,
+            participant_ids: conditions.participant_ids,
+            recommendations: [{ recipe_id: 2, name: "음성으로 변경된 메뉴", cook_time_minutes: 20 }],
+          },
+          conditions: { cook_time_limit_minutes: 20 },
+        };
+      };
+    }""")
+    trigger.click()
+    results.get_by_role('button', name='듣는 중 · 중지', exact=True).wait_for()
+    page.evaluate("""() => {
+      window.testCookingVoice.speaking = true;
+      setTimeout(() => { window.testCookingVoice.speaking = false; }, 180);
+    }""")
+    results.get_by_role('heading', name='음성으로 변경된 메뉴', exact=True).wait_for()
+    trigger.wait_for()
+    assert results.get_by_role('heading', level=3).all_text_contents() == ['음성으로 변경된 메뉴']
+    assert results.get_by_text('인식한 요청', exact=True).count() == 0
+    assert results.get_by_role('button', name='추천에 적용', exact=True).count() == 0
+    assert page.evaluate('window.testCookingVoice.stopped') == 1
+    voice_request = page.evaluate('window.menuVoiceRequest')
+    assert voice_request['recording'] == 'microphone capture'
+    assert voice_request['conditions']['participant_ids'] == [3]
+    assert voice_request['requestId'] > 0
+    assert page.get_by_label('조리 제한 (분)').input_value() == '20'
+
+
+@pytest.mark.parametrize('device, extra_ingredients', [
+    ('fridge', ', 우유 30g, 소금 약간'),
+    ('mobile', ''),
+])
+def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browser_page, device, extra_ingredients):
+    from app.services.catalog_repository import publish, stage, validate
+    from app.services.recommendation_repository import open_db
+
+    ingredients = '두부 100g' + extra_ingredients
+    steps = ['두부를 자른다.', '두부를 찐다.']
+    with closing(open_db(seed_demo=False)) as db:
+        release = stage(db, 'mfds_recipe', [{
+            'kind': 'recipe', 'external_id': 'inventory-tofu', 'name': '두부찜',
+            'ingredients_text': ingredients, 'steps': [f'{index}. {step}' for index, step in enumerate(steps, 1)],
+            'nutrition': {'basis_amount': 1, 'basis_unit': 'serving',
+                          'nutrients': {'energy_kcal': 110, 'protein_g': 2.1, 'sodium_mg': 8}},
+        }], source_revision='fixture')
+        assert validate(db, release) == []
+        db.execute("UPDATE catalog_data_sources SET rights_status='approved' WHERE code='mfds_recipe'")
+        publish(db, release)
+
+    base, _ = live
+    page = browser_page
+    install_test_voice_capture(page)
     if device == 'fridge':
         page.set_viewport_size({'width': 1280, 'height': 800})
     page.goto(f'{base}/{device}#recommend')
