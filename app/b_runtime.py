@@ -71,9 +71,13 @@ def feedback_enabled():
 
 
 def failure(code):
+    message = {
+        'deadline_exceeded': '추천 처리 시간이 초과됐습니다. 선택한 가족과 조건은 유지됩니다. 다시 요청해 주세요.',
+        'busy': '다른 AI 요청을 처리하고 있습니다. 잠시 후 다시 요청해 주세요.',
+    }.get(code, 'AI 연결 오류로 추천을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.')
     return {'status': 'api_error', 'ai_error_code': code, 'recommendations': [],
             'excluded': [], 'excluded_candidates': [],
-            'message': 'AI 연결 오류로 추천을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'}
+            'message': message}
 
 
 def settings():
@@ -114,8 +118,8 @@ def settings():
     if mode == 'real' and not all(os.getenv(key) for key in ('KINI_OPENAI_BUDGET_FILE', 'KINI_OPENAI_TEST_MAX_CALLS', 'KINI_OPENAI_TEST_MAX_USD')):
         raise RuntimeError('Explicit persistent OpenAI verification budget is required')
     budget = float(os.getenv('KINI_B_DEADLINE_SECONDS', '15'))
-    if not 1 <= budget <= 30:
-        raise RuntimeError('Deadline must be between 1 and 30 seconds; recommendation UI waits 40 seconds')
+    if not 1 <= budget <= 35:
+        raise RuntimeError('Deadline must be between 1 and 35 seconds; recommendation UI waits 40 seconds')
     if any(os.getenv(key, '').lower() in {'1', 'true'} for key in
            ('LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_TRACING')):
         raise RuntimeError('External tracing must be disabled')

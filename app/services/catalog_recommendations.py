@@ -142,12 +142,12 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
     criteria.append(lambda c: (c['ranking_facts']['disliked_matches'], -c['ranking_facts']['liked_matches']))
     ordered = [iter(sorted(candidates, key=lambda c: (criterion(c), c['candidate_key']))) for criterion in criteria]
     pool, seen = [], set()
-    while len(pool) < min(6, len(candidates)):
+    while len(pool) < min(4, len(candidates)):
         for iterator in ordered:
             candidate = next((c for c in iterator if c['candidate_key'] not in seen), None)
             if candidate is not None:
                 seen.add(candidate['candidate_key']); pool.append(candidate)
-            if len(pool) >= min(6, len(candidates)): break
+            if len(pool) >= min(4, len(candidates)): break
     pointer = release_pointer if release_pointer is not None else db.execute('SELECT nutrition_release_id,allergen_reference_version_id FROM data_release_pointers WHERE id=1').fetchone()
     snapshot = {'request': req, 'people': people, 'inventory': stock, 'catalog': context,
                 'pool': pool, 'policy': 'catalog-menu-v1'}

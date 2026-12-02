@@ -36,6 +36,20 @@ def test_only_allowlisted_numeric_facts_and_categories_reach_inspector(rules):
     assert local_profile_categories(rules['profile_snapshot'])[0]['age_band_start'] == 40
 
 
+def test_ranking_schema_requires_top_three_without_inventing_extra_candidates(rules, monkeypatch):
+    from app.services.ai.langchain_ranker import LangChainRanker
+    ranker = LangChainRanker()
+    for size in (2, 4):
+        candidates = [deepcopy(rules['recommendations'][0]) for _ in range(size)]
+        payload = prepare_payload(REQUEST, {**rules, 'recommendations': candidates}, Inspector())
+        def invoke(facts, model, policy):
+            schema = model.model_json_schema()['properties']['recommendations']
+            assert schema['minItems'] == schema['maxItems'] == min(3, size)
+            return {'recommendations': []}, {}
+        monkeypatch.setattr(ranker, '_invoke', invoke)
+        ranker.rank(payload)
+
+
 @pytest.mark.parametrize('inspector', [None, type('Deny', (), {'inspect': lambda *_: False})(),
     type('Malformed', (), {'inspect': lambda *_: 'true'})()])
 def test_required_ollama_cannot_be_skipped(rules, inspector):
