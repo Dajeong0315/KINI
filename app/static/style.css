@@ -135,30 +135,12 @@ details[open] > summary { margin-bottom: 8px; }
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 10px;
-  color: var(--green-dark);
-  font-size: 1.65rem;
-  font-weight: 800;
-  letter-spacing: -.045em;
-  text-decoration: none;
-  white-space: nowrap;
 }
-.wordmark-mark {
-  position: relative;
+.wordmark img {
   display: block;
-  width: 37px;
-  height: 37px;
-  border-radius: 12px;
-  background: var(--green);
+  width: 112px;
+  height: auto;
 }
-.wordmark-mark::before, .wordmark-mark::after {
-  content: "";
-  position: absolute;
-  background: #f6f8e7;
-  border-radius: 70% 0 70% 0;
-}
-.wordmark-mark::before { width: 10px; height: 16px; top: 7px; right: 9px; transform: rotate(24deg); }
-.wordmark-mark::after { width: 9px; height: 12px; bottom: 9px; left: 9px; transform: rotate(-83deg); background: #b9d1b7; }
 .tagline { font-size: .9rem; color: var(--muted); border-left: 1px solid var(--line); padding-left: 18px; }
 .header-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin-left: auto; min-width: 0; }
 .header-actions button { white-space: nowrap; }
@@ -225,6 +207,7 @@ details[open] > summary { margin-bottom: 8px; }
 @media (max-width: 760px) {
   :root { --header: 64px; }
   .topbar { gap: 8px; padding-inline: 12px; }
+  .wordmark img { width: 92px; }
   .tagline { display: none; }
   .header-actions { gap: 5px; }
   .device-switcher button { min-height: 40px; padding-inline: 7px; font-size: .78rem; }
