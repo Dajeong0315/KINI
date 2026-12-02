@@ -13,7 +13,7 @@ def main():
             session.trust_env = False
             response = session.post('http://127.0.0.1:11434/api/generate', json={
                 'model': model, 'stream': False, 'prompt': 'Return only the word READY.',
-                'keep_alive': '5m', 'options': {'num_ctx': 2048, 'num_predict': 8},
+                'keep_alive': -1, 'options': {'num_ctx': 2048, 'num_predict': 8},
             }, timeout=(2, 40))
             response.raise_for_status()
             value = response.json()

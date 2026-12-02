@@ -376,6 +376,18 @@ test("login authenticates member lookup and clears a rejected session", async ()
     assert.equal(calls[1].path, "/api/households/1");
   }
 });
+test("deadline failures retain the reason and selected family for a manual retry", async () => {
+  const message = "추천 처리 시간이 초과됐습니다.";
+  const { api } = await signedInClient(() => response({status:"api_error", message,
+    ai_error_code:"deadline_exceeded", recommendations:[]},504));
+  const selected = [...api.state.selected];
+  await assert.rejects(api.recommend({cook_time_limit_minutes:30,purchase_allowed:true}),
+    error => error.code === "deadline_exceeded" && error.message === message);
+  assert.equal(api.state.result.ai_error_code,"deadline_exceeded");
+  assert.deepEqual([...api.state.selected],selected);
+  assert.equal(api.state.result.recommendations.length,0);
+});
+
 test("every terminal response removes candidates even if server includes stale items", async () => {
   for (const status of [
     "privacy_blocked",

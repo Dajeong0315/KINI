@@ -4,7 +4,7 @@
     constructor(message, status = 0, details = {}) {
       super(message);
       this.status = status;
-      this.code = details.code;
+      this.code = details.code || details.ai_error_code;
       this.ingredients = details.ingredients;
     }
   }
@@ -377,6 +377,7 @@
       } catch (e) {
         state.result = {
           status: "api_error",
+          ai_error_code: e.code,
           message: e.message,
           recommendations: [],
           warnings: [],

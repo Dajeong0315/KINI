@@ -82,8 +82,13 @@ class LangChainRanker:
 
     def rank(self, payload):
         payload = RankingPayload.model_validate(payload).model_dump()
+        from pydantic import create_model, Field
+        from .private_ranking import RankedItem
+        count = min(3, len(payload['candidates']))
+        output_model = create_model('RankedMenuSelection', __base__=RankedSelection,
+            recommendations=(list[RankedItem], Field(min_length=count, max_length=count)))
         instructions = (Path(__file__).resolve().parents[2] / 'prompts/private_ranking.md').read_text(encoding='utf-8')
-        return self._invoke(payload, RankedSelection, instructions)
+        return self._invoke(payload, output_model, instructions)
 
     def rank_substitutions(self, payload):
         from .substitution_ranking import SubstitutionPayload, SubstitutionSelection

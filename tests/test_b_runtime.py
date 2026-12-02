@@ -221,6 +221,19 @@ def test_wall_deadline_kills_worker(store):
     assert not multiprocessing.active_children()
 
 
+def test_deadline_has_bounded_headroom_below_client_wait(store, monkeypatch):
+    from app.b_runtime import failure
+    monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', '35')
+    assert settings()[2] == 35
+    for invalid in ('36', 'nan', '0'):
+        monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', invalid)
+        with pytest.raises(RuntimeError): settings()
+    result = failure('deadline_exceeded')
+    assert result['ai_error_code'] == 'deadline_exceeded'
+    assert '시간' in result['message']
+    assert result['recommendations'] == []
+
+
 def test_model_mode_does_not_silently_use_fake(store, monkeypatch):
     monkeypatch.setenv('KINI_B_AI_MODE', 'synthetic-ollama')
     monkeypatch.setenv('OLLAMA_MODEL', 'missing-synthetic-model-for-test')

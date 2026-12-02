@@ -38,7 +38,7 @@ def test_catalog_identity_and_unknown_quantities_survive_to_response(fixture):
     result = subject.recommend_catalog(db, request, people)
     assert result['catalog_read_count'] == 15
     assert result['eligible_catalog_count'] == 15
-    assert len(result['recommendations']) == 6
+    assert len(result['recommendations']) == 4
     for candidate in result['recommendations']:
         assert candidate['recipe_id'] is None
         assert candidate['catalog_release_id'] == 'synthetic-release'
@@ -72,5 +72,5 @@ def test_more_excludes_public_ids_without_using_private_recipe_ids(fixture):
     request['excluded_catalog_recipe_ids'] = sorted(seen)
     more = subject.recommend_catalog(db, request, people)
     assert not seen & {c['catalog_recipe_id'] for c in more['recommendations']}
-    assert more['eligible_catalog_count'] == 9
-    assert len(more['recommendations']) == 6
+    assert more['eligible_catalog_count'] == 11
+    assert len(more['recommendations']) == 4

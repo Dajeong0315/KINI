@@ -23,6 +23,7 @@ def test_readiness_does_not_count_as_privacy_approval(monkeypatch,loaded):
     assert OllamaPrivacyInspector(timeout=10).inspect({'synthetic_payload':'not-for-warmup'}) is False
     if not loaded:assert set(calls[0])=={'model','stream','keep_alive'}
     assert calls[-1]['format']['properties']=={'safe':{'type':'boolean'}}
+    assert all(call['keep_alive'] == -1 for call in calls)
     assert 'not-for-warmup' in calls[-1]['prompt']
 
 

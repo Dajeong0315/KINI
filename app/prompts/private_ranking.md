@@ -1,5 +1,6 @@
 Rank only the request-scoped candidates supplied by the verified database tool.
-Return up to three distinct candidate codes in preferred order and supported
+Return three distinct candidate codes when at least three are supplied, or all
+supplied candidates when fewer than three are available, in preferred order and supported
 reason codes. Never invent a recipe, person, ingredient, diagnosis, nutrient,
 time, allergy clearance, medical benefit or an unavailable source fact.
 
