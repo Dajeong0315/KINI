@@ -90,6 +90,31 @@
 .recipe-option > .outline:last-child { margin-top: auto; }
 .recipe-detail { display: grid; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
 .recipe-detail ul, .recipe-detail ol { padding-left: 22px; }
+.menu-assistance { width: 100%; display: grid; gap: 12px; min-width: 0; }
+.menu-assistance > button { justify-self: start; }
+.menu-family-results, .menu-substitution-results { display: grid; gap: 10px; }
+.menu-adjustment-card, .menu-substitution-results > section {
+  display: grid;
+  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 13px;
+  min-width: 0;
+}
+.menu-adjustment-card h4, .menu-substitution-results h4 { margin: 0; }
+.menu-adjustment-card h4 { color: var(--muted); font-size: .9rem; }
+.menu-adjustment-change { font-weight: 700; }
+.menu-assistance .menu-substitution-search {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 9px 0 0;
+  background: transparent;
+}
+.menu-substitution-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.menu-substitution-controls label { flex: 1 1 160px; display: grid; gap: 4px; color: var(--muted); font-size: .9rem; }
+.menu-substitution-controls select { color: var(--ink); font-size: 1rem; }
+.menu-substitution-results > section > button { justify-self: start; }
 .cooking-instructions { padding-inline-start: 1.5em; line-height: 1.6; overflow-wrap: anywhere; }
 [data-view="cook"] .cooking-instructions { display: grid; gap: 10px; font-size: clamp(1rem, 1.8vw, 1.25rem); }
 .public-recipe-preview { display: flex; align-items: center; gap: 12px; min-width: 0; }
