@@ -6,6 +6,7 @@
   const views = [...document.querySelectorAll("[data-view]")];
   const intakeDraft = {};
   const publicRecipes = { status: "idle", page: null, offset: 0 };
+  const menuVoice = { capture: null, label: "", message: "" };
   const sharedRecipeId = new URLSearchParams(location.search).get('recipe');
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
   const inventoryDefaults = { query: "", category: "all", expiry: "all", page: 1 };
@@ -196,6 +197,7 @@
     const next = views.some((v) => v.dataset.view === name) ? name : "home";
     if (current !== next) {
       if (current === "cook") stopCookingVoice();
+      if (current === "recommend") stopMenuVoice();
       if ($("#scenario-dialog").open) closeDialog();
       current = next;
       errorMessage = "";
@@ -298,7 +300,10 @@
     group.setAttribute("aria-label", "식사 대상 선택");
     const members = s.household.members;
     const toggle = (name, selected, next) => {
-      const choice = button(name, () => run(() => api.selectMembers(next)), "member");
+      const choice = button(name, () => {
+        stopMenuVoice();
+        return run(() => api.selectMembers(next));
+      }, "member");
       choice.setAttribute("aria-pressed", String(selected));
       choice.disabled = busy || active();
       group.append(choice);
@@ -455,6 +460,7 @@
     recentMeals(root);
   }
   function requestRecommendation(more) {
+    stopMenuVoice();
     return run(() => {
       if (!Number.isInteger(conditions.cook_time_limit_minutes) || conditions.cook_time_limit_minutes < 1)
         throw Error("조리 시간을 확인해 주세요.");
@@ -492,6 +498,7 @@
     for (const f of [meal, time, exclude, purchase]) {
       f.input.disabled = busy || active();
       f.input.oninput = () => {
+        stopMenuVoice();
         conditions.meal_type = meal.input.value;
         conditions.cook_time_limit_minutes = Number(time.input.value);
         conditions.purchase_allowed = purchase.input.checked;
@@ -626,6 +633,7 @@
   }
 
   async function showPublicRecipe(id, inventoryMatch) {
+    stopMenuVoice();
     let item, cookingAvailable;
     await run(async () => {
       ({ item, cooking_available: cookingAvailable } = await api.publicRecipe(id));
@@ -727,6 +735,81 @@
       sharedBasis ? `${row.amount} ${unit}` : `${row.amount} ${unit} · ${basis(row)}`);
   }
 
+  function updateMenuVoice() {
+    const toggle = $("#menu-voice-toggle");
+    if (!toggle) return;
+    toggle.setAttribute("aria-pressed", String(Boolean(menuVoice.capture)));
+    toggle.lastElementChild.textContent = menuVoice.capture
+      ? `${menuVoice.label || "음성 준비 중"} · 중지` : "음성으로 메뉴 변경";
+    $("#recommendation-status").textContent = menuVoice.message ||
+      s.result?.message || messages[s.result?.status] || "";
+  }
+
+  function stopMenuVoice() {
+    if (!menuVoice.capture && !menuVoice.message) return;
+    menuVoice.capture?.stop();
+    Object.assign(menuVoice, { capture: null, label: "", message: "" });
+    updateMenuVoice();
+  }
+
+  function toggleMenuVoice() {
+    if (menuVoice.capture) {
+      stopMenuVoice();
+      return;
+    }
+    const transport = window.KiniMenuVoiceApi;
+    if (typeof transport !== "function") {
+      menuVoice.message = "음성 메뉴 변경은 서비스 연결 후 사용할 수 있어요.";
+      updateMenuVoice();
+      return;
+    }
+    menuVoice.message = "";
+    menuVoice.capture = window.createCookingVoice({
+      listenImmediately: true,
+      async transport(turn) {
+        const reply = await api.recommendByVoice(transport, conditions, turn);
+        if (reply.recommendation && !turn.signal.aborted) {
+          const next = reply.conditions;
+          if (next && ["breakfast", "lunch", "dinner"].includes(next.meal_type)) conditions.meal_type = next.meal_type;
+          if (Number.isInteger(next?.cook_time_limit_minutes) &&
+              next.cook_time_limit_minutes >= 1 && next.cook_time_limit_minutes <= 240)
+            conditions.cook_time_limit_minutes = next.cook_time_limit_minutes;
+          if (typeof next?.purchase_allowed === "boolean") conditions.purchase_allowed = next.purchase_allowed;
+          if (Array.isArray(next?.excluded_ingredients) && next.excluded_ingredients.every(value => typeof value === "string"))
+            conditions.excluded_ingredients = [...next.excluded_ingredients];
+          const restoreFocus = document.activeElement?.id === "menu-voice-toggle";
+          render();
+          if (restoreFocus) $("#menu-voice-toggle")?.focus({ preventScroll: true });
+        }
+        return reply;
+      },
+      onStatus(message, _answer, finished) {
+        if (finished) {
+          stopMenuVoice();
+          return;
+        }
+        menuVoice.label = message;
+        updateMenuVoice();
+      },
+      onEnd: stopMenuVoice,
+      onError(error) {
+        stopMenuVoice();
+        menuVoice.message = ["NotAllowedError", "SecurityError", "NotFoundError"].includes(error?.name)
+          ? "마이크를 사용할 수 없어요. 브라우저 권한을 확인해 주세요."
+          : error instanceof KINIAPI.APIError ? error.message : "음성으로 메뉴를 변경하지 못했어요. 다시 시도해 주세요.";
+        updateMenuVoice();
+      },
+      onUnauthorized() {
+        stopMenuVoice();
+        api.clearSession();
+        errorMessage = "세션이 만료되었어요. 다시 로그인해 주세요.";
+        errorStatus = 401;
+        render();
+      },
+    });
+    menuVoice.capture.start();
+  }
+
   function recommendationResult(root) {
     root.replaceChildren();
     const notice = node("div", undefined, "recommendation-notice");
@@ -746,7 +829,15 @@
       return;
     }
     const names = s.household.members.filter(member => s.selected.includes(member.id)).map(member => member.name);
-    root.append(node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title"));
+    const title = node("div", undefined, "recommendation-heading");
+    const voice = button("", toggleMenuVoice, "outline menu-voice-toggle");
+    voice.id = "menu-voice-toggle";
+    voice.disabled = busy || active() || hasStandaloneGuide();
+    voice.append(node("span", undefined, "menu-voice-icon"), node("span"));
+    voice.firstElementChild.setAttribute("aria-hidden", "true");
+    title.append(node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title"), voice);
+    root.append(title);
+    updateMenuVoice();
     const layout = node("div", undefined, "menu-grid");
     for (const r of s.result.recommendations) {
       const card = node("article", undefined, "card recipe-option");
@@ -763,6 +854,7 @@
       }
       if (r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
+        stopMenuVoice();
         if (r.catalog_recipe_id) {
           showPublicRecipe(r.catalog_recipe_id, {external_id:r.catalog_recipe_id, name:r.name,
             matched:[], missing:[], unverified:["현재 가족 수에 맞춘 분량·재료와 제품 성분표 확인 필요"]});
@@ -2461,6 +2553,7 @@
   }
 
   function resetScreenContext() {
+    stopMenuVoice();
     $("#dialog-body").replaceChildren();
     stopCookingVoice();
     cookingGuide = null;
@@ -2471,6 +2564,7 @@
   }
 
   function signOut() {
+    stopMenuVoice();
     stopCookingVoice();
     return run(async () => {
       await api.logout();
@@ -2518,6 +2612,7 @@
         root.append(button("다시 로그인", signOut));
     }
     if (!s.session) {
+      stopMenuVoice();
       stopCookingVoice();
       cookingGuide = null;
       if (restoringSession) root.append(connectionState("loading", "로그인 확인 중…"));
@@ -2546,6 +2641,7 @@
   window.addEventListener("hashchange", handleLocation);
   window.addEventListener("popstate", handleLocation);
   window.addEventListener("pagehide", stopCookingVoice);
+  window.addEventListener("pagehide", stopMenuVoice);
   const dialog = $("#scenario-dialog");
   $("#dialog-close").onclick = closeDialog;
   dialog.addEventListener("cancel", event => {

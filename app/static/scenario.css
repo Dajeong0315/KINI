@@ -184,6 +184,18 @@
 .recommendation-notice > .quality-labels { margin-top: 2px; }
 .recommendation-notice > .inline-warning { padding-block: 7px; font-size: .91rem; }
 .recommendation-notice .scenario-status button { margin-left: 10px; }
+.recommendation-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.menu-voice-toggle[aria-pressed="true"]:not(:disabled) { background: var(--sage); border-color: #9bb69f; }
+.menu-voice-icon {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 18px;
+  height: 20px;
+  background: linear-gradient(currentColor, currentColor) center bottom / 2px 4px no-repeat;
+}
+.menu-voice-icon::before, .menu-voice-icon::after { content: ""; position: absolute; border: 1.5px solid currentColor; }
+.menu-voice-icon::before { inset: 0 6px 7px; border-radius: 5px; }
+.menu-voice-icon::after { inset: 6px 3px 3px; border-top: 0; border-radius: 0 0 8px 8px; }
 .section-title + .menu-grid { margin-top: -7px; }
 [data-view="cook"] form, [data-view="record"] form { display: grid; gap: 10px; }
 [data-view="cook"] form button, [data-view="record"] form button { justify-self: start; }
