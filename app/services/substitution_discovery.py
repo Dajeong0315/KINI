@@ -185,6 +185,7 @@ def discover(db, obj, inspector, planner, search=None, cache=None):
             inspect_payload(payload,inspector)
         except ValueError:
             return {'status':'no_evidence_candidates','candidates':[],'sources':[],
+                'rejection_code':'privacy_inspection_rejected',
                 'message':'개인정보 검사를 통과한 공개 근거가 부족합니다. 기존 메뉴는 유지됩니다.'}
         try: cache.set(handoff,b'{"approved":true}',300)
         except CacheUnavailable: raise SearchUnavailable('preparation_cache_unavailable') from None

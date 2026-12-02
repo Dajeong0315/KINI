@@ -158,6 +158,8 @@ def test_recipe_unknown_servings_are_preserved(catalog_db):
     assert result['image_url'] == image
     assert result['servings'] is None and result['cook_time_minutes'] is None
     assert result['nutrition']['energy_kcal'] == dict(amount=25, basis_amount=100, basis_unit='g')
+
+
     assert 'estimated_cook_time_minutes' not in result
 
     db.execute('ALTER TABLE public.recipes ADD COLUMN estimated_cook_time_minutes INTEGER')
@@ -232,3 +234,25 @@ def test_smoke_reports_only_ingredient_contribution(catalog_db):
     for grams in (0, -1, float('nan'), float('inf')):
         with pytest.raises(ValueError):
             inspect(db, 'SYNTHETIC-FOOD', grams)
+
+
+
+def test_adjustment_context_reads_public_rows_without_promoting_unreviewed_links(catalog_db):
+    from app.services.family_meals import meal_context
+    db,catalog=catalog_db
+    db.execute("INSERT INTO public.data_sources VALUES ('mfds_recipe','approved')")
+    recipe_release='20000000-0000-4000-8000-000000000001'
+    db.execute("INSERT INTO public.data_releases VALUES (?,'mfds_recipe','published')",(recipe_release,))
+    db.execute("INSERT INTO public.active_data_releases VALUES ('mfds_recipe',?,1)",(recipe_release,))
+    db.execute("INSERT INTO public.recipes VALUES (?,'r1','버섯초계탕',NULL,NULL,'[2인분] 닭(1마리), 새송이버섯(3개)',NULL)",(recipe_release,))
+    db.execute('''CREATE TABLE public.recipe_ingredients(release_id TEXT,recipe_id TEXT,line_no INTEGER,
+        ingredient_name TEXT,mapping_status TEXT,quantity_g REAL,conversion_method TEXT,conversion_confidence REAL)''')
+    db.execute("INSERT INTO public.recipe_ingredients VALUES (?,'r1',1,'닭(1마리)','unreviewed',NULL,NULL,NULL)",(recipe_release,))
+    db.execute("INSERT INTO public.recipe_ingredients VALUES (?,'r1',2,'새송이버섯(3개)','unreviewed',NULL,NULL,NULL)",(recipe_release,))
+    db.execute("INSERT INTO public.recipe_ingredients VALUES ('stale','r1',1,'다른 재료','reviewed',100,'manual',1)")
+    context=meal_context(db,catalog_recipe_id='r1',catalog=catalog)
+    assert context['public_ingredient_terms']==['닭','새송이버섯']
+    assert context['ingredients']==[]
+    assert 'ingredient_mapping_unreviewed' in context['calculation_gaps']
+    assert 'reviewed_nutrition_food_link_missing' in context['calculation_gaps']
+    with pytest.raises(PublicRecordMissing):catalog.adjustment_ingredient_rows(db,'stale','r1')

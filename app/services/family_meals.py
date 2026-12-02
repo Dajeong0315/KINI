@@ -19,8 +19,76 @@ from .ai.family_meal_schema import FamilyAdjustments
 NUTRIENTS = ('energy_kcal', 'protein_g', 'carbohydrate_g', 'fat_g', 'sodium_mg', 'sugar_g')
 WIDTH = dict(energy_kcal=100, protein_g=5, carbohydrate_g=10, fat_g=5, sodium_mg=100, sugar_g=5)
 
+# Culinary categories support qualitative instructions, never nutrient identity.
+FOOD_GROUPS = {
+    'vegetable': ('양파','대파','미나리','버섯','브로콜리','브로컬리','피망','파프리카',
+        '당근','양배추','배추','봄동','깻잎','두릅','두릎','애호박','시금치','오이','토마토'),
+    'protein': ('닭','닭가슴살','닭다리살','소고기','쇠고기','돼지고기','두부','달걀','계란','생선','갈치','낙지','꼬막','새우','우유','치즈'),
+    'seasoning': ('간장','진간장','국간장','양조간장','된장','고추장','소금','후추','후춧가루','설탕'),
+}
+GOAL_LABELS = {'vegetable_intake':'채소 섭취 확대', 'protein_management':'단백질 관리',
+    'carbohydrate_control':'탄수화물 섭취 줄이기', 'weight_management':'체중 관리',
+    'sodium_management':'나트륨 관리', 'carbohydrate_awareness':'탄수화물 비교 관심',
+    'sodium_awareness':'나트륨 비교 관심', 'nutrition_balance':'영양 균형',
+    'child_custom_diet':'어린이 맞춤 식사', 'senior_healthy_diet':'고령자 건강 식사',
+    'inventory_efficiency':'보유 재료 활용'}
+GAP_LABELS = {'ingredient_mapping_unreviewed':'재료 매핑 검수',
+    'ingredient_grams_missing':'재료의 확인된 g 중량',
+    'reviewed_nutrition_food_link_missing':'출처가 확인된 영양 식품 연결',
+    'recipe_total_servings_missing':'원본 전체 인분 연결',
+    'confirmed_change_quantity_missing':'개인 접시에서 실제 바꿀 양',
+    'supported_adjustment_unavailable':'목표·취향에 맞는 조정 근거',
+    'sugar_nutrition_missing':'레시피 당류 자료'}
+
+
+def food_category(term):
+    from .recipe_combinations import canonical
+    name=canonical(term)
+    if name.endswith('버섯'): return 'vegetable'
+    return next((category for category, terms in FOOD_GROUPS.items()
+        if name in {canonical(t) for t in terms}), 'unknown')
+
+
+def preference_matches(person, name, kind):
+    from .recipe_combinations import canonical
+    return any(p['kind'] == kind and canonical(p['value']) and
+        canonical(p['value']) in canonical(name) for p in person['preferences'])
+
+
+def bind_meal_preferences(db, context, people, profiles):
+    """Only menu-derived public labels leave; arbitrary profile text stays local."""
+    from .recipe_combinations import parse_ingredients
+    terms = context.get('public_ingredient_terms') or parse_ingredients(context['wire']['ingredients_text']).raw_terms
+    linked = context['ingredients']
+    for person, profile in zip(people, profiles, strict=True):
+        entries = [{'ingredient_code': e['ingredient_code'], 'ingredient_term': None,
+            'category': e['category'], 'name': e['display_name']} for e in linked] if linked else [
+            {'ingredient_code': None, 'ingredient_term': term, 'category': food_category(term), 'name': term}
+            for term in terms]
+        profile['ingredient_preferences'] = [{k:v for k,v in e.items() if k != 'name'} | {
+            'liked': preference_matches(person, e['name'], 'like'),
+            'disliked': preference_matches(person, e['name'], 'dislike'),
+            'restricted': known_food_conflict(db, person, [e['name']])} for e in entries]
+        profile['ingredient_preferences'] = [e for e in profile['ingredient_preferences']
+            if e['liked'] or e['disliked'] or e['restricted']]
+        # Restrictions are checked locally on the original data before and after
+        # inference. Do not serialize allergy strings or raw preference values.
+
+
+def action_goal_codes(kind, goals):
+    applicable = {
+        'increase_vegetables': {'vegetable_intake','nutrition_balance','child_custom_diet'},
+        'increase_protein': {'protein_management'},
+        'reduce_seasoning': {'sodium_management','sodium_awareness','nutrition_balance'},
+        'limit_broth': {'sodium_management','sodium_awareness'},
+        'dilute_taste': {'sodium_management','sodium_awareness'},
+        'adjust_portion': {'carbohydrate_control','weight_management'},
+    }
+    return sorted(set(goals) & applicable.get(kind, set(goals)))
+
 
 def number(value):
+    if isinstance(value, bool): return None
     try:
         result = float(value)
         return result if math.isfinite(result) and result >= 0 else None
@@ -122,9 +190,12 @@ def meal_context(db, *, recipe_id=None, catalog_recipe_id=None, draft=None,catal
         raise ValueError('메뉴를 하나 선택해 주세요.')
     nutrients = dict.fromkeys(NUTRIENTS)
     ingredients = []
+    public_terms = []
+    calculation_gaps = []
     tags = []
     if catalog_recipe_id is not None:
-        item = (catalog or service()).read(db, 'mfds_recipe', 'recipe', catalog_recipe_id).item
+        catalog = catalog or service()
+        item = catalog.read(db, 'mfds_recipe', 'recipe', catalog_recipe_id).item
         for nutrient, fact in item['nutrition'].items():
             if nutrient in nutrients and fact['basis_unit'] == 'serving':
                 amount, basis = number(fact['amount']), number(fact['basis_amount'])
@@ -134,6 +205,18 @@ def meal_context(db, *, recipe_id=None, catalog_recipe_id=None, draft=None,catal
         if item['servings'] is None: tags.append('recipe_total_servings_pending')
         if item['cook_time_minutes'] is None: tags.append('cook_time_pending')
         tags.append('structured_ingredients_pending')
+        if hasattr(catalog, 'adjustment_ingredient_rows'):
+            from .recipe_combinations import parse_ingredients
+            public_rows = catalog.adjustment_ingredient_rows(db, item['release_id'], item['external_id'])
+            public_terms = list(dict.fromkeys(term for r in public_rows
+                if isinstance(r['ingredient_name'], str) and 1 <= len(r['ingredient_name']) <= 80
+                for term in parse_ingredients(r['ingredient_name']).raw_terms))
+            if any(r['mapping_status'] != 'reviewed' for r in public_rows):
+                calculation_gaps.append('ingredient_mapping_unreviewed')
+            if any(number(r['quantity_g']) is None for r in public_rows):
+                calculation_gaps.append('ingredient_grams_missing')
+        calculation_gaps.append('reviewed_nutrition_food_link_missing')
+        if item['servings'] is None: calculation_gaps.append('recipe_total_servings_missing')
         provenance = {'source': item['source'], 'release_id': item['release_id'], 'recipe_external_id': item['external_id']}
     else:
         recipe = db.execute('SELECT * FROM recipes WHERE id=?', (recipe_id,)).fetchone()
@@ -168,6 +251,8 @@ def meal_context(db, *, recipe_id=None, catalog_recipe_id=None, draft=None,catal
                 'display_name': row['name'], 'public_title': public_title,
                 'category': row['category'] if row['category'] in {'protein','vegetable','grain','seasoning'} else 'unknown',
                 'grams_per_serving': per_person, 'nutrients': values, 'basis_g': basis}
+            entry['numeric_change_supported'] = bool(per_person is not None and basis and record and
+                record.source in {'catalog_published','official_imported','verified_product'})
             ingredients.append(entry)
             weighted.append(entry)
             if legacy and legacy['source_type'] in ('demo', 'unknown'): tags.append('ingredient_provenance_pending')
@@ -184,8 +269,9 @@ def meal_context(db, *, recipe_id=None, catalog_recipe_id=None, draft=None,catal
     wire = {'recipe_title': title[:120], 'ingredients_text': parts[:1800],
         'steps': [step[:250] for step in steps[:4]],
         'nutrition_per_serving': nutrients,
-        'ingredients': [{k: e[k] for k in ('ingredient_code','public_title','category','grams_per_serving')} for e in ingredients]}
-    return {'wire': wire, 'ingredients': ingredients, 'tags': sorted(set(tags)), 'provenance': provenance,
+        'ingredients': [{k: e[k] for k in ('ingredient_code','public_title','category','grams_per_serving','numeric_change_supported')} for e in ingredients]}
+    return {'wire': wire, 'ingredients': ingredients, 'public_ingredient_terms': public_terms,
+        'calculation_gaps': sorted(set(calculation_gaps)), 'tags': sorted(set(tags)), 'provenance': provenance,
         'display_recipe_title':item['name'] if catalog_recipe_id is not None else recipe['name']}
 
 
@@ -218,7 +304,8 @@ def profile_context(db, household_id, participant_ids):
             bmi_status = 'adult_disclosure_band'
         consumed = consumed_by_member.get(person['id'],{})
         targets = {n: interval(value, WIDTH[n]) for n, value in person['targets'].items() if n in WIDTH and number(value) is not None}
-        remaining = {n: interval(max(0, float(person['targets'][n]) - (consumed.get(n) or 0)), WIDTH[n]) for n in targets}
+        remaining = {n: interval(max(0, float(person['targets'][n]) - consumed[n]), WIDTH[n])
+            if consumed.get(n) is not None else None for n in targets}
         wire.append({'participant_code': f'person_{i}', 'age_band': interval(age, 10),
             'bmi_band': bmi_band, 'bmi_status': bmi_status,
             'goal_codes': sorted(profile_goal_codes(person)),
@@ -252,6 +339,7 @@ LABELS = {'increase_vegetables':'채소 재료를 더 먹는 방법', 'increase_
 def adjustments(db, obj, inspector, planner):
     context = context_for_request(db, obj)
     people, profiles = profile_context(db, obj.household_id, obj.participant_ids)
+    bind_meal_preferences(db, context, people, profiles)
     from .recipe_combinations import CombinationIndex
     support=CombinationIndex(db).check(context)
     # An explicitly selected, approved published recipe already provides its
@@ -270,7 +358,7 @@ def adjustments(db, obj, inspector, planner):
     meal['steps']=[]
     from .recipe_combinations import parse_ingredients
     terms=parse_ingredients(meal['ingredients_text']).raw_terms
-    meal['ingredients_text']=(', '.join(terms) if terms else meal['ingredients_text']).encode('utf-8')[:700].decode('utf-8',errors='ignore')
+    meal['ingredients_text']=(', '.join(context.get('public_ingredient_terms') or terms) if context.get('public_ingredient_terms') or terms else meal['ingredients_text']).encode('utf-8')[:1200].decode('utf-8',errors='ignore')
     payload = {'schema_version': 'family-meal-v1', 'meal': meal, 'participants': profiles}
     inspect_payload(payload, inspector,reuse_approval=True)
     raw, _ = planner.family_adjustments(deepcopy(payload))
@@ -307,16 +395,29 @@ def adjustments(db, obj, inspector, planner):
             if (('bmi_context' in reasons and profile['bmi_band'] is None) or
                 ('age_context' in reasons and profile['age_band'] is None) or
                 ('goal' in reasons and not profile['goal_codes']) or
-                ('recorded_targets' in reasons and not profile['daily_target_intervals'])):
+                ('recorded_targets' in reasons and not profile['daily_target_intervals']) or
+                ('preference' in reasons and not any(e['liked'] or e['disliked'] for e in profile['ingredient_preferences']))):
                 raise ValueError('unsupported_family_reason')
             if action.kind == 'increase_protein' and 'protein_management' not in profile['goal_codes']:
                 raise ValueError('protein_increase_without_explicit_goal')
+            goals_used = action_goal_codes(action.kind, profile['goal_codes'])
+            if action.kind not in {'keep'} and not goals_used:
+                raise ValueError('family_action_goal_mismatch')
             entry = mapping.get(action.ingredient_code)
+            if action.delta_g is not None and (not entry or not entry.get('numeric_change_supported') or not profile['daily_target_intervals']):
+                raise ValueError('numeric_adjustment_without_verified_ingredient')
             ingredient_action = action.kind in {'increase_vegetables','increase_protein','reduce_seasoning'}
             if ingredient_action:
                 category = {'increase_vegetables':'vegetable','increase_protein':'protein','reduce_seasoning':'seasoning'}[action.kind]
+                name = entry['display_name'] if entry else action.ingredient_term
+                if action.kind.startswith('increase_') and name and preference_matches(person, name, 'dislike'):
+                    tags.add('disliked_ingredient_increase_blocked'); continue
                 if (entry is None and action.ingredient_code is None and action.ingredient_term
-                    and action.ingredient_term in context['wire']['ingredients_text']):
+                    and action.ingredient_term in (context.get('public_ingredient_terms') or terms)):
+                    if food_category(action.ingredient_term) != category:
+                        raise ValueError('unsupported_family_ingredient')
+                    if action.delta_g is not None:
+                        raise ValueError('numeric_adjustment_without_verified_ingredient')
                     if action.portion_multiplier is not None or action.ingredient_term in seen:
                         raise ValueError('unsupported_family_quantity')
                     seen.add(action.ingredient_term)
@@ -327,7 +428,9 @@ def adjustments(db, obj, inspector, planner):
                     tags.update({'food_identity_confirmation_required','quantity_confirmation_required',
                         'culinary_suitability_confirmation_required','nutrition_effect_not_verified'})
                     after = dict.fromkeys(NUTRIENTS)
-                    actions.append({**action.model_dump(),'label':LABELS[action.kind], 'ingredient_name':action.ingredient_term})
+                    actions.append({**action.model_dump(),'label':LABELS[action.kind], 'ingredient_name':action.ingredient_term,
+                        'goal_codes_used':goals_used, 'reason_text':' · '.join(GOAL_LABELS.get(g,g) for g in goals_used) +
+                        (' · 좋아하는 재료 활용' if preference_matches(person, action.ingredient_term, 'like') else '')})
                     continue
                 if not entry or action.ingredient_term is not None or entry['category'] != category or action.portion_multiplier is not None or action.ingredient_code in seen:
                     raise ValueError('unsupported_family_ingredient')
@@ -346,8 +449,12 @@ def adjustments(db, obj, inspector, planner):
                         value = entry['nutrients'][n]
                         after[n] = round(after[n] + value * action.delta_g / entry['basis_g'], 4) if after[n] is not None and value is not None and entry['basis_g'] else None
             elif action.kind == 'adjust_portion':
+                if not context['ingredients'] or not all(e.get('numeric_change_supported') for e in context['ingredients']) or not profile['daily_target_intervals']:
+                    raise ValueError('numeric_adjustment_without_verified_ingredient')
                 if action.ingredient_code is not None or action.ingredient_term is not None or action.delta_g is not None or action.portion_multiplier is None:
                     raise ValueError('invalid_portion_change')
+                if action.portion_multiplier >= 1:
+                    raise ValueError('invalid_family_change_direction')
                 after = {n: round(v * action.portion_multiplier, 4) if v is not None else None for n,v in after.items()}
             else:
                 if action.ingredient_code is not None or action.ingredient_term is not None or action.delta_g is not None or action.portion_multiplier is not None:
@@ -356,7 +463,11 @@ def adjustments(db, obj, inspector, planner):
                     tags.add('broth_consumption_quantity_pending'); after = dict.fromkeys(NUTRIENTS)
                 if action.kind == 'dilute_taste': tags.add('dilution_does_not_reduce_total_sodium')
             actions.append({**action.model_dump(), 'label': LABELS[action.kind],
-                'ingredient_name': entry['display_name'] if entry else None})
+                'ingredient_name': entry['display_name'] if entry else None,
+                'goal_codes_used':goals_used, 'reason_text':
+                    ('근거 있는 변경을 확정하기 어려워 현재 구성 유지' +
+                        (' · 참고 목표: ' + ' · '.join(GOAL_LABELS.get(g,g) for g in goals_used) if goals_used else ''))
+                    if action.kind == 'keep' else ' · '.join(GOAL_LABELS.get(g,g) for g in goals_used)})
         invalid = False
         for constraint in person['constraints']:
             if constraint['kind'] == 'meal_sodium_max_mg':
@@ -368,9 +479,26 @@ def adjustments(db, obj, inspector, planner):
             elif constraint['kind'] != 'excluded_ingredient':
                 invalid=True; tags.add('unsupported_constraint_review_required')
         if invalid or base_conflict: actions = []; after = dict.fromkeys(NUTRIENTS)
+        if not actions:
+            after = dict.fromkeys(NUTRIENTS)
+        changed = any(a['kind'] not in {'keep','dilute_taste'} for a in actions)
+        gaps = list(context.get('calculation_gaps', [])) if changed and any(v is None for v in after.values()) else []
+        if any(a['kind'] in {'increase_vegetables','increase_protein','reduce_seasoning','limit_broth'} and
+            a['delta_g'] is None for a in actions): gaps.append('confirmed_change_quantity_missing')
+        if not actions: gaps.append('supported_adjustment_unavailable')
+        if after['sugar_g'] is None: gaps.append('sugar_nutrition_missing')
+        if any(after[n] is None and n != 'sugar_g' for n in NUTRIENTS) and not gaps:
+            gaps.append('ingredient_nutrition_missing')
         if any(v is None for v in after.values()): tags.add('nutrition_partially_pending')
         result.append({'member_id': person['id'], 'actions': actions,
             'basis': {k: profile[k] for k in ('age_band','bmi_band','bmi_status','goal_codes')},
+            'nutrition_per_serving_before': dict(context['wire']['nutrition_per_serving']),
+            'nutrition_delta': {n: round(after[n] - context['wire']['nutrition_per_serving'][n], 4)
+                if after[n] is not None and context['wire']['nutrition_per_serving'][n] is not None else None for n in NUTRIENTS},
+            'calculation_gaps': sorted(set(gaps)),
+            'calculation_message': ('계산 대기: ' + ' · '.join(GAP_LABELS.get(g,'재료별 영양 자료') for g in sorted(set(gaps)))) if gaps else '연결된 자료로 계산한 1인분 영양입니다.',
+            'nutrition_status': 'pending' if all(v is None for v in after.values()) else
+                'partially_available' if any(v is None for v in after.values()) else 'calculated',
             'nutrition_per_serving_after': after, 'tags': sorted(tags), 'requires_confirmation': True})
     return {'status': 'adjustments_proposed', 'adjustments': result, 'context_tags': context['tags'],
         'combination_support':support,

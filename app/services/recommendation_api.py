@@ -266,11 +266,15 @@ def meal_substitution_discovery():
         try:
             from .substitution_discovery import discover
             inspector, planner = meal_planning_dependencies()
-            return jsonify(discover(db, obj, inspector, planner,
-                search=current_app.config.get('B_PUBLIC_FOOD_SEARCH')))
-        except Exception:
-            return jsonify({'status':'discovery_unavailable', 'candidates':[], 'sources':[],
-                'message':'검색형 대체 제안을 완료하지 못했습니다. 기존 메뉴는 유지됩니다.'}),503
+            result=discover(db, obj, inspector, planner,
+                search=current_app.config.get('B_PUBLIC_FOOD_SEARCH'))
+            return jsonify({'request_stage':obj.stage,**result})
+        except Exception as exc:
+            from .family_planning_errors import discovery_failure
+            body,status=discovery_failure(exc,obj.stage)
+            current_app.logger.warning('substitution_discovery_failed request_stage=%s stage=%s code=%s',
+                body['request_stage'],body['failure_stage'],body['ai_error_code'])
+            return jsonify(body),status
 
 
 @api.post('/api/meal-plans/substitutions/preview')

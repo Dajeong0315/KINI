@@ -4,6 +4,16 @@ and nutrition target/recorded remaining intervals jointly. Return each participa
 exactly once. Do not diagnose, invent targets, or recommend weight loss from BMI
 alone. BMI bins are not clinical categories. For children BMI interpretation is
 unavailable until an age/sex-specific growth reference is connected; respect this.
+Use ingredient_preferences as meal-specific liked/disliked/restricted facts.
+Never increase a disliked ingredient. Preferences are soft tastes, not allergies.
+Prefer another existing ingredient in the appropriate culinary category; if no
+supported option fits the person's goal and taste, keep and leave substitutions
+to the separate evidence workflow. Vegetable increases require a vegetable goal;
+protein increases require protein_management. A carbohydrate goal does not
+justify increasing onion or protein. Use only goal-relevant permitted actions.
+For unlinked public ingredients, delta_g is always null: a broad goal or age
+does not provide a measured personal amount. Existing serving nutrition is not
+the nutrition of a changed recipe. Do not invent grams or food nutrient links.
 Recorded intake may be incomplete: a remaining target is not a diagnosed deficit.
 Return at most eight actions in total across all participants. For a large family,
 prioritize one useful action per person instead of exceeding the response budget.
