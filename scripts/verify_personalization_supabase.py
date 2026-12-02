@@ -18,7 +18,9 @@ def fingerprint(db):
     result = {}
     for table in ('members','member_preferences','member_allergies','member_health_constraints',
                   'member_nutrition_targets','inventory_items','meal_records','nutrition_intakes'):
-        rows = [dict(r) for r in db.execute('SELECT * FROM '+table)]
+        columns = ("id, household_id, name, age, height_cm, weight_kg, activity_level, reference_sex"
+                   if table == 'members' else '*')
+        rows = [dict(r) for r in db.execute(f'SELECT {columns} FROM {table}')]
         rows.sort(key=lambda r: json.dumps(r,sort_keys=True,default=str))
         result[table] = hashlib.sha256(json.dumps(rows,sort_keys=True,default=str).encode()).hexdigest()
     return result

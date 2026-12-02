@@ -1454,6 +1454,11 @@
       } catch(error) {output.replaceChildren(note(error.message));}
       finally {save.disabled=false;}
     });
+    if (item.capacity_storage_available===false) {
+      save.disabled=true;
+      save.textContent='제품 용량 저장 준비 중';
+      output.append(note('제품 용량 저장은 준비 중이에요. 확인한 용량을 입력하면 이번 환산에는 사용할 수 있어요.'));
+    }
     function packageInput() {
       if (!confirmed.input.checked || !capacity.input.value.trim() || Number(capacity.input.value)<=0)
         throw Error('해당 제품의 용량을 입력하고 확인 표시를 해주세요.');

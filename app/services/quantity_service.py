@@ -82,10 +82,16 @@ def preview(db, household_id, obj):
     item=item_for(db,household_id,obj.inventory_item_id)
     converted=conversion_for(db,item,obj)
     return {'inventory_item_id':item['id'],'conversion':converted,
-        **usage_nutrition(db,item['ingredient_id'],converted),'persisted':False,'can_auto_apply':False}
+        **usage_nutrition(db,item['ingredient_id'],converted),'persisted':False,'can_auto_apply':False,
+        'capacity_storage_available':'quantity_details_json' in item}
 
 
 def confirm_capacity(db, household_id, item_id, obj):
+    item=item_for(db,household_id,item_id)
+    if 'quantity_details_json' not in item:
+        return {'status':'capacity_storage_pending','code':'quantity_storage_not_ready',
+            'inventory_item_id':item_id,'stock_quantity_unchanged':True,'persisted':False,
+            'message':'제품 용량 저장은 DB 준비 후 사용할 수 있습니다. 입력한 용량으로 이번 환산·영양 미리보기는 사용할 수 있습니다.'}
     item=item_for(db,household_id,item_id,lock=True)
     data=details(item);data['package_capacity']=obj.package_capacity.model_dump()
     # Keep original quantity/unit and stock balance unchanged. Capacity is a

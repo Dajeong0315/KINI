@@ -130,7 +130,8 @@ def inventory_capacity(db, token, item_id):
     with db:
         db.execute('BEGIN' if getattr(db,'is_postgres',False) else 'BEGIN IMMEDIATE')
         identity=authorize(db,token,write=True)
-        return jsonify(confirm_capacity(db,identity['household_id'],item_id,obj))
+        result=confirm_capacity(db,identity['household_id'],item_id,obj)
+        return jsonify(result),409 if result.get('status')=='capacity_storage_pending' else 200
 
 
 @api.get('/api/purchase-suggestions')
