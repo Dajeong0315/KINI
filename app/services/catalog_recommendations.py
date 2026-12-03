@@ -14,6 +14,7 @@ from .meal_reporting import kst_today
 from .public_catalog import service
 from .recipe_combinations import CombinationIndex, canonical, parse_ingredients, NON_ANCHORS
 from .recommendation_provider import NUTRIENTS, catalog_context
+from .recommendation_context import missing_required, weekly_memory, candidate_memory, storage_priority, bind_storage_classes, focus_score
 
 # Text-presence facts only, never vegetable grams, portions or nutrition links.
 VEGETABLE_TERMS = ('브로콜리', '시금치', '당근', '양파', '토마토', '버섯', '파프리카',
@@ -35,6 +36,10 @@ def _nutrition(row):
                 fact.get('basis_unit') != 'serving'):
             return None
         result[key] = round(value / basis, 2)
+    fiber = row['nutrition'].get('fiber_g', {})
+    value, basis = fiber.get('amount'), fiber.get('basis_amount')
+    result['fiber_g'] = (value / basis if type(value) in (int, float) and math.isfinite(value) and value >= 0
+        and type(basis) in (int, float) and math.isfinite(basis) and basis > 0 and fiber.get('basis_unit') == 'serving' else None)
     # Obvious source-data contradictions, not a dietary prescription. Published
     # values may round or omit fibre, so this only catches gross inconsistencies.
     energy = result['energy_kcal']
@@ -53,14 +58,21 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
     catalog = service()
     context, rows = catalog.recommendation_rows(db)
     today = kst_today()
+    memory = weekly_memory(db, req['household_id'], people, today=today)
+    from .recipe_instructions import reviewed_catalog_recipe_ids
+    local_recipe_ids = reviewed_catalog_recipe_ids(db, rows)
     stock = [dict(r) for r in db.execute('''SELECT x.*,i.name,i.canonical_name
         FROM inventory_items x JOIN ingredients i ON i.id=x.ingredient_id
         WHERE x.household_id=? AND i.active=TRUE ORDER BY x.id''', (req['household_id'],))]
+    bind_storage_classes(db, stock)
     usable = [x for x in stock if assess_inventory(x, today, None)['usable'] and
               (x['quantity_g'] is None or x['quantity_g'] > 0)]
     combinations = CombinationIndex(db, catalog, records=(context[0], rows)) if context else CombinationIndex(db, catalog)
     candidates, excluded = [], []
     goals = set().union(*(profile_goal_codes(p) for p in people))
+    focus_goals = {'higher_protein':'protein_management','higher_fiber':'fiber_intake',
+        'lower_sodium':'sodium_management','lower_carbohydrate':'carbohydrate_control'}
+    goals.update(focus_goals[g] for g in req.get('nutrition_focus', []))
     for row in rows:
         external = str(row['external_id'])
         if external in req.get('excluded_catalog_recipe_ids', []):
@@ -69,6 +81,8 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
         reasons = []
         text = row['ingredients_text'] or ''
         parsed = parse_ingredients(text)
+        absent = missing_required(req.get('required_ingredients', []), parsed.names)
+        if absent: reasons.append('필수 포함 재료 확인 불가: ' + ', '.join(absent))
         if not nutrition or not text.strip(): reasons.append('영양 기준 또는 재료 원문 확인 필요')
         if any(_contains(t, text) for t in req.get('excluded_ingredients', [])):
             reasons.append('사용자 제외 재료')
@@ -87,6 +101,8 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
         time = row['cook_time_minutes']
         if time is not None and (type(time) is not int or not 0 < time <= 600):
             reasons.append('조리 시간 형식 확인 필요')
+        if time is None and req.get('cook_time_limit_minutes'):
+            reasons.append('지정 시간 검증에 필요한 조리 시간 확인 필요')
         if time and req.get('cook_time_limit_minutes') and time > req['cook_time_limit_minutes']:
             reasons.append('확인된 조리 시간이 제한 초과')
         meal = {'ingredients': [], 'wire': {'recipe_title': row['name'], 'ingredients_text': text},
@@ -118,6 +134,8 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
                     '재료·제품 성분표와 실제 보유량을 확인해 주세요. 재고 충족은 검증 전입니다.']
         if time is None: warnings.append('조리 시간이 없어 요청한 시간 내 완료 여부는 확인이 필요합니다.')
         if row['servings'] is None: warnings.append('레시피 전체 인분이 없어 가족 수에 맞춘 재료량 확인이 필요합니다.')
+        if goals & {'fiber_intake','vegetable_intake'} and nutrition['fiber_g'] is None:
+            warnings.append('식이섬유 영양값이 없어 식이섬유 보완 여부는 확인할 수 없습니다.')
         candidate = {'recipe_id': None, 'catalog_recipe_id': external,
             'catalog_release_id': str(row['release_id']), 'candidate_key': 'catalog:' + external,
             'name': row['name'], 'cook_time_minutes': time, 'nutrition_per_serving': nutrition,
@@ -130,19 +148,37 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
                 'inventory_matches': len(matched), 'vegetable_ingredient_mentions': vegetable_mentions,
                 'menu_role': menu_role, 'recent_meals_7d': 0, 'history_known': False},
             'source': {'provider': 'mfds_recipe', 'release_id': str(row['release_id']), 'external_id': external}}
+        candidate['required_ingredients_verified'] = not absent
+        local_recipe_id = local_recipe_ids.get(external)
+        candidate['ranking_facts'].update(candidate_memory(memory, nutrition, parsed.names,
+            recipe_id=local_recipe_id, people=people))
+        candidate['ranking_facts']['history_known'] = local_recipe_id is not None and bool(memory['recent_recipe_counts'])
+        storage = [storage_priority(x, today) for x in usable
+                   if canonical(x['canonical_name'] or x['name']) in parsed.names]
+        candidate['storage_priority'] = storage
+        candidate['ranking_facts']['storage_age_days'] = max((s['ranking_days'] for s in storage), default=0)
+        candidate['scores'] = {k: candidate['ranking_facts'][k] for k in
+            ('weekly_fit_score', 'learned_preference_score', 'storage_age_days')}
         candidates.append(candidate)
     # Transparent bounded retrieval, followed by actual AI ordering. Rotate
     # retrieval criteria so one protein score cannot erase other family goals.
     criteria = [lambda c: (-c['ranking_facts']['inventory_matches'], c['ranking_facts']['disliked_matches'],
                             -c['ranking_facts']['liked_matches'])]
+    if any(c['ranking_facts']['storage_age_days'] for c in candidates):
+        criteria.insert(0, lambda c: -c['ranking_facts']['storage_age_days'])
+    if any(c['ranking_facts']['learned_preference_score'] for c in candidates):
+        criteria.insert(0, lambda c: -c['ranking_facts']['learned_preference_score'])
+    if memory['directions']:
+        criteria.insert(0, lambda c: -c['ranking_facts']['weekly_fit_score'])
     # Reserve early retrieval opportunities for taste and vegetable goals.
     # With four slots, appending these after several density orders starved them.
     if any(p['kind'] in {'like','dislike'} for person in people for p in person['preferences']):
         criteria.insert(0, lambda c: (c['ranking_facts']['disliked_matches'], -c['ranking_facts']['liked_matches'],
             -c['ranking_facts']['inventory_matches']))
-    if 'vegetable_intake' in goals:
+    if 'vegetable_intake' in goals or 'fiber_intake' in goals:
         criteria.insert(1, lambda c: (c['ranking_facts']['disliked_matches'],
-            -c['ranking_facts']['vegetable_ingredient_mentions'], -c['ranking_facts']['liked_matches']))
+            c['nutrition_per_serving']['fiber_g'] is None,
+            -(c['nutrition_per_serving']['fiber_g'] or 0) / c['nutrition_per_serving']['energy_kcal']))
     if 'protein_management' in goals:
         criteria.append(lambda c: -c['nutrition_per_serving']['protein_g'] / c['nutrition_per_serving']['energy_kcal'])
     if goals & {'carbohydrate_control', 'carbohydrate_awareness'}:
@@ -150,6 +186,9 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
     if goals & {'sodium_management', 'sodium_awareness'}:
         criteria.append(lambda c: c['nutrition_per_serving']['sodium_mg'] / c['nutrition_per_serving']['energy_kcal'])
     criteria.append(lambda c: (c['ranking_facts']['disliked_matches'], -c['ranking_facts']['liked_matches']))
+    if req.get('nutrition_focus'):
+        criteria.insert(0, lambda c: (-focus_score(c['nutrition_per_serving'], req['nutrition_focus']),
+                                     c['ranking_facts']['disliked_matches']))
     ordered = [iter(sorted(candidates, key=lambda c: (criterion(c), c['candidate_key']))) for criterion in criteria]
     pool, seen = [], set()
     while len(pool) < min(4, len(candidates)):
@@ -160,7 +199,7 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
             if len(pool) >= min(4, len(candidates)): break
     pointer = release_pointer if release_pointer is not None else db.execute('SELECT nutrition_release_id,allergen_reference_version_id FROM data_release_pointers WHERE id=1').fetchone()
     snapshot = {'request': req, 'people': people, 'inventory': stock, 'catalog': context,
-                'pool': pool, 'policy': 'catalog-menu-v1'}
+                'pool': pool, 'weekly_memory': memory, 'policy': 'catalog-menu-context-v2'}
     return {'rules_version': 'catalog-menu-v1', 'prompt_version': 'private-ranking-v1',
         'db_version': 'published-public-catalog', 'input_snapshot_hash': hashlib.sha256(
             json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest(),
@@ -172,6 +211,7 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
         '_catalog_context': nutrition_context if nutrition_context is not None else catalog_context(db), '_recipe_catalog_context': context,
         'candidate_pool_count': len(pool), 'eligible_catalog_count': len(candidates),
         'catalog_read_count': len(rows), 'retrieval_policy': 'round_robin_preference_vegetable_inventory_goal_density_v2',
+        'weekly_memory': memory, 'weekly_nutrition_directions': memory['directions'],
         'ranking_source': 'pending_langchain', 'requires_confirmation': True, 'data_quality': 'confirmation_required',
         'warnings': ['공개 메뉴 추천은 재고 차감·섭취 기록 확정과 별도입니다.'],
         'validated_constraint_codes': ['nutrition:locally_validated'],

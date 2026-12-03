@@ -2,19 +2,22 @@ const test = require("node:test"),
   assert = require("node:assert/strict"),
   fs = require("node:fs"),
   vm = require("node:vm");
-function client(handler) {
+function client(handler, extra = {}) {
   const calls = [];
   const c = vm.createContext({
+    ...extra,
     AbortController,
     setTimeout,
     clearTimeout,
     crypto: require("node:crypto").webcrypto,
     URLSearchParams,
+    Blob,
+    atob,
     fetch: async (path, options) => {
       calls.push({
         path,
         ...options,
-        body: options.body ? JSON.parse(options.body) : undefined,
+        body: options.body && !(options.body instanceof Blob) ? JSON.parse(options.body) : undefined,
       });
       return handler(path, options);
     },
@@ -478,6 +481,129 @@ test("more requests carry exclusions and condition changes invalidate them", asy
   api.invalidate();
   await api.recommend({});
   assert.deepEqual(Array.from(calls[2].body.excluded_recipe_ids), []);
+});
+
+test("refinement keeps old menus until applying and new conditions reset more exclusions", async () => {
+  const { api, calls } = await signedInClient(path => path === '/api/recommendations/refine'
+    ? response({source_request_id:success.request_id,status:'conditions_proposed',conditions:{required_ingredients:['두부'],nutrition_focus:['higher_fiber']}})
+    : response(structuredClone(success)));
+  await api.recommend({required_ingredients:['두부']});
+  await api.recommend({required_ingredients:['두부']},true);
+  assert.deepEqual(Array.from(calls[1].body.required_ingredients),['두부']);
+  const previous=api.state.result;
+  const draft=await api.refineRecommendation('식이섬유를 늘려줘',['맘에 안 들어']);
+  assert.equal(api.state.result,previous);
+  assert.equal(calls[2].headers.Authorization,'Bearer synthetic-token');
+  assert.deepEqual(Array.from(calls[2].body.prior_turns),['맘에 안 들어']);
+  await api.recommend(draft.conditions,false);
+  assert.deepEqual(Array.from(calls[3].body.excluded_recipe_ids),[]);
+  assert.deepEqual(Array.from(calls[3].body.nutrition_focus),['higher_fiber']);
+});
+
+test("default voice asks needs, proposes a draft, and recommends only after spoken confirmation", async () => {
+  let text='별로야', refineCalls=0, recommendCalls=0;
+  const draft={cook_time_limit_minutes:20,purchase_allowed:true,required_ingredients:['두부'],
+    excluded_ingredients:['새우'],nutrition_focus:['higher_fiber']};
+  const {api,calls}=await signedInClient(path => {
+    if (path==='/api/recommendations/speech') return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    if (path.startsWith('/api/recommendations/transcribe?')) return response({source_request_id:1,transcript:text});
+    if (path==='/api/recommendations/refine') return response(++refineCalls===1
+      ? {source_request_id:1,status:'clarification_required',question:'어떤 점을 바꿀까요?'}
+      : {source_request_id:1,status:'conditions_proposed',conditions:draft});
+    recommendCalls++;
+    return response({...success,request_id:recommendCalls,participant_ids:[3,4]});
+  });
+  await api.recommend({});
+  const previous=api.state.result;
+  const turn={recording:new Blob(['synthetic audio'],{type:'audio/webm'}),signal:new AbortController().signal};
+  const first=await api.recommendByVoice(undefined,{},turn);
+  assert.equal(first.answer,'어떤 점을 바꿀까요?');
+  assert.equal(first.audio.listen,true);
+  assert.equal(api.state.result,previous);
+  text='20분 안에 두부 넣고 식이섬유 많은 것으로';
+  const second=await api.recommendByVoice(undefined,{}, {...turn,state:first.state});
+  assert.match(second.answer,/수정한 조건으로 다시 추천해드릴까요/);
+  assert.ok(second.speech.byteLength>0);
+  assert.equal(recommendCalls,1);
+  assert.equal(api.state.result,previous);
+  text='좋아';
+  const third=await api.recommendByVoice(undefined,{}, {...turn,state:second.state});
+  assert.equal(third.audio.listen,false);
+  assert.equal(api.state.result.request_id,2);
+  assert.equal(refineCalls,2);
+  const changed=calls.filter(call => call.path==='/api/recommendations').at(-1);
+  assert.deepEqual(Array.from(changed.body.required_ingredients),['두부']);
+  assert.deepEqual(Array.from(changed.body.excluded_recipe_ids),[]);
+  assert.deepEqual(Array.from(changed.body.nutrition_focus),['higher_fiber']);
+  const audio=calls.find(call => call.path.startsWith('/api/recommendations/transcribe?'));
+  assert.equal(audio.headers['Content-Type'],'audio/webm');
+  assert.equal(audio.headers.Authorization,'Bearer synthetic-token');
+  assert.equal(audio.body,undefined); // helper's JSON logger does not retain blobs
+});
+
+test('revised contract keeps UUID sessions and opaque recipe IDs through spoken confirmation and more',async()=>{
+  const household='10000000-0000-4000-8000-000000000001',member='10000000-0000-4000-8000-000000000002';
+  const first='10000000-0000-4000-8000-000000000003',second='10000000-0000-4000-8000-000000000004';
+  let text='20분 이내로',count=0;
+  const draft={household_id:household,participant_ids:[member],meal_type:'dinner',cook_time_limit_minutes:20,
+    purchase_allowed:true,required_ingredients:['콩'],excluded_ingredients:[],nutrition_focus:[]};
+  const {api,calls}=client((path,options)=>{
+    if(path==='/api/auth/login')return response({access_token:'synthetic-token',household_id:household,role:'owner',expires_at:Date.now()/1000+3600});
+    if(path===`/api/households/${household}`)return response({id:household,members:[{id:member}]});
+    if(path.startsWith('/api/recommendations/transcribe'))return response({source_request_id:first,transcript:text});
+    if(path==='/api/recommendations/refine')return response({source_request_id:first,status:'conditions_proposed',conditions:draft});
+    if(path==='/api/recommendations/speech')return response({source_request_id:first,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    if(path==='/api/recommendations')return response({request_id:++count===1?first:second,participant_ids:[member],
+      status:'recommendations_available',recommendations:[{recipe_id:'recipe:beans',catalog_recipe_id:'recipe:beans',name:'콩 요리'}]});
+    throw new Error(path);
+  },{KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  assert.equal('household_id' in calls.find(c=>c.path==='/api/auth/login').body,false);
+  api.selectMembers([member]); await api.recommend(draft);
+  const turn={recording:new Blob(['audio'],{type:'audio/webm'}),signal:new AbortController().signal};
+  const proposed=await api.recommendByVoice(undefined,draft,turn);
+  text='좋아'; await api.recommendByVoice(undefined,draft,{...turn,state:proposed.state});
+  assert.equal(api.state.result.request_id,second);
+  await api.recommend(draft,true);
+  const more=calls.filter(c=>c.path==='/api/recommendations').at(-1).body;
+  assert.deepEqual(Array.from(more.excluded_catalog_recipe_ids),['recipe:beans']);
+  assert.deepEqual(Array.from(more.participant_ids),[member]);
+});
+
+test("cancelled transcription never calls refinement or replaces current menus", async () => {
+  let release,refined=0;
+  const {api}=await signedInClient(path => {
+    if (path.startsWith('/api/recommendations/transcribe?')) return new Promise(resolve => {release=resolve;});
+    if (path==='/api/recommendations/refine') refined++;
+    return response(structuredClone(success));
+  });
+  await api.recommend({});
+  const before=api.state.result,controller=new AbortController();
+  const pending=api.recommendByVoice(undefined,{}, {recording:new Blob(['audio'],{type:'audio/webm'}),signal:controller.signal});
+  controller.abort();
+  release(response({source_request_id:1,transcript:'20분'}));
+  await assert.rejects(pending);
+  assert.equal(refined,0);
+  assert.equal(api.state.result,before);
+});
+
+test("failed voice confirmation preserves prior menus and does not retry automatically", async () => {
+  let fail=false,posts=0;
+  const {api}=await signedInClient(path => {
+    if (path.startsWith('/api/recommendations/transcribe?')) return response({source_request_id:1,transcript:'네'});
+    posts++;
+    if (fail) throw Error('offline');
+    return response(structuredClone(success));
+  });
+  await api.recommend({});
+  fail=true;
+  const previous=api.state.result;
+  await assert.rejects(api.recommendByVoice(undefined,{}, {
+    recording:new Blob(['audio'],{type:'audio/webm'}),signal:new AbortController().signal,
+    state:{source_request_id:1,pending_conditions:{cook_time_limit_minutes:20},prior_turns:[]},
+  }));
+  assert.equal(api.state.result,previous);
+  assert.equal(posts,2); // initial recommendation and one confirmed request
 });
 test("stale revalidation prevents meal and cooking writes", async () => {
   const { api, calls } = await signedInClient(() =>

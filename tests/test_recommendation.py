@@ -21,11 +21,17 @@ def test_sodium_limit_is_hard_filter(db):
     assert 5 in {x['recipe_id'] for x in recommend(db,request([4]))['excluded']}
     assert 5 not in {x['recipe_id'] for x in recommend(db,request([1]))['excluded']}
 
-def test_urgent_inventory_increases_score_and_order_is_stable(db):
+def test_storage_days_increase_score_and_order_is_stable(db, monkeypatch):
+    import app.services.recommendation_engine as engine
+    def classes(_, stock):
+        for item in stock: item['storage_class'] = 'regular'
+        return stock
+    monkeypatch.setattr(engine, 'bind_storage_classes', classes)
+    db.execute("UPDATE inventory_items SET received_at=date('now','-10 days') WHERE ingredient_id=3")
     first=recommend(db,request([1])); again=recommend(db,request([1]))
     assert [x['recipe_id'] for x in first['recommendations']]==[x['recipe_id'] for x in again['recommendations']]
     before=next(x for x in first['recommendations'] if x['recipe_id']==1)['scores']['inventory']
-    db.execute("UPDATE inventory_items SET freshness_state='good' WHERE ingredient_id=3")
+    db.execute("UPDATE inventory_items SET received_at=date('now') WHERE ingredient_id=3")
     after=next(x for x in recommend(db,request([1]))['recommendations'] if x['recipe_id']==1)['scores']['inventory']
     assert before>after
 

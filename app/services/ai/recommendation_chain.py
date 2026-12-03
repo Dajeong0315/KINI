@@ -70,11 +70,11 @@ def _rank_with_langchain(request, rule_result):
     if rule_result.get('status') != 'recommendations_available':
         return rule_result
     pool = rule_result.get('recommendations', [])
-    if len(pool) < 2 or len(pool) > 24:
+    if not pool or len(pool) > 24:
         result = dict(rule_result)
         result.update(status='no_safe_recommendation', recommendations=[], requires_confirmation=True,
             ranking_source='insufficient_verified_candidates',
-            message='현재 비교 가능한 검증된 레시피가 부족하거나 후보 범위 검토가 필요합니다. 같은 시연 메뉴를 맞춤 추천으로 반복하지 않습니다.')
+            message='현재 조건을 통과한 레시피가 없거나 후보 범위 검토가 필요합니다. 조건을 확인해 주세요.')
         return result
     try:
         inspector = current_app.config.get('B_RANKING_INSPECTOR') if has_app_context() else None

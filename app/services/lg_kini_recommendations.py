@@ -1,0 +1,174 @@
+"""Candidate retrieval for the revised DB, followed by the existing privacy chain."""
+from collections import defaultdict
+from datetime import date
+import math
+import os
+
+from .lg_kini_repository import weekly_memory, recipe_key, number, obj, nutrients
+from .meal_reporting import kst_today
+from .recommendation_context import missing_required, storage_priority, candidate_memory, focus_score
+from .recipe_combinations import canonical
+
+
+def reference(recipe):
+    return {'source':'mfds_recipe','id':recipe['id'],'release_id':recipe['release_id'], 'version':recipe['version']}
+
+
+def verified_grams(item):
+    """Unknown or estimated capacity never establishes a no-purchase guarantee."""
+    info=obj(item.get('weight_info'))
+    if info.get('status')=='estimated': return None
+    if item['unit'] in {'g','kg'}:
+        value=number(item['quantity'])
+        return value*(1000 if item['unit']=='kg' else 1) if value is not None else None
+    return number(info.get('grams')) if info.get('status') in {'known','measured','confirmed'} else None
+
+
+def stock_for(recipe, stock, servings, *, today=None):
+    today=today or kst_today()
+    quantities=defaultdict(float); matched=set(); ages=[]
+    for item in stock:
+        if number(item.get('quantity')) is None or item['quantity']<=0: continue
+        if item.get('expires_on') and date.fromisoformat(str(item['expires_on'])) < today:
+            continue  # Stored expiry can exclude stock, but NEVER sets priority.
+        weight=verified_grams(item)
+        if item.get('ingredient_id') and weight is not None:
+            quantities[item['ingredient_id']]+=weight
+        if item.get('ingredient_id'): matched.add(item['ingredient_id'])
+    requirements=defaultdict(float); pending=False
+    scale=servings/recipe['servings'] if recipe['servings'] and recipe['servings']>0 else None
+    for ingredient in recipe['ingredients']:
+        iid,weight=ingredient['ingredient_id'],ingredient['quantity_g']
+        if not iid or weight is None or scale is None:
+            pending=True
+        else: requirements[iid]+=weight*scale
+    missing=[{'ingredient_id':iid,'missing_g':round(max(0,g-quantities[iid]),3)}
+        for iid,g in requirements.items() if quantities[iid]<g]
+    ids={i['ingredient_id'] for i in recipe['ingredients'] if i['ingredient_id']}
+    for item in stock:
+        if item.get('ingredient_id') in ids and number(item.get('quantity')) is not None and item['quantity']>0:
+            if item.get('expires_on') and date.fromisoformat(str(item['expires_on']))<today: continue
+            ages.append(storage_priority(item,today))
+    status='unverified' if pending or not recipe['ingredients'] else 'purchase_required' if missing else 'complete'
+    return {'status':status,'missing':missing,'matched':len(ids & matched),'storage':ages,
+        'storage_age_days':max((a['ranking_days'] for a in ages),default=0)}
+
+
+def fiber_from_ingredients(recipe, ingredients):
+    """Only a complete gram/serving calculation can supply missing recipe fiber."""
+    if recipe['nutrition'].get('fiber_g') is not None: return recipe['nutrition']['fiber_g']
+    servings=recipe['servings']
+    if not servings or not recipe['ingredients']: return None
+    grams=0.0
+    for line in recipe['ingredients']:
+        row=ingredients.get(line['ingredient_id'])
+        if not row or line['quantity_g'] is None: return None
+        facts,basis,unit=nutrients(row['nutrition'])
+        if not basis or unit!='g' or facts['fiber_g'] is None: return None
+        grams+=line['quantity_g']/basis*facts['fiber_g']
+    return round(grams/servings,3)
+
+
+def recommend(repo, req, *, ranker=None, only_recipe_id=None):
+    from .ai.recommendation_chain import _rank_with_langchain
+    from .ai.private_ranking import profile_goal_codes
+    people=repo.members(req['participant_ids'])
+    if not people: raise ValueError('참여자를 선택해 주세요.')
+    stock,ingredients,recipes=repo.inventory(),repo.ingredients(),repo.recipes()
+    memory=weekly_memory(repo,people)
+    candidates,excluded=[],[]
+    for recipe in recipes:
+        if only_recipe_id is not None and recipe['id'] not in ({only_recipe_id} if isinstance(only_recipe_id,str) else set(only_recipe_id)): continue
+        if recipe['id'] in req.get('excluded_catalog_recipe_ids',[]): continue
+        if req.get('desired_menu') and canonical(req['desired_menu']) not in canonical(recipe['name']): continue
+        reasons=[]
+        names=[i['name'] for i in recipe['ingredients'] if isinstance(i['name'],str)]
+        nutrition=dict(recipe['nutrition']); basis=recipe['nutrition_basis']
+        if basis['unit']!='serving' or not basis['amount']:
+            reasons.append('레시피 영양의 1인분 기준 확인 필요')
+        else:
+            nutrition={k:(v/basis['amount'] if v is not None else None) for k,v in nutrition.items()}
+        nutrition['fiber_g']=nutrition.get('fiber_g') if nutrition.get('fiber_g') is not None else fiber_from_ingredients(recipe,ingredients)
+        required=missing_required(req.get('required_ingredients',[]),names)
+        if required: reasons.append('필수 재료 확인 불가: '+', '.join(required))
+        if not recipe['steps'] or not names: reasons.append('재료 또는 조리 단계 확인 필요')
+        core=('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg')
+        if any(nutrition[k] is None for k in core): reasons.append('필수 영양값 확인 필요')
+        if nutrition.get('energy_kcal') is not None and nutrition['energy_kcal']<=0: reasons.append('열량 확인 필요')
+        if all(nutrition[k] is not None for k in core):
+            if 4*(nutrition['protein_g']+nutrition['carbohydrate_g'])+9*nutrition['fat_g']>nutrition['energy_kcal']*2+50:
+                reasons.append('영양값 일관성 확인 필요')
+        text=canonical(' '.join(names))
+        if any(canonical(t) in text for t in req.get('excluded_ingredients',[])): reasons.append('사용자 제외 재료')
+        for person in people:
+            if person['allergy_status']=='unknown': reasons.append('구성원 알레르기 확인 필요')
+            if person['allergies']: reasons.append('알레르기·제품 성분표 검수 필요')
+            for limit in person['constraints']:
+                if not isinstance(limit,dict): reasons.append('섭취 제한 형식 확인 필요'); continue
+                kind,value=limit.get('kind'),limit.get('value')
+                if kind=='excluded_ingredient':
+                    if not isinstance(value,str) or canonical(value) in text: reasons.append('등록된 섭취 제한 재료')
+                elif kind=='meal_sodium_max_mg':
+                    try: ceiling=float(value)
+                    except (ValueError,TypeError): ceiling=0
+                    if not math.isfinite(ceiling) or ceiling<=0 or nutrition.get('sodium_mg') is None or nutrition['sodium_mg']>ceiling:
+                        reasons.append('식사 나트륨 상한 확인 또는 초과')
+                else: reasons.append('지원하지 않는 필수 섭취 제한')
+        minutes=recipe['cook_time_minutes']
+        if minutes is None: reasons.append('조리 시간 확인 필요')
+        elif req.get('cook_time_limit_minutes') and minutes>req['cook_time_limit_minutes']: reasons.append('조리 시간 초과')
+        inventory=stock_for(recipe,stock,len(people))
+        if not req.get('purchase_allowed') and inventory['status']!='complete': reasons.append('구매 불가: 보유 중량·레시피 인분 확인 필요')
+        if reasons:
+            excluded.append({'catalog_recipe_id':recipe['id'],'name':recipe['name'],'reasons':sorted(set(reasons))}); continue
+        dislikes=sum(canonical(p['value']) in text for person in people for p in person['preferences']
+            if isinstance(p,dict) and p.get('kind')=='dislike' and isinstance(p.get('value'),str))
+        likes=sum(canonical(p['value']) in text for person in people for p in person['preferences']
+            if isinstance(p,dict) and p.get('kind')=='like' and isinstance(p.get('value'),str))
+        facts=candidate_memory(memory,nutrition,names,recipe_id=recipe_key(reference(recipe)),people=people)
+        facts.update(disliked_matches=dislikes,liked_matches=likes,inventory_matches=inventory['matched'],
+            storage_age_days=inventory['storage_age_days'],history_known=bool(memory['recent_recipe_counts']),
+            menu_role={'밥':'main','일품':'main','반찬':'side','국&찌개':'soup'}.get(recipe['category'],'other'))
+        warnings=[]
+        if recipe['cook_time_status']=='estimated': warnings.append('DB에 등록된 추정 조리 시간입니다.')
+        if nutrition['fiber_g'] is None: warnings.append('식이섬유 값 또는 전체 재료 환산이 없어 식이섬유 비교는 보류합니다.')
+        if inventory['status']!='complete': warnings.append('인분·보유 중량 확인이 필요합니다.')
+        candidates.append({'recipe_id':recipe['id'],'catalog_recipe_id':recipe['id'],'catalog_release_id':recipe['release_id'],
+            'candidate_key':'catalog:'+recipe['id'],'recipe_ref':reference(recipe),'name':recipe['name'],
+            'cook_time_minutes':minutes,'cook_time_status':recipe['cook_time_status'],
+            'nutrition_per_serving':nutrition,'ingredients_text':recipe['ingredients_text'],
+            'ingredients':recipe['ingredients'],'steps':recipe['steps'],'servings':recipe['servings'],
+            'stock_status':inventory['status'],'purchase_missing_g':None,'inventory_usage':[],
+            'storage_priority':inventory['storage'],'required_ingredients_verified':True,'ranking_facts':facts,
+            'warnings':warnings,'requires_confirmation':bool(warnings),'data_quality':'confirmation_required' if warnings else 'verified',
+            'adjustments':[],'scores':{},'personalization_score':0,'source':reference(recipe)})
+    goals=set().union(*(profile_goal_codes(p) for p in people))
+    focus=list(req.get('nutrition_focus',[]))
+    goal_focus={'protein_management':'higher_protein','fiber_intake':'higher_fiber',
+        'sodium_management':'lower_sodium','carbohydrate_control':'lower_carbohydrate'}
+    focus.extend(v for k,v in goal_focus.items() if k in goals and v not in focus)
+    candidates.sort(key=lambda c:(c['ranking_facts']['disliked_matches'],
+        -focus_score(c['nutrition_per_serving'],focus) if focus else 0,
+        -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['learned_preference_score'],
+        -c['ranking_facts']['storage_age_days'],c['ranking_facts']['recent_meals_7d'],
+        -c['ranking_facts']['liked_matches'],c['candidate_key']))
+    result={'status':'recommendations_available' if candidates else 'no_safe_recommendation',
+        'recommendations':candidates[:4],'excluded':excluded,'excluded_candidates':excluded,
+        'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
+        'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.1',
+        'warnings':sorted({w for c in candidates[:4] for w in c['warnings']}),
+        'requires_confirmation':any(c['requires_confirmation'] for c in candidates[:4]),
+        'data_quality':'confirmation_required','ranking_source':'pending_langchain'}
+    if ranker: return ranker(req,result)
+    from flask import current_app,has_app_context
+    mode=current_app.config.get('B_AI_MODE') if has_app_context() else os.getenv('KINI_B_AI_MODE')
+    if (has_app_context() and current_app.config.get('B_RULES_ONLY') is True) or mode=='rules-only':
+        result.update(recommendations=candidates[:3],ranking_source='rules_only',ai_mode='rules-only',ai_status='disabled')
+        return result
+    if mode!='real':
+        # Legacy synthetic modes must never accidentally create a real
+        # LangChain/OpenAI client when only the DB contract flag was changed.
+        result.update(status='api_error',recommendations=[],ai_error_code='v2_ai_mode_not_configured',
+            message='새 DB의 AI 실행 모드를 확인해 주세요. 기존 메뉴는 유지됩니다.')
+        return result
+    return _rank_with_langchain(req,result)

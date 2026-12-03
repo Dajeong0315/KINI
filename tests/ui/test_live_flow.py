@@ -232,7 +232,7 @@ def install_test_voice_capture(page):
     """)
 
 
-def test_menu_voice_updates_recommendations_without_confirmation(live, browser_page):
+def test_injected_menu_voice_adapter_remains_supported(live, browser_page):
     base, _ = live
     page = browser_page
     install_test_voice_capture(page)
@@ -241,8 +241,9 @@ def test_menu_voice_updates_recommendations_without_confirmation(live, browser_p
     results = page.locator('.recommendation-results')
     trigger = results.get_by_role('button', name='음성으로 메뉴 변경', exact=True)
     trigger.click()
-    results.get_by_role('status').get_by_text('음성 메뉴 변경은 서비스 연결 후 사용할 수 있어요.').wait_for()
-    assert page.evaluate('window.testCookingVoice.opened') == 0
+    results.get_by_role('button',name='듣는 중 · 중지',exact=True).wait_for()
+    results.get_by_role('button',name='듣는 중 · 중지',exact=True).click()
+    assert page.evaluate('window.testCookingVoice.opened') == 1
 
     page.evaluate("""() => {
       window.KiniMenuVoiceApi = async ({ recording, conditions, requestId }) => {
@@ -268,12 +269,43 @@ def test_menu_voice_updates_recommendations_without_confirmation(live, browser_p
     assert results.get_by_role('heading', level=3).all_text_contents() == ['음성으로 변경된 메뉴']
     assert results.get_by_text('인식한 요청', exact=True).count() == 0
     assert results.get_by_role('button', name='추천에 적용', exact=True).count() == 0
-    assert page.evaluate('window.testCookingVoice.stopped') == 1
+    assert page.evaluate('window.testCookingVoice.stopped') == 2
     voice_request = page.evaluate('window.menuVoiceRequest')
     assert voice_request['recording'] == 'microphone capture'
     assert voice_request['conditions']['participant_ids'] == [3]
     assert voice_request['requestId'] > 0
     assert page.get_by_label('조리 제한 시간 (분)').input_value() == '20'
+
+
+def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,browser_page,monkeypatch):
+    import app.main as main
+    utterance={'text':'두부는 꼭 넣고 20분 안에 식이섬유 많은 메뉴로'}
+    monkeypatch.setitem(main.app.config,'B_STT_TRANSCRIBER',lambda _:utterance['text'])
+    monkeypatch.setitem(main.app.config,'B_REFINEMENT_PARSER',lambda *_:dict(
+        clarification='none',cook_time_limit_minutes=20,required_ingredients=['두부'],nutrition_focus=['higher_fiber']))
+    base,_=live;page=browser_page
+    install_test_voice_capture(page)
+    page.add_init_script("if (window.speechSynthesis) window.speechSynthesis.getVoices=()=>[];")
+    posts=[]
+    page.on('request',lambda r:posts.append(r.post_data_json) if r.method=='POST' and r.url.endswith('/api/recommendations') else None)
+    open_recommend(page,base,from_home=True)
+    page.get_by_role('button',name='음성으로 메뉴 변경',exact=True).click()
+    page.get_by_role('button',name='듣는 중 · 중지',exact=True).wait_for()
+    page.evaluate('''() => {window.testCookingVoice.speaking=true;
+      setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
+    page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).wait_for()
+    assert len(posts)==1
+    assert page.get_by_label('조리 제한 시간 (분)').input_value()=='30'
+    utterance['text']='네'
+    with page.expect_response(lambda r:r.url.endswith('/api/recommendations') and r.request.method=='POST') as changed:
+        page.evaluate('''() => {window.testCookingVoice.speaking=true;
+          setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
+    assert changed.value.status==201
+    page.get_by_role('button',name='음성으로 메뉴 변경',exact=True).wait_for()
+    assert len(posts)==2 and posts[-1]['required_ingredients']==['두부']
+    assert posts[-1]['nutrition_focus']==['higher_fiber'] and posts[-1]['excluded_recipe_ids']==[]
+    assert page.get_by_label('조리 제한 시간 (분)').input_value()=='20'
+    assert page.evaluate('window.testCookingVoice.stopped')==1
 
 
 @pytest.mark.parametrize('device, extra_ingredients', [

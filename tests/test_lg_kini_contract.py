@@ -1,0 +1,391 @@
+"""Revised DB contract tests use only isolated in-memory synthetic rows."""
+import json
+import sqlite3
+from datetime import date, timedelta
+from uuid import UUID,uuid4
+
+import pytest
+from flask import Flask
+
+from app.services.lg_kini_repository import Repository, nutrients, weekly_memory
+from app.services.lg_kini_recommendations import recommend, stock_for, reference, fiber_from_ingredients
+from app.services.lg_kini_api import api, Conditions
+from app.services.recommendation_refinement import refine, pending_base
+
+ACCOUNT=str(uuid4()); OTHER=str(uuid4()); PERSON=str(uuid4()); RELEASE=str(uuid4())
+
+
+class Database:
+    """SQLite SQL syntax shim, not a replacement for live PostgreSQL checks."""
+    def __init__(self):
+        self.connection=sqlite3.connect(':memory:'); self.connection.row_factory=sqlite3.Row
+        for schema in ('kini_private','public','sources'):
+            self.connection.execute(f"ATTACH DATABASE ':memory:' AS {schema}")
+    def execute(self,sql,params=()):
+        return self.connection.execute(sql.replace('::jsonb','').replace(' FOR UPDATE',''),tuple(str(p) if isinstance(p,UUID) else p for p in params))
+    def __enter__(self): return self
+    def __exit__(self,*args): return self.connection.__exit__(*args)
+    def close(self): pass  # fixture owns the memory database across HTTP calls
+
+
+@pytest.fixture
+def db(monkeypatch):
+    monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
+    monkeypatch.setenv('KINI_SESSION_SECRET','synthetic-test-secret-at-least-32-characters')
+    db=Database()
+    db.connection.executescript('''
+      CREATE TABLE kini_private.accounts(id TEXT PRIMARY KEY,login_name TEXT,password_hash TEXT,household_name TEXT,
+        settings TEXT DEFAULT '{}',active BOOLEAN DEFAULT TRUE,auth_version INTEGER DEFAULT 1,updated_at TEXT);
+      CREATE TABLE kini_private.members(id TEXT PRIMARY KEY,account_id TEXT,name TEXT,age INTEGER,profile TEXT DEFAULT '{}',
+        allergy_status TEXT DEFAULT 'none',allergies TEXT DEFAULT '[]',preferences TEXT DEFAULT '{}',nutrition_targets TEXT DEFAULT '{}');
+      CREATE TABLE kini_private.inventory_items(id TEXT PRIMARY KEY,account_id TEXT,ingredient_id TEXT,name TEXT,quantity REAL,
+        unit TEXT,weight_info TEXT,received_at TEXT,expires_on TEXT,updated_at TEXT);
+      CREATE TABLE kini_private.meals(id TEXT PRIMARY KEY,account_id TEXT,member_id TEXT,meal_date TEXT,meal_slot TEXT,
+        status TEXT,items TEXT,feedback TEXT DEFAULT '{}',save_request_key TEXT,payload_hash TEXT,revision INTEGER DEFAULT 1,
+        confirmed_at TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(account_id,member_id,meal_date,meal_slot),UNIQUE(account_id,save_request_key,member_id));
+      CREATE TABLE kini_private.recommendations(id TEXT PRIMARY KEY,account_id TEXT,request_key TEXT,participant_ids TEXT,
+        conditions TEXT,candidates TEXT,status TEXT,completed_at TEXT,selected_candidate_id TEXT);
+      CREATE TABLE kini_private.cooking_sessions(id TEXT PRIMARY KEY,account_id TEXT,recommendation_id TEXT,recipe_ref TEXT,
+        menu_name TEXT,planned_servings REAL,ingredients TEXT,status TEXT DEFAULT 'active',revision INTEGER DEFAULT 1,
+        current_step INTEGER DEFAULT 1,started_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,completed_at TEXT);
+      CREATE TABLE kini_private.inventory_events(id TEXT PRIMARY KEY,account_id TEXT,request_key TEXT,payload_hash TEXT,event_type TEXT,
+        source TEXT,status TEXT,items TEXT,cooking_session_id TEXT,applied_at TEXT,UNIQUE(account_id,request_key));
+      CREATE TABLE public.ingredients(id TEXT PRIMARY KEY,name TEXT,category TEXT,nutrition TEXT,details TEXT,storage_type TEXT);
+      CREATE TABLE public.recipes(id TEXT PRIMARY KEY,release_id TEXT,external_id TEXT,name TEXT,category TEXT,
+        nutrition TEXT,ingredients TEXT,cooking TEXT,servings REAL,estimated_cook_time_minutes INTEGER,
+        cooking_steps TEXT,ingredients_text TEXT,image_url TEXT);
+      CREATE TABLE sources.active_data_releases(source_code TEXT,release_id TEXT,cache_version INTEGER,release_status TEXT);
+      CREATE TABLE sources.registry(code TEXT,rights_status TEXT);
+      CREATE TABLE sources.releases(id TEXT,source_code TEXT,status TEXT);
+    ''')
+    from werkzeug.security import generate_password_hash
+    db.execute('INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name) VALUES (?,?,?,?)',
+        (ACCOUNT,'synthetic',generate_password_hash('synthetic-password'),'Synthetic household'))
+    db.execute('INSERT INTO kini_private.members(id,account_id,name,age,nutrition_targets) VALUES (?,?,?,?,?)',
+        (PERSON,ACCOUNT,'Synthetic profile',30,json.dumps({'fiber_g':{'amount':25,'source_type':'configured'}})))
+    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',('ingredient:bean','콩','protein',json.dumps({
+        '기준량':100,'기준단위':'g','열량_kcal':100,'단백질_g':10,'탄수화물_g':10,'지방_g':2,'나트륨_mg':0,'식이섬유_g':5}),
+        '{}','ambient'))
+    db.execute('INSERT INTO public.recipes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',('recipe:beans',RELEASE,'source-17','콩 요리','반찬',
+        json.dumps({'기준량':1,'기준단위':'serving','열량_kcal':200,'단백질_g':20,'탄수화물_g':20,'지방_g':4,'나트륨_mg':50}),
+        json.dumps([{'식자재ID':'ingredient:bean','이름':'콩','중량_g':200,'연결상태':'이름 일치'}]),
+        json.dumps({'조리단계':[{'설명':'콩을 익힙니다.'}]}),2,20,None,'콩 200g',None))
+    db.execute('INSERT INTO sources.active_data_releases VALUES (?,?,?,?)',('mfds_recipe',RELEASE,5,'published'))
+    db.execute('INSERT INTO sources.registry VALUES (?,?)',('mfds_recipe','approved'))
+    db.execute('INSERT INTO sources.releases VALUES (?,?,?)',(RELEASE,'mfds_recipe','published'))
+    db.connection.commit()
+    yield db
+    db.connection.close()
+
+
+def request_conditions(**changes):
+    return Conditions.model_validate({'household_id':ACCOUNT,'participant_ids':[PERSON],
+        'meal_type':'dinner','purchase_allowed':True,**changes}).model_dump(mode='json')
+
+
+def rules(req,result):
+    result['recommendations']=result['recommendations'][:3]
+    return result
+
+
+def test_revised_ids_basis_and_fiber_are_preserved(db):
+    repo=Repository(db,ACCOUNT); person=repo.members()[0]; r=repo.recipes()[0]
+    assert person['id']==PERSON and person['targets']['fiber_g']==25
+    assert r['id']=='recipe:beans' and r['external_id']=='source-17'
+    assert r['cook_time_minutes']==20 and r['cook_time_status']=='estimated'
+    assert r['nutrition']['fiber_g'] is None
+    assert fiber_from_ingredients(r,repo.ingredients())==5
+    r['servings']=None
+    assert fiber_from_ingredients(r,repo.ingredients()) is None
+    assert nutrients({'기준량':100,'기준단위':'g','세부영양':[{'code':'fiber_g','basis_amount':1,'basis_unit':'serving','amount':20}]})[0]['fiber_g'] is None
+
+
+@pytest.mark.parametrize('change,reason',[
+    ({'required_ingredients':['고추']},'필수 재료'),
+    ({'excluded_ingredients':['콩']},'제외 재료'),
+    ({'cook_time_limit_minutes':10},'시간 초과'),
+    ({'purchase_allowed':False},'구매 불가'),
+])
+def test_required_ingredients_and_hard_constraints_precede_ranker(db,change,reason):
+    result=recommend(Repository(db,ACCOUNT),request_conditions(**change),ranker=rules)
+    assert result['recommendations']==[]
+    assert any(reason in why for row in result['excluded'] for why in row['reasons'])
+
+
+def test_unknown_allergy_is_not_assumed_safe(db):
+    db.execute("UPDATE kini_private.members SET allergy_status='unknown'")
+    assert recommend(Repository(db,ACCOUNT),request_conditions(),ranker=rules)['recommendations']==[]
+
+
+def test_legacy_synthetic_mode_cannot_start_real_external_ranking(db,monkeypatch):
+    from app.services.ai import recommendation_chain
+    monkeypatch.setattr(recommendation_chain,'_rank_with_langchain',lambda *args:pytest.fail('Unexpected external ranking'))
+    app=Flask('synthetic_mode'); app.config['B_AI_MODE']='synthetic-ollama'
+    with app.app_context():
+        result=recommend(Repository(db,ACCOUNT),request_conditions())
+    assert result['status']=='api_error' and result['ai_error_code']=='v2_ai_mode_not_configured'
+    assert result['recommendations']==[]
+
+
+def test_grams_and_storage_group_are_independent_of_storage_location(db):
+    repo=Repository(db,ACCOUNT); item_id=str(uuid4())
+    db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,weight_info,received_at,expires_on) VALUES (?,?,?,?,?,?,?,?,?)',
+        (item_id,ACCOUNT,'ingredient:bean','콩',200,'g',json.dumps({'status':'unknown','grams':None}),'2026-11-01T01:00:00+09:00',None))
+    stock=repo.inventory(); assert stock[0]['storage_type']=='ambient'
+    assert stock[0]['storage_class'] is None
+    check=stock_for(repo.recipes()[0],stock,2,today=date(2026,12,3))
+    assert check['status']=='complete' and check['storage_age_days']==0
+    db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?',(json.dumps({'inventory_storage_classes':{item_id:'regular'}}),ACCOUNT))
+    check=stock_for(repo.recipes()[0],repo.inventory(),2,today=date(2026,12,3))
+    assert check['storage_age_days']==32
+    db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?',(json.dumps({'inventory_storage_classes':{item_id:'long_term'}}),ACCOUNT))
+    assert stock_for(repo.recipes()[0],repo.inventory(),2,today=date(2026,12,3))['storage_age_days']==0
+
+
+def insert_meal(db,day,slot,*,fiber=1,status='confirmed',taste=None,account=ACCOUNT,person=PERSON):
+    r=Repository(db,ACCOUNT).recipes()[0]
+    item={'name':'Synthetic food','quantity':1,'quantity_type':'servings','recipe_ref':reference(r),
+        'nutrition':{'fiber_g':{'amount':fiber,'status':'calculated' if fiber is not None else 'pending'}}}
+    db.execute('INSERT INTO kini_private.meals(id,account_id,member_id,meal_date,meal_slot,status,items,feedback) VALUES (?,?,?,?,?,?,?,?)',
+        (str(uuid4()),account,person,str(day),slot,status,json.dumps([item] if status=='confirmed' else []),json.dumps({'taste':taste} if taste else {})))
+
+
+def test_weekly_memory_uses_previous_monday_sunday_and_latest_records(db):
+    repo=Repository(db,ACCOUNT)
+    before=db.execute('SELECT nutrition_targets FROM kini_private.members').fetchone()[0]
+    for day in (date(2026,11,23),date(2026,11,24),date(2026,11,29)):
+        for slot in ('breakfast','lunch','dinner'): insert_meal(db,day,slot)
+    for slot in ('breakfast','lunch','dinner'): insert_meal(db,date(2026,11,30),slot,fiber=100)
+    memory=weekly_memory(repo,repo.members(),today=date(2026,12,3))
+    assert (memory['window_start'],memory['window_end'])==('2026-11-23','2026-11-29')
+    assert memory['directions']==[{'nutrient':'fiber_g','direction':'increase'}]
+    db.execute("UPDATE kini_private.meals SET status='skipped',items='[]' WHERE meal_date='2026-11-23'")
+    assert weekly_memory(repo,repo.members(),today=date(2026,12,3))['directions']==[]
+    assert db.execute('SELECT nutrition_targets FROM kini_private.members').fetchone()[0]==before
+
+
+def test_taste_learning_is_personal_and_skip_edit_does_not_resurrect(db):
+    repo=Repository(db,ACCOUNT)
+    for index in range(6): insert_meal(db,date(2026,12,2)-timedelta(days=index),'dinner',taste='good')
+    memory=weekly_memory(repo,repo.members(),today=date(2026,12,3))
+    assert len(memory['learned'])==1 and memory['learned'][0]['member_id']==PERSON
+    db.execute("UPDATE kini_private.meals SET feedback='{}' WHERE meal_date>='2026-12-01'")
+    assert weekly_memory(repo,repo.members(),today=date(2026,12,3))['learned']==[]
+    assert weekly_memory(Repository(db,OTHER),[],today=date(2026,12,3))['learned']==[]
+
+
+def test_pending_conditions_are_merged_without_changing_household_or_profiles():
+    initial=request_conditions(required_ingredients=['콩'],cook_time_limit_minutes=20)
+    draft={**initial,'cook_time_limit_minutes':15,'nutrition_focus':['higher_fiber']}
+    base=pending_base(initial,draft,model=Conditions)
+    result=refine(base,'싫어 콩 말고 다른걸로',model=Conditions)
+    assert result['conditions']['cook_time_limit_minutes']==15
+    assert result['conditions']['required_ingredients']==[] and result['conditions']['excluded_ingredients']==['콩']
+    assert result['conditions']['nutrition_focus']==['higher_fiber']
+    with pytest.raises(ValueError): pending_base(initial,{**draft,'household_id':OTHER},model=Conditions)
+    fast=refine(request_conditions(),'20분 안에 두부는 꼭 넣고 단백질이 많은 메뉴로 바꿔줘',model=Conditions)
+    assert fast['conditions']['required_ingredients']==['두부']
+    assert fast['conditions']['nutrition_focus']==['higher_protein']
+    assert fast['conditions']['cook_time_limit_minutes']==20
+    assert refine(initial,'콩은 빼줘',model=Conditions)['conditions']['excluded_ingredients']==['콩']
+
+
+@pytest.fixture
+def http(db,monkeypatch):
+    import app.services.lg_kini_api as module
+    import app.services.lg_kini_recommendations as recommend_module
+    monkeypatch.setattr(module,'open_db',lambda:db)
+    original=recommend_module.recommend
+    monkeypatch.setattr(recommend_module,'recommend',lambda repo,req,**kwargs:original(repo,req,ranker=kwargs.pop('ranker',rules),**kwargs))
+    app=Flask('test_lg_kini'); app.register_blueprint(api); app.config.update(TESTING=True)
+    client=app.test_client()
+    login=client.post('/api/auth/login',json={'login_name':'synthetic','password':'synthetic-password'})
+    assert login.status_code==200
+    headers={'Authorization':'Bearer '+login.json['access_token']}
+    return client,headers
+
+
+def test_uuid_recommendation_round_trip_and_cross_account_denial(http,db):
+    client,headers=http
+    response=client.post('/api/recommendations',json=request_conditions(required_ingredients=['콩']),headers=headers)
+    assert response.status_code==201
+    identifier=response.json['request_id']; assert str(__import__('uuid').UUID(identifier))==identifier
+    assert client.get('/api/recommendations/'+identifier,headers=headers).json['recommendations']
+    row=db.execute('SELECT conditions FROM kini_private.recommendations').fetchone()
+    assert 'profile_snapshot' not in row[0] and 'weekly_memory' not in row[0]
+    assert client.post('/api/recommendations',json=request_conditions(household_id=OTHER),headers=headers).status_code==403
+    assert client.get('/api/households/'+OTHER,headers=headers).status_code==403
+    db.execute('UPDATE kini_private.recommendations SET account_id=?',(OTHER,))
+    assert client.get('/api/recommendations/'+identifier,headers=headers).status_code==403
+
+
+def test_logout_invalidates_previous_bearer(http):
+    client,headers=http
+    assert client.get('/api/members',headers=headers).status_code==200
+    assert client.post('/api/auth/logout',json={}).status_code==200
+    assert client.get('/api/members',headers=headers).status_code==401
+
+
+def test_meal_intake_uses_database_nutrition_not_browser_totals(http,db):
+    client,headers=http; recipe=Repository(db,ACCOUNT).recipes()[0]
+    body={'member_id':PERSON,'meal_date':'2026-11-23','meal_slot':'dinner','status':'confirmed','request_key':str(uuid4()),
+        'items':[{'name':'Synthetic','quantity':2,'quantity_type':'servings','recipe_ref':reference(recipe),
+            'nutrition':{'fiber_g':{'amount':99999,'status':'calculated'}}}]}
+    response=client.post('/api/meal-records',json=body,headers=headers)
+    assert response.status_code==201
+    items=json.loads(db.execute('SELECT items FROM kini_private.meals').fetchone()[0])
+    assert items[0]['nutrition']['fiber_g']['amount']==10
+    assert items[0]['nutrition']['protein_g']['amount']==40
+    replay=client.post('/api/meal-records',json=body,headers=headers)
+    assert replay.json['replayed'] is True
+    body['items'][0]['quantity']=1
+    assert client.post('/api/meal-records',json=body,headers=headers).status_code==409
+
+
+def test_new_schema_cooking_outflow_and_intake_are_replay_safe(http,db):
+    client,headers=http
+    stock=str(uuid4())
+    db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,weight_info,received_at) VALUES (?,?,?,?,?,?,?,?)',
+        (stock,ACCOUNT,'ingredient:bean','콩',200,'g','{}','2026-11-01T00:00:00+09:00'))
+    result=client.post('/api/recommendations',json=request_conditions(),headers=headers)
+    assert result.status_code==201
+    cooking=client.post('/api/cooking-sessions',headers=headers,json={
+        'recommendation_request_id':result.json['request_id'],'recipe_id':'recipe:beans','confirmed':True})
+    assert cooking.status_code==201
+    sid=cooking.json['id']
+    assert cooking.json['ingredients'][0]['quantity_g']==100
+    choices=client.post('/api/cooking-sessions/'+sid+'/substitutions',headers=headers,
+        json={'source_ingredient_id':'ingredient:bean','goal':'compare'})
+    assert choices.status_code==200 and choices.json['status']=='no_verified_substitution'
+    fake=client.post('/api/cooking-sessions/'+sid+'/substitutions/apply',headers=headers,
+        json={'source_ingredient_id':'ingredient:bean','target_ingredient_id':'ingredient:invented','goal':'compare',
+            'snapshot':choices.json['snapshot'],'confirmed':True})
+    assert fake.status_code==400
+    body={'source':'manual','action':'stock_out','client_event_id':str(uuid4()),'detected_label':'콩'}
+    first=client.post('/api/data/inventory/events',json=body,headers=headers)
+    assert first.status_code==201
+    assert client.post('/api/data/inventory/events',json=body,headers=headers).json['event_id']==first.json['event_id']
+    path='/api/data/inventory/events/'+first.json['event_id']+'/confirm'
+    confirmation={'ingredient_id':'ingredient:bean','inventory_item_id':stock,'quantity_g':100}
+    assert client.post(path,json=confirmation,headers=headers).status_code==200
+    assert client.post(path,json=confirmation,headers=headers).status_code==200
+    assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=?',(stock,)).fetchone()[0]==100
+    complete={'confirmed':True,'eaten_at':'2026-11-29T09:00:00+09:00','items':[{'member_id':PERSON,'servings':1}],
+        'inventory_event_ids':[first.json['event_id']]}
+    saved=client.post('/api/cooking-sessions/'+sid+'/complete',json=complete,headers=headers)
+    assert saved.status_code==201
+    replay=client.post('/api/cooking-sessions/'+sid+'/complete',json=complete,headers=headers)
+    assert replay.status_code==201 and replay.json['record_id']==saved.json['record_id']
+    assert db.execute('SELECT count(*) FROM kini_private.meals').fetchone()[0]==1
+    snapshot=json.loads(db.execute('SELECT items FROM kini_private.meals').fetchone()[0])[0]
+    assert snapshot['nutrition']['fiber_g']['amount']==5
+    assert snapshot['nutrition']['sugar_g']['status']=='pending'
+    changed=client.post(path,json={**confirmation,'quantity_g':50},headers=headers)
+    assert changed.status_code==400
+
+
+def test_family_context_uses_public_opaque_ingredients_and_no_legacy_tables(db):
+    from app.services.family_meals import context_for_request,profile_context
+    from app.services.lg_kini_api import FamilyInput
+    value=FamilyInput.model_validate({'household_id':ACCOUNT,'participant_ids':[PERSON],'catalog_recipe_id':'recipe:beans'})
+    context=context_for_request(db,value)
+    assert context['ingredients'][0]['ingredient_id']=='ingredient:bean'
+    assert context['ingredients'][0]['grams_per_serving']==100
+    people,wire=profile_context(db,ACCOUNT,[PERSON])
+    assert PERSON not in json.dumps(wire) and ACCOUNT not in json.dumps(wire)
+    assert 'Synthetic profile' not in json.dumps(wire)
+
+
+def test_published_food_adapter_retains_json_fiber_and_actual_release_code(db):
+    from app.services.lg_kini_catalog import LGPublicCatalog
+    db.execute('CREATE TABLE public.foods(release_id TEXT,external_id TEXT,name TEXT,basis_amount REAL,basis_unit TEXT,nutrition TEXT)')
+    food_release=str(uuid4())
+    db.execute('INSERT INTO sources.active_data_releases VALUES (?,?,?,?)',('mfds_food_csv',food_release,1,'published'))
+    db.execute('INSERT INTO sources.registry VALUES (?,?)',('mfds_food_csv','approved'))
+    db.execute('INSERT INTO sources.releases VALUES (?,?,?)',(food_release,'mfds_food_csv','published'))
+    db.execute('INSERT INTO public.foods VALUES (?,?,?,?,?,?)',(food_release,'food:bean','콩',100,'g',json.dumps({'dietary_fiber_g':5})))
+    catalog=LGPublicCatalog(); row=catalog.read(db,'mfds_nutrition','food','food:bean').item
+    assert row['release_id']==food_release and row['nutrients']['fiber_g']==5
+    assert row['nutrients']['sodium_mg'] is None
+    db.execute('UPDATE public.foods SET nutrition=?',(json.dumps({'dietary_fiber_g':5,'basis_amount':1,'basis_unit':'serving'}),))
+    assert catalog.read(db,'mfds_nutrition','food','food:bean').item['nutrients']['fiber_g'] is None
+    assert nutrients({'dietary_fiber_g':0},basis_amount=100,basis_unit='g')[0]['fiber_g']==0
+    assert nutrients({'식이섬유_g':1,'dietary_fiber_g':2,'기준량':100,'기준단위':'g'})[0]['fiber_g'] is None
+    db.execute("UPDATE sources.registry SET rights_status='pending' WHERE code='mfds_food_csv'")
+    from app.services.public_catalog import PublicRecordMissing
+    with pytest.raises(PublicRecordMissing): catalog.read(db,'mfds_nutrition','food','food:bean')
+
+
+def test_report_and_per_profile_taste_use_existing_frontend_response_shape(http,db):
+    client,headers=http
+    empty=client.get('/api/reports/nutrition?period=week',headers=headers)
+    assert empty.status_code==200 and empty.json['meal_record_count']==0
+    assert empty.json['nutrition_totals']['fiber_g'] is None
+    assert len(empty.json['daily'])==7 and empty.json['members'][0]['member_id']==PERSON
+    insert_meal(db,date(2026,11,29),'dinner')
+    record=db.execute('SELECT id FROM kini_private.meals').fetchone()[0]
+    detail=client.get('/api/meal-records/'+record,headers=headers).json
+    assert detail['participants'][0]['id']==PERSON and detail['items'][0]['member_name']=='Synthetic profile'
+    path='/api/meal-records/'+record+'/feedback'
+    assert client.get(path,headers=headers).json['feedback'] is None
+    assert client.post(path,json={'taste':'good','salt':None,'difficulty':'easy'},headers=headers).status_code==200
+    assert client.get(path,headers=headers).json['feedback']['taste']=='good'
+
+
+def test_v2_cooking_dialogue_keeps_uuids_and_never_persists_drafts(http,db):
+    client,headers=http
+    result=client.post('/api/recommendations',json=request_conditions(),headers=headers)
+    cooking=client.post('/api/cooking-sessions',headers=headers,json={
+        'recommendation_request_id':result.json['request_id'],'recipe_id':'recipe:beans','confirmed':True})
+    sid=cooking.json['id']; path='/api/cooking-sessions/'+sid+'/dialogue'
+    reply=client.post(path,json={'request_id':'synthetic','action':'start'},headers=headers)
+    assert reply.status_code==200 and reply.json['state']['cooking_session_id']==sid
+    state=reply.json['state']
+    response=client.post(path,json={'request_id':'synthetic2','action':'utterance','text':'콩 빼줘','state':state},headers=headers)
+    assert response.status_code==200 and response.json['state']['draft'][0]['ingredient_id']=='ingredient:bean'
+    assert response.json['persisted'] is False
+    assert Repository(db,ACCOUNT).recipes()[0]['ingredients'][0]['quantity_g']==200
+    own=json.loads(db.execute('SELECT ingredients FROM kini_private.cooking_sessions').fetchone()[0])
+    assert own[0]['quantity_g']==100
+    stale={**state,'cooking_session_id':OTHER}
+    assert client.post(path,json={'request_id':'synthetic3','action':'next','state':stale},headers=headers).status_code==400
+
+
+def test_reviewed_opaque_substitution_recalculates_and_rechecks_current_restrictions(http,db,monkeypatch,tmp_path):
+    from app.services import substitutions
+    from app.services import recipe_combinations
+    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',('ingredient:tofu','두부','protein',json.dumps({
+        '기준량':100,'기준단위':'g','열량_kcal':150,'단백질_g':20,'탄수화물_g':2,'지방_g':5,'나트륨_mg':10,'식이섬유_g':1}),
+        '{}','refrigerated'))
+    registry=tmp_path/'synthetic-pairs.json'
+    registry.write_text(json.dumps({'schema_version':'reviewed-substitutions-v1','pairs':[{
+        'source_ingredient_id':'ingredient:bean','target_ingredient_id':'ingredient:tofu','recipe_id':'recipe:beans',
+        'culinary_role':'synthetic reviewed test pair','grams_ratio':1.0,
+        'evidence_url':'https://www.foodsafetykorea.go.kr/test-evidence','reviewed_at':'2026-12-01'}]}),encoding='utf-8')
+    monkeypatch.setattr(substitutions,'REGISTRY',registry)
+    # Co-use verification is independently tested by the combination suite;
+    # here isolate the JSON adapter, measured arithmetic and revalidation.
+    class SyntheticCoUse:
+        def __init__(self,*args): pass
+        def check(self,*args,**kwargs): return {'supported':True,'other_recipe_count':2}
+    monkeypatch.setattr(recipe_combinations,'CombinationIndex',SyntheticCoUse)
+    client,headers=http
+    result=client.post('/api/recommendations',json=request_conditions(),headers=headers)
+    created=client.post('/api/cooking-sessions',headers=headers,json={
+        'recommendation_request_id':result.json['request_id'],'recipe_id':'recipe:beans','confirmed':True})
+    path='/api/cooking-sessions/'+created.json['id']+'/substitutions'
+    request={'source_ingredient_id':'ingredient:bean','goal':'higher_protein'}
+    choices=client.post(path,json=request,headers=headers)
+    assert choices.status_code==200 and len(choices.json['candidates'])==1
+    candidate=choices.json['candidates'][0]
+    assert candidate['nutrition_change_per_serving']['protein_g']==10
+    assert candidate['nutrition_per_serving']['fiber_g']==1
+    apply={**request,'target_ingredient_id':'ingredient:tofu','snapshot':choices.json['snapshot'],'confirmed':True}
+    db.execute('UPDATE kini_private.members SET preferences=?',(json.dumps({'health_constraints':[{'kind':'excluded_ingredient','value':'두부'}]}),))
+    assert client.post(path+'/apply',json=apply,headers=headers).status_code==409
+    db.execute("UPDATE kini_private.members SET preferences='{}'")
+    changed=client.post(path+'/apply',json=apply,headers=headers)
+    assert changed.status_code==200 and changed.json['ingredients'][0]['ingredient_id']=='ingredient:tofu'
+    assert changed.json['nutrition_per_serving']['protein_g']==20
+    assert Repository(db,ACCOUNT).recipes()[0]['ingredients'][0]['ingredient_id']=='ingredient:bean'

@@ -64,10 +64,23 @@ def _load_model():
 def transcribe_audio(audio_path: Path) -> str:
     if not audio_path.is_file():
         raise ServiceError("업로드한 음성 파일을 찾을 수 없습니다.")
+    return _transcribe(audio_path)
+
+
+def transcribe_audio_bytes(data: bytes) -> str:
+    """Decode from memory; no raw recording is written to the filesystem."""
+    from io import BytesIO
+    if not isinstance(data, bytes) or not 0 < len(data) <= 2*1024*1024:
+        raise ServiceError('음성 데이터 크기를 확인해 주세요.')
+    with BytesIO(data) as audio:
+        return _transcribe(audio)
+
+
+def _transcribe(audio_source) -> str:
     try:
         model = _load_model()
         segments, _info = model.transcribe(
-            str(audio_path),
+            str(audio_source) if isinstance(audio_source, Path) else audio_source,
             language="ko",
             beam_size=5,
             vad_filter=True,
@@ -80,3 +93,48 @@ def transcribe_audio(audio_path: Path) -> str:
     if not transcript:
         raise ServiceError("음성에서 전사할 내용을 찾지 못했습니다. 더 선명한 한국어 음성 파일을 사용해 주세요.")
     return transcript
+
+
+def _transcription_worker(sender, data):
+    import logging
+    logging.disable(logging.CRITICAL)
+    try:
+        text = transcribe_audio_bytes(data)
+        if not 0 < len(text) <= 1000:
+            raise ValueError('invalid transcription length')
+        sender.send(('ok', text))
+    except Exception:
+        sender.send(('error', None))
+    finally:
+        sender.close()
+
+
+def transcribe_bytes_bounded(data, *, timeout_seconds=12):
+    """Main app uses a disposable worker; B already supplies a 15s worker.
+
+    B workers are daemonic and cannot spawn children. Their outer request
+    deadline kills inference directly, with no temporary audio file to leak.
+    """
+    import multiprocessing as mp
+    import time
+    if mp.current_process().daemon:
+        return transcribe_audio_bytes(data)
+    context = mp.get_context('spawn')
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=_transcription_worker,args=(sender,data),daemon=True)
+    started = time.monotonic()
+    try:
+        process.start(); sender.close()
+        if not receiver.poll(max(0,min(15,timeout_seconds)-(time.monotonic()-started))):
+            raise TimeoutError('transcription timeout')
+        status, text = receiver.recv()
+        if status!='ok':
+            raise ServiceError('음성을 인식하지 못했습니다.')
+        return text
+    finally:
+        if process.pid:
+            if process.is_alive(): process.terminate()
+            process.join(timeout=.2)
+            if process.is_alive():
+                process.kill(); process.join(timeout=.2)
+        receiver.close(); sender.close()
