@@ -1,0 +1,12 @@
+# LG_KINI 초기 구축 SQL
+
+이 디렉터리는 새 Supabase 프로젝트 `LG_KINI`에 적용된 SQL의 보관본이다. 기존 팀 앱은 `scripts/run_migrations.py`에서 `db/migrations/*.sql`을 읽는다. 새 프로젝트용 파일은 그 경로와 Supabase CLI 기본 마이그레이션 경로 밖에 둔다.
+
+| 적용 순서 | 파일 | 내용 |
+| --- | --- | --- |
+| 1 | [20261203060210_kini_greenfield.sql](./20261203060210_kini_greenfield.sql) | 업무 스키마·카탈로그·가족과 재고·출처 관리, RLS와 역할 권한 |
+| 2 | [20261203063927_kini_nutrition_fiber_jsonb.sql](./20261203063927_kini_nutrition_fiber_jsonb.sql) | 식이섬유를 영양 JSON으로 이관하고 조건이 맞는 기존 음식 영양을 보완 |
+
+두 버전 모두 실제 `LG_KINI`의 Supabase 마이그레이션 이력에 등록돼 있다. 적용된 DB의 이력을 다시 확인하고 필요한 후속 변경만 새 버전으로 작성한다.
+
+빈 PostgreSQL 17 검증 DB에서 Supabase 호환 역할 `anon`, `authenticated`, `service_role`을 만든 뒤 적용 순서대로 검증할 수 있다. 첫 SQL은 `public`의 테이블 권한과 RLS에 영향을 주므로 기존 객체가 없는 격리 환경을 사용한다. 두 번째 SQL의 영양 보완은 일치하는 원천 데이터가 적재되어 있을 때 작동한다. 데이터 출처, 현재 상태 및 앱 전환 조건은 [DB 인수인계](../../docs/jaewoong/lg-kini-db-handoff/README.md)에 있다.
