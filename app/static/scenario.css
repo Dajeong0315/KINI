@@ -78,15 +78,15 @@
 .connection-state[data-status="insufficient"] { background: #fbf4e8; border-color: #eedfc7; }
 .connection-state[data-status="insufficient"] .badge { color: var(--warning); background: var(--warning-bg); }
 .connection-state[data-status="error"] { background: var(--danger-bg); border-color: #ead1ca; }
-.expiry-list, .outflow-list, .scenario-log, .receipts { padding: 0; list-style: none; width: 100%; }
-.expiry-list li, .outflow-list li, .scenario-log li, .receipts li {
+.storage-list, .outflow-list, .scenario-log, .receipts { padding: 0; list-style: none; width: 100%; }
+.storage-list li, .outflow-list li, .scenario-log li, .receipts li {
   padding: 9px 0;
   border-bottom: 1px solid var(--line);
 }
-.expiry-list li, .receipts li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.storage-list li, .receipts li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .receipts li { flex-wrap: wrap; }
-.expiry-list li span:first-child { min-width: 0; }
-.expiry-list li .badge { flex: none; }
+.storage-list li span:first-child { min-width: 0; }
+.storage-list li .badge { flex: none; }
 .recipe-option > .outline:last-child { margin-top: auto; }
 .recipe-detail { display: grid; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
 .recipe-detail ul, .recipe-detail ol { padding-left: 22px; }
