@@ -79,10 +79,12 @@
   }
   function openDialog(title, ...children) {
     const dialog = $("#scenario-dialog");
+    const dialogError = $("#dialog-error");
     if (!dialog.open) dialogTrigger = document.activeElement;
     $("#dialog-title").textContent = title;
+    dialog.append(dialogError);
     $("#dialog-body").replaceChildren(...children);
-    $("#dialog-error").hidden = true;
+    dialogError.hidden = true;
     if (!dialog.open) dialog.showModal();
   }
   function closeDialog() {
@@ -165,12 +167,15 @@
     }
     root.append(grid);
   }
-  async function run(action) {
+  async function run(action, dialogErrorAfter) {
     if (busy) return;
     busy = true;
     errorMessage = "";
     errorStatus = 0;
-    $("#dialog-error").hidden = true;
+    const dialog = $("#scenario-dialog");
+    const dialogError = $("#dialog-error");
+    dialogError.hidden = true;
+    dialog.append(dialogError);
     document.body.setAttribute("aria-busy", "true");
     const controls = [...document.querySelectorAll("button,input,select,textarea")];
     const disabled = controls.map((n) => n.disabled);
@@ -185,7 +190,9 @@
           : e.status === 409 && e.code === "inventory_confirmation_required"
             ? `출고 확인 필요 · ${e.message}`
             : e.message;
-      if ($("#scenario-dialog").open && !s.session) closeDialog();
+      if (dialog.open && !s.session) closeDialog();
+      else if (dialog.open && dialogErrorAfter && dialog.contains(dialogErrorAfter))
+        dialogErrorAfter.after(dialogError);
     } finally {
       busy = false;
       controls.forEach((n, i) => (n.disabled = disabled[i] || n.dataset.requestLocked === 'true'));
@@ -1087,7 +1094,7 @@
     const familyButton = button('가족별 조정안 만들기', () => run(async () => {
       await api.familyAdjustments(reference);
       renderResults();
-    }), menuDetail ? 'primary' : 'outline');
+    }, familyButton), menuDetail ? 'primary' : 'outline');
     const searchButton = button(menuDetail ? '대체 재료 검색' : '검색으로 대체 재료 찾기', () => run(async () => {
       await api.discoverMealSubstitutions(reference, goal.value);
       renderResults();
@@ -2734,6 +2741,7 @@
     const trigger = dialogTrigger;
     if (dialog.open) return;
     dialogTrigger = null;
+    dialog.append($("#dialog-error"));
     $("#dialog-body").replaceChildren();
     if (document.activeElement === document.body) {
       const target = trigger?.isConnected && !trigger.disabled ? trigger : $("#main-content");
