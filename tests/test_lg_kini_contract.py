@@ -389,3 +389,36 @@ def test_reviewed_opaque_substitution_recalculates_and_rechecks_current_restrict
     assert changed.status_code==200 and changed.json['ingredients'][0]['ingredient_id']=='ingredient:tofu'
     assert changed.json['nutrition_per_serving']['protein_g']==20
     assert Repository(db,ACCOUNT).recipes()[0]['ingredients'][0]['ingredient_id']=='ingredient:bean'
+
+
+def test_native_two_completed_weeks_and_current_rating_follow_main_policy(db):
+    from app.services.lg_kini_repository import recipe_key
+    from app.services.recommendation_context import candidate_memory
+    repo=Repository(db,ACCOUNT)
+    ref=reference(repo.recipes()[0]); key=recipe_key(ref)
+    insert_meal(db,date(2026,11,25),'dinner')
+    memory=weekly_memory(repo,repo.members(),today=date(2026,12,3))
+    assert not memory['preference_scores'][key]['recurring_weekly']
+    insert_meal(db,date(2026,11,18),'dinner')
+    memory=weekly_memory(repo,repo.members(),today=date(2026,12,3))
+    facts=candidate_memory(memory,{'energy_kcal':100},[],recipe_id=key,people=repo.members())
+    assert facts['recurring_weekly'] and facts['learned_preference_score']==2
+    db.execute("UPDATE kini_private.meals SET feedback=? WHERE meal_date='2026-11-25'",(json.dumps({'taste':'good'}),))
+    memory=weekly_memory(repo,repo.members(),today=date(2026,12,3))
+    assert memory['preference_scores'][key]['points']==2  # no rating/repeat double bonus
+    db.execute("UPDATE kini_private.meals SET feedback=? WHERE meal_date='2026-11-25'",(json.dumps({'taste':'bad'}),))
+    memory=weekly_memory(repo,repo.members(),today=date(2026,12,3))
+    assert memory['preference_scores'][key]=={'points':-2,'recurring_weekly':False}
+    db.execute("DELETE FROM kini_private.meals WHERE meal_date='2026-11-18'")
+    assert not weekly_memory(repo,repo.members(),today=date(2026,12,3))['preference_scores'][key]['recurring_weekly']
+
+
+def test_native_single_current_rating_needs_no_retired_threshold(db):
+    from app.services.lg_kini_repository import recipe_key
+    repo=Repository(db,ACCOUNT); key=recipe_key(reference(repo.recipes()[0]))
+    insert_meal(db,date(2026,12,2),'dinner',taste='good')
+    memory=weekly_memory(repo,repo.members(),today=date(2026,12,3))
+    assert memory['preference_scores'][key]=={'points':2,'recurring_weekly':False}
+    assert weekly_memory(Repository(db,OTHER),[],today=date(2026,12,3))['preference_scores']=={}
+    db.execute("UPDATE kini_private.meals SET feedback='{}'")
+    assert weekly_memory(repo,repo.members(),today=date(2026,12,3))['preference_scores'][key]['points']==0

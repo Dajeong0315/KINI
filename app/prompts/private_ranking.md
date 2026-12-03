@@ -37,8 +37,6 @@ required_ingredients_verified=false인 후보는 선택하지 않는다. 포함 
 사용자 프로필은 읽기 전용이다. AI 기억은 프로필과 분리된 로컬 저장소에서 관리하고 이 응답으로 저장·수정하지 않는다.
 learned_preference_score 등 최소화된 요약만 참고한다. 원시 식사 이력·대화·고정 사용자 ID를 요청하지 않는다.
 명시적 선호·비선호가 학습된 취향보다 우선한다. 비선호는 알레르기와 다른 연성 조건이며 선택하면 경고와 확인이 필요하다.
-학습 기준은 로컬 정책 버전으로 관리하는 검토용 초안이다: 최근 90일의 중복 제거된 취향 근거 최소 5건·서로 다른 3일,
-가중 방향 일치율 80% 이상·신뢰도 0.60 이상일 때만 반영하고 28일 반감기로 오래된 근거의 영향을 줄인다.
 기준 계산·근거 확인·거절 상태 처리는 로컬이 수행한다. 필요한 요약이 없으면 학습된 선호를 만들어내지 않는다.
 단순 노출·반복 섭취는 취향 확정 근거가 아니다. 선택과 실제 섭취·만족도·거절 이유를 구분한다.
 안전·재고·시간·가격 때문에 고른 메뉴를 좋아한다고 단정하지 않는다. 한 번의 선택으로 프로필·알레르기·질환·영양 목표를 추론하지 않는다.
@@ -57,3 +55,13 @@ nutrient_support는 goal_codes가 있거나 weekly_nutrition_directions가 있�
 보관일·식이섬유·학습 기억용 새 이유 코드를 임의 생성하지 않는다. 근거가 없는 설명은 하지 않는다.
 시간 미확인 후보를 지정 시간 충족으로, 미검증 재고를 완전 충족으로 표현하지 않는다.
 설명 생성과 최종 안전·영양 검증은 로컬 시스템이 담당한다.
+
+Weekly preference policy: learned_preference_score is a local bounded ranking
+adjustment, not a confidence probability. recurring_weekly means actual intake
+of the same menu in each of the two previous completed KST Monday-Sunday weeks.
+Explicit statements/ratings take precedence over recurrence. A single meal in
+one week is recent history only. Do not apply the retired 90-day/five-event/
+confidence thresholds. Avoid treating a weekly regular menu as unwanted merely
+because it was eaten recently; keep variety in other choices. All hard filters
+and the verified candidate set still apply. Never infer every ingredient's taste
+from a whole-menu rating.

@@ -60,7 +60,7 @@ def bind_storage_classes(db, stock):
     return stock
 
 
-def weekly_memory(db, household_id, people, *, today=None):
+def weekly_memory(db, household_id, people, *, today=None, include_learning=True):
     """Previous completed Monday-Sunday KST week; rebuild current records.
 
     Rebuilding makes corrections/deletions effective on the next request and
@@ -152,6 +152,9 @@ def weekly_memory(db, household_id, people, *, today=None):
             'complete_days_by_nutrient': counts_by_nutrient, 'directions': directions})
     result['directions'] = [{'nutrient': n, 'direction': next(iter(ds))}
         for n, ds in sorted(signals.items()) if len(ds) == 1]
+    if not include_learning:
+        result['preference_policy'] = 'weekly-preferences-v1'
+        return result
     # Preserve user dismiss decisions, but do not inherit the older projection's
     # assumption that every selection/consumption is proof of liking.
     for row in db.execute('''SELECT member_id,feature_type,feature_value,inference,
@@ -226,6 +229,12 @@ def candidate_memory(memory, nutrition, names, *, recipe_id=None, people=()):
             grams = value / 1000 if signal['nutrient'].endswith('_mg') else value
             fit += (1 if signal['direction'] == 'increase' else -1) * math.log1p(grams / energy)
             supported += 1
+    if 'preference_scores' in memory:
+        preference = memory['preference_scores'].get(recipe_id,{})
+        return {'recent_meals_7d':memory['recent_recipe_counts'].get(recipe_id,0),
+            'weekly_fit_score':round(fit,6),'weekly_nutrients_compared':supported,
+            'learned_preference_score':preference.get('points',0),
+            'recurring_weekly':preference.get('recurring_weekly',False)}
     learned = 0.0
     dismissed = {canonical(r['feature_value']) for r in memory['learned']
         if r['status'] == 'dismissed' and r['feature_type'] == 'ingredient'}

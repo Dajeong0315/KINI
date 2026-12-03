@@ -8,6 +8,8 @@ import json
 import math
 
 from .ai.private_ranking import profile_goal_codes
+from .weekly_preferences import load_preferences, score_preferences
+from .recipe_instructions import linked_recipe_id
 from .family_meals import known_food_conflict
 from .freshness import assess_inventory
 from .meal_reporting import kst_today
@@ -58,9 +60,8 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
     catalog = service()
     context, rows = catalog.recommendation_rows(db)
     today = kst_today()
-    memory = weekly_memory(db, req['household_id'], people, today=today)
-    from .recipe_instructions import reviewed_catalog_recipe_ids
-    local_recipe_ids = reviewed_catalog_recipe_ids(db, rows)
+    memory = weekly_memory(db, req['household_id'], people, today=today, include_learning=False)
+    preference_state = load_preferences(db, req['household_id'], people, today=today)
     stock = [dict(r) for r in db.execute('''SELECT x.*,i.name,i.canonical_name
         FROM inventory_items x JOIN ingredients i ON i.id=x.ingredient_id
         WHERE x.household_id=? AND i.active=TRUE ORDER BY x.id''', (req['household_id'],))]
@@ -136,6 +137,9 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
         if row['servings'] is None: warnings.append('레시피 전체 인분이 없어 가족 수에 맞춘 재료량 확인이 필요합니다.')
         if goals & {'fiber_intake','vegetable_intake'} and nutrition['fiber_g'] is None:
             warnings.append('식이섬유 영양값이 없어 식이섬유 보완 여부는 확인할 수 없습니다.')
+        history_id = linked_recipe_id(db, external)
+        personal_score, applied, ignored, recurring = score_preferences(
+            preference_state, people, history_id, parsed.names)
         candidate = {'recipe_id': None, 'catalog_recipe_id': external,
             'catalog_release_id': str(row['release_id']), 'candidate_key': 'catalog:' + external,
             'name': row['name'], 'cook_time_minutes': time, 'nutrition_per_serving': nutrition,
@@ -143,16 +147,18 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
             'purchase_missing_g': None, 'stock_status': 'unverified', 'matched_inventory_names': matched,
             'unconfirmed_ingredient_names': missing, 'ingredients_text': text,
             'data_quality': 'confirmation_required', 'requires_confirmation': True, 'warnings': warnings,
-            'adjustments': [], 'personalization_score': 0, 'combination_support': support,
+            'adjustments': [], 'personalization_score': personal_score, 'combination_support': support,
+            'applied_preference_signals': applied, 'ignored_preference_signals': ignored,
             'ranking_facts': {'disliked_matches': int(dislikes), 'liked_matches': int(likes),
                 'inventory_matches': len(matched), 'vegetable_ingredient_mentions': vegetable_mentions,
-                'menu_role': menu_role, 'recent_meals_7d': 0, 'history_known': False},
+                'menu_role': menu_role, 'recent_meals_7d': len(preference_state['recent'].get(history_id, ())),
+                'history_known': history_id is not None, 'learned_preference_score': personal_score,
+                'recurring_weekly': recurring},
             'source': {'provider': 'mfds_recipe', 'release_id': str(row['release_id']), 'external_id': external}}
         candidate['required_ingredients_verified'] = not absent
-        local_recipe_id = local_recipe_ids.get(external)
-        candidate['ranking_facts'].update(candidate_memory(memory, nutrition, parsed.names,
-            recipe_id=local_recipe_id, people=people))
-        candidate['ranking_facts']['history_known'] = local_recipe_id is not None and bool(memory['recent_recipe_counts'])
+        nutrition_memory = candidate_memory(memory, nutrition, parsed.names, recipe_id=history_id, people=people)
+        candidate['ranking_facts'].update({k:nutrition_memory[k] for k in ('weekly_fit_score','weekly_nutrients_compared')})
+        candidate['ranking_facts']['history_known'] = history_id is not None
         storage = [storage_priority(x, today) for x in usable
                    if canonical(x['canonical_name'] or x['name']) in parsed.names]
         candidate['storage_priority'] = storage
@@ -189,6 +195,8 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
     if req.get('nutrition_focus'):
         criteria.insert(0, lambda c: (-focus_score(c['nutrition_per_serving'], req['nutrition_focus']),
                                      c['ranking_facts']['disliked_matches']))
+    if any(c['personalization_score'] for c in candidates):
+        criteria.insert(0, lambda c: (c['ranking_facts']['disliked_matches'], -c['personalization_score']))
     ordered = [iter(sorted(candidates, key=lambda c: (criterion(c), c['candidate_key']))) for criterion in criteria]
     pool, seen = [], set()
     while len(pool) < min(4, len(candidates)):

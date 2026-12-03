@@ -150,12 +150,12 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None):
     candidates.sort(key=lambda c:(c['ranking_facts']['disliked_matches'],
         -focus_score(c['nutrition_per_serving'],focus) if focus else 0,
         -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['learned_preference_score'],
-        -c['ranking_facts']['storage_age_days'],c['ranking_facts']['recent_meals_7d'],
+        -c['ranking_facts']['storage_age_days'],0 if c['ranking_facts'].get('recurring_weekly') else c['ranking_facts']['recent_meals_7d'],
         -c['ranking_facts']['liked_matches'],c['candidate_key']))
     result={'status':'recommendations_available' if candidates else 'no_safe_recommendation',
         'recommendations':candidates[:4],'excluded':excluded,'excluded_candidates':excluded,
         'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
-        'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.1',
+        'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.2-weekly-preferences',
         'warnings':sorted({w for c in candidates[:4] for w in c['warnings']}),
         'requires_confirmation':any(c['requires_confirmation'] for c in candidates[:4]),
         'data_quality':'confirmation_required','ranking_source':'pending_langchain'}

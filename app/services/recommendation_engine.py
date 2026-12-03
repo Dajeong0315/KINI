@@ -3,9 +3,11 @@ import json
 import hashlib
 import math
 import os
-from datetime import date, timedelta
+from datetime import date
 from .recommendation_repository import members, recipe_candidates, recipe_ingredient_rows
-from .personalization import aggregate, score_personalization
+from .personalization import score_personalization
+from .weekly_preferences import load_preferences, POLICY_VERSION as PREFERENCE_POLICY
+from .meal_reporting import kst_today
 from .freshness import assess_inventory
 from .recommendation_llm import PROMPT_VERSION
 from .data_quality import inspect_ingredient
@@ -13,9 +15,8 @@ from .ingredient_normalization import normalize_ingredient
 from .recommendation_provider import RecommendationNutritionProvider, per_serving_nutrition, catalog_context
 from .meal_feedback_personalization import current_facts, recipe_effect, POLICY_VERSION as FEEDBACK_POLICY
 from .recommendation_context import missing_required, weekly_memory, candidate_memory, storage_priority, bind_storage_classes, focus_score
-from .meal_reporting import kst_today
 
-RULES_VERSION='1.4-preference-aliases'
+RULES_VERSION='1.5-weekly-preferences'
 NUTRIENTS=('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg')
 
 def recommend(db, req, *, persist=True, only_recipe_id=None):
@@ -52,8 +53,8 @@ def recommend(db, req, *, persist=True, only_recipe_id=None):
     inventory=[dict(r) for r in db.execute('SELECT inventory_items.*, ingredients.name FROM inventory_items JOIN ingredients ON ingredients.id=ingredient_id WHERE household_id=? ORDER BY inventory_items.id',(req['household_id'],))]
     bind_storage_classes(db, inventory)
     today=kst_today().isoformat()
-    memory = weekly_memory(db, req['household_id'], people, today=date.fromisoformat(today))
-    aggregate(db, req['household_id'])
+    memory = weekly_memory(db, req['household_id'], people, today=date.fromisoformat(today), include_learning=False)
+    preference_state = load_preferences(db, req['household_id'], people, today=today)
     feedback_facts = current_facts(db, req['household_id'], ids)
     remaining={}
     for p in people:
@@ -148,21 +149,17 @@ def recommend(db, req, *, persist=True, only_recipe_id=None):
             pref = min(100, pref + 20) if req['desired_menu'] in recipe['name'] else max(0, pref - 20)
         remembered = candidate_memory(memory, nutrition, [i['name'] for i in ingredients], recipe_id=recipe['id'], people=people)
         recent=remembered['recent_meals_7d']
-        variety=100 if not recent else 30
+        personal_score, applied, ignored = score_personalization(db, req['household_id'], people, recipe, ingredients, today, preference_state)
+        recurring = any(signal.get('inference') == 'weekly_repeat' for signal in applied)
+        variety=100 if not recent or recurring else 30
         imminent=any(x['priority']>0 for x in usage)
         weights=(.30,.15,.25,.10,.08,.07,.05) if imminent else (.15,.15,.30,.15,.10,.10,.05)
         balance=protein; primary=protein; secondary=protein; feasibility=max(0,100-missing/10)
         score=round(sum(a*b for a,b in zip(weights,(inv,balance,primary,secondary,pref,feasibility,variety))),4)
-        personal_score, applied, ignored = score_personalization(db, req['household_id'], people, recipe, ingredients, today)
         feedback_score, feedback_evidence, cooking_guidance = recipe_effect(feedback_facts, recipe['id'])
-        if feedback_evidence:
-            previous_personal_score = personal_score
-            personal_score = round(max(-15, min(15, personal_score + feedback_score)), 4)
-            applied.append({'feature_type':'recipe','feature_value':str(recipe['id']),
-                            'inference':'meal_taste','adjustment':round(personal_score-previous_personal_score,4),
-                            'raw_adjustment':feedback_score,'evidence':feedback_evidence})
-        score = round(score + personal_score + remembered['weekly_fit_score'] + remembered['learned_preference_score']
-            + focus_score(nutrition, req.get('nutrition_focus', [])), 4)
+        # Taste is already included by the current-fact weekly policy. Keep
+        # seasoning/difficulty guidance without counting the same rating twice.
+        score = round(score + personal_score + remembered['weekly_fit_score'] + focus_score(nutrition, req.get('nutrition_focus', [])), 4)
         official_used=any(q.get('nutrition_source') in ('official_imported','catalog_published') for q in qualities)
         candidates.append({'recipe_id':recipe['id'],'name':recipe['name'],'cook_time_minutes':recipe['cook_time_minutes'],'nutrition_per_serving':nutrition,'nutrition_confidence':'official imported (explicit mapping)' if official_used else '데모 추정치','inventory_usage':usage,'scores':{'inventory':round(inv,2),'nutrition_balance':round(balance,2),'primary_strategy':round(primary,2),'secondary_strategy':round(secondary,2),'preference':pref,'feasibility':round(feasibility,2),'variety':variety,'total':score},'purchase_missing_g':round(missing,2),'adjustments':[{'member_id':p['id'],'servings':1,'sauce':'기본 분량','topping':'기본 구성','nutrition':nutrition,'remaining_targets':remaining[p['id']]} for p in people]})
         candidates[-1].update({'personalization_score':personal_score, 'applied_preference_signals':applied, 'ignored_preference_signals':ignored, 'explanation_facts':{'personalization_score':personal_score, 'preference_signals':applied}, 'recommendation_reason_codes':['PERSONALIZED'] if applied else []})
@@ -174,6 +171,7 @@ def recommend(db, req, *, persist=True, only_recipe_id=None):
             'history_known': bool(memory['recent_recipe_counts']),
             'storage_age_days': max((storage_priority(x,date.fromisoformat(today))['ranking_days']
                 for x in inventory if any(i['id']==x['ingredient_id'] for i in ingredients)), default=0)}
+        candidates[-1]['ranking_facts'].update(learned_preference_score=personal_score, recurring_weekly=recurring)
         if combination_support is not None: candidates[-1]['combination_support']=combination_support
     if model_ranking:
         # Model ranking receives every eligible DB candidate up to the explicit
@@ -186,6 +184,7 @@ def recommend(db, req, *, persist=True, only_recipe_id=None):
             adjustment['meal_target_estimate']={n:round(v/3,2) for n,v in adjustment['remaining_targets'].items()}
     snapshot = {'request':req,'as_of':today,'participants':people,'inventory':inventory,'recipes':[dict(r) for r in db.execute('SELECT * FROM recipes ORDER BY id')], 'recipe_ingredients':[dict(r) for r in db.execute('SELECT * FROM recipe_ingredients ORDER BY recipe_id,ingredient_id')], 'nutrition':[dict(r) for r in db.execute('SELECT * FROM ingredient_nutrition ORDER BY ingredient_id')], 'storage_guidelines':[dict(r) for r in db.execute('SELECT * FROM ingredient_storage_guidelines ORDER BY ingredient_id,guideline,unopened_days,opened_days,frozen_days,recommended_storage')], 'remaining':remaining, 'excluded':excluded, 'scores':[(c['recipe_id'],c['scores'],c['personalization_score']) for c in candidates]}
     snapshot['ingredients']=[dict(r) for r in db.execute('SELECT * FROM ingredients ORDER BY id')]
+    snapshot['preference_policy'] = PREFERENCE_POLICY
     if feedback_facts:
         snapshot['meal_feedback'] = feedback_facts
         snapshot['feedback_policy'] = FEEDBACK_POLICY

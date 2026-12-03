@@ -217,21 +217,26 @@ class Repository:
 def weekly_memory(repo, people, *, today=None):
     """Rebuild from current confirmed per-profile meals; do not update profiles."""
     from .recipe_combinations import canonical
+    from .weekly_preferences import week_bounds, score_preferences, POLICY_VERSION
     today = today or kst_today()
     monday = today-timedelta(days=today.weekday())
     start,end = monday-timedelta(days=7),monday-timedelta(days=1)
     result = {'window_start':str(start),'window_end':str(end),
         'basis':'previous_completed_kst_calendar_week','directions':[], 'participants':[],
         'recipe_counts':{},'recent_recipe_counts':{},'ingredient_counts':{},'learned':[]}
-    meals = repo.meals(str(today-timedelta(days=90)),str(today),[p['id'] for p in people])
+    previous,last,monday = week_bounds(today)
+    meals = repo.meals('0001-01-01',str(today),[p['id'] for p in people])
+    preference_state = {'explicit':[], 'ratings':{}, 'meals':defaultdict(lambda:defaultdict(set))}
+    current_ratings = {}
+    names_by_recipe = defaultdict(set)
     recipes, recent, ingredients = Counter(),Counter(),Counter()
     seen_week,seen_recent=set(),set()
-    days = defaultdict(lambda:defaultdict(list)); taste = defaultdict(dict)
+    days = defaultdict(lambda:defaultdict(list))
     for meal in meals:
-        if meal['status'] != 'confirmed' or meal['meal_slot'] not in REGULAR_MEALS: continue
+        if meal['status'] != 'confirmed': continue
         day = date.fromisoformat(meal['meal_date']); items = meal['items']
         if not items: continue
-        if start <= day <= end: days[meal['member_id']][day].append(meal)
+        if start <= day <= end and meal['meal_slot'] in REGULAR_MEALS: days[meal['member_id']][day].append(meal)
         for item in items:
             if not isinstance(item,dict) or not valid_number(item.get('quantity')) or item['quantity'] <= 0: continue
             ref = obj(item.get('recipe_ref')); rid = ref.get('id')
@@ -239,6 +244,9 @@ def weekly_memory(repo, people, *, today=None):
             # Recipe identity is release-bound, not name based.
             key = recipe_key(ref)
             meal_key=(day,meal['meal_slot'],key)
+            names_by_recipe[key].update(i['name'] for i in obj(item.get('ingredients'),list) if isinstance(i,dict) and isinstance(i.get('name'),str))
+            if previous <= day < monday:
+                preference_state['meals'][(meal['member_id'],key)][0 if day < last else 1].add(meal['id'])
             if start <= day <= end and meal_key not in seen_week:
                 seen_week.add(meal_key)
                 recipes[key] += 1
@@ -252,8 +260,10 @@ def weekly_memory(repo, people, *, today=None):
             direction = feedback.get('taste')
             if 'taste' in meal['feedback']:
                 direction=meal['feedback']['taste'] if len(items)==1 else None
-            if direction in {'good','bad'}:
-                taste[(meal['member_id'],key)][(day,meal['meal_slot'])] = direction
+            order=(day,meal['meal_slot'],str(meal['id']))
+            personal_key=(meal['member_id'],key)
+            if personal_key not in current_ratings or order > current_ratings[personal_key][0]:
+                current_ratings[personal_key]=(order,{'good':1,'bad':-1}.get(direction,0))
     signals = defaultdict(set)
     for person in people:
         counts,directions = {},{}
@@ -273,15 +283,22 @@ def weekly_memory(repo, people, *, today=None):
             if direction: directions[nutrient]=direction; signals[nutrient].add(direction)
         result['participants'].append({'member_id':person['id'],'recorded_days':len(by_day),
             'complete_days_by_nutrient':counts,'directions':directions})
-    for (mid,key),observations in taste.items():
-        if len(observations)<5 or len({d for d,s in observations})<3: continue
-        positive=math.fsum(2**(-(today-day).days/28) for (day,slot),v in observations.items() if v=='good')
-        negative=math.fsum(2**(-(today-day).days/28) for (day,slot),v in observations.items() if v=='bad')
-        total=positive+negative; agreement=max(positive,negative)/total; confidence=total/(total+3)*agreement
-        if agreement>=.8 and confidence>=.6:
-            result['learned'].append({'member_id':mid,'feature_type':'recipe','feature_value':key,
-                'inference':'prefer' if positive>=negative else 'avoid','confidence':confidence,
-                'evidence_count':len(observations),'status':'active'})
+    # The current rating is direct evidence; do not wait for five events or
+    # count a positive rating again as a recurring-consumption sample.
+    ratings = defaultdict(set)
+    for (mid,key),(order,value) in current_ratings.items():
+        ratings[key].add(value)
+    preference_state['ratings'] = {key:next(iter(values)) if len(values)==1 else 0 for key,values in ratings.items()}
+    scores = {}
+    for key,names in names_by_recipe.items():
+        points,applied,ignored,recurring = score_preferences(preference_state,people,key,names)
+        scores[key] = {'points':points,'recurring_weekly':recurring}
+        if points:
+            result['learned'].extend({'member_id':mid,'feature_type':'recipe','feature_value':key,
+                'inference':'prefer' if value>0 else 'avoid','status':'active'}
+                for (mid,rid),(order,value) in current_ratings.items() if rid==key and value)
+    result['preference_scores'] = scores
+    result['preference_policy'] = POLICY_VERSION
     result.update(recipe_counts=dict(recipes),recent_recipe_counts=dict(recent),ingredient_counts=dict(ingredients),
         directions=[{'nutrient':n,'direction':next(iter(ds))} for n,ds in sorted(signals.items()) if len(ds)==1])
     return result
