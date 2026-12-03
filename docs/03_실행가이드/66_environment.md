@@ -31,6 +31,10 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 | B 신규 합성 설치 | `/etc/kini-b/runtime.env` | installer가 DB 파일을 `/var/lib/kini-b/synthetic.sqlite3`, 피드백 옵션을 `/etc/kini-b/meal-feedback-options.v1.json`으로 설정. 기존 파일은 보존 |
 | B 실제 운영 | 같은 보호된 서버 경로 | 기존 승인된 AI/storage 모드·DB·모델·호출 예산을 사용. 이번 변경에서 전환하지 않음 |
 
+## API-ENV-LG-001 · LG_KINI 로컬 미리보기
+
+상위: API-ENV-001. 미리보기는 루트의 Git 제외 파일 `.env.supabase.local` 또는 실행 환경에서 `KINI_DB_SCHEMA=kini_private`, `KINI_DATABASE_URL`, `KINI_GREENFIELD_SESSION_SECRET`을 읽는다. DB URL에는 `kini_app` 역할과 신뢰하는 CA를 사용한 `sslmode=verify-full`을 설정한다. 서명 비밀값에는 32자 이상의 임의 값을 사용한다. 포트 기본값은 `5002`다. [미리보기 실행 절차](64_로컬_실행_및_문제해결.md#lg_kini-로컬-미리보기)
+
 ## AI-ENV-001 · 공통 기본값과 연결 이름
 
 상위: TBL-ENV-001. `KINI_USE_OPENAI=0`, `KINI_B_EXTERNAL_APPROVED=0`, `VISION_ALLOW_LEGACY_SUPABASE_WRITE=0`, `UPLOAD_PHOTOS=false`, 외부 tracing 비활성을 유지한다. API 키·비밀번호·토큰은 모두 비어 있다. `SUPABASE_URL`은 연결 주소이며 키 설정만으로 구형 재고 쓰기를 켜지 않는다.

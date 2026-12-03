@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#f7f7ef" />
+    <meta name="theme-color" content="#fffdf8" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}" />
@@ -13,7 +13,7 @@
   </head>
   <body>
     <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
-    <div class="app-shell" id="app-shell" data-device="{{ device_mode|default('auto') }}">
+    <div class="app-shell" id="app-shell" data-device="{{ device_mode|default('auto') }}" data-db-layout="{{ db_layout|default('legacy') }}">
       <header class="topbar">
         <a class="wordmark" href="#home" data-view-link="home" aria-label="KINI 홈">
           <img src="{{ url_for('static', filename='images/kini-logo.png') }}" alt="" width="1969" height="799" />
