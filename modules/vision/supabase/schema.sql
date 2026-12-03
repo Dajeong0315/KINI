@@ -1,3 +1,5 @@
+-- !!! 예전 public 스키마용 — LG_KINI 에 실행하지 말 것 !!!
+-- !!! 지금 코드는 LG_KINI 의 kini_private 스키마(supabase/lg_kini_fridge_vision.sql)를 씁니다. 이 파일은 기록용입니다.
 -- =====================================================================
 -- Vision AI 냉장고 시연 — 고내 식재료 재고 DB (Supabase / PostgreSQL)
 -- 사용법: Supabase 대시보드 > SQL Editor 에 이 파일 전체를 붙여넣고 Run

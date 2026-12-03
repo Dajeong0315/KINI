@@ -34,6 +34,8 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 상위: API-ENV-001. Vision 장치 연결의 `KINI_API_URL`·`KINI_ACCESS_TOKEN`·로그인 항목과 bridge의 `KINI_A_API_URL`·`KINI_A_API_TOKEN`은 기존 요청 경계가 달라 변수명을 유지한다. `OPENAI_MODEL`은 선택적 Vision 엔진, `OPENAI_RECOMMENDATION_MODEL`은 추천 설명·순위 경로의 설정이다. 이름이 비슷하다는 이유로 서로 대체하지 않는다.
 
+상위: TBL-ENV-001. (2026-12-03 조민준) Vision의 별도 개수 재고 경로는 LG_KINI `kini_private.stock_event`·`fridge_stock`에 Supabase Session pooler로 **Postgres 직접 연결**한다(supabase-py Data API 미사용). 이를 위해 `DB_HOST`·`DB_PORT`·`DB_NAME`·`DB_USER`·`DB_PASSWORD`·`SUPABASE_ACCOUNT_ID`·`SUPABASE_FRIDGE_ID`를 예시에 빈 값으로 추가했다. `DB_PORT`·`DB_NAME`이 비면 `5432`·`postgres`. 이 경로는 여전히 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`이고 `KINI_API_URL`·`KINI_A_API_URL`이 비어 있을 때만 켜지며, 접속 정보만으로는 활성화되지 않는다. `SUPABASE_PUBLISHABLE_KEY`·`SUPABASE_SECRET_KEY`는 이 경로에 필요 없고 사진 업로드(`UPLOAD_PHOTOS=true`)에만 쓴다. 상세는 `modules/vision/README.md` 6장.
+
 ## DOC-ENV-002 · 기존 파일 정리
 
 상위: API-ENV-001. 확인한 원래 작업 폴더의 실제 로컬 비밀 설정은 루트 `.env` 한 개였으며 병합할 하위 파일은 없었다. 해당 파일은 수정·복사·출력하지 않았다. 다른 PC에 하위 `.env`가 있다면 공통 루트 파일에 없는 항목만 옮기고, 같은 키에 다른 값이 있으면 사용할 값을 확인한다. 확인 전 원본 파일을 삭제하거나 덮어쓰지 않는다. 비밀 파일·토큰·서버 자격정보는 Git에 추가하지 않는다. `.env`뿐 아니라 `server.env`·`runtime.env` 같은 서버 설정 이름도 Git 제외에 포함하고, 루트 `.env.example`만 예외로 허용한다.

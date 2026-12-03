@@ -152,32 +152,42 @@ class Detector:
         return res
 
     def commit(self, cid: str, decision: str) -> dict:
-        """비교 결과를 Supabase 에: capture + stock_event(pending) 저장 → confirm(재고 반영) 또는 reject(거절).
-        Unknown 은 저장하지 않음. 재고보다 많이 빼는 결과는 재고를 바꾸지 않고 '확인 필요'로 돌려줌."""
+        """비교 결과를 LG_KINI 재고 DB(kini_private) 에: stock_event(pending) 저장 → confirm(재고 반영) 또는 reject(거절).
+        Unknown·재료 목록에 없는 품목은 저장하지 않음 ('unmapped'). 재고보다 많이 빼는 결과는 재고를 바꾸지 않고 '확인 필요'로 돌려줌."""
         s = self.sessions.get(cid)
         if s is None or "result" not in s:
             raise ValueError("그 비교가 너무 오래됨 — 다시 찍어 주세요")
         if decision not in ("confirm", "reject"):
             raise ValueError("decision 은 confirm 또는 reject")
         if self.sync is None or not self.sync.enabled:
-            raise ValueError("별도 개수 재고 반영은 비활성입니다. KINI에서는 후보를 접수하고 앱에서 표준 재료·실제 g를 확인하세요.")
+            raise ValueError("재고 DB 미설정 — fridge_vision/.env 의 DB_HOST·DB_USER·DB_PASSWORD·"
+                             "SUPABASE_ACCOUNT_ID·SUPABASE_FRIDGE_ID 를 확인하세요")
         result = s["result"]
         self.sync.record(result).result()                # 기다림 (전송은 supabase_sync 의 스레드에서)
         fut = self.sync.decide(result, decision)         # SUPABASE_CONFIRM_MODE=ipad 이면 None (pending 으로만 저장)
         if fut is not None:
             fut.result()
         out = {"cid": cid, "decision": decision if fut is not None else "pending",
-               "waiting": self.sync.outbox_count(), "alerts": [], "events": [], "stock": None}
-        for a in self.sync.pop_alerts():
-            out["alerts"].append({"food_id": a["food_id"], "name": self.config.ITEMS.get(a["food_id"], {}).get("name", a["food_id"]),
-                                  "delta": a["delta_qty"], "reason": a["reason"]})
-        name = lambda k: self.config.ITEMS.get(k, {}).get("name", k)
+               "waiting": self.sync.outbox_count(), "alerts": [], "unmapped": [], "events": [], "stock": None}
+        short = lambda ing: str(ing).split(":", 1)[-1]
+        names: dict = {}
         try:
-            out["events"] = [{"name": name(e["food_id"]), "delta": e["delta_qty"], "loc": f"{e['loc_x']},{e['loc_y']}"
-                              if e["loc_x"] else None, "status": e["status"]} for e in self.sync.repo.get_events(cid)]
-            out["stock"] = [{"name": r["food_name"], "qty": r["qty"]} for r in self.sync.repo.get_current_stock() if r["qty"]]
+            stock = self.sync.repo.get_current_stock()   # 재료·칸별 1행 (ingredient_id, ingredient_name, slot, qty …)
+            names = {r["ingredient_id"]: r["ingredient_name"] for r in stock}
+            out["stock"] = [{"name": r["ingredient_name"] + (f"({r['slot']})" if r["slot"] != "미지정" else ""),
+                             "qty": r["qty"]} for r in stock if r["qty"]]
+            out["events"] = [{"name": names.get(e["ingredient_id"], short(e["ingredient_id"])), "delta": e["delta_qty"],
+                              "loc": f"{e['loc_x']},{e['loc_y']}" if e["loc_x"] else None, "status": e["status"]}
+                             for e in self.sync.repo.get_events(cid)]
         except Exception as e:                           # 연결 끊김 등 → 대기열에 쌓였는지는 waiting 으로 알림
             out["read_error"] = str(e)[:200]
+        for a in self.sync.pop_alerts():
+            if a.get("type") == "unmapped":              # 재료 목록(public.ingredients)에 없음 → DB 에 저장 안 함
+                out["unmapped"] += [{"name": u["name"], "qty": u["quantity"], "reason": u["reason"]} for u in a["items"]]
+                continue
+            out["alerts"].append({"ingredient_id": a["ingredient_id"],
+                                  "name": names.get(a["ingredient_id"], short(a["ingredient_id"])),
+                                  "delta": a["delta_qty"], "reason": a["reason"]})
         return out
 
     def learn(self, name: str, box, seq: int) -> str:
@@ -464,7 +474,8 @@ async def api_compare_commit(request: web.Request):
         log(f"DB 반영 실패: {e!r}")
         return _json({"error": str(e)}, 400)
     await request.app["hub"].cmp_send({"type": "commit", **res})
-    log(f"DB {res['decision']} {res['cid']}: 이벤트 {len(res['events'])}건, 확인 필요 {len(res['alerts'])}건, 대기 {res['waiting']}건")
+    log(f"DB {res['decision']} {res['cid']}: 이벤트 {len(res['events'])}건, 확인 필요 {len(res['alerts'])}건, 대기 {res['waiting']}건"
+        + (f", 재료 목록에 없음(저장 안 함): {', '.join(u['name'] for u in res['unmapped'])}" if res.get("unmapped") else ""))
     return _json(res)
 
 

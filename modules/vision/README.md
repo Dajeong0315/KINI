@@ -1,17 +1,13 @@
 # KINI main 통합 시 재고 연결 경계
 
-KINI의 기준 재고는 `kini_private`의 g 단위 lot이며 인식 결과만으로 바뀌지 않습니다. 기본 실행에서는 별도 공개 Supabase 개수 재고에 쓰지 않습니다. 키만 설정해도 자동으로 활성화되지 않습니다.
+KINI의 기준 재고는 `kini_private`의 g 단위 lot(`inventory_items`)이며 인식 결과만으로 바뀌지 않습니다. KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/04_작업기록/80_Vision_검증기록.md`를 따릅니다.
 
-`tools/check_supabase.py --write`의 reset 시험은 운영 Supabase에서 실행할 수 없습니다. 별도 loopback 시험 DB와 `VISION_DISPOSABLE_TEST_DB=1`에서만 허용됩니다. `--yes`도 이 제한을 우회하지 않습니다.
-
-KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/04_작업기록/80_Vision_검증기록.md`를 따릅니다.
-
-아래 기존 문서의 `supabase_sync`·`current_stock`·자동 반영은 **별도 개수 재고용 기능**입니다. 이 경로는 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 KINI API URL이 없는 경우에만 활성화됩니다. KINI 통합의 기본 경로가 아닙니다. `phone_live`의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
+아래 6장의 `supabase_sync`(LG_KINI `kini_private.stock_event`·`fridge_stock`·`current_stock` 개수 재고, Postgres 직접 연결)은 **별도 개수 재고용 기능**입니다. 루트 `.env`에 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 `KINI_API_URL`·`KINI_A_API_URL`이 없는 경우에만 활성화됩니다. 접속 정보만 넣어서는 켜지지 않습니다. `phone_live`(`modules/camera`)의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. `tools/check_supabase.py`는 읽기 전용 점검만 하며 DB를 바꾸는 옵션은 없습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
 
 
 # Vision AI 냉장고 — YOLO 기반 식재료 인식 모듈 (KINI)
 
-냉장고 안 카메라 영상만으로 **문 닫힘 감지 → 내부 촬영 → 이전·현재 사진에서 식재료 인식 → 추가·제거 계산 → Supabase 고내 재고 테이블 갱신**까지 처리합니다.
+냉장고 안 카메라 영상만으로 **문 닫힘 감지 → 내부 촬영 → 이전·현재 사진에서 식재료 인식 → 추가·제거 계산 → (선택) LG_KINI 고내 재고 DB(kini_private) 갱신**까지 처리합니다.
 GPU 없는 노트북(CPU)에서 돌아가도록 만들었고, ESP32·아두이노 같은 보드는 필요 없습니다.
 
 ```text
@@ -24,7 +20,7 @@ GPU 없는 노트북(CPU)에서 돌아가도록 만들었고, ESP32·아두이�
   → 보정: 고정 카메라 규칙(같은 자리 = 같은 물건, 화면이 안 바뀐 자리는 그대로)으로 오인식·놓침 보정
   → Unknown: 목록에 없거나 잘게 쪼개진 물체 → 사용자에게 이름을 물어보고 기억
   → 코드: 품목별 개수 차이 = 추가·제거, 확인 필요 여부 판단
-  → captures/ 에 사진·결과 JSON·현재 재고 저장  +  Supabase 재고 DB (capture·stock_event → confirm_stock_event)
+  → captures/ 에 사진·결과 JSON·현재 재고 저장  +  (선택) LG_KINI 재고 DB (kini_private.stock_event → confirm_stock_event)
 ```
 
 Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방식 19.8% → 지금 방식 69.2%** 입니다 (계란 1/25 → 21/25, 4-0장).
@@ -37,7 +33,7 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
 
 | 파일 | 역할 |
 |---|---|
-| `main.py` | 실행 파일 (영상 처리 루프, 키 조작, Unknown 이름 입력, 결과 저장, Supabase 전송) |
+| `main.py` | 실행 파일 (영상 처리 루프, 키 조작, Unknown 이름 입력, 결과 저장, 재고 DB 전송) |
 | `detector.py` | 문 닫힘(장면 안정) 감지기 |
 | `vision.py` | 인식 엔진 3종(YOLO / OpenAI / MOCK), YOLO 의 두 방식(새 방식 / 예전 방식), CLIP 재확인, 전후 보정, Unknown 처리, 추가·제거 계산, 위치(LOC) 계산 |
 | `ocr_names.py` | 포장 식품 OCR(EasyOCR) → 대표 이름 규칙. OCR 엔진은 작은 인터페이스(`OcrEngine`)로 분리 |
@@ -47,13 +43,13 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
 | `reid/` | 등록 물체 다시 알아보기 (4-6): `tracks.py` 위치·변화 기반 유지, `gallery.py` 증강 갤러리, `augment.py` 잘라내기·증강, `embedder.py` DINOv2/CLIP 특징 |
 | `tools/eval_reid.py` | 재인식 평가 (예전 방식·원본 1장·증강 갤러리·배경 지우기 비교, 추천 기준값) |
 | `tests/test_reid.py` | 재인식 단위 테스트 (모델·네트워크 없이) |
-| `supabase_sync.py` | Supabase 고내 재고 DB 연동 창구 (백그라운드 전송, 실패 시 `state/db_outbox.jsonl` 보관 후 재전송, 확인 필요 알림) |
+| `supabase_sync.py` | LG_KINI 고내 재고 DB 연동 창구 (백그라운드 전송, 실패 시 `state/db_outbox.jsonl` 보관 후 재전송, 확인 필요·재료 목록에 없음 알림) |
 | `db/` | Supabase 클라이언트(읽기·쓰기 키 분리)와 저장 함수 (6장) |
-| `tools/check_supabase.py`, `tools/flush_outbox.py` | Supabase 점검 표, 대기열 바로 재전송 |
-| `tests/test_db_repository.py` | Supabase 연동 단위 시험 (가짜 클라이언트, 네트워크 없이) |
+| `tools/check_supabase.py`, `tools/flush_outbox.py` | 재고 DB 읽기 전용 점검 표, 대기열 바로 재전송 |
+| `tests/test_db_repository.py` | 재고 DB 연동 단위 시험 (가짜 연결·커서, 실제 DB 접속 없이) |
 | `config.py` | 품목 목록, 감지·인식 기준값, Supabase 열 이름, 냉장고 칸 나누기 — **설정은 여기서만 수정** |
-| `supabase/schema.sql` | Supabase 재고 DB (테이블 4개·뷰·함수·권한) 를 만드는 SQL |
-| `tests/test_supabase_sync.py` | 실제 PostgreSQL + Supabase REST 흉내 서버로 연동 시험 |
+| `supabase/schema.sql` | **예전 public 스키마용 (기록용) — LG_KINI 에 실행하지 말 것.** 지금 구조는 `supabase/lg_kini_fridge_vision.sql`(claude.ai 작성, 저장소 미포함) |
+| `tests/test_supabase_sync.py`, `tests/fake_pg.py` | 대기열·재전송·시작 재고·점검 도구 시험, 가짜 Postgres (kini_private 규칙 흉내) |
 | `reports/compare.md` | 시험 사진 19장의 예전 방식 ↔ 새 방식 비교 결과 (`tools/compare_detectors.py` 출력) |
 | `make_dummy_video.py` | 실제 촬영본 없이 시험할 수 있는 더미 냉장고 영상 생성 |
 | `samples/` | 실제 영상에서 뽑은 시험 사진 2장 |
@@ -66,7 +62,7 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
 
 | 파일 | 내용 |
 |---|---|
-| `captures/` | 촬영 사진, 결과 JSON, 현재 재고, Supabase 전송 대기열 |
+| `captures/` | 촬영 사진, 결과 JSON, 현재 재고 |
 | `user_labels.json` | 사용자가 Unknown 에 붙인 이름표 (생김새 특징 + 위치) |
 | `logs/detections.jsonl` | 새 방식의 인식 기록 (검색어 원문·점수·OCR 원문). 20MB 넘으면 `.1` 로 넘김 |
 | `state/tracks.json` | 재인식: 지금 냉장고 안에 있다고 보는 물체 목록 (트랙). `python main.py --reset-reid` 로 비움 |
@@ -102,7 +98,7 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
    > 이미 그렇게 됐다면: `pip uninstall -y opencv-python-headless` → `pip install --force-reinstall opencv-python`
 4. `Ctrl + Shift + P` → `Python: Select Interpreter` → `.venv` 를 선택합니다.
 5. **저장소 루트**의 [`.env.example`](../../.env.example)을 같은 위치의 `.env`로 복사합니다. `modules/vision/.env`는 만들지 않습니다. Vision과 촬영 서버도 작업 폴더에 관계없이 루트 `.env`를 읽습니다.
-   - Supabase 재고 DB 에 반영하려면 `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` 를 넣습니다 (6장). 비워 두면 연동 없이 동작합니다.
+   - (선택) LG_KINI 개수 재고 DB 에 반영하려면 루트 `.env` 에 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`, `DB_HOST`·`DB_PORT`·`DB_NAME`·`DB_USER`·`DB_PASSWORD`, `SUPABASE_ACCOUNT_ID`·`SUPABASE_FRIDGE_ID` 를 넣습니다 (6장). 비워 두면 연동 없이 동작합니다. **`.env` 는 공유·커밋하지 마세요.**
    - OpenAI 엔진을 쓸 때만 `OPENAI_API_KEY` 가 필요합니다. 기본 엔진(YOLO)은 키가 필요 없습니다.
 
 **처음 실행할 때 자동으로 내려받는 파일** (인터넷 필요, 한 번만)
@@ -147,7 +143,7 @@ VS Code 왼쪽 **실행 및 디버그(▷ 아이콘)** 에서 목록을 골라 �
 | `--engine yolo\|openai\|mock` | 인식 엔진 (기본 `yolo`). `--mock` 은 `--engine mock` 과 같음 |
 | `--loop` | 영상 파일 반복 재생 |
 | `--no-window` | 화면 창 없이 실행. '확인 필요' 결과도 자동 반영하고 Unknown 이름은 묻지 않음 |
-| `--no-sync` | Supabase 에 보내지 않음 (MOCK 엔진은 항상 보내지 않음) |
+| `--no-sync` | 재고 DB 에 보내지 않음 (MOCK 엔진은 항상 보내지 않음) |
 
 ### 창이 떠 있을 때 키
 
@@ -165,7 +161,7 @@ VS Code 왼쪽 **실행 및 디버그(▷ 아이콘)** 에서 목록을 골라 �
 
 ## 4. 인식 방식 (YOLO 엔진)
 
-`config.DETECTOR_BACKEND` 로 두 방식 중 하나를 씁니다. 결과 형식은 같아서 나머지 코드(재고 계산·Supabase·phone_live)는 그대로 동작합니다.
+`config.DETECTOR_BACKEND` 로 두 방식 중 하나를 씁니다. 결과 형식은 같아서 나머지 코드(재고 계산·재고 DB·phone_live)는 그대로 동작합니다.
 
 | 값 | 방식 |
 |---|---|
@@ -222,7 +218,7 @@ YOLOE(원본 yoloe-v8m-seg.pt) ── 영어 검색어(OPENVOCAB_PROMPTS·PACKAG
 
 - **원본 체크포인트를 씁니다.** 미세조정한 YOLOE 는 학습한 품목만 찾고 검색어를 바꿀 수 없기 때문입니다. 브랜드·제품명은 어떤 모델도 모른다고 보고, 포장은 일반 이름(`food package`, `pouch`, `box` …)으로 찾은 뒤 OCR 로 이름을 만듭니다.
 - **라벨 이름은 예전과 같습니다** (`milk`, `egg` …). 검색어 → 라벨 매핑은 `config.OPENVOCAB_PROMPTS` (예: `"milk carton"`, `"milk bottle"` → `milk`, `"egg"`, `"egg carton"` → `egg`).
-- 추가 품목: Kaggle 데이터 20종 중 없던 `banana`, `bread`, `fish`, `mango`, `onion`, `pepper`. DB `food_item` 에 없는 품목은 Supabase 가 자동 등록합니다 (`SUPABASE_REGISTER_MISSING_ITEMS`).
+- 추가 품목: Kaggle 데이터 20종 중 없던 `banana`, `bread`, `fish`, `mango`, `onion`, `pepper`. 재고 DB 에는 `public.ingredients` 에 대표코드·같은 이름이 있는 품목만 기록됩니다 (없으면 '재료 목록에 없음' 로그, 자동 등록 안 함 — 6장).
 - **포장 식품 이름**(`PACKAGE_LABEL_MODE`)
   - `"ocr_name"`(기본): OCR 이름을 실행 중 새 품목으로 추가해 라벨로 씀. id 는 이름에서 만든 고정값 `pkg_<해시>` 라 다시 실행해도 같은 이름이면 같은 id → 재고·DB 기록이 이어짐
   - `"generic"`: 라벨은 `packaged_food` 하나, OCR 이름은 `logs/detections.jsonl` 에만
@@ -284,7 +280,7 @@ CLIP 재확인을 붙이면 체크포인트 차이가 거의 없어서, 가장 �
 
 - 터미널을 클릭하고 이름 입력 + Enter. 모르면 Enter 만 누르면 건너뛰고 다음에 다시 묻습니다.
 - 기존 품목 이름(한글 이름·영문 id·검색어)이면 그 품목으로 셉니다. 예: `포도`·`Grape` → grape, `소시지` → ham
-- 목록에 없는 이름이면 새 품목(`user_1` …)으로 추가되어 재고·Supabase 에도 그 이름으로 들어갑니다.
+- 목록에 없는 이름이면 새 품목(`user_1` …)으로 추가되어 재고에 그 이름으로 들어갑니다. 재고 DB 에는 `public.ingredients` 에 같은 이름이 있을 때만 기록됩니다 (6장).
 - 이름표는 `user_labels.json` 에 생김새(CLIP 특징)와 위치로 저장되어 **다음 촬영부터 묻지 않고 자동 적용**됩니다.
   - 같은 자리면 생김새 유사도 0.85 이상, 다른 자리로 옮겨졌으면 0.95 이상일 때 같은 물체로 봅니다. 냉장고 배경이 비슷해서 다른 물체끼리도 0.76~0.88 이 나오기 때문입니다.
 - 이름표를 모두 지우려면 `user_labels.json` 을 삭제합니다.
@@ -354,7 +350,7 @@ python tools/eval_reid.py          # → eval_reid/report.md, eval_reid/similari
 captures/
   baseline.jpg                    시작할 때의 기준 화면
   inventory.json                  현재 재고
-  (Supabase 로 아직 못 보낸 작업은 state/db_outbox.jsonl — 6장)
+  (재고 DB 로 아직 못 보낸 작업은 state/db_outbox.jsonl — 6장)
   capture-20261125-165256-397/
     before.jpg  after.jpg         촬영 사진
     before_yolo.jpg  after_yolo.jpg   최종 상자 표시 (초록: 품목, 노랑: 사용자 이름표, 빨강: Unknown)
@@ -384,70 +380,70 @@ captures/
 
 ---
 
-## 6. Supabase 고내 재고 DB 연동
+## 6. 고내 재고 DB 연동 (LG_KINI · kini_private 스키마)
 
-DB 구조와 규칙은 [DB 설계 설명](docs/DB_재고테이블_설계_설명.md), 만드는 SQL 은 [`supabase/schema.sql`](supabase/schema.sql) 에 있습니다. 연동 코드는 [`db/`](db) (supabase-py) 와 [`supabase_sync.py`](supabase_sync.py)(main.py 창구)입니다.
-
-> 2026-11-27 팀 결정: 재고는 로컬 DB 를 쓰지 않고 Supabase 에 올립니다. KINI `main` 의 일부 문서(README·A 개발현황)에는 아직 "실재고는 로컬 SQLite 전용"으로 적혀 있으니 팀 문서도 함께 갱신해야 합니다.
+DB 구조와 규칙은 [DB 설계 설명](docs/DB_재고테이블_설계_설명.md) 에 있습니다 (기준 SQL: `supabase/lg_kini_fridge_vision.sql`, **LG_KINI 에 이미 적용돼 있음**).
+연동 코드는 [`db/`](db/) (psycopg 3 로 **Postgres 직접 연결**, Supabase Session pooler) 와 [`supabase_sync.py`](supabase_sync.py)(main.py 창구)입니다.
+supabase-py(Data API)는 DB 연동에 쓰지 않습니다. 예전 [`supabase/schema.sql`](supabase/schema.sql)(public.food_item·capture·reset_demo 등)은 기록용이며 **LG_KINI 에 실행하지 마세요.**
 
 ```text
-인식 결과 ─▶ capture(촬영 기록) + stock_event(변경 후보, pending)
-재고에 반영(자동 또는 y) ─▶ confirm_stock_event() ─▶ fridge_stock(식재료 1개 = 1행) 갱신
-거절(n) ─▶ reject_stock_event() ─▶ 재고 그대로
-데모 초기화 (python main.py --reset-demo) ─▶ reset_demo()
-화면(iPad·모니터) ◀── current_stock(현재 재고 뷰)
+인식 결과 ─▶ kini_private.stock_event (변경 후보, pending — account_id·fridge_id·capture_id 포함)
+재고에 반영(자동 또는 y) ─▶ kini_private.confirm_stock_event() ─▶ kini_private.fridge_stock (재료 1개 = 1행) 갱신
+거절(n) ─▶ kini_private.reject_stock_event() ─▶ 재고 그대로
+화면(iPad·모니터) ◀── kini_private.current_stock (냉장고·재료·칸별 개수, 소비기한, 특이사항)
 ```
 
 | 테이블·뷰 | 내용 |
 |---|---|
-| `food_item` | 식재료 목록 (`food_id` = `config.ITEMS` 의 item_id, 보관 일수, 기본 칸) |
-| `capture` | 촬영 1회 = 1행 (엔진, 사진 경로, result.json 원본, 처리 시간) |
-| `stock_event` | "오렌지 −1 (R,1)" 같은 변경 후보. `pending` → `confirmed` / `rejected` |
-| `fridge_stock` | 실제 재고. 식재료 1개 = 1행, `date_out` 이 NULL 이면 냉장고 안, 소비기한·먹음/폐기 기록 |
-| `current_stock` | 품목별 현재 개수와 가장 가까운 소비기한 (화면용) |
+| `public.ingredients` | 공용 재료 목록 (읽기만). 인식 item_id → 재료 ID(`ingredient:milk`) 매핑에 씀 |
+| `kini_private.stock_event` | "오렌지 −1 (R,1)" 같은 변경 후보. `pending` → `confirmed` / `rejected` |
+| `kini_private.fridge_stock` | 실제 재고. 재료 1개 = 1행, `date_out` 이 NULL 이면 냉장고 안. 코드는 `user_note`(특이사항)만 수정 |
+| `kini_private.current_stock` | 냉장고·재료·칸별 1행 (`ingredient_name`, `slot`, `qty`, `nearest_expire`, `user_notes` …). 재고 0 인 재료는 없음 |
 
 | 파일 | 역할 |
 |---|---|
-| `db/supabase_client.py` | 클라이언트 2개: **reader**(Publishable 키, 읽기만) / **writer**(Secret 키, 쓰기·함수). 요청 타임아웃 5초, 키가 없거나 자리가 바뀌면 한국어 오류 (키 값은 메시지에 넣지 않음) |
-| `db/repository.py` | `record_capture` · `create_events` · `confirm_event` · `reject_event` · `reset_demo` · `get_current_stock` · `get_pending_events` |
-| `supabase_sync.py` | main.py 창구: 백그라운드 전송, 대기열 `state/db_outbox.jsonl`, 확인 필요 알림 |
-| `tools/check_supabase.py` | 읽기 점검 (`--write`: 쓰기 점검, 실제 DB 를 바꿈) |
+| `db/pg_client.py` | 연결 2개: **reader**(읽기 전용: `read_only` + 서버 `default_transaction_read_only=on`) / **writer**(쓰기). 키워드 인자로 접속, `sslmode=require`, 접속·SQL 시간 제한 5초. 끊기면 다음 작업 때 다시 연결 |
+| `db/repository.py` | `create_events` · `confirm_event` · `reject_event` · `set_user_note` · `get_current_stock` · `get_pending_events` · `get_stock_items`. 고정 SQL 만 실행 (허용 목록 밖 SQL 은 거부) |
+| `db/ingredient_map.py` | 인식 item_id → `public.ingredients.id` 매핑 (대표코드 → 이름 순, 캐시, 자동 등록 없음) |
+| `supabase_sync.py` | main.py 창구: 백그라운드 전송, 대기열 `state/db_outbox.jsonl`, 확인 필요·재료 목록에 없음 알림 |
+| `tools/check_supabase.py` | 읽기 전용 점검 표 (DB 를 바꾸지 않음) |
 | `tools/flush_outbox.py` | 쌓인 대기열을 지금 다시 보냄 |
 
 ### 동작
-- **재고는 직접 INSERT·UPDATE 하지 않고** RPC 함수(`confirm_stock_event` · `reject_stock_event` · `reset_demo`)로만 바꿉니다.
-- 같은 품목이라도 **칸이 다르면 이벤트를 칸마다** 저장합니다. 칸 `loc_x`(L·C·R) / `loc_y`(1 = 위 칸, 2 = 아래 칸)는 사진 속 상자 위치로 계산하고, 모르면 비워 둬서 `food_item` 기본 위치가 들어갑니다.
-- 같은 `capture_id` 를 다시 보내도 이벤트를 다시 만들지 않습니다 (`capture` 는 덮어쓰기). 이미 처리된 이벤트는 다시 확인·거절하지 않습니다.
-- **재고보다 많이 빼는 결과**(`stock mismatch`)는 재고를 바꾸지 않고 이벤트를 `pending` 으로 남깁니다. 창 상태줄에 `CHECK NEEDED: DB stock mismatch …`, 로그에 "확인 필요 (DB 재고 불일치)"가 뜹니다 → iPad·화면에서 수정하거나 거절.
-- **DB 에 없는 라벨**: 새 인식 품목(바나나 등), 포장 글씨 이름(`pkg_*`), 사용자가 Unknown 에 붙인 이름(`user_*`)은 `food_item` 에 자동 추가합니다 (보관 일수 7일 임시값, 스키마 변경 아님). `unknown` · `unknown_package` · `packaged_food` 는 **어떤 경우에도 DB 에 넣지 않습니다**.
-- **위치 이동**(재인식에서 칸만 바뀐 경우)은 스키마에 전용 함수가 없어 DB 에 쓰지 않고 `logs/reid.jsonl` 에만 남깁니다.
-- **영상 파일로 시험할 때**는 첫 촬영에서 DB 재고를 카메라가 본 before 개수에 맞춥니다 (`source='manual'` 이벤트). 부스 카메라는 `python main.py --reset-demo` 로 맞춰 두고 시작합니다.
+- 코드가 DB 에 쓰는 것은 **4가지뿐**입니다: `stock_event` INSERT, `fridge_stock.user_note` UPDATE, `confirm_stock_event()` / `reject_stock_event()` 호출. 재고 행은 함수만 만들고 꺼냅니다. DB 초기화 함수는 없습니다.
+- 같은 재료라도 **칸이 다르면 이벤트를 칸마다** 저장합니다. 칸은 **2×2**: `loc_x` `L`(왼쪽)·`R`(오른쪽) / `loc_y` `1`(위 칸)·`2`(아래 칸). 사진 속 상자 위치로 계산하고, 모르면 위치 없이(둘 다 NULL) 저장합니다. 예전 결과의 `C`(가운데)는 위치 없음 + 경고 로그.
+- **재료 ID 매핑**: ① `ingredients.details->>'대표코드'` = item_id ② `ingredients.name` = `config.ITEMS` 이름(또는 결과의 표시 이름). 못 찾으면 **DB 에 쓰지 않고** 로그와 창 상태줄에 `NOT IN INGREDIENTS …`("재료 목록에 없음")를 띄웁니다. `ingredients` 에 자동 등록하지 않습니다. `unknown` · `unknown_package` · `packaged_food` 는 어떤 경우에도 저장하지 않습니다.
+- 같은 냉장고·같은 `capture_id` 를 다시 보내도 이벤트를 다시 만들지 않습니다 (조회와 INSERT 를 한 트랜잭션에서). 이미 처리된 이벤트는 다시 확인·거절하지 않습니다.
+- **재고보다 많이 빼는 결과**(`stock mismatch`)는 재고를 바꾸지 않고 이벤트를 `pending` 으로 남깁니다. 창 상태줄에 `CHECK NEEDED: DB stock mismatch …`, 로그에 "확인 필요 (DB 재고 불일치)"가 뜹니다.
+- **영상 파일로 시험할 때**는 첫 촬영에서 DB 재고를 카메라가 본 before 개수에 맞춥니다 (`source='manual'` 이벤트를 만들고 바로 확인, `config.SUPABASE_BASELINE_ON_START`). `python main.py --reset-demo` 는 DB 를 바꾸지 않습니다 ("DB 초기화 함수 없음" 로그 + 재인식 트랙만 비움).
+- **위치 이동**(재인식에서 칸만 바뀐 경우)은 전용 함수가 없어 DB 에 쓰지 않고 `logs/reid.jsonl` 에만 남깁니다.
 - iPad 에서 확인하려면 `.env` 에 `SUPABASE_CONFIRM_MODE=ipad` → 이 프로그램은 pending 이벤트만 저장합니다.
-- **DB 가 안 될 때도 시연은 멈추지 않습니다.** 전송은 별도 스레드에서 순서대로 하고, 네트워크·서버 오류면 `state/db_outbox.jsonl` 에 쌓아 로그에 "DB 저장 대기 중 N건"을 남깁니다. 다음 촬영 때 먼저 다시 보내거나 `python tools/flush_outbox.py` 로 바로 보냅니다. (예전 위치 `captures/supabase_queue.jsonl` 이 있으면 자동으로 옮김)
-- 사진은 기본으로 올리지 않습니다 (`UPLOAD_PHOTOS=false` → 로컬 상대 경로 `captures/<id>/before.jpg` 만 저장). 켜면 Storage 버킷(`SUPABASE_PHOTO_BUCKET`)에 올리는데, 원본 사진이 외부로 나가므로 팀 합의 후에만 켜세요.
+- **DB 가 안 될 때도 시연은 멈추지 않습니다.** 전송은 별도 스레드에서 순서대로 하고, 연결 오류면 `state/db_outbox.jsonl` 에 쌓아 로그에 "DB 저장 대기 중 N건"을 남깁니다. 다음 촬영 때 먼저 다시 보내거나 `python tools/flush_outbox.py` 로 바로 보냅니다. 인증·권한·설정 오류도 작업을 버리지 않고 대기열에 둡니다. 예전 형식 작업(`food_id`·capture 시절)은 보내지 않고 `state/db_outbox_legacy.jsonl` 로 옮깁니다.
+- 촬영 사진과 `result.json` 은 로컬에만 둡니다. `UPLOAD_PHOTOS=true` 면 Storage 에 올리지만(supabase-py) 사진 경로를 DB 에 쓰지 않습니다. 원본 사진이 외부로 나가므로 팀 합의 후에만 켜세요.
 
 ### 설정 순서
-1. Supabase 대시보드 → **SQL Editor** 에 `supabase/schema.sql` 전체를 붙여 넣고 Run (이미 만들어 두었으면 생략)
-2. **Project Settings → API Keys** 에서 복사해 `.env` 에 직접 입력 (**키 값은 코드·로그·git 에 남기지 않습니다**)
+1. `pip install -r requirements.txt` (`psycopg[binary]` 포함)
+2. 저장소 **루트** `.env` 에 직접 넣습니다 (예시: 루트 [`.env.example`](../../.env.example)의 Vision 절). 이 경로를 쓰려면 먼저 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1` 이 필요하고, `KINI_API_URL`·`KINI_A_API_URL` 이 있으면 켜지지 않습니다. 접속 값은 Supabase 대시보드 → **Connect → Session pooler (IPv4)** 에 있습니다.
    ```text
-   SUPABASE_URL=https://프로젝트ID.supabase.co
-   SUPABASE_PUBLISHABLE_KEY=sb_publishable_...   # 읽기 전용 (anon)
-   SUPABASE_SECRET_KEY=sb_secret_...             # 쓰기·함수 실행 (service_role). 이 PC 밖으로 절대 유출 금지
+   DB_HOST=<Session pooler host>
+   DB_PORT=5432
+   DB_NAME=postgres
+   DB_USER=<postgres.프로젝트ref>
+   DB_PASSWORD=<직접 입력>          # 특수문자는 그대로. # 이 들어 있으면 "따옴표"로 감싸기
+   SUPABASE_ACCOUNT_ID=<가구 uuid>   # kini_private.fridges 에서 확인 (점검 도구가 존재 여부를 알려 줌)
+   SUPABASE_FRIDGE_ID=<냉장고 uuid>
    SUPABASE_CONFIRM_MODE=local
    ```
-   예전 이름 `SUPABASE_KEY` 도 Secret 키로 인식합니다.
-3. `python tools/check_supabase.py` → 읽기 점검 표가 모두 "정상"이면 연결된 것입니다.
-4. (선택) `python tools/check_supabase.py --write` → 쓰기 점검 (reset_demo → 우유 +1·브로콜리 −1 확인 → 닭고기 −3 거부 확인 → reset_demo). **실제 DB 기록을 지우므로** 실행 전에 확인을 묻습니다.
+   - 스위치가 꺼져 있거나, 하나라도 비었거나 ID 가 uuid 형식이 아니면 **DB 연동을 끄고** 로그만 남긴 채 계속 동작합니다.
+   - **`.env` 는 공유·커밋·업로드하지 마세요** (`.gitignore` 에 들어 있음). `DB_PASSWORD` 는 전체 권한 계정의 패스워드입니다. 로그·오류에는 host:port 만 나오고 패스워드는 남기지 않습니다.
+   - `SUPABASE_PUBLISHABLE_KEY` / `SUPABASE_SECRET_KEY` 는 DB 연동에 필요 없습니다 (사진 업로드를 켤 때만 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`).
+3. `python tools/check_supabase.py` → 읽기 전용 점검 표: 접속, 읽기 전용 여부, `stock_event`·`fridge_stock`·`current_stock` 조회, 두 함수 존재(`pg_proc` 로만 확인, 호출하지 않음), 가구·냉장고 ID, `config.ITEMS` 재료 매핑 성공·실패 목록. **DB 를 바꾸지 않습니다.**
 
-화면(iPad·모니터)은 **Publishable 키로 읽기만** 할 수 있습니다 (쓰기·함수 실행은 RLS·권한으로 거부).
-
-### 시험 (Supabase 계정 없이)
+### 시험 (실제 DB 접속 없이)
 ```bash
-python -m pytest tests/test_db_repository.py -q      # 가짜 클라이언트, 네트워크 없이
-pip install pgserver "psycopg[binary]" supabase==2.34.1   # 시험용 PostgreSQL (Python 3.12 권장)
-python -m pytest tests/test_supabase_sync.py -q
+python -m pytest tests/test_db_repository.py tests/test_supabase_sync.py -q
 ```
-두 번째는 실제 PostgreSQL 에 `schema.sql` 을 그대로 실행하고, Supabase REST 요청을 SQL 로 바꿔 service_role / anon 역할로 실행하는 시험 서버에 supabase-py 로 요청합니다. 시작 재고 맞추기, 저장·재전송 중복 없음, 확인·재확인, 재고 부족 → 확인 필요, 거절, 새 라벨 자동 추가·unknown 제외, 네트워크 장애 후 재전송, Publishable 키 쓰기 거부, 점검 도구 읽기·쓰기 점검을 검사합니다.
+가짜 연결·커서(`tests/fake_pg.py`, kini_private 규칙 흉내)로 매핑, 2×2 위치·C 칸, 가구·냉장고 ID 누락, 특이사항 검증, 중복 방지, mismatch 롤백, 대기열·재전송·legacy 이동, 시작 재고 맞추기, 예외 분류, 패스워드 미노출, 허용 SQL 목록, 점검 도구가 쓰지 않는지를 확인합니다. `tests/conftest.py` 가 시험 중 실제 접속(`psycopg.connect`)을 막습니다.
 
 ---
 
@@ -545,7 +541,7 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 
 - **새 방식의 정확도는 Kaggle 상품 사진 기준입니다.** 실제 부스 냉장고 사진·계란·시판 포장 식품 사진으로는 아직 재 보지 않았습니다. 부스 사진을 모아 `tools/compare_detectors.py` 로 확인하고 `OPENVOCAB_PROMPTS`·기준값을 조정하세요.
 - **포장 식품 OCR 은 합성 사진(냉장고 영상 위에 그린 '비비고 왕교자')에서만 이름까지 확인했습니다.** 실제 포장 사진의 OCR 인식률은 확인하지 못했습니다. 그린 포장 4개 중 3개는 YOLOE 가 상자로 잡지 못했습니다 (평평한 그림이라 물건으로 보지 않은 것으로 추정).
-- OCR 이름은 사진마다 조금씩 다르게 읽힐 수 있습니다 (실제 시험: 같은 카스테라가 '카스테라 한입' / '한입 카스테라' / '가스데라' / '큰일 스데라'). 낱말 순서 무시·비슷한 이름 합치기(`OCR_NAME_MERGE_RATIO`)로 앞의 두세 개는 한 품목이 되지만 많이 틀리게 읽은 이름은 따로 셀 수 있습니다. 고정 카메라는 같은 자리 보정(4-2)과 30초 재사용으로 줄였지만, 문제가 되면 `PACKAGE_LABEL_MODE="generic"` 으로 바꾸세요. OCR 이름은 `food_item` 에 자동 등록되므로 잘못 읽은 이름이 DB 에 남을 수 있습니다.
+- OCR 이름은 사진마다 조금씩 다르게 읽힐 수 있습니다 (실제 시험: 같은 카스테라가 '카스테라 한입' / '한입 카스테라' / '가스데라' / '큰일 스데라'). 낱말 순서 무시·비슷한 이름 합치기(`OCR_NAME_MERGE_RATIO`)로 앞의 두세 개는 한 품목이 되지만 많이 틀리게 읽은 이름은 따로 셀 수 있습니다. 고정 카메라는 같은 자리 보정(4-2)과 30초 재사용으로 줄였지만, 문제가 되면 `PACKAGE_LABEL_MODE="generic"` 으로 바꾸세요. OCR 이름은 `public.ingredients` 에 같은 이름이 있을 때만 재고 DB 에 기록되고, 없으면 '재료 목록에 없음'으로 로그만 남습니다.
 - 포장이 많은 화면에서 다른 흰 포장을 `두부`로 세는 경우가 있어(실제 시험 104회) `tofu package` 검색어를 뺐습니다. 두부 포장은 `tofu` 검색어나 포장의 '두부' 글자(OCR)로 찾습니다.
 - 새 방식은 사진 1장에 약 1~2초로 예전보다 느립니다. 속도가 중요하면 `CLIP_VERIFY_MODEL="ViT-B/32"` 로 바꾸세요.
 
@@ -553,7 +549,7 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 - 범용 검색어(`object`) 방식은 시연 영상에서 Unknown 을 만들지 못했습니다. 실제로 동작한 것은 '쪼개진 물체 묶기 + 사용자 이름표'입니다.
 - 사용자 이름표의 생김새 비교(CLIP)는 냉장고 배경이 비슷하면 다른 물체끼리도 유사도가 높게 나옵니다. 그래서 같은 자리일 때 주로 동작하고, 다른 칸으로 옮기면 다시 물어볼 수 있습니다. → 4-6 재인식(gallery)으로 보완. 단 **실제 용기를 돌려 찍은 사진으로는 아직 정확도를 재지 않았습니다.**
 - 칸(LOC) 경계는 화면을 같은 비율로 나눈 근사값입니다. 실제 부스 카메라 각도에서 `FRIDGE_FLOOR_SPLITS` 를 맞춰야 합니다.
-- Supabase 연동은 실제 PostgreSQL + REST 흉내 서버로 시험했습니다. **실제 Supabase 프로젝트 URL·키로 한 번 확인해야 합니다.**
-- `food_item` 의 보관 일수(`shelf_days`)는 임시값입니다 (DB 설계 설명 10장).
+- 재고 DB 연동의 쓰기(이벤트 저장·확인·거절·특이사항)는 가짜 연결로 시험했고, 실제 LG_KINI 에서는 읽기 전용 점검(`tools/check_supabase.py`)과 SQL 실행 계획(EXPLAIN)으로만 확인했습니다. **실제 촬영 1회로 이벤트 저장·확인을 한 번 확인해야 합니다.**
+- 인식 결과에는 소비기한이 없어 `expire_date` 가 비어 있습니다 (DB 설계 설명 9장).
 - OpenAI 엔진은 요청 형식까지만 검증했습니다 (크레딧 없음).
 - iPad 확인 화면·옆 모니터 연동(Socket.IO)은 아직 없습니다. 지금은 `y`/`n` 키가 iPad 확인 버튼 역할을 합니다.

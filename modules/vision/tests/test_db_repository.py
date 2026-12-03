@@ -1,493 +1,427 @@
-"""Supabase 연동(app/db/, supabase_sync.py) 단위 테스트 — 네트워크 없이 가짜 Supabase 클라이언트로.
+"""LG_KINI 고내 재고 DB 연동(db/) 단위 시험 — 가짜 연결·커서로 (실제 DB 에 접속하지 않음).
 
   python -m pytest tests/test_db_repository.py -q
 
-가짜 클라이언트는 supabase/schema.sql 의 규칙을 흉내 냄: 이벤트는 pending 으로, confirm 은 추가=행 생성·제거=선입선출,
-재고보다 많이 빼면 'stock mismatch' 로 전체 취소, 처리된 이벤트 재처리는 오류, anon(읽기 키)은 쓰기·함수 거부.
-실제 PostgreSQL + REST 로 같은 흐름을 확인하는 통합 시험은 tests/test_supabase_sync.py.
+가짜 DB(tests/fake_pg.py)는 kini_private 규칙을 흉내 냄 (외래키, L/R×1/2, confirm/reject 함수의 오류 메시지,
+읽기 전용 연결의 쓰기 거부, 트랜잭션 롤백).
 """
-import json
-import sys
+import ast
+import re
+import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import psycopg
+import pytest
+from psycopg import errors as pe
 
-import httpx  # noqa: E402
-import pytest  # noqa: E402
-from postgrest import APIError  # noqa: E402
+import config
+from db import ingredient_map as im
+from db import pg_client
+from db import repository as R
+from fake_pg import ACC, FRIDGE, OTHER_FRIDGE, FakeConn, FakeDB, entry, factory_for, make_repo
 
-import config  # noqa: E402
-import supabase_sync as ss  # noqa: E402
-from db import supabase_client as sc  # noqa: E402
-from db.repository import DbError, Repository, classify, events_from_changes, split_loc  # noqa: E402
-
-SECRET = "sb_secret_TEST_ONLY_value_1234567890"
-PUBLISHABLE = "sb_publishable_TEST_ONLY_value_0987654321"
-
-
-# ---------------------------------------------------------------------------
-# 가짜 Supabase
-# ---------------------------------------------------------------------------
-class FakeDB:
-    def __init__(self, items=None):
-        self.food_item = {k: {"food_id": k, "food_name": k, "shelf_days": 5, "demo_init_qty": q}
-                          for k, q in (items or {"milk": 0, "tofu": 1, "egg": 1, "broccoli": 1, "mushroom": 1, "chicken": 1}).items()}
-        self.capture, self.stock_event, self.fridge_stock = {}, [], []
-        self.next_event = 1
-        self.down = False
-        self.calls = []
-        self.reset_demo()
-
-    def reset_demo(self):
-        self.capture.clear()
-        self.stock_event.clear()
-        self.fridge_stock = [{"food_id": k, "date_out": None, "order": i}
-                             for i, (k, f) in enumerate(self.food_item.items()) for _ in range(f["demo_init_qty"])]
-        return len(self.fridge_stock)
-
-    def qty(self):
-        out = {}
-        for s in self.fridge_stock:
-            if s["date_out"] is None:
-                out[s["food_id"]] = out.get(s["food_id"], 0) + 1
-        return out
+ROOT = Path(__file__).resolve().parents[1]
+PASSWORD = "Pw!@#$%^&*()_+ 한글:/?=TEST_ONLY"
+USER = "postgres.testprojectref"
 
 
-class FakeQuery:
-    def __init__(self, db, role, table):
-        self.db, self.role, self.table = db, role, table
-        self.op, self.payload, self.filters, self.kw = "select", None, [], {}
-
-    def select(self, cols="*"):
-        self.op = "select"
-        return self
-
-    def eq(self, col, val):
-        self.filters.append((col, val))
-        return self
-
-    def order(self, col, desc=False):
-        return self
-
-    def insert(self, rows):
-        self.op, self.payload = "insert", rows
-        return self
-
-    def upsert(self, rows, on_conflict="", ignore_duplicates=False):
-        self.op, self.payload, self.kw = "upsert", rows, {"on_conflict": on_conflict, "ignore": ignore_duplicates}
-        return self
-
-    def execute(self):
-        db = self.db
-        db.calls.append((self.role, self.table, self.op))
-        if db.down:
-            raise httpx.ConnectError("connection refused")
-        if self.op != "select" and self.role == "anon":
-            raise APIError({"message": f"permission denied for table {self.table}", "code": "42501"})
-        rows = self.payload if isinstance(self.payload, list) else [self.payload]
-        if self.table == "food_item":
-            if self.op == "select":
-                return type("R", (), {"data": list(db.food_item.values())})
-            for r in rows:
-                if r["food_id"] in db.food_item and self.kw.get("ignore"):
-                    continue
-                db.food_item[r["food_id"]] = dict(r)
-            return type("R", (), {"data": rows})
-        if self.table == "capture":
-            for r in rows:
-                if r["capture_id"] in db.capture and self.op == "insert":
-                    raise APIError({"message": "duplicate key", "code": "23505"})
-                db.capture[r["capture_id"]] = dict(r)
-            return type("R", (), {"data": rows})
-        if self.table == "stock_event":
-            if self.op == "select":
-                data = [e for e in db.stock_event if all(str(e.get(c)) == str(v) for c, v in self.filters)]
-                return type("R", (), {"data": [dict(e) for e in data]})
-            out = []
-            for r in rows:
-                if r["food_id"] not in db.food_item:
-                    raise APIError({"message": "insert or update on table violates foreign key constraint", "code": "23503"})
-                e = {"event_id": db.next_event, "status": "pending", **r}
-                db.next_event += 1
-                db.stock_event.append(e)
-                out.append(dict(e))
-            return type("R", (), {"data": out})
-        if self.table == "current_stock":
-            q = db.qty()
-            return type("R", (), {"data": [{"food_id": k, "food_name": f["food_name"], "unit": "개", "qty": q.get(k, 0),
-                                             "nearest_expire": None} for k, f in db.food_item.items()]})
-        raise AssertionError(self.table)
-
-
-class FakeRPC:
-    def __init__(self, db, role, fn, params):
-        self.db, self.role, self.fn, self.params = db, role, fn, params
-
-    def execute(self):
-        db = self.db
-        db.calls.append((self.role, "rpc", self.fn))
-        if db.down:
-            raise httpx.ConnectError("connection refused")
-        if self.role == "anon":
-            raise APIError({"message": f"permission denied for function {self.fn}", "code": "42501"})
-        if self.fn == "reset_demo":
-            return type("R", (), {"data": db.reset_demo()})
-        eid = self.params["p_event_id"]
-        e = next((x for x in db.stock_event if x["event_id"] == eid), None)
-        if self.fn == "reject_stock_event":
-            if e is None or e["status"] != "pending":
-                raise APIError({"message": f"event {eid} is not pending", "code": "P0001"})
-            e["status"] = "rejected"
-            return type("R", (), {"data": None})
-        if e is None:
-            raise APIError({"message": f"event {eid} not found", "code": "P0001"})
-        if e["status"] != "pending":
-            raise APIError({"message": f"event {eid} is already {e['status']}", "code": "P0001"})
-        if e["delta_qty"] > 0:
-            for _ in range(e["delta_qty"]):
-                db.fridge_stock.append({"food_id": e["food_id"], "date_out": None, "order": len(db.fridge_stock),
-                                        "loc": (e.get("loc_x"), e.get("loc_y"))})
-            moved = e["delta_qty"]
-        else:
-            have = sorted((s for s in db.fridge_stock if s["food_id"] == e["food_id"] and s["date_out"] is None),
-                          key=lambda s: s["order"])
-            n = -e["delta_qty"]
-            if len(have) < n:
-                raise APIError({"message": f"stock mismatch: {e['food_id']} has {len(have)} in fridge, tried to remove {n}",
-                                "code": "P0001"})
-            for s in have[:n]:
-                s["date_out"] = "now"
-            moved = n
-        e["status"] = "confirmed"
-        return type("R", (), {"data": moved})
-
-
-class FakeClient:
-    def __init__(self, db, role):
-        self.db, self.role = db, role
-
-    def table(self, name):
-        return FakeQuery(self.db, self.role, name)
-
-    def rpc(self, fn, params):
-        return FakeRPC(self.db, self.role, fn, params)
-
-
-def make_repo(db=None, logs=None):
-    db = db or FakeDB()
-    logs = [] if logs is None else logs
-    repo = Repository(sc.Clients(reader=FakeClient(db, "anon"), writer=FakeClient(db, "service_role")), log=logs.append)
-    return repo, db, logs
-
-
-def result(cid, added=(), removed=(), needs=False):
-    return {"capture_id": cid, "source": "yolo:yoloe-v8m-seg.pt", "latency_sec": 1.25, "needs_confirmation": needs,
-            "added": [{"item_id": k, "name": _name(k), "quantity": n, "locations": locs} for k, n, locs in added],
-            "removed": [{"item_id": k, "name": _name(k), "quantity": n, "locations": locs} for k, n, locs in removed]}
-
-
-def _name(k):
-    """결과 JSON 처럼 표시 이름 (build_result 는 config.ITEMS 의 name 을 넣음)."""
-    return config.ITEMS.get(k, {}).get("name", k)
+def fixed_resolver(table: dict):
+    """item_id → ingredient_id 표 (없으면 매핑 실패)."""
+    def resolve(k, name=None):
+        ing = table.get(k)
+        return im.Mapping(k, ing, "code" if ing else im.NOT_FOUND, name)
+    return resolve
 
 
 # ---------------------------------------------------------------------------
-# 1. 결과 JSON → 이벤트
+# 1. 위치 2×2
 # ---------------------------------------------------------------------------
-def test_events_split_by_location_and_skip_unknown_labels():
-    rows, skipped = events_from_changes("c1",
-                                        [{"item_id": "orange", "quantity": 3, "locations": ["R,1", "R,1", "C,2"]},
-                                         {"item_id": "unknown_package", "quantity": 1, "locations": ["L,1"]},
-                                         {"item_id": "packaged_food", "quantity": 2, "locations": []}],
-                                        [{"item_id": "butter", "quantity": 2, "locations": ["C,2"]},
-                                         {"item_id": "unknown", "quantity": 1, "locations": []}])
-    got = sorted((r["food_id"], r["delta_qty"], r["loc_x"] or "-", r["loc_y"] or 0) for r in rows)
-    assert got == [("butter", -1, "-", 0), ("butter", -1, "C", 2), ("orange", 1, "C", 2), ("orange", 2, "R", 1)]
-    assert all(r["capture_id"] == "c1" and r["source"] == "vision" for r in rows)
+def test_fridge_grid_is_2x2():
+    assert config.FRIDGE_X_LABELS == ["L", "R"]
+    assert R.LOC_X == ("L", "R") and R.LOC_Y == (1, 2)
+
+
+def test_split_loc_accepts_only_L_R_and_1_2():
+    assert R.split_loc("L,1") == ("L", 1) and R.split_loc("R,2") == ("R", 2) and R.split_loc(" R , 1 ") == ("R", 1)
+    for bad in (None, "", "R", "X,9", "L,3", "R,0", "L,a", "l,1"):
+        assert R.split_loc(bad) == (None, None), bad
+
+
+def test_split_loc_center_column_is_none_with_warning():
+    warns = []
+    assert R.split_loc("C,1", warns.append) == (None, None)
+    assert R.split_loc("C,2", warns.append) == (None, None)
+    assert len(warns) == 2 and all("가운데(C)" in w for w in warns)
+
+
+# ---------------------------------------------------------------------------
+# 2. 결과 → 이벤트 행
+# ---------------------------------------------------------------------------
+def test_events_rows_grouped_by_slot_and_ingredient():
+    warns = []
+    rows, skipped, unmapped = R.events_from_changes(
+        "c1",
+        [entry("orange", 3, ["R,1", "R,1", "L,2"]), entry("unknown_package", 1, ["L,1"]),
+         entry("packaged_food", 2), entry("pkg_x", 1, name="비비고 왕교자")],
+        [entry("butter", 2, ["C,2"]), entry("unknown", 1)],
+        account_id=ACC, fridge_id=FRIDGE, warn=warns.append,
+        resolve=fixed_resolver({"orange": "ingredient:orange", "butter": "ingredient:butter"}))
+    got = sorted((r["ingredient_id"], r["delta_qty"], r["loc_x"] or "-", r["loc_y"] or 0) for r in rows)
+    # 버터 2개: C,2 는 위치 없음 + 위치 모름 1개 → 같은 '위치 없음' 칸으로 묶여 -2
+    assert got == [("ingredient:butter", -2, "-", 0), ("ingredient:orange", 1, "L", 2), ("ingredient:orange", 2, "R", 1)]
+    assert all(r["account_id"] == ACC and r["fridge_id"] == FRIDGE and r["capture_id"] == "c1"
+               and r["source"] == "vision" and r["expire_date"] is None for r in rows)
+    assert set(rows[0]) == {"account_id", "fridge_id", "capture_id", "ingredient_id", "delta_qty",
+                            "loc_x", "loc_y", "expire_date", "source"}
     assert sorted(skipped) == ["packaged_food", "unknown", "unknown_package"]
+    assert unmapped == [{"item_id": "pkg_x", "name": "비비고 왕교자", "quantity": 1, "reason": im.NOT_FOUND}]
+    assert any("가운데(C)" in w for w in warns)
 
 
-def test_location_parsing_falls_back_to_default():
-    assert split_loc("R,1") == ("R", 1) and split_loc("L,2") == ("L", 2)
-    assert split_loc(None) == (None, None) and split_loc("X,9") == (None, None) and split_loc("R") == (None, None)
+def test_two_labels_for_same_ingredient_and_slot_merge():
+    rows, _, _ = R.events_from_changes(
+        "c1", [entry("milk", 1, ["L,1"]), entry("pkg_milk", 2, ["L,1", "L,1"], name="우유")], [],
+        account_id=ACC, fridge_id=FRIDGE, resolve=fixed_resolver({"milk": "ingredient:milk", "pkg_milk": "ingredient:milk"}))
+    assert [(r["ingredient_id"], r["delta_qty"], r["loc_x"], r["loc_y"]) for r in rows] == [("ingredient:milk", 3, "L", 1)]
 
 
-def test_capture_row_format():
-    from db.repository import capture_row
-    r = capture_row({**result("c9", added=[("milk", 1, ["L,1"])]), "_pending": True})
-    assert r["capture_id"] == "c9" and r["engine"] == "yolo:yoloe-v8m-seg.pt" and r["latency_ms"] == 1250
-    assert r["before_path"] == "captures/c9/before.jpg" and r["after_path"] == "captures/c9/after.jpg"
-    assert "_pending" not in r["result_json"] and r["needs_confirmation"] is False
+def test_expire_date_only_on_added_rows():
+    warns = []
+    rows, _, _ = R.events_from_changes(
+        None, [entry("milk", 1, ["L,1"], expire_date="2026-12-31"), entry("egg", 1, expire_date="모름")],
+        [entry("tofu", 1, expire_date="2026-12-31")], account_id=ACC, fridge_id=FRIDGE, source="manual",
+        warn=warns.append,
+        resolve=fixed_resolver({"milk": "ingredient:milk", "egg": "ingredient:egg", "tofu": "ingredient:tofu"}))
+    by = {r["ingredient_id"]: r for r in rows}
+    assert by["ingredient:milk"]["expire_date"] == "2026-12-31"
+    assert by["ingredient:egg"]["expire_date"] is None and any("소비기한" in w for w in warns)
+    assert by["ingredient:tofu"]["expire_date"] is None and by["ingredient:tofu"]["delta_qty"] == -1
+    assert all(r["source"] == "manual" and r["capture_id"] is None for r in rows)
 
 
 # ---------------------------------------------------------------------------
-# 2. 저장소
+# 3. 재료 ID 매핑
 # ---------------------------------------------------------------------------
-def test_record_capture_upserts_and_events_are_not_duplicated():
-    repo, db, _ = make_repo()
-    r = result("c1", added=[("milk", 1, ["L,1"])], removed=[("broccoli", 1, [])])
-    repo.record_capture(r)
-    repo.record_capture({**r, "needs_confirmation": True})                 # 같은 capture_id → 덮어쓰기
-    assert len(db.capture) == 1 and db.capture["c1"]["needs_confirmation"] is True
-    first = repo.create_events("c1", r["added"], r["removed"])
-    again = repo.create_events("c1", r["added"], r["removed"])               # 재시도
-    assert len(first) == 2 and [e["event_id"] for e in again] == [e["event_id"] for e in first]
-    assert len(db.stock_event) == 2 and all(e["status"] == "pending" for e in db.stock_event)
-    assert db.qty() == {"tofu": 1, "egg": 1, "broccoli": 1, "mushroom": 1, "chicken": 1}   # pending → 재고 그대로
-
-
-def test_confirm_changes_stock_and_reject_does_not():
-    repo, db, _ = make_repo()
-    r = result("c1", added=[("milk", 1, ["L,1"])], removed=[("broccoli", 1, [])])
-    repo.create_events("c1", r["added"], r["removed"])
-    res = repo.decide_capture("c1", "confirm")
-    assert all(x["ok"] for x in res) and db.qty().get("milk") == 1 and "broccoli" not in db.qty()
-    assert repo.decide_capture("c1", "confirm") == []                          # 이미 처리됨 → 다시 반영 안 함
-    r2 = result("c2", added=[("tofu", 2, [])])
-    repo.create_events("c2", r2["added"], r2["removed"])
-    repo.decide_capture("c2", "reject")
-    assert db.qty()["tofu"] == 1 and {e["status"] for e in db.stock_event if e["capture_id"] == "c2"} == {"rejected"}
-    assert repo.confirm_event(1) == {"ok": True, "event_id": 1, "already": True,
-                                     "reason": "event 1 is already confirmed"}
-
-
-def test_stock_mismatch_becomes_needs_confirmation_not_exception():
+def test_mapping_code_then_name_then_display_name_and_cache(monkeypatch):
     repo, db, logs = make_repo()
-    r = result("c1", removed=[("chicken", 3, [])])
-    ev = repo.create_events("c1", r["added"], r["removed"])
-    res = repo.confirm_event(ev[0]["event_id"])
-    assert res["ok"] is False and res["needs_confirmation"] is True and "stock mismatch" in res["reason"]
-    assert db.qty()["chicken"] == 1 and db.stock_event[0]["status"] == "pending"
+    monkeypatch.setitem(config.ITEMS, "pkg_test", {"name": "포도"})
+    assert repo.resolve("apple").ingredient_id == "ingredient:apple" and repo.resolve("apple").how == "code"
+    assert repo.resolve("milk").ingredient_id == "ingredient:milk" and repo.resolve("milk").how == "name"     # ITEMS 이름 '우유'
+    assert repo.resolve("pkg_test").ingredient_id == "ingredient:grape"                                       # ITEMS 이름 '포도'
+    assert repo.resolve("user_9", "주스").ingredient_id == "ingredient:juice"                                  # 결과의 표시 이름
+    n = len(db.calls)
+    repo.resolve("apple"), repo.resolve("milk")
+    assert len(db.calls) == n                                                                                 # 캐시
+    assert not any("매핑" in m for m in logs)                                                                # 성공은 로그 없음
+    assert all(c[0] == "reader" for c in db.calls)                                                            # 읽기 전용 연결로만
 
 
-def test_unknown_labels_never_stored_and_new_labels_auto_added(monkeypatch):
+def test_mapping_failure_is_logged_once_and_ambiguous_fails():
+    repo, db, logs = make_repo()
+    m = repo.resolve("banana", "바나나")
+    assert not m.ok and m.how == im.NOT_FOUND
+    repo.resolve("banana", "바나나")
+    assert sum("매핑 실패" in x and "banana" in x for x in logs) == 1
+    amb = repo.resolve("user_1", "중복이름")
+    assert not amb.ok and amb.how == im.AMBIGUOUS
+
+
+def test_unmapped_items_are_never_written_or_registered(monkeypatch):
     repo, db, logs = make_repo()
     monkeypatch.setitem(config.ITEMS, "user_99", {"name": "인절미", "user": True})
-    monkeypatch.setitem(config.ITEMS, "pkg_test", {"name": "비비고 왕교자"})
-    r = result("c1", added=[("user_99", 1, ["L,2"]), ("pkg_test", 1, []), ("unknown_package", 1, [])],
-               removed=[("unknown", 1, [])])
-    ev = repo.create_events("c1", r["added"], r["removed"])
-    assert sorted(e["food_id"] for e in ev) == ["pkg_test", "user_99"]
-    assert db.food_item["user_99"]["food_name"] == "인절미" and db.food_item["user_99"]["shelf_days"] == config.SUPABASE_DEFAULT_SHELF_DAYS
-    assert db.food_item["pkg_test"]["food_name"] == "비비고 왕교자"
-    assert "unknown" not in db.food_item and "unknown_package" not in db.food_item
+    events, unmapped = repo.create_events("c1", [entry("user_99", 1, ["L,2"]), entry("apple", 1)],
+                                          [entry("unknown", 1)])
+    assert [e["ingredient_id"] for e in events] == ["ingredient:apple"]
+    assert [(u["item_id"], u["reason"]) for u in unmapped] == [("user_99", "재료 목록에 없음")]
+    assert all(i["id"] != "user_99" for i in db.ingredients) and len(db.ingredients) == 13
+    assert any("재료 목록에 없음" in m and "인절미" in m for m in logs)
     assert any("이름이 정해지지 않은" in m for m in logs)
+    # ingredients 에 쓰는 SQL 은 아예 없음
+    assert not any("ingredients" in s and not s.startswith("select") for s in db.sqls())
 
 
-def test_missing_label_policy_a_logs_only(monkeypatch):
-    monkeypatch.setattr(config, "SUPABASE_REGISTER_MISSING_ITEMS", False)
+# ---------------------------------------------------------------------------
+# 4. 저장·중복 방지·확인·거절
+# ---------------------------------------------------------------------------
+def test_create_events_inserts_with_ids_and_dedupes_in_same_transaction():
     repo, db, _ = make_repo()
-    r = result("c1", added=[("banana", 1, [])])
-    with pytest.raises(DbError) as e:
-        repo.create_events("c1", r["added"], r["removed"])
-    assert e.value.kind == "missing_item" and not e.value.retryable and "banana" not in db.food_item
+    r_added, r_removed = [entry("milk", 1, ["L,1"])], [entry("broccoli", 1)]
+    first, _ = repo.create_events("c1", r_added, r_removed)
+    again, _ = repo.create_events("c1", r_added, r_removed)                     # 재시도 → 새로 만들지 않음
+    assert [e["event_id"] for e in again] == [e["event_id"] for e in first] and len(first) == 2
+    assert len(db.stock_event) == 2 and all(e["status"] == "pending" for e in db.stock_event)
+    assert all(e["account_id"] == ACC and e["fridge_id"] == FRIDGE for e in db.stock_event)
+    assert db.qty() == {}                                                       # pending → 재고 그대로
+    # 조회와 INSERT 가 같은 트랜잭션(쓰기 연결)
+    writes = [c for c in db.calls if c[2] in (R.SQL_EVENTS_FOR_CAPTURE, R.SQL_INSERT_EVENTS) and c[0] == "writer"]
+    assert writes[0][2] == R.SQL_EVENTS_FOR_CAPTURE and writes[1][2] == R.SQL_INSERT_EVENTS
+    assert writes[0][1] == writes[1][1]
+    # 다른 냉장고의 같은 capture_id 는 별개
+    other, _, _ = make_repo(db=db, fridge_id=OTHER_FRIDGE)
+    ev, _ = other.create_events("c1", r_added, [])
+    assert ev[0]["event_id"] == 3
 
 
-def test_reads_use_publishable_and_writes_use_secret():
+def test_confirm_reject_and_already_processed():
     repo, db, _ = make_repo()
-    repo.create_events("c1", [{"item_id": "milk", "quantity": 1, "locations": []}], [])
-    assert [r["food_id"] for r in repo.get_pending_events()] == ["milk"]
-    assert {r["food_id"]: r["qty"] for r in repo.get_current_stock()}["tofu"] == 1
-    roles = {(role, table) for role, table, op in db.calls}
-    assert ("anon", "current_stock") in roles and ("anon", "stock_event") in roles
-    assert all(role == "service_role" for role, table, op in db.calls if op in ("insert", "upsert", "reset_demo",
-                                                                               "confirm_stock_event"))
-    with pytest.raises(Exception):
-        FakeClient(db, "anon").table("stock_event").insert({"food_id": "milk", "delta_qty": 1}).execute()
+    repo.create_events("c1", [entry("milk", 2, ["L,1", "R,2"])], [])
+    res = repo.decide_capture("c1", "confirm")
+    assert all(x["ok"] for x in res) and db.qty() == {"ingredient:milk": 2}
+    assert {(s["loc_x"], s["loc_y"]) for s in db.fridge_stock} == {("L", 1), ("R", 2)}
+    assert repo.decide_capture("c1", "confirm") == []                           # 이미 처리됨
+    assert repo.confirm_event(1) == {"ok": True, "event_id": 1, "already": True, "reason": "event 1 is already confirmed"}
+    repo.create_events("c2", [entry("tofu", 2)], [])
+    repo.decide_capture("c2", "reject")
+    assert "ingredient:tofu" not in db.qty()
+    assert {e["status"] for e in db.stock_event if e["capture_id"] == "c2"} == {"rejected"}
+    eid = db.stock_event[-1]["event_id"]
+    assert repo.reject_event(eid)["already"] is True                            # 'is not pending'
 
 
-def test_error_classification():
-    assert classify(httpx.ConnectError("x")).kind == "network" and classify(httpx.ReadTimeout("x")).retryable
-    assert classify(APIError({"message": "Service Unavailable", "code": "503"})).kind == "server"
-    assert classify(APIError({"message": "Could not connect", "code": "PGRST001"})).retryable
-    assert classify(APIError({"message": "permission denied for table x", "code": "42501"})).kind == "permission"
-    assert classify(APIError({"message": "Invalid API key", "code": None})).kind == "permission"
-    assert classify(APIError({"message": "stock mismatch: a has 1", "code": "P0001"})).kind == "mismatch"
-    assert not classify(APIError({"message": "stock mismatch", "code": "P0001"})).retryable
+def test_stock_mismatch_rolls_back_and_connection_stays_usable():
+    repo, db, logs = make_repo(db=FakeDB(stock=[("ingredient:chicken", 1, None)]))
+    ev, _ = repo.create_events("c1", [], [entry("chicken", 3)])
+    res = repo.confirm_event(ev[0]["event_id"])
+    assert res["ok"] is False and res["needs_confirmation"] is True and "stock mismatch" in res["reason"]
+    assert db.qty() == {"ingredient:chicken": 1} and db.stock_event[0]["status"] == "pending"   # 롤백
+    conns = db.connects
+    assert repo.get_pending_events()[0]["ingredient_id"] == "ingredient:chicken"
+    ev2, _ = repo.create_events("c2", [entry("apple", 1)], [])                  # 같은 쓰기 연결로 계속
+    assert repo.confirm_event(ev2[0]["event_id"])["ok"] and db.connects == conns
 
 
-# ---------------------------------------------------------------------------
-# 3. 키 — 값이 메시지·repr·로그·대기열에 남지 않음
-# ---------------------------------------------------------------------------
-def test_key_errors_do_not_contain_key_values(monkeypatch):
-    monkeypatch.setattr(config, "SUPABASE_URL", "https://example.supabase.co")
-    for fn, wrong, attr in ((sc.make_reader, SECRET, "SUPABASE_PUBLISHABLE_KEY"), (sc.make_writer, PUBLISHABLE, "SUPABASE_SECRET_KEY")):
-        monkeypatch.setattr(config, attr, wrong)
-        with pytest.raises(sc.SupabaseConfigError) as e:
-            fn()
-        assert wrong not in str(e.value) and "자리에" in str(e.value)
-        monkeypatch.setattr(config, attr, "")
-        with pytest.raises(sc.SupabaseConfigError) as e:
-            fn()
-        assert "비어 있습니다" in str(e.value)
-    monkeypatch.setattr(config, "SUPABASE_URL", "")
-    with pytest.raises(sc.SupabaseConfigError):
-        sc.make_writer(key=SECRET)
-    assert SECRET not in repr(sc.Clients(writer=object()))
-
-
-def test_real_client_construction_keeps_keys_out_of_repr():
-    w = sc.make_writer(url="https://example.supabase.co", key=SECRET)
-    r = sc.make_reader(url="https://example.supabase.co", key=PUBLISHABLE)
-    assert w is not None and r is not None
-    assert SECRET not in repr(sc.Clients(reader=r, writer=w))
-
-
-def test_credentials_alone_never_enable_legacy_public_inventory(monkeypatch):
-    monkeypatch.setattr(config, 'SUPABASE_URL', 'https://example.supabase.co')
-    monkeypatch.setattr(config, 'SUPABASE_SECRET_KEY', SECRET)
-    monkeypatch.setattr(config, 'VISION_ALLOW_LEGACY_SUPABASE_WRITE', False)
-    assert not sc.configured_for_write()
-    sync = ss.InventorySync(log=lambda message: None)
-    assert not sync.enabled
-    monkeypatch.setattr(config, 'VISION_ALLOW_LEGACY_SUPABASE_WRITE', True)
-    monkeypatch.delenv('KINI_API_URL', raising=False)
-    monkeypatch.delenv('KINI_A_API_URL', raising=False)
-    assert sc.configured_for_write()
-    for name in ('KINI_API_URL', 'KINI_A_API_URL'):
-        monkeypatch.setenv(name, 'http://127.0.0.1:5101')
-        assert not sc.configured_for_write()
-        monkeypatch.delenv(name)
-
-
-# ---------------------------------------------------------------------------
-# 4. InventorySync: 연결 실패 → 대기열 → 재전송, 확인 필요 알림
-# ---------------------------------------------------------------------------
-@pytest.fixture
-def sync(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "SUPABASE_OLD_QUEUE_FILE", tmp_path / "old_queue.jsonl")
-    monkeypatch.setattr(config, "SUPABASE_CONFIRM_MODE", "local")
-    logs = []
-    repo, db, _ = make_repo(logs=logs)
-    s = ss.InventorySync(log=logs.append, repo=repo, outbox=tmp_path / "state" / "db_outbox.jsonl")
-    s.fake_db, s.logs = db, logs
-    yield s
-    s.close()
-
-
-def test_sync_record_then_confirm(sync):
-    r = result("c1", added=[("milk", 1, ["L,1"])], removed=[("broccoli", 1, [])])
-    sync.record(r).result()
-    assert sync.fake_db.qty().get("milk") is None and len(sync.fake_db.stock_event) == 2
-    sync.decide(r, "confirm").result()
-    assert sync.fake_db.qty()["milk"] == 1 and "broccoli" not in sync.fake_db.qty()
-    sync.decide(r, "confirm").result()                                        # 재전송 → 두 번 반영 안 함
-    assert sync.fake_db.qty()["milk"] == 1 and sync.outbox_count() == 0
-
-
-def test_sync_offline_queues_and_resends_in_order(sync):
-    db = sync.fake_db
-    db.down = True
-    r = result("c1", added=[("apple", 2, ["C,1", "C,1"])])
-    assert sync.record(r).result() == 1
-    assert sync.decide(r, "confirm").result() == 2                            # 시연 루프는 멈추지 않고 대기열에 쌓임
-    assert sync.outbox_count() == 2 and any("DB 저장 대기 중 2건" in m for m in sync.logs)
-    lines = sync.outbox.read_text(encoding="utf-8")
-    assert SECRET not in lines and PUBLISHABLE not in lines
-    db.down = False
-    assert sync.flush() == 0                                                  # 다시 연결 → 순서대로 전송
-    assert db.qty()["apple"] == 2 and sync.outbox_count() == 0 and not sync.outbox.exists()
-
-
-def test_sync_next_capture_sends_queued_first(sync):
-    db = sync.fake_db
-    db.down = True
-    sync.record(result("c1", added=[("egg", 1, [])])).result()
-    db.down = False
-    sync.record(result("c2", added=[("milk", 1, [])])).result()               # 다음 촬영 때 예전 것부터
-    assert [e["capture_id"] for e in db.stock_event] == ["c1", "c2"] and sync.outbox_count() == 0
-
-
-def test_sync_mismatch_raises_alert_and_keeps_pending(sync):
-    r = result("c1", removed=[("chicken", 3, [])])
-    sync.record(r).result()
-    sync.decide(r, "confirm").result()
-    alerts = sync.pop_alerts()
-    assert len(alerts) == 1 and alerts[0]["food_id"] == "chicken" and alerts[0]["needs_confirmation"]
-    assert sync.fake_db.qty()["chicken"] == 1 and sync.fake_db.stock_event[0]["status"] == "pending"
-    assert sync.outbox_count() == 0 and sync.pop_alerts() == []               # 확인 필요는 재전송 대상이 아님
-
-
-def test_sync_ipad_mode_only_records(sync, monkeypatch):
-    sync.confirm_here = False
-    r = result("c1", added=[("milk", 1, [])])
-    sync.record(r).result()
-    assert sync.decide(r, "confirm") is None and sync.fake_db.stock_event[0]["status"] == "pending"
-
-
-def test_sync_reset_demo_drops_queue_first(sync):
-    db = sync.fake_db
-    db.down = True
-    sync.record(result("c1", added=[("egg", 1, [])])).result()
-    db.down = False
-    assert sync.reset_demo() == 5 and sync.outbox_count() == 0 and db.stock_event == []
-
-
-def test_old_queue_file_is_migrated(tmp_path, monkeypatch):
-    old = tmp_path / "captures" / "supabase_queue.jsonl"
-    old.parent.mkdir()
-    old.write_text(json.dumps({"type": "capture", "result": result("old1", added=[("egg", 1, [])]), "decision": None}) + "\n",
-                   encoding="utf-8")
-    monkeypatch.setattr(config, "SUPABASE_OLD_QUEUE_FILE", old)
+def test_confirm_event_of_other_fridge_is_not_called():
     repo, db, _ = make_repo()
-    s = ss.InventorySync(log=lambda m: None, repo=repo, outbox=tmp_path / "state" / "db_outbox.jsonl")
-    assert not old.exists() and s.outbox_count() == 1
-    s.flush()
-    assert [e["capture_id"] for e in db.stock_event] == ["old1"]
-    s.close()
+    other, _, _ = make_repo(db=db, fridge_id=OTHER_FRIDGE)
+    ev, _ = other.create_events("c1", [entry("apple", 1)], [])
+    res = repo.confirm_event(ev[0]["event_id"])
+    assert res["ok"] is False and res["not_found"] is True
+    assert R.SQL_CONFIRM not in db.sqls() and db.stock_event[0]["status"] == "pending"
 
 
-def test_sync_disabled_without_keys(monkeypatch):
-    monkeypatch.setattr(config, "SUPABASE_URL", "")
-    monkeypatch.setattr(config, "SUPABASE_SECRET_KEY", "")
-    logs = []
-    s = ss.InventorySync(log=logs.append)
-    assert not s.enabled and s.record(result("c1")) is None and s.outbox_count() == 0
-    assert "비활성" in logs[0]
+def test_reads_use_read_only_connection_and_filter_by_fridge():
+    db = FakeDB(stock=[("ingredient:apple", 2, ("L", 1)), ("ingredient:egg", 1, None)])
+    db._add_stock(ACC, OTHER_FRIDGE, "ingredient:milk", None, None, None)
+    repo, db, _ = make_repo(db=db)
+    stock = repo.get_current_stock()
+    assert [(r["ingredient_id"], r["ingredient_name"], r["slot"], r["qty"], r["unit"]) for r in stock] == \
+        [("ingredient:apple", "사과", "L1", 2, "개"), ("ingredient:egg", "달걀", "미지정", 1, "개")]
+    assert {"nearest_expire", "user_notes", "loc_x", "loc_y"} <= set(stock[0])
+    assert len(repo.get_stock_items()) == 3
+    assert all(c[0] == "reader" for c in db.calls)
+    with pytest.raises(pe.ReadOnlySqlTransaction):                             # 읽기 연결은 쓰기 거부
+        conn = FakeConn(db, read_only=True)
+        with conn.transaction():
+            conn.cursor().execute(R.SQL_SET_NOTE, ("x", 1, FRIDGE))
 
 
 # ---------------------------------------------------------------------------
-# 5. 점검 도구 (읽기 점검) — 가짜 DB 로
+# 5. 특이사항(user_note)
 # ---------------------------------------------------------------------------
-def test_check_tool_read_checks_pass_when_anon_writes_are_denied():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-    import check_supabase as cs
+def test_set_user_note_validation_and_scope():
+    db = FakeDB(stock=[("ingredient:apple", 1, ("L", 1))])
+    db._add_stock(ACC, OTHER_FRIDGE, "ingredient:apple", None, None, None)          # stock_id 2: 다른 냉장고
+    repo, db, _ = make_repo(db=db)
+    assert repo.set_user_note(1, "  반쯤 먹음  ") is True and db.fridge_stock[0]["user_note"] == "반쯤 먹음"
+    assert repo.get_current_stock()[0]["user_notes"] == "반쯤 먹음"
+    assert repo.set_user_note(1, "") is True and db.fridge_stock[0]["user_note"] is None
+    assert repo.set_user_note(1, "   ") is True and db.fridge_stock[0]["user_note"] is None
+    assert repo.set_user_note(1, "가" * 500) is True
+    n = len(db.calls)
+    with pytest.raises(R.DbError) as e:
+        repo.set_user_note(1, "가" * 501)
+    assert e.value.kind == "invalid" and len(db.calls) == n                         # DB 에 보내지 않음
+    with pytest.raises(R.DbError):
+        repo.set_user_note("abc", "x")
+    assert repo.set_user_note(2, "남의 것") is False and db.fridge_stock[1]["user_note"] is None
+    db.fridge_stock[0]["date_out"] = db.now()
+    assert repo.set_user_note(1, "꺼낸 뒤") is False
+    assert [c[2] for c in db.calls if c[0] == "writer"] == [R.SQL_SET_NOTE] * 6
+
+
+# ---------------------------------------------------------------------------
+# 6. 가구·냉장고 ID
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("acc,fr,expect", [
+    ("", FRIDGE, "SUPABASE_ACCOUNT_ID(비어 있음)"),
+    (ACC, "", "SUPABASE_FRIDGE_ID(비어 있음)"),
+    ("not-a-uuid", FRIDGE, "SUPABASE_ACCOUNT_ID(uuid 형식 아님)"),
+    (ACC, "f5dc893a12ca4e46ab318104f66066d5", "SUPABASE_FRIDGE_ID(uuid 형식 아님)"),
+])
+def test_missing_or_bad_ids_block_all_db_work(acc, fr, expect):
+    repo, db, _ = make_repo(account_id=acc, fridge_id=fr)
+    for call in (lambda: repo.create_events("c1", [entry("apple", 1)], []), lambda: repo.confirm_event(1),
+                 lambda: repo.set_user_note(1, "x"), repo.get_current_stock, repo.get_pending_events):
+        with pytest.raises(R.DbError) as e:
+            call()
+        assert e.value.kind == "config" and expect in e.value.message and e.value.blocks_queue
+    assert db.calls == [] and db.connects == 0
+
+
+def test_identity_problems_reads_config(monkeypatch):
+    monkeypatch.setattr(config, "SUPABASE_ACCOUNT_ID", ACC)
+    monkeypatch.setattr(config, "SUPABASE_FRIDGE_ID", FRIDGE)
+    assert pg_client.identity_problems() == []
+    monkeypatch.setattr(config, "SUPABASE_FRIDGE_ID", "")
+    assert pg_client.identity_problems() == ["SUPABASE_FRIDGE_ID(비어 있음)"]
+
+
+# ---------------------------------------------------------------------------
+# 7. SQL 안전장치: 고정 SQL·허용 목록·스키마 이름
+# ---------------------------------------------------------------------------
+def test_guarded_cursor_rejects_unlisted_sql_before_db():
     db = FakeDB()
-    assert cs.read_checks(FakeClient(db, "anon")) is True
-    assert all(r[1] in ("정상", "참고") for r in cs.ROWS)
-    cs.ROWS.clear()
-    assert db.stock_event == []                                              # 읽기 점검은 DB 를 바꾸지 않음
-    assert cs.read_checks(FakeClient(db, "service_role")) is False          # 쓰기가 허용되면 실패로 보고
-    assert any(r[1] == "실패" for r in cs.ROWS)
-    cs.ROWS.clear()
+    conn = FakeConn(db, read_only=False)
+    cur = R._GuardedCursor(conn.cursor(), R.WRITER_SQL)
+    for sql in ("delete from kini_private.fridge_stock", "insert into public.ingredients (id) values (%s)",
+                R.SQL_CURRENT_STOCK, R.SQL_INSERT_EVENTS + " "):
+        with pytest.raises(R.DbError):
+            cur.execute(sql, ())
+    assert db.calls == []
+    reader = R._GuardedCursor(conn.cursor(), R.READER_SQL)
+    for sql in (R.SQL_INSERT_EVENTS, R.SQL_SET_NOTE, R.SQL_CONFIRM, R.SQL_REJECT):
+        with pytest.raises(R.DbError):
+            reader.execute(sql, ())
 
 
-def test_check_tool_write_checks_with_fake_db():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-    import check_supabase as cs
+def test_only_four_kinds_of_writes_exist():
+    writes = {s for s in R.WRITER_SQL | R.READER_SQL
+              if re.match(r"\s*(insert|update|delete|truncate|merge|create|alter|drop|grant)", s, re.I)
+              or re.search(r"kini_private\.\w+\(", s)}
+    assert writes == {R.SQL_INSERT_EVENTS, R.SQL_SET_NOTE, R.SQL_CONFIRM, R.SQL_REJECT}
+    assert R.SQL_INSERT_EVENTS.startswith("insert into kini_private.stock_event ")
+    assert R.SQL_SET_NOTE == ("update kini_private.fridge_stock set user_note = %s "
+                              "where stock_id = %s and fridge_id = %s and date_out is null")
+    assert R.SQL_CONFIRM == "select kini_private.confirm_stock_event(%s)"
+    assert R.SQL_REJECT == "select kini_private.reject_stock_event(%s)"
+    assert not (R.READER_SQL & {R.SQL_INSERT_EVENTS, R.SQL_SET_NOTE, R.SQL_CONFIRM, R.SQL_REJECT})
+
+
+SOURCES = ["db/repository.py", "db/ingredient_map.py", "db/pg_client.py", "supabase_sync.py",
+           "tools/check_supabase.py", "tools/flush_outbox.py", "main.py"]
+
+
+def _sql_strings(path):
+    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and \
+                re.match(r"\s*(select|insert|update|delete|with|show|truncate|create|alter|drop|grant)\b", node.value, re.I):
+            out.append(node.value)
+        if isinstance(node, ast.JoinedStr):                              # f-string 으로 SQL 을 만들지 않음
+            text = "".join(v.value for v in node.values if isinstance(v, ast.Constant))
+            assert not re.match(r"\s*(select|insert|update|delete)\s", text, re.I), (path, text)
+    return out
+
+
+def test_sql_is_fixed_schema_qualified_and_write_free_elsewhere():
+    for path in SOURCES:
+        for s in _sql_strings(path):
+            low = s.lower()
+            if path not in ("db/repository.py",):
+                assert not re.match(r"\s*(insert|update|delete)", low), (path, s)
+                assert "confirm_stock_event(" not in low and "reject_stock_event(" not in low.replace("'", ""), (path, s)
+            for kw, name in re.findall(r"\b(from|into|update|join)\s+([a-z_][\w.]*)", low):
+                assert "." in name or name in ("unnest",), (path, kw, name, s)
+    assert not any(x in (ROOT / p).read_text(encoding="utf-8")
+                   for p in SOURCES for x in ("public.food_item", "public.capture", "reset_demo(", ".rpc("))
+
+
+# ---------------------------------------------------------------------------
+# 8. 예외 분류
+# ---------------------------------------------------------------------------
+def test_error_classification():
+    c = R.classify
+    assert c(psycopg.OperationalError("server closed the connection unexpectedly")).kind == "network"
+    assert c(psycopg.OperationalError("connection timeout expired")).retryable
+    assert c(pe.QueryCanceled("canceling statement due to statement timeout")).kind == "network"
+    assert c(TimeoutError()).kind == "network" and c(ConnectionResetError()).retryable
+    e = c(pe.UndefinedTable('relation "kini_private.stock_event" does not exist'))
+    assert e.kind == "missing_schema" and "lg_kini_fridge_vision.sql" in e.message and not e.retryable and e.blocks_queue
+    assert c(pe.UndefinedFunction("function kini_private.confirm_stock_event(bigint) does not exist")).kind == "missing_schema"
+    e = c(pe.ForeignKeyViolation('violates foreign key constraint "stock_event_ingredient_id_fkey"'))
+    assert e.kind == "missing_item" and "재료 ID 또는 냉장고 ID" in e.message and not e.retryable
+    assert c(pe.CheckViolation('violates check constraint "stock_event_loc_x_check"')).kind == "invalid"
+    assert c(pe.RaiseException("stock mismatch: ingredient:egg has 0 in fridge, tried to remove 1")).kind == "mismatch"
+    assert c(pe.RaiseException("event 3 is already confirmed")).kind == "not_pending"
+    assert c(pe.RaiseException("event 3 is not pending")).kind == "not_pending"
+    assert c(pe.RaiseException("event 3 not found")).kind == "not_found"
+    assert c(pe.InsufficientPrivilege("permission denied for table stock_event")).kind == "permission"
+    assert c(pe.ReadOnlySqlTransaction("cannot execute INSERT in a read-only transaction")).kind == "permission"
+    auth = c(psycopg.OperationalError('connection failed: FATAL:  password authentication failed for user "x"'))
+    assert auth.kind == "permission" and not auth.retryable and auth.blocks_queue
+    assert c(psycopg.OperationalError("FATAL:  Tenant or user not found")).kind == "permission"
+    assert c(pg_client.DbConfigError("DB 접속 정보가 비어 있거나 잘못됨 (.env): DB_PASSWORD")).kind == "config"
+    assert not c(pe.RaiseException("stock mismatch")).retryable
+
+
+# ---------------------------------------------------------------------------
+# 9. 패스워드·연결 문자열이 메시지·repr·로그에 남지 않음
+# ---------------------------------------------------------------------------
+def test_password_not_exposed_in_errors(monkeypatch):
+    monkeypatch.setattr(config, "DB_PASSWORD", PASSWORD)
+    monkeypatch.setattr(config, "DB_USER", USER)
+    for exc in (psycopg.OperationalError(f'connection to server failed: FATAL: password authentication failed '
+                                         f'for user "{USER}" password={PASSWORD}'),
+                psycopg.OperationalError(f"invalid dsn postgresql://{USER}:{PASSWORD}@host:5432/postgres"),
+                psycopg.OperationalError(f"timeout {PASSWORD}"),
+                RuntimeError(f"weird {PASSWORD} {USER}")):
+        msg = str(R.classify(exc))
+        assert PASSWORD not in msg and USER not in msg and "postgresql://" not in msg, msg
+        assert "Pw!@#" not in msg
+
+
+def test_connect_uses_keyword_args_and_hides_password(monkeypatch):
+    got = []
+
+    class Conn:
+        read_only = False
+
+    def fake_connect(*args, **kw):
+        got.append((args, kw))
+        return Conn()
+    monkeypatch.setattr(psycopg, "connect", fake_connect)
+    for k, v in (("DB_HOST", "pooler.example.test"), ("DB_PORT", 5432), ("DB_NAME", "postgres"),
+                 ("DB_USER", USER), ("DB_PASSWORD", PASSWORD)):
+        monkeypatch.setattr(config, k, v)
+    r = pg_client.connect(read_only=True)
+    w = pg_client.connect(read_only=False)
+    (a1, k1), (a2, k2) = got
+    assert a1 == () and a2 == ()                                        # URI 문자열 없음
+    assert k1["password"] == PASSWORD and k1["host"] == "pooler.example.test" and k1["dbname"] == "postgres"
+    assert k1["sslmode"] == "require" and k1["connect_timeout"] == 5
+    assert "statement_timeout=5000" in k1["options"] and "default_transaction_read_only=on" in k1["options"]
+    assert "default_transaction_read_only" not in k2["options"]
+    assert r.read_only is True and w.read_only is False
+    assert pg_client.describe_target() == "pooler.example.test:5432"
+    clients = pg_client.Clients(reader=r, writer=w)
+    assert PASSWORD not in repr(clients) and USER not in repr(clients)
+
+
+def test_missing_settings_raise_without_values(monkeypatch):
+    monkeypatch.setattr(config, "DB_HOST", "h")
+    monkeypatch.setattr(config, "DB_USER", USER)
+    monkeypatch.setattr(config, "DB_PASSWORD", "")
+    with pytest.raises(pg_client.DbConfigError) as e:
+        pg_client.connect(read_only=True)
+    assert "DB_PASSWORD" in str(e.value) and USER not in str(e.value)
+    monkeypatch.setattr(config, "DB_PASSWORD", PASSWORD)
+    monkeypatch.setattr(config, "DB_PORT", 0)
+    assert pg_client.connection_problems() == ["DB_PORT(숫자 아님)"]
+
+
+def test_network_error_discards_connection_and_reconnects_next_time():
     repo, db, _ = make_repo()
-    assert cs.write_checks(repo) is True
-    assert [r[1] for r in cs.ROWS] == ["정상"] * len(cs.ROWS)
-    assert db.qty() == {"tofu": 1, "egg": 1, "broccoli": 1, "mushroom": 1, "chicken": 1}   # 원상복구
-    cs.ROWS.clear()
-
-
-def test_resend_from_other_process_keeps_display_names(sync):
-    """대기열을 다른 프로세스(flush_outbox)가 보내도 OCR 이름(pkg_*)이 food_item 에 이름으로 들어감."""
-    db = sync.fake_db
+    repo.get_current_stock()
+    assert db.connects == 1
     db.down = True
-    r = result("c1", added=[("pkg_only_in_result", 1, [])])
-    r["added"][0]["name"] = "계란"
-    sync.need_baseline = True
-    r["before"] = {"pkg_only_in_result": 0}
-    sync.record(r).result()
+    with pytest.raises(R.DbError) as e:
+        repo.get_current_stock()
+    assert e.value.retryable and repo.clients._reader is None
     db.down = False
-    assert "pkg_only_in_result" not in config.ITEMS                      # 이 프로세스의 품목 목록에도 없음
-    sync.flush()
-    assert db.food_item["pkg_only_in_result"]["food_name"] == "계란"
+    assert repo.get_current_stock() == [] and db.connects == 2
 
 
-def test_missing_schema_is_reported_clearly():
-    e = classify(APIError({"message": "Could not find the table 'public.food_item' in the schema cache", "code": "PGRST205"}))
-    assert e.kind == "missing_schema" and "schema.sql" in e.message and not e.retryable
-    assert classify(APIError({"message": "Could not find the function", "code": "PGRST202"})).kind == "missing_schema"
+def test_is_uuid():
+    assert pg_client.is_uuid(str(uuid.uuid4())) and not pg_client.is_uuid("x") and not pg_client.is_uuid(None)
+    assert not pg_client.is_uuid(uuid.uuid4().hex)
