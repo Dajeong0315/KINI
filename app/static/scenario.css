@@ -47,6 +47,16 @@
   gap: 8px;
 }
 .picker-actions { gap: 14px; }
+.recommendation-picker-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.recommendation-picker-heading > .scenario-field { color: var(--muted); }
+.recommendation-conditions {
+  display: grid;
+  width: 100%;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
 .badge {
   display: inline-flex;
   align-items: center;
@@ -151,6 +161,7 @@
   align-items: start;
 }
 .scenario-controls > button, .recommendation-controls > button { justify-self: start; }
+.recommendation-conditions > .recommendation-controls { align-items: end; }
 .scenario-field {
   display: flex;
   flex-direction: column;

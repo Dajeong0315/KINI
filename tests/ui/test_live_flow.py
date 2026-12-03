@@ -273,7 +273,7 @@ def test_menu_voice_updates_recommendations_without_confirmation(live, browser_p
     assert voice_request['recording'] == 'microphone capture'
     assert voice_request['conditions']['participant_ids'] == [3]
     assert voice_request['requestId'] > 0
-    assert page.get_by_label('조리 제한 (분)').input_value() == '20'
+    assert page.get_by_label('조리 제한 시간 (분)').input_value() == '20'
 
 
 @pytest.mark.parametrize('device, extra_ingredients', [
@@ -454,8 +454,15 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     page.get_by_role('button', name='둘째', exact=True).click()
     page.locator('[data-view-link=recommend]').click()
     assert page.get_by_role('button', name='둘째', exact=True).get_attribute('aria-pressed') == 'true'
-    page.get_by_role('button', name='전체 선택', exact=True).click()
-    assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 4
+    select_all = page.get_by_role('checkbox', name='전체 선택', exact=True)
+    assert select_all.evaluate('(input) => input.indeterminate')
+    select_all.press('Space')
+    assert select_all.is_checked()
+    assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 3
+    select_all.press('Space')
+    assert not select_all.is_checked()
+    assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 0
+    assert page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).is_disabled()
     assert not page.evaluate('localStorage.length || sessionStorage.length')
     page.context.clear_cookies()
     page.goto(base + '/fridge#profile')
@@ -640,21 +647,36 @@ def test_terminal_states_never_show_previous_candidates(live, browser_page):
     page=browser_page
     open_recommend(page,base)
     request_recommend(page)
-    page.get_by_text('추천 조건', exact=True).click()
-    page.get_by_label('조리 제한 (분)').fill('1')
-    page.get_by_label('조리 제한 (분)').press('Tab')
+    controls = page.get_by_role('region', name='추천 조건', exact=True)
+    limit = controls.get_by_label('조리 제한 시간 (분)')
+    purchase = controls.get_by_role('checkbox', name='부족한 재료 구매 가능', exact=True)
+    assert limit.is_visible() and purchase.is_visible()
+    assert controls.locator('input, select, textarea').count() == 2
+    limit.fill('241')
     request_recommend(page)
+    assert page.get_by_role('alert').inner_text() == '조리 제한 시간은 1~240분으로 입력해 주세요.'
+    limit.fill('1')
+    purchase.uncheck()
+    with page.expect_request(lambda request: request.method == 'POST' and request.url.endswith('/api/recommendations')) as recommendation:
+        request_recommend(page)
+    payload = recommendation.value.post_data_json
+    assert payload['participant_ids'] == [3]
+    assert payload['cook_time_limit_minutes'] == 1 and payload['purchase_allowed'] is False
+    assert payload['meal_type'] == 'dinner' and payload['excluded_ingredients'] == []
     assert page.locator('#recommendation-status').get_attribute('data-state') == 'no_safe_recommendation'
     assert page.locator('.recipe-option').count() == 0
-    page.get_by_label('조리 제한 (분)').fill('30')
-    page.get_by_label('조리 제한 (분)').press('Tab')
-    page.get_by_label('제외 재료 (쉼표 구분)').fill('010-1234-5678')
-    page.get_by_label('제외 재료 (쉼표 구분)').press('Tab')
+    limit.fill('30')
+    purchase.check()
+
+    def add_private_filter(route):
+        payload = {**route.request.post_data_json, 'excluded_ingredients': ['010-1234-5678']}
+        route.fulfill(response=route.fetch(post_data=json.dumps(payload)))
+
+    page.route('**/api/recommendations', add_private_filter)
     request_recommend(page)
     assert page.locator('#recommendation-status').get_attribute('data-state') == 'privacy_blocked'
     assert page.locator('.reason-card').count() == 0
-    page.get_by_label('제외 재료 (쉼표 구분)').fill('')
-    page.get_by_label('제외 재료 (쉼표 구분)').press('Tab')
+    page.unroute('**/api/recommendations', add_private_filter)
     mode['error']=True
     request_recommend(page)
     assert page.locator('#recommendation-status').get_attribute('data-state') == 'api_error'

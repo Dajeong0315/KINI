@@ -24,7 +24,6 @@
     familyMessage = "",
     reportMember = "all",
     reportPeriod = "week",
-    recommendationOptionsOpen = false,
     profileOptionsOpen = false,
     dialogTrigger = null,
     cookingGuide = null,
@@ -301,7 +300,7 @@
     root.append(p);
     return p;
   }
-  function memberPicker(withAll = false) {
+  function memberPicker() {
     const group = node("div", undefined, "member-buttons");
     group.setAttribute("role", "group");
     group.setAttribute("aria-label", "식사 대상 선택");
@@ -315,10 +314,6 @@
       choice.disabled = busy || active();
       group.append(choice);
     };
-    if (withAll && members.length) {
-      const all = s.selected.length === members.length;
-      toggle("전체 선택", all, all ? [] : members.map(member => member.id));
-    }
     for (const member of members) {
       const selected = s.selected.includes(member.id);
       toggle(member.name, selected, selected
@@ -453,8 +448,9 @@
   function requestRecommendation(more) {
     stopMenuVoice();
     return run(() => {
-      if (!Number.isInteger(conditions.cook_time_limit_minutes) || conditions.cook_time_limit_minutes < 1)
-        throw Error("조리 시간을 확인해 주세요.");
+      const minutes = conditions.cook_time_limit_minutes;
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240)
+        throw Error("조리 제한 시간은 1~240분으로 입력해 주세요.");
       const pending = api.recommend(conditions, more);
       render();
       return pending;
@@ -463,37 +459,49 @@
   function recommendation(root) {
     heading(root, "메뉴 추천", "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요.");
     const picker = panel(root, "식사 대상");
+    const pickerHeading = node("div", undefined, "recommendation-picker-heading");
+    pickerHeading.append(picker.firstElementChild);
+    const members = s.household.members;
+    const memberChoices = memberPicker();
+    memberChoices.id = "recommendation-member-choices";
+    if (members.length) {
+      const selectAll = checkbox("전체 선택");
+      selectAll.input.id = "recommendation-select-all";
+      selectAll.input.setAttribute("aria-controls", memberChoices.id);
+      selectAll.input.checked = s.selected.length === members.length;
+      selectAll.input.indeterminate = s.selected.length > 0 && !selectAll.input.checked;
+      selectAll.input.disabled = busy || active();
+      selectAll.input.onchange = async () => {
+        stopMenuVoice();
+        const next = selectAll.input.checked ? members.map(member => member.id) : [];
+        await run(() => api.selectMembers(next));
+        $("#recommendation-select-all")?.focus({ preventScroll: true });
+      };
+      pickerHeading.append(selectAll.wrap);
+    }
     const actions = node("div", undefined, "picker-actions");
     const submit = button(s.result?.status === "recommendations_available" ? "다시 추천받기" : "맞춤 메뉴 추천받기",
       () => requestRecommendation(false), "primary");
     submit.disabled = busy || active() || !s.selected.length;
     actions.append(note(`${s.selected.length}명 선택`), submit);
     if (active() || hasStandaloneGuide()) actions.append(button("진행 중인 조리 보기", () => go("cook")));
-    picker.append(memberPicker(true), actions);
+    picker.append(pickerHeading, memberChoices, actions);
 
-    const options = node("details", undefined, "options");
-    options.id = "recommendation-options";
-    options.open = recommendationOptionsOpen;
-    options.append(node("summary", "추천 조건"));
-    const controls = node("div", undefined, "scenario-controls");
-    controls.id = "recommendation-controls";
-    const meal = field("끼니", {
-      value: conditions.meal_type,
-      options: [["breakfast", "아침"], ["lunch", "점심"], ["dinner", "저녁"]],
-    });
-    const time = field("조리 제한 (분)", { type: "number", value: conditions.cook_time_limit_minutes, min: 1, max: 240 });
+    const options = node("section", undefined, "recommendation-conditions");
+    const optionsTitle = node("h3", "추천 조건");
+    optionsTitle.id = "recommendation-conditions-title";
+    options.setAttribute("aria-labelledby", optionsTitle.id);
+    const controls = node("div", undefined, "recommendation-controls");
+    const time = field("조리 제한 시간 (분)", { type: "number", value: conditions.cook_time_limit_minutes, min: 1, max: 240 });
     const purchase = checkbox("부족한 재료 구매 가능");
-    const exclude = field("제외 재료 (쉼표 구분)", { value: conditions.excluded_ingredients.join(", ") });
     purchase.input.checked = conditions.purchase_allowed;
     const results = node("div", undefined, "recommendation-results");
-    for (const f of [meal, time, exclude, purchase]) {
+    for (const f of [time, purchase]) {
       f.input.disabled = busy || active();
       f.input.oninput = () => {
         stopMenuVoice();
-        conditions.meal_type = meal.input.value;
         conditions.cook_time_limit_minutes = Number(time.input.value);
         conditions.purchase_allowed = purchase.input.checked;
-        conditions.excluded_ingredients = exclude.input.value.split(",").map(value => value.trim()).filter(Boolean);
         if (!s.result) return;
         api.invalidate();
         submit.textContent = "맞춤 메뉴 추천받기";
@@ -501,7 +509,7 @@
       };
       controls.append(f.wrap);
     }
-    options.append(controls);
+    options.append(optionsTitle, controls);
     picker.append(options);
     root.append(results);
     recommendationResult(results);
@@ -2645,7 +2653,6 @@
   }
 
   function render() {
-    recommendationOptionsOpen = $("#recommendation-options")?.open ?? recommendationOptionsOpen;
     profileOptionsOpen = $("#profile-options")?.open ?? profileOptionsOpen;
     const shell = $("#app-shell");
     const main = $("#main-content");
