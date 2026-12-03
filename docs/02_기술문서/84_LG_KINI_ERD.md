@@ -8,14 +8,14 @@
 - 구조 근거: [초기 구축 SQL](../../deploy/lg-kini-greenfield/20261203060210_kini_greenfield.sql), [식이섬유 JSON 이관 SQL](../../deploy/lg-kini-greenfield/20261203063927_kini_nutrition_fiber_jsonb.sql).
 - 후속 구조 근거: [총 조리시간 보완 SQL](../../deploy/lg-kini-greenfield/20261203080228_kini_recipe_time_details.sql).
 - 대조 근거: 2026-12-03 새 LG_KINI의 컬럼·제약·인덱스·함수·RLS·테이블 권한·마이그레이션 이력을 읽기 전용 조회했다.
-- 업무 범위는 `kini_private` 9개·101컬럼, `public` 5개·56컬럼, `sources` 5개·27컬럼으로 총 19개·184컬럼이다. 외래키는 복합키를 포함해 24개다.
+- 초기 구축의 핵심 업무 범위는 `kini_private` 9개·101컬럼, `public` 5개·50컬럼, `sources` 5개·27컬럼으로 총 19개·178컬럼이다. 외래키는 복합키를 포함해 24개다.
 - 이전 39테이블 설계와 기존 운영 DB의 015 마이그레이션 설명을 이 폴더에서 교체했다. 과거 내용은 Git 이력에 남는다. 운영 앱의 기존 DB·마이그레이션·연결 설정은 변경하지 않는다.
 
 ## ERD-LGK-001 가구·재고·추천·조리·식사
 
 확대·다운로드: [가구·재고 관계도 SVG](84_erd_household.svg).
 
-실선은 실제 외래키다. 엔터티 이름의 `kini_private_`·`public_`·`sources_`는 스키마를 구분한다. 그림은 키 중심 요약이며 전체 184컬럼과 제약은 [DBML](37_erd.dbml)·[테이블 정의서](56_테이블정의서.md)에 있다.
+실선은 실제 외래키다. 엔터티 이름의 `kini_private_`·`public_`·`sources_`는 스키마를 구분한다. 그림은 키 중심 요약이며 전체 178컬럼과 제약은 [DBML](37_erd.dbml)·[테이블 정의서](56_테이블정의서.md)에 있다.
 
 ```mermaid
 erDiagram
@@ -104,7 +104,7 @@ erDiagram
   public_recipes {
     text id PK
     text name
-    int4 total_cook_time_minutes
+    int4 estimated_cook_time_minutes
     uuid release_id FK
     text external_id FK
   }
@@ -187,6 +187,10 @@ erDiagram
 3. 추천·조리·재고·식사·알림 및 영양 재계산의 JSON 계약과 전체 앱 흐름을 검증한다. 테이블 존재만으로 요구사항 구현 완료로 보지 않는다.
 4. 미연결 재료·확인되지 않은 인분·수량·개인 소비기한 등의 NULL을 어떤 원천으로 보완할지 결정한다. 확인되지 않은 값은 임의 추정하지 않는다.
 
-## ERD-LGK-005 조리시간 보완
+## ERD-LGK-005 조리시간 단일화
 
-`public.recipes`에 총 시간 생성열과 산정 근거·원문 단계 시간합·규칙 버전 4컬럼을 추가했다. 물리 FK는 24개로 동일하다. [조리시간 보완](49_식약처_조리시간.md)을 따른다.
+레시피 시간은 `estimated_cook_time_minutes` 하나다. 상태·근거·이전 값은 `sources.evidence`에서 관리하고, cooking JSON의 중복 시간 키는 제거했다.
+
+## SRC-LGK-002 실용 조리시간 후속 변경
+
+마이그레이션 `20261203083039`로 레시피 시간은 estimated_cook_time_minutes 하나로 통일했다. [최신 시간 기준과 전후 분석](49_식약처_조리시간.md)을 따른다. 이 문서의 핵심 ERD는 기존 19개 테이블·178컬럼·24외래키 범위다. 별도 재고 연동 작업의 fridge_stock·stock_event 테이블과 current_stock 조회 뷰는 이 ERD 범위에 포함하지 않는다. 병행 작업 영역의 권한·함수·앱 전환 상태는 별도 적용 이력을 확인한다.
