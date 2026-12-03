@@ -2,6 +2,8 @@
 
 2026-12-03 · 담당 김재웅 · 새 Supabase `LG_KINI` · 기준 브랜치 `feat/jaewoong/lg-kini-db-handoff`
 
+스키마와 테이블의 역할·용도는 [스키마·테이블 정리 PDF](./LG_KINI_스키마_테이블_정리_2026-12-03.pdf)에 정리했다. 새 `LG_KINI`의 12개 스키마와 61개 기본 테이블을 다루며, 데이터 건수는 2026-12-03 NULL 점검 문서의 스냅샷이다.
+
 ## 다음 창에서 이어가기
 
 - 팀 저장소는 `Dajeong0315/KINI`, 개인 포크는 `brian180099/KINI`다. 두 저장소의 `feat/jaewoong/lg-kini-db-handoff`는 같은 변경을 가리킨다. 팀 기준점은 `29e5623`이다.
