@@ -1,6 +1,6 @@
 # 배포 안내
 
-2026-12-03 문서 정리. 기존 `deploy/b/README.md`의 B 실행기 설치·복구 설명을 이 파일로 통합했다. 설치 스크립트와 설정 파일 위치는 `deploy/b/`를 유지한다. 아래 명령은 별도 표시가 없으면 **저장소 루트** 기준이다.
+API 서버 배포 자산은 `deploy/api/`에 모읍니다. 설치·실행·복구 안내는 이 문서 한 곳에서 관리하며 아래 명령은 별도 표시가 없으면 **저장소 루트** 기준입니다. 기존 설치 서버와의 호환을 위해 systemd 서비스명 `kini-b`와 `/etc/kini-b`·`/opt/kini-b` 경로는 유지합니다.
 
 ## 공통 환경 설정
 
@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 로컬 개발 | `python -m app.main` | [루트 README](../README.md)의 화면 실행 절차 |
 | 일반 서버 준비 구성 | `deploy/kini.service`, 루트 `.env.example` | [환경 설정](../docs/03_실행가이드/66_environment.md)과 DB 검증·마이그레이션 절차 |
-| B 서버 실행기 | `app.b_runtime`, `deploy/b/` | 아래 설치·모드·점검·복구 절차 |
+| B 서버 실행기 | `app.b_runtime`, `deploy/api/` | 아래 설치·모드·점검·복구 절차 |
 
 이전 DB 준비 원문은 Git 이력에서 확인한다. 아래 B 설명은 2026-11-27에 작성된 실행기 도입 기록을 보존한다. 당시의 ‘미완료’, ‘기본 비활성’, 모델명·제한시간·허용 경로를 현재 배포값으로 단정하지 않는다. 후속 구현·검증은 다음 문서를 먼저 확인한다.
 
@@ -77,7 +77,7 @@
 sudo apt-get update
 sudo apt-get install -y python3-venv curl
 # /opt/kini-b/releases/<commit>에 소스 배치 후 해당 디렉터리에서:
-sudo sh deploy/b/install.sh
+sudo sh deploy/api/install.sh
 sudo ln -s /opt/kini-b/releases/<commit> /opt/kini-b/current
 # 새 합성 DB를 전용 계정으로 초기화. 로그인/비밀번호는 대화형 입력, 출력 없음.
 sudo -u kini-b env KINI_DB_BACKEND=sqlite KINI_DB_PATH=/var/lib/kini-b/synthetic.sqlite3 \
