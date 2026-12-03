@@ -12,8 +12,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from fridge_vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
-from fridge_vision.kini_result_bridge import submit_result
+from modules.vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
+from modules.vision.kini_result_bridge import submit_result
 
 
 def main():
