@@ -193,4 +193,3 @@ ALTER TABLE public.recipes ADD CONSTRAINT recipes_time_estimate_details_check CH
         AND estimated_cook_time_minutes>=cook_time_step_total_minutes
         AND btrim(cook_time_estimate_version)<>'')) NOT VALID;
 ALTER TABLE public.recipes VALIDATE CONSTRAINT recipes_time_estimate_details_check;
-
