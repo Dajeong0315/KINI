@@ -1,0 +1,17 @@
+# LG_KINI 초기 구축 SQL
+
+이 디렉터리는 새 Supabase 프로젝트 `LG_KINI`에 적용된 SQL의 보관본이다. 기존 팀 앱은 `scripts/run_migrations.py`에서 `db/migrations/*.sql`을 읽는다. 새 프로젝트용 파일은 그 경로와 Supabase CLI 기본 마이그레이션 경로 밖에 둔다.
+
+| 적용 순서 | 파일 | 내용 |
+| --- | --- | --- |
+| 1 | [20261203060210_kini_greenfield.sql](./20261203060210_kini_greenfield.sql) | 업무 스키마·카탈로그·가족과 재고·출처 관리, RLS와 역할 권한 |
+| 2 | [20261203063927_kini_nutrition_fiber_jsonb.sql](./20261203063927_kini_nutrition_fiber_jsonb.sql) | 식이섬유를 영양 JSON으로 이관하고 조건이 맞는 기존 음식 영양을 보완 |
+| 3 | [20261203080228_kini_recipe_time_details.sql](./20261203080228_kini_recipe_time_details.sql) | 총 시간 생성열·근거 3컬럼 추가 및 레시피 1,152건 예상시간 보완 |
+
+세 버전 모두 실제 `LG_KINI`의 Supabase 마이그레이션 이력에 등록돼 있다. 적용된 DB의 이력을 다시 확인하고 필요한 후속 변경만 새 버전으로 작성한다.
+
+빈 PostgreSQL 17 검증 DB에서 Supabase 호환 역할 `anon`, `authenticated`, `service_role`을 만든 뒤 적용 순서대로 검증할 수 있다. 첫 SQL은 `public`의 테이블 권한과 RLS에 영향을 주므로 기존 객체가 없는 격리 환경을 사용한다. 두 번째 SQL의 영양 보완은 일치하는 원천 데이터가 적재되어 있을 때 작동한다. 데이터 출처, 현재 상태 및 앱 전환 조건은 [DB 인수인계](../../docs/02_기술문서/86_LG_KINI_DB_인수인계.md)에 있다.
+
+## 조리시간 검증과 복원
+
+[산정·검증 기록](../../docs/02_기술문서/49_식약처_조리시간.md)을 따른다. `recipe_time_backfill_v2.sql`은 재계산용, `recipe_time_verification.sql`은 같은 격리 세션의 검증용, `recipe_time_rollback_v2.sql`은 보상 원복 템플릿이다. 세 파일 모두 자동 마이그레이션 실행 대상이 아니며 명시적인 트랜잭션 안에서 실행한다. 최초 두 SQL 후 3번을 적용하면 19테이블·184컬럼이 된다.

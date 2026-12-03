@@ -474,5 +474,14 @@
   "team-logs/2026-12-02/조민준.md": "docs/04_작업기록/2026-12-02_팀작업기록.md",
   "docs/01_제출문서/05_서비스흐름도/UC-03_가족_조건에_맞는_메뉴_선택하기.md": "docs/01_제출문서/05_서비스흐름도/05_01_UC-03_가족_조건에_맞는_메뉴_선택하기.md",
   "docs/01_제출문서/05_서비스흐름도/UC-04_음성_도움으로_요리하고_사용_재료_확인하기.md": "docs/01_제출문서/05_서비스흐름도/05_02_UC-04_음성_도움으로_요리하고_사용_재료_확인하기.md",
-  "docs/01_제출문서/05_서비스흐름도/UC-05_가족의_식사·섭취량_기록과_삭제하기.md": "docs/01_제출문서/05_서비스흐름도/05_03_UC-05_가족의_식사·섭취량_기록과_삭제하기.md"
+  "docs/01_제출문서/05_서비스흐름도/UC-05_가족의_식사·섭취량_기록과_삭제하기.md": "docs/01_제출문서/05_서비스흐름도/05_03_UC-05_가족의_식사·섭취량_기록과_삭제하기.md",
+  "docs/jaewoong/09_데이터/ERD.md": "docs/02_기술문서/84_LG_KINI_ERD.md",
+  "docs/jaewoong/09_데이터/README.md": "docs/02_기술문서/85_LG_KINI_데이터설계.md",
+  "docs/jaewoong/09_데이터/erd_catalog.svg": "docs/02_기술문서/84_erd_catalog.svg",
+  "docs/jaewoong/09_데이터/erd_household.svg": "docs/02_기술문서/84_erd_household.svg",
+  "docs/jaewoong/lg-kini-db-handoff/README.md": "docs/02_기술문서/86_LG_KINI_DB_인수인계.md",
+  "docs/jaewoong/lg-kini-db-handoff/GREENFIELD.md": "docs/02_기술문서/87_LG_KINI_초기구축.md",
+  "docs/jaewoong/lg-kini-db-handoff/NULL_AUDIT_2026-12-03.md": "docs/02_기술문서/88_LG_KINI_NULL_점검_2026-12-03.md",
+  "docs/jaewoong/lg-kini-db-handoff/NUTRITION_BACKFILL.md": "docs/02_기술문서/89_LG_KINI_영양보완.md",
+  "docs/jaewoong/lg-kini-db-handoff/LG_KINI_스키마_테이블_정리_2026-12-03.pdf": "docs/02_기술문서/86_LG_KINI_스키마_테이블_정리_2026-12-03.pdf"
 }
