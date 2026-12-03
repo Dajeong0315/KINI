@@ -8,6 +8,8 @@ import json
 import math
 
 from .ai.private_ranking import profile_goal_codes
+from .weekly_preferences import load_preferences, score_preferences
+from .recipe_instructions import linked_recipe_id
 from .family_meals import known_food_conflict
 from .freshness import assess_inventory
 from .meal_reporting import kst_today
@@ -53,6 +55,7 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
     catalog = service()
     context, rows = catalog.recommendation_rows(db)
     today = kst_today()
+    preference_state = load_preferences(db, req['household_id'], people, today=today)
     stock = [dict(r) for r in db.execute('''SELECT x.*,i.name,i.canonical_name
         FROM inventory_items x JOIN ingredients i ON i.id=x.ingredient_id
         WHERE x.household_id=? AND i.active=TRUE ORDER BY x.id''', (req['household_id'],))]
@@ -118,6 +121,9 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
                     '재료·제품 성분표와 실제 보유량을 확인해 주세요. 재고 충족은 검증 전입니다.']
         if time is None: warnings.append('조리 시간이 없어 요청한 시간 내 완료 여부는 확인이 필요합니다.')
         if row['servings'] is None: warnings.append('레시피 전체 인분이 없어 가족 수에 맞춘 재료량 확인이 필요합니다.')
+        history_id = linked_recipe_id(db, external)
+        personal_score, applied, ignored, recurring = score_preferences(
+            preference_state, people, history_id, parsed.names)
         candidate = {'recipe_id': None, 'catalog_recipe_id': external,
             'catalog_release_id': str(row['release_id']), 'candidate_key': 'catalog:' + external,
             'name': row['name'], 'cook_time_minutes': time, 'nutrition_per_serving': nutrition,
@@ -125,10 +131,13 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
             'purchase_missing_g': None, 'stock_status': 'unverified', 'matched_inventory_names': matched,
             'unconfirmed_ingredient_names': missing, 'ingredients_text': text,
             'data_quality': 'confirmation_required', 'requires_confirmation': True, 'warnings': warnings,
-            'adjustments': [], 'personalization_score': 0, 'combination_support': support,
+            'adjustments': [], 'personalization_score': personal_score, 'combination_support': support,
+            'applied_preference_signals': applied, 'ignored_preference_signals': ignored,
             'ranking_facts': {'disliked_matches': int(dislikes), 'liked_matches': int(likes),
                 'inventory_matches': len(matched), 'vegetable_ingredient_mentions': vegetable_mentions,
-                'menu_role': menu_role, 'recent_meals_7d': 0, 'history_known': False},
+                'menu_role': menu_role, 'recent_meals_7d': len(preference_state['recent'].get(history_id, ())),
+                'history_known': history_id is not None, 'learned_preference_score': personal_score,
+                'recurring_weekly': recurring},
             'source': {'provider': 'mfds_recipe', 'release_id': str(row['release_id']), 'external_id': external}}
         candidates.append(candidate)
     # Transparent bounded retrieval, followed by actual AI ordering. Rotate
@@ -150,6 +159,8 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
     if goals & {'sodium_management', 'sodium_awareness'}:
         criteria.append(lambda c: c['nutrition_per_serving']['sodium_mg'] / c['nutrition_per_serving']['energy_kcal'])
     criteria.append(lambda c: (c['ranking_facts']['disliked_matches'], -c['ranking_facts']['liked_matches']))
+    if any(c['personalization_score'] for c in candidates):
+        criteria.insert(0, lambda c: (c['ranking_facts']['disliked_matches'], -c['personalization_score']))
     ordered = [iter(sorted(candidates, key=lambda c: (criterion(c), c['candidate_key']))) for criterion in criteria]
     pool, seen = [], set()
     while len(pool) < min(4, len(candidates)):

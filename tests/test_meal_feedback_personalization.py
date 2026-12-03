@@ -55,7 +55,7 @@ def test_edit_skip_and_guidance_change_next_recommendation_not_safety(tmp_path, 
         capped = recommend(db, request(), persist=False)
         limited = next(c for c in capped['recommendations'] if c['recipe_id'] == 501)
         assert limited['personalization_score'] == 15
-        assert limited['applied_preference_signals'][-1]['adjustment'] == 0
+        assert limited['applied_preference_signals'] == []  # no second taste contribution
     service.put(token, 201, 11, dict(status='submitted', expected_revision=1, ratings={'taste':'taste_dissatisfied'}))
     changed = recommend(db, request(), persist=False)
     assert changed['recommendations'][0]['recipe_id'] == 502

@@ -1,24 +1,75 @@
-# KINI MVP Supabase 적용 대조
+# LG_KINI Supabase 구현 대조
 
-2026-12-01 · GitHub 코드 기준 `c269f63` · 데이터 설계 기준 `bb84fba` · 운영 앱 스키마 마이그레이션 `015_mvp_data_foundation`
+2026-12-03 · 새 Supabase `LG_KINI` (`rgmtyjsmojsfqzdzawvu`) · 실제 적용 구조 기준
 
-설계의 39개 테이블을 별도로 복제하지 않고, 운영의 가구·구성원·레시피·재고·조리·식사·영양 테이블을 참조하는 추가 테이블 18개와 DB 함수 4개를 적용했습니다. 기존 데이터의 이관·자동 변환·재계산은 수행하지 않았습니다. 스키마는 `kini_private`입니다.
+## SRC-LGK-001 근거와 범위
 
-| 요구사항 | Supabase에 적용한 내용 | 후속 수정·보완 |
+- 상위 요구사항: [기능·비기능 요구사항](../01_제출문서/04_기능_비기능요구사항.md). 아래 FR 연결은 데이터가 지원하는 요구사항이며 앱 구현 완료를 뜻하지 않는다.
+- 구조 근거: [초기 구축 SQL](../../deploy/lg-kini-greenfield/20261203060210_kini_greenfield.sql), [식이섬유 JSON 이관 SQL](../../deploy/lg-kini-greenfield/20261203063927_kini_nutrition_fiber_jsonb.sql).
+- 후속 구조 근거: [총 조리시간 보완 SQL](../../deploy/lg-kini-greenfield/20261203080228_kini_recipe_time_details.sql).
+- 대조 근거: 2026-12-03 새 LG_KINI의 컬럼·제약·인덱스·함수·RLS·테이블 권한·마이그레이션 이력을 읽기 전용 조회했다.
+- 초기 구축의 핵심 업무 범위는 `kini_private` 9개·101컬럼, `public` 5개·50컬럼, `sources` 5개·27컬럼으로 총 19개·178컬럼이다. 외래키는 복합키를 포함해 24개다.
+- 이전 39테이블 설계와 기존 운영 DB의 015 마이그레이션 설명을 이 폴더에서 교체했다. 과거 내용은 Git 이력에 남는다. 운영 앱의 기존 DB·마이그레이션·연결 설정은 변경하지 않는다.
+
+
+## IMP-LGK-001 적용 이력
+
+| 버전 | 이름 | 상태 |
 |---|---|---|
-| 가구·구성원·동의 · FR-003·126·136~142 | 기존 BIGINT 가구·구성원 키 유지. `consent_records`와 `member_profile_state` 추가. 로그와 초안의 복합 키로 가구와 사용자의 일치 확인. | 기존 대표 계정·권한을 재사용하고, 등록·수정·삭제 API가 동의 및 명시적 알레르기 상태를 쓰도록 연결. 기존 알레르기 목록 없음은 `none`으로 소급하지 않음. |
-| 식사 초안·확정 · FR-066~083·173~177 | `meal_drafts`, `meal_draft_items`, `meal_save_requests`, `meal_save_results`, `meal_intake_state`, `member_meal_skips` 추가. 요청 키·본문 해시로 중복을 구분하고 미저장 확인 후 명시적 재시도만 허용. | 앱의 최종 확인·저장 결과 재조회·기존 식사 쓰기를 같은 트랜잭션 경계로 연결. 먹지 않음 기록과 실제 식사 기록을 서로 갱신하는 화면·API 정책 필요. 과거 실제 날짜·끼니가 없는 행은 추정해 채우지 않음. |
-| 개인 영양·재계산 · FR-078~105·131·133 | `nutrition_intake_status`와 `nutrition_recalc_jobs` 추가. 버전을 검사하고 현재의 대기 항목만 한 번 갱신. 영양 계산값은 기존 `nutrition_intakes`에 한 번만 기록. | 데이터 변경 감지와 재계산 워커를 연결하고, 기존 상태 없는 영양 행과 새 대기 행을 집계·조회에서 구분. 상태와 기준 버전 우선순위를 검증. |
-| 누락 안내 · FR-106~120·161~165 | `meal_reminder_settings`, `meal_reminders`, `meal_reminder_deliveries` 추가. 구성원·날짜·끼니에 대해 안내 건을 공유하고 같은 전달 주기에서 접점별 성공을 한 번만 허용. | 스케줄러·역할 화면·음성 전달 연결. 한국 시간, 나중에 30분, 조리 중 억제, 무응답 재촉 금지, 기존 식사 상태와의 대조를 서비스에서 검증. |
-| 실제 재고 차감·복구 · FR-147~160 | `inventory_restore_offers`와 `inventory_restore_items` 추가. 운영에서 여러 실제 차감 이벤트를 연결한 조리 4건을 확인해, 조리와 차감 이벤트의 기존 관계는 유지하고 원본 차감 항목당 복구 행을 한 개로 제한. | 기존 차감 상세의 g 표현을 개수로 소급 변환하지 않음. 사용자가 확인한 원래 수량·단위를 전달하고, 선택 항목 복구와 재고 증가를 같은 인증된 트랜잭션으로 연결해야 함. |
-| Part 3 성과 · KPI-01~13 | `evaluation_runs`, `event_log`, `ai_call_log` 추가. 시도·호출 상관관계, 지연·실패·토큰 카운트를 보관할 정형 구조 및 중복 키를 적용. | 로그 0건. 실제 이벤트와 AI 호출을 기록하는 서버 계측 및 승인된 평가표본·보관 기간·열람 권한 확정 필요. 기존 일별 `kini_daily_metrics`는 별도 집계로 유지. |
-| 원천 식품·추천·조리 | 식자재/사진용 음식/레시피 조회 뷰 및 기존 테이블 재사용. 가구·조리·식사 대표 키를 바꾸지 않음. | 추천·조리 자체가 새 스키마로 전환됐다고 보지 않음. 조건 미확인·대체안·원문 비보관 정책을 별도 앱 검수. |
+| 20261203060210 | kini_greenfield | 새 프로젝트에 적용됨 |
+| 20261203063927 | kini_nutrition_fiber_jsonb | 새 프로젝트에 적용됨 |
+| 20261203080228 | kini_recipe_time_details | 당시 총 시간·근거 4컬럼 추가(후속 버전에서 정리) |
+| 20261203083039 | kini_recipe_practical_time | 예상 시간 단일 칼럼 및 준비 재료 기준 재산정 |
 
-네 DB 함수는 `begin_meal_save`, `finish_meal_save`, `get_meal_save_result`, `apply_nutrition_recalculation`입니다. 기존 앱 쓰기 경로에 아직 호출을 연결하지 않았습니다. 새 테이블은 모두 RLS를 사용하며, 기존 `kini_app`의 포괄 정책이 이 테이블들에 상속되지 않게 했습니다. 앱 연동 시 서버에서 인증된 가구를 결정하고 필수 기능에 필요한 권한만 부여합니다. 익명·Data API 클라이언트에 직접 앱 데이터 권한을 주지 않습니다.
+업무 테이블 19개·178컬럼·24외래키·초기 업무 함수 8개를 확인했던 범위다. 별도 앱 접근 함수의 후속 추가는 해당 적용 이력을 확인한다. SQL은 [deploy/lg-kini-greenfield](../../deploy/lg-kini-greenfield)에 보관하며 기존 운영 앱의 `db/migrations` 실행 대상 밖에 있다. 이미 적용된 초기 SQL을 기존 DB에 재실행하지 않는다.
 
-검증은 운영 PostgreSQL의 테이블·권한·마이그레이션 상태 조회와 격리 PostgreSQL의 가상 자료 시험으로 나눴습니다. 운영에서 신규 18개와 RLS 18개, 함수 4개를 확인했고, 기존 앱 계정 식자재 3,645건, 김밥 3건, 레시피 1,152건 및 기존 식사 항목 조회가 성공했습니다. 운영에서 가상 행동·AI 로그의 연결을 확인하고 테스트 행을 롤백했습니다. 기존 앱 역할에서 신규 저장 함수를 실행할 수 없는 것도 확인했습니다. 격리 시험은 같은 요청 재전송, 서로 다른 가구 차단, 미저장 수동 재시도, 최신 버전 계산, 확인한 0 보존, 삭제 후 재계산 차단, 중복 AI 호출과 삭제 상태를 확인했습니다.
+## IMP-LGK-002 스키마별 역할과 실제 권한
 
-## 적용 파일
+| 스키마 | 역할 | RLS | anon / authenticated 직접 테이블 권한 | service_role 실제 테이블 권한 |
+|---|---|---|---|---|
+| kini_private | 가구별 개인 업무 데이터 9개 | 9개 모두 ON | 없음 | SELECT·INSERT·UPDATE·DELETE |
+| public | 공통 카탈로그 5개 | 5개 모두 ON | 없음 | SELECT·INSERT·UPDATE·DELETE·TRUNCATE·REFERENCES·TRIGGER |
+| sources | 출처·버전·원문·근거 5개 | 5개 모두 ON | 없음 | SELECT |
 
-- [015_mvp_data_foundation.sql](../../app/db/migrations/015_mvp_data_foundation.sql)은 체크인용 마이그레이션 원본입니다. 운영에는 이미 적용됐습니다. 기존 운영의 용량 보호 트리거가 있는 레거시 영양·식사 쓰기를 연결할 때는 해당 워커 역할로 용량 검사 함수 실행과 실제 트랜잭션을 함께 검증합니다. 이번 마이그레이션 이력 기록은 DB 관리자 역할로 처리했습니다.
-- 새 환경은 기존 001~014와 함께 같은 앱 스키마의 정식 마이그레이션 순서로 적용합니다.
+이는 초기 인수인계 당시 `information_schema.role_table_grants`를 조회한 스냅샷이다. 별도 앱 접근 작업 이후의 권한은 해당 적용 이력과 현재 DB에서 확인한다. 초기 SQL의 명시적 GRANT는 public에 SELECT를 추가하지만, 기존 기본 권한까지 회수하지 않으므로 public의 service_role 쓰기 권한이 남아 있다. service_role을 읽기 전용 역할로 해석하지 않는다. 이번 작업은 권한을 변경하지 않았다.
+
+## IMP-LGK-003 함수와 검증
+
+| 함수 (kini_private) | 용도 |
+|---|---|
+| apply_inventory_event | 요청 키·해시를 확인하고 재고 이벤트를 한 번 적용 |
+| validate_private_row | JSON 형태·가구 소유·수량·상태·영양 계약 검증 트리거 |
+| protect_embedded_references | JSON 참조와 재고 이력을 고려한 부모 삭제 제한 |
+| member_belongs | 구성원이 해당 가구 소속인지 검사 |
+| valid_recipe_ref | source / id / version 레시피 참조 형태 검사 |
+| json_shape | JSON 객체·배열 형태 검사 |
+| finite_nonnegative | 유한한 0 이상 수치 검사 |
+| assert_json | 검증 실패 시 예외 발생 |
+
+## IMP-LGK-004 기존 운영 DB와의 경계
+
+| 항목 | 새 LG_KINI의 상태 | 남은 검증 |
+|---|---|---|
+| 인증·가족 | accounts UUID와 members UUID, 계정=가구 | 기존 앱 로그인·권한·Auth 매핑 |
+| 냉장고·재고 | fridges / inventory_items / inventory_events | 기존 이벤트 호출·단위·백엔드 역할 매핑 |
+| 카탈로그 | public.ingredients / recipes / foods 등 | 기존 catalog_* 뷰·릴리스 선택·API 응답 계약 |
+| 추천·조리 | recommendations / cooking_sessions | 후보 JSON·진행 상태·재고 차감 전체 흐름 |
+| 식사·영양 | meals.items의 개인별 섭취량·영양 스냅샷 | 저장 요청·날짜/끼니·집계·재계산 로직 |
+| 알림·로그 | reminder_settings와 operation_logs 저장 구조 | 스케줄러·전달 억제·계측·보관 정책 |
+
+별도 운영 DB에서 사용한 households·household_accounts·기존 영양/식사 테이블과 015_mvp_data_foundation의 추가 테이블·함수는 이 새 DB의 ERD가 아니다. 기존 운영 파일은 저장소에 유지하며 이번 문서 교체에서 삭제하지 않는다.
+
+## DEC-LGK-001 사람이 결정해야 할 것
+
+1. **[먼저 결정] 새 DB로 전환할 시점과 범위.** 팀 앱의 기존 DB와 새 LG_KINI는 별도 프로젝트다. 이번 문서 병합은 앱 연결 전환이 아니다.
+2. 인증 방식과 `accounts` / Supabase Auth 매핑, 서버 역할·호출 계약, 사용자 데이터 이전 범위를 확정한다.
+3. 추천·조리·재고·식사·알림 및 영양 재계산의 JSON 계약과 전체 앱 흐름을 검증한다. 테이블 존재만으로 요구사항 구현 완료로 보지 않는다.
+4. 미연결 재료·확인되지 않은 인분·수량·개인 소비기한 등의 NULL을 어떤 원천으로 보완할지 결정한다. 확인되지 않은 값은 임의 추정하지 않는다.
+
+## IMP-LGK-005 조리시간 후속 보완
+
+레시피에는 estimated_cook_time_minutes 하나만 남겼다. 1,152건의 새 예상 시간과 기존 6개 시간 칼럼·JSON 시간값의 백업을 sources.evidence의 recipe_time_practical_v3에 기록했다. 레시피 캐시 버전은 5다. 신규 점검 경고는 없고, 적용 전부터 존재한 별도 재고 영역의 RLS 성능 경고는 이 작업에서 변경하지 않았다. [시간 기준](49_식약처_조리시간.md)을 따른다.
+
+## SRC-LGK-002 실용 조리시간 후속 변경
+
+마이그레이션 `20261203083039`로 레시피 시간은 estimated_cook_time_minutes 하나로 통일했다. [최신 시간 기준과 전후 분석](49_식약처_조리시간.md)을 따른다. 이 문서의 핵심 ERD는 기존 19개 테이블·178컬럼·24외래키 범위다. 별도 재고 연동 작업의 fridge_stock·stock_event 테이블과 current_stock 조회 뷰는 이 ERD 범위에 포함하지 않는다. 병행 작업 영역의 권한·함수·앱 전환 상태는 별도 적용 이력을 확인한다.

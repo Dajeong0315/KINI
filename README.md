@@ -16,8 +16,8 @@
 | AI 작업·Git·리뷰 규칙 | [AGENTS.md](AGENTS.md) |
 | 서버 설치·점검·복구 | [배포 안내](deploy/README.md) |
 | API·DB·추천 설계 | [기술문서 목록](docs/02_기술문서/) |
-| Vision 설정·모델·제약 | [Vision 참조](docs/02_기술문서/84_Vision_모듈_참조.md) |
-| 촬영 화면·옵션·제약 | [촬영 참조](docs/02_기술문서/85_촬영서버_모듈_참조.md) |
+| Vision 설정·모델·제약 | [Vision 참조](docs/02_기술문서/90_Vision_모듈_참조.md) |
+| 촬영 화면·옵션·제약 | [촬영 참조](docs/02_기술문서/91_촬영서버_모듈_참조.md) |
 | 날짜별 개인·팀 기록 | [팀 기록 안내](docs/team-logs/README.md) |
 
 ## 코드 위치

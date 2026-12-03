@@ -90,46 +90,9 @@ def update_summary(db, household_id):
     db.execute('INSERT INTO household_behavior_summary VALUES (?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(household_id) DO UPDATE SET preferred_cook_time_minutes=excluded.preferred_cook_time_minutes,preferred_meal_types_json=excluded.preferred_meal_types_json,frequently_used_ingredients_json=excluded.frequently_used_ingredients_json,recently_rejected_features_json=excluded.recently_rejected_features_json,updated_at=CURRENT_TIMESTAMP', (household_id, round(sum(times)/len(times), 1) if times else None, json.dumps(sorted(set(x for x in meals if x))), json.dumps(sorted(ingredients, key=lambda x: (-ingredients[x], x))[:10], ensure_ascii=False), json.dumps(rejected, ensure_ascii=False)))
 
 
-def score_personalization(db, household_id, people, recipe, ingredients, today):
-    ids = [p['id'] for p in people]
-    features = {('recipe', str(recipe['id']))} | {('ingredient', i['name']) for i in ingredients}
-    rows = [dict(r) for r in db.execute("SELECT * FROM inferred_preferences WHERE household_id=? AND status='active' AND (expires_at IS NULL OR expires_at>?) ORDER BY id", (household_id, today)) if r['member_id'] is None or r['member_id'] in ids]
-    applied, ignored = [], []
-    personal = {(r['member_id'], r['feature_type'], r['feature_value']) for r in rows if r['member_id'] is not None}
-    score = 0.0
-    for r in rows:
-        if (r['feature_type'], r['feature_value']) not in features: continue
-        signal = {k: r[k] for k in ('id','member_id','feature_type','feature_value','inference','confidence','evidence_count')}
-        explicit = any(p['id'] == r['member_id'] or r['member_id'] is None for p in people if any(v['kind'] == 'dislike' and v['value'] == r['feature_value'] for v in p['preferences']))
-        overridden = r['member_id'] is None and any((i, r['feature_type'], r['feature_value']) in personal for i in ids)
-        if overridden or (explicit and r['inference'] == 'prefer'):
-            signal['ignored_reason'] = '개인 선호 우선' if overridden else '명시 비선호 우선'
-            ignored.append(signal); continue
-        adjustment = r['score_adjustment'] * (1 if r['inference'] == 'prefer' else -1)
-        signal['adjustment'] = adjustment; applied.append(signal); score += adjustment
-    recent = [r for r in db.execute(f"SELECT f.member_id FROM recommendation_feedback f JOIN recommendation_requests q ON q.id=f.recommendation_request_id WHERE q.household_id=? AND f.candidate_recipe_id=? AND f.action='selected' AND {date_window(db, 'f.created_at', 7)}", (household_id, recipe['id'], today, today)) if r['member_id'] is None or r['member_id'] in ids]
-    if recent:
-        adjustment = -min(3, len(recent)); score += adjustment
-        applied.append({'feature_type':'recipe', 'feature_value':str(recipe['id']), 'inference':'recent_repeat', 'adjustment':adjustment})
-    recent_adjustments = {}
-    for row in db.execute(f"SELECT member_id,feature_type,feature_value,signal,source_type FROM preference_evidence WHERE household_id=? AND {date_window(db, 'observed_at', 30)} AND (expires_at IS NULL OR {expiry_after(db)}) ORDER BY id", (household_id,today,today,today)):
-        if row['member_id'] is not None and row['member_id'] not in ids: continue
-        if (row['feature_type'],row['feature_value']) not in features: continue
-        status = db.execute(f'SELECT status FROM inferred_preferences WHERE household_id=? AND {member_match(db)} AND feature_type=? AND feature_value=?', (household_id,row['member_id'],row['feature_type'],row['feature_value'])).fetchone()
-        if status and status['status'] == 'dismissed': continue
-        if row['member_id'] is None and any((i,row['feature_type'],row['feature_value']) in personal for i in ids): continue
-        if row['signal']=='prefer' and any(any(v['kind']=='dislike' and v['value']==row['feature_value'] for v in p['preferences']) for p in people if row['member_id'] is None or p['id']==row['member_id']): continue
-        if row['signal']=='avoid' and row['source_type']=='recommendation_feedback':
-            score -= .5
-            recent_adjustments['recent_rejection'] = recent_adjustments.get('recent_rejection',0) - .5
-        elif row['signal']=='prefer' and row['feature_type']=='ingredient' and row['source_type'] in ('meal_record','cooking_adjustment'):
-            score += .25
-            recent_adjustments['recent_ingredient'] = recent_adjustments.get('recent_ingredient',0) + .25
-    for reason, adjustment in sorted(recent_adjustments.items()):
-        applied.append({'feature_type':'behavior', 'inference':reason, 'adjustment':adjustment})
-    time_rows = [r['cook_time_minutes'] for r in db.execute("SELECT f.member_id,r.cook_time_minutes FROM recommendation_feedback f JOIN recommendation_requests q ON q.id=f.recommendation_request_id JOIN recipes r ON r.id=f.candidate_recipe_id WHERE q.household_id=? AND f.action IN ('selected','cooked') ORDER BY f.id DESC LIMIT 100", (household_id,)) if r['member_id'] is None or r['member_id'] in ids]
-    preferred_time = sum(time_rows)/len(time_rows) if time_rows else None
-    if preferred_time is not None and abs(recipe['cook_time_minutes']-preferred_time) <= 5:
-        score += 1
-        applied.append({'feature_type':'cook_time', 'feature_value':str(round(preferred_time, 1)), 'inference':'time_fit', 'adjustment':1})
-    return round(max(-15, min(15, score)), 4), applied, ignored
+def score_personalization(db, household_id, people, recipe, ingredients, today, state=None):
+    """Use current explicit facts and two completed weeks, not legacy inference."""
+    from .weekly_preferences import load_preferences, score_preferences
+    state = state if state is not None else load_preferences(db, household_id, people, today=today)
+    score, applied, ignored, _ = score_preferences(state, people, recipe['id'], [i['name'] for i in ingredients])
+    return score, applied, ignored

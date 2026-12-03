@@ -825,9 +825,17 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
     assert columns == (1 if device == 'mobile' else 2)
     nav = page.get_by_role('navigation', name='주요 메뉴')
     assert nav.evaluate('(n)=>getComputedStyle(n).position') == ('fixed' if device == 'mobile' else 'sticky')
+    header = page.get_by_role('banner')
+    shell = page.locator('#app-shell')
+    layout = page.locator('.app-layout')
     for width,height in [(320,780),(390,844),(870,943),(1280,960)]:
         page.set_viewport_size({'width':width,'height':height})
-        assert page.locator('#app-shell').get_attribute('data-device')==device
+        assert shell.get_attribute('data-device')==device
+        header_box = header.bounding_box()
+        available = shell.bounding_box()['width']
+        assert header_box['width'] == pytest.approx(min(available, 600) if device == 'mobile' else available)
+        assert header_box['x'] == pytest.approx(layout.bounding_box()['x'])
+        assert header_box['width'] == pytest.approx(layout.bounding_box()['width'])
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     Path('output/ui').mkdir(parents=True,exist_ok=True)
     page.screenshot(path=f'output/ui/separate-{device}-desktop.png',full_page=True)
@@ -837,6 +845,7 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
         assert before['y'] + before['height'] == pytest.approx(844)
         page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
         assert page.evaluate('window.scrollY') > 0
+        assert header.bounding_box()['y'] == pytest.approx(0)
         assert nav.bounding_box()['y'] == pytest.approx(before['y'])
         last_card = page.locator('[data-view=home] > :last-child')
         assert last_card.bounding_box()['y'] + last_card.bounding_box()['height'] <= before['y']
@@ -851,11 +860,14 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
     selected=page.locator('[data-view=home] .member[aria-pressed=true]').count()
     other='mobile' if device=='fridge' else 'fridge'
     page.locator('button[data-view-link=recommend]').click()
+    page.set_viewport_size({'width':1280,'height':960})
     switcher = page.get_by_role('group', name='화면 버전')
     assert switcher.locator(f'[data-device-choice={device}]').get_attribute('aria-pressed') == 'true'
     switcher.get_by_role('button', name='앱 버전' if other=='mobile' else '냉장고 버전', exact=True).click()
     assert page.locator('#app-shell').get_attribute('data-device')==other
     assert page.url.endswith(f'/{other}#recommend')
+    assert header.bounding_box()['width'] == pytest.approx(600 if other == 'mobile' else shell.bounding_box()['width'])
+    assert header.bounding_box()['x'] == pytest.approx(layout.bounding_box()['x'])
     assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == selected
     page.go_back()
     switcher.locator(f'[data-device-choice={device}][aria-pressed="true"]').wait_for()

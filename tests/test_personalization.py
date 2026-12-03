@@ -102,7 +102,7 @@ def test_existing_database_migration(tmp_path):
     db.close()
 
 
-def test_repeated_selection_increases_preference_and_stable(monkeypatch,tmp_path):
+def test_repeated_selection_is_not_confirmed_weekly_intake_and_stable(monkeypatch,tmp_path):
     monkeypatch.setenv('KINI_DB_PATH',str(tmp_path/'api.sqlite3'))
     import app.main as main
     import app.services.recommendation_api as api
@@ -113,6 +113,6 @@ def test_repeated_selection_increases_preference_and_stable(monkeypatch,tmp_path
     for _ in range(3):
         assert client.post(f"/api/recommendations/{initial['request_id']}/feedback",json={'candidate_recipe_id':1,'member_id':1,'action':'selected'}).status_code==201
     after=client.post('/api/recommendations',json=req([1])).json
-    assert candidate(after,1)['personalization_score']>first
+    assert candidate(after,1)['personalization_score']==first
     again=client.post('/api/recommendations',json=req([1])).json
     assert [r['recipe_id'] for r in after['recommendations']]==[r['recipe_id'] for r in again['recommendations']]
