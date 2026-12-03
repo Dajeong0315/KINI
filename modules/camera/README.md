@@ -99,7 +99,7 @@ python server.py
 
 - 재고보다 많이 빼는 결과는 재고를 바꾸지 않고 "⚠️ 확인 필요" (이벤트는 대기 상태로 남음). 같은 결과를 두 번 반영해도 중복되지 않음.
 - DB 에 연결할 수 없으면 `modules/vision/state/db_outbox.jsonl` 에 쌓고 "DB 저장 대기 중 N건" 표시 → 다음 반영 때 다시 보냄.
-- 위쪽 표시가 **재고 DB 연결**이 아니라 **DB 미설정**이면 `modules/vision/.env` 의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY` 를 확인 (비교는 됨).
+- 위쪽 표시가 **재고 DB 연결**이 아니라 **DB 미설정**이면 저장소 루트의 `.env` 의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY` 를 확인 (비교는 됨).
 - 사진은 PC 의 `modules/vision/captures/phone-<시각>/before.jpg·after.jpg·result.json` 에 저장 (main.py 촬영과 같은 위치). DB 에는 사진 경로만 저장.
 - 손에 든 핸드폰은 매번 다른 장면이라, 고정 카메라용 '위치·변화 기반 유지(트랙)'는 쓰지 않습니다. 등록한 용기를 다시 알아보는 갤러리는 그대로 씁니다.
 - 전·후 사진의 위치가 크게 다르면 같은 물건이 '꺼냄 + 넣음'으로 잡힐 수 있습니다 → 겹쳐 보이는 전 사진에 맞춰 찍거나 핸드폰을 받쳐 두세요.

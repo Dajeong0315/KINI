@@ -138,7 +138,7 @@
   "docs/클라우드_배포_연결_명세_v1.md": "docs/operations/클라우드_배포_연결_명세_v1.md",
   "docs/합성_모델_비교.md": "docs/ai/합성_모델_비교.md",
   "docs/휴대폰_데모_사용_가이드.md": "docs/operations/휴대폰_데모_사용_가이드.md",
-  "fridge_vision/.env.example": "modules/vision/.env.example",
+  "fridge_vision/.env.example": ".env.example",
   "fridge_vision/.gitignore": "modules/vision/.gitignore",
   "fridge_vision/.vscode/launch.json": "modules/vision/.vscode/launch.json",
   "fridge_vision/README.md": "modules/vision/README.md",
@@ -195,5 +195,8 @@
   "phone_live/static/compare_view.html": "modules/camera/static/compare_view.html",
   "phone_live/static/index.html": "modules/camera/static/index.html",
   "phone_live/static/style.css": "modules/camera/static/style.css",
-  "phone_live/static/viewer.html": "modules/camera/static/viewer.html"
+  "phone_live/static/viewer.html": "modules/camera/static/viewer.html",
+  "deploy/server.env.example": ".env.example",
+  "deploy/b/runtime.env.example": ".env.example",
+  "modules/vision/.env.example": ".env.example"
 }

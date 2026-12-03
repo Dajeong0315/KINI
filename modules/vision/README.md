@@ -58,7 +58,7 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
 | `make_dummy_video.py` | 실제 촬영본 없이 시험할 수 있는 더미 냉장고 영상 생성 |
 | `samples/` | 실제 영상에서 뽑은 시험 사진 2장 |
 | `.vscode/launch.json` | VS Code '실행 및 디버그' 메뉴용 실행 설정 0~7 |
-| `.env.example` | API 키·Supabase 설정 예시 |
+| [루트 `.env.example`](../../.env.example) | 웹·Vision·촬영 공통 설정 예시 |
 | `docs/` | 최종 보고서, DB 설계 설명, 하이퍼파라미터·실험 기록(CSV) |
 | `train_kaggle_cls.py`, `train_clip_probe.py`, `test_fridge_cls.py`, `eval_kaggle_cls.py`, `log_clip_probe.py` | (실험) Kaggle 데이터로 만든 식재료 분류 모델 학습·평가. 메인 실행에는 쓰지 않음 |
 
@@ -101,7 +101,7 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
    > `easyocr` 를 `--no-deps` 없이 설치하면 `opencv-python-headless` 가 함께 깔려 기존 `opencv-python` 과 충돌하고 화면 창이 뜨지 않습니다.
    > 이미 그렇게 됐다면: `pip uninstall -y opencv-python-headless` → `pip install --force-reinstall opencv-python`
 4. `Ctrl + Shift + P` → `Python: Select Interpreter` → `.venv` 를 선택합니다.
-5. `.env.example` 을 복사해 이름을 `.env` 로 바꿉니다.
+5. **저장소 루트**의 [`.env.example`](../../.env.example)을 같은 위치의 `.env`로 복사합니다. `modules/vision/.env`는 만들지 않습니다. Vision과 촬영 서버도 작업 폴더에 관계없이 루트 `.env`를 읽습니다.
    - Supabase 재고 DB 에 반영하려면 `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` 를 넣습니다 (6장). 비워 두면 연동 없이 동작합니다.
    - OpenAI 엔진을 쓸 때만 `OPENAI_API_KEY` 가 필요합니다. 기본 엔진(YOLO)은 키가 필요 없습니다.
 

@@ -1,7 +1,6 @@
 # 비밀값
 .env
 .env.*
-!.env.example
 
 # Python
 .venv/

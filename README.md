@@ -41,6 +41,8 @@ $env:APP_HOST = "127.0.0.1"
 
 채팅·음성 기능은 Ollama 및 로컬 STT/TTS 모델을 별도로 준비합니다. `.env.example`은 `qwen2.5:3b-instruct-q4_K_M`, 모델 설정이 비었을 때 로컬 실행 도구는 `qwen3.5:4b-q4_K_M`을 사용하므로 **실제 `OLLAMA_MODEL`과 다운로드한 모델을 일치**시키세요. [음성 모델 준비](docs/ai/로컬_음성_모델_준비.md)와 [Qwen3.5 가이드](docs/ai/Qwen3_5_4B_실행가이드.md)를 참고하세요.
 
+환경 설정 예시는 루트 `.env.example` **하나**입니다. 웹·Vision·촬영·bridge는 루트 `.env`를 함께 읽습니다. 서버의 별도 보호 경로와 설정 우선순위는 [환경 설정 안내](docs/operations/environment.md)를 따릅니다.
+
 `.env`, 키, 개인 DB, 모델 가중치는 Git에 올리지 않습니다. 실제 서비스 DB를 로컬 테스트 대상으로 사용하지 않습니다.
 
 ## 저장소 구조

@@ -5,7 +5,7 @@ import os
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env")
+load_dotenv(BASE_DIR.parents[1] / ".env", override=False)
 
 # ---------------------------------------------------------------------------
 # 1. 시연 식재료 목록 (Vision 모델이 이 목록 안에서만 개수를 셉니다)

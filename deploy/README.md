@@ -2,12 +2,22 @@
 
 2026-12-03 문서 정리. 기존 `deploy/b/README.md`의 B 실행기 설치·복구 설명을 이 파일로 통합했다. 설치 스크립트와 설정 파일 위치는 `deploy/b/`를 유지한다. 아래 명령은 별도 표시가 없으면 **저장소 루트** 기준이다.
 
+## 공통 환경 설정
+
+설정 예시는 [루트 `.env.example`](../.env.example) 하나로 통합했다. 로컬 웹·Vision·촬영·bridge는 저장소 루트 `.env`를 사용한다. B 실행기는 로컬 파일을 자동으로 읽지 않고 systemd의 보호된 환경 파일만 주입받는다.
+
+- 일반 서버: 루트 예시를 `/etc/kini/server.env`에 복사하고 소유자 root·권한 0600으로 관리한다. `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, `KINI_DATABASE_URL`의 `sslmode=verify-full`·인증서 경로를 기존 DB 배포 절차에 맞춰 지정한다. 기존 서버 예시의 모델은 Qwen3.5였으므로 실제 설치된 `OLLAMA_MODEL`을 확인한다.
+- B 신규 설치: `install.sh`가 같은 예시를 `/etc/kini-b/runtime.env`에 복사하고 DB 경로와 식후 피드백 파일 경로만 기존 서버 위치로 설정한다. 기존 환경 파일이 있으면 수정하지 않는다. 기본 AI 모드·SQLite 합성 DB·15초 예산은 이전 B 예시와 같다.
+- B 운영 PostgreSQL/real 전환 시 `KINI_B_STORAGE`, DB backend/schema/URL, 승인된 모델·외부 계정·지속 호출 예산을 기존 운영 계약에 따라 설정한다. 로컬 기본값을 운영 설정으로 간주하지 않는다.
+
+공통 예시가 하나라는 뜻이며 서로 다른 서버의 실제 키·DB·권한을 하나의 파일로 공유하지 않는다. 현재 운영의 보호된 파일과 서비스 경로는 변경하지 않았다. 상세 항목과 검증은 [환경 설정 안내](../docs/operations/environment.md)를 따른다.
+
 ## 실행 환경과 최신 상태
 
 | 환경 | 진입점 | 문서의 용도 |
 | --- | --- | --- |
 | 로컬 개발 | `python -m app.main` | [루트 README](../README.md)의 화면 실행 절차 |
-| 일반 서버 준비 구성 | `deploy/kini.service`, `deploy/server.env.example` | [2026-11-27 DB 준비 이력](../docs/history/서버_DB_연결준비_2026-11-27_이력.md). B 운영 설정과 혼용하지 않음 |
+| 일반 서버 준비 구성 | `deploy/kini.service`, 루트 `.env.example` | [2026-11-27 DB 준비 이력](../docs/history/서버_DB_연결준비_2026-11-27_이력.md). B 운영 설정과 혼용하지 않음 |
 | B 서버 실행기 | `app.b_runtime`, `deploy/b/` | 아래 설치·모드·점검·복구 절차 |
 
 아래 B 설명은 2026-11-27에 작성된 실행기 도입 기록을 보존한다. 당시의 ‘미완료’, ‘기본 비활성’, 모델명·제한시간·허용 경로를 현재 배포값으로 단정하지 않는다. 후속 구현·검증은 다음 문서를 먼저 확인한다.

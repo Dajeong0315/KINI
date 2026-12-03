@@ -40,6 +40,8 @@
 
 **DOC-NAV-021** — 상위 DOC-NAV-020. 배포 안내는 [한 파일](../deploy/README.md)로 통합했다. ERD·private 검토·유스케이스 묶음의 중복 README 이름은 `overview.md`·`index.md`로 정리했다. 독립 실행 모듈·fixture·팀 기록·원본 안내의 README는 해당 진입점에 유지한다.
 
+**DOC-NAV-023** — 상위 DOC-NAV-001. 공통 설정 예시는 루트 `.env.example` 한 개다. 로컬 로딩·서버별 차이는 [환경 설정 안내](operations/environment.md)를 따른다.
+
 **DOC-NAV-022** — 상위 DOC-NAV-001. 문서·코드 이전의 상세 범위와 검사 결과는 [구조 변경 안내](operations/repository-structure.md), 이전→현재 위치는 [경로 대조표](operations/repository-paths.json)를 따른다.
 
 ## 사람이 결정해야 할 것

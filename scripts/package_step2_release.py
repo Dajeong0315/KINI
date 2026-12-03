@@ -18,7 +18,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stage',choices=['step2','step3','step5','step6','step7'],default='step2')
     args=parser.parse_args()
-    files={}
+    files={'.env.example': (ROOT / '.env.example').read_bytes()}
     for directory in ('app','config','db','deploy','scripts'):
         for path in (ROOT/directory).rglob('*'):
             if not path.is_file() or '__pycache__' in path.parts or path.suffix not in ALLOWED:
