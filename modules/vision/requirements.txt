@@ -5,7 +5,7 @@ pydantic>=2.7
 python-dotenv>=1.0
 ultralytics>=8.4.100   # YOLOE save/load_prompt_embeddings (NPZ, 인터넷 없이 실행)
 requests>=2.31
-supabase==2.34.1       # Supabase 고내 재고 DB (db/supabase_client.py). 2026-11-27 설치·시험한 버전
+supabase==2.34.1       # Supabase 고내 재고 DB (app/db/supabase_client.py). 2026-11-27 설치·시험한 버전
 
 # 포장 식품 OCR (EasyOCR) — easyocr 본체는 따로 설치:  pip install easyocr==1.7.2 --no-deps
 #   그냥 설치하면 opencv-python-headless 가 함께 깔려 위 opencv-python 과 충돌 → 화면 창(cv2.imshow)이 안 뜸

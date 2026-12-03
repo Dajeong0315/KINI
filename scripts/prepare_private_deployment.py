@@ -44,7 +44,7 @@ REVOKE ALL ON SCHEMA kini_private FROM PUBLIC, anon, authenticated, service_role
 SET LOCAL ROLE kini_migrator;
 SET LOCAL search_path = kini_private, pg_catalog;
 '''
-    migrations = sorted((ROOT / 'db/migrations').glob('*.sql'))
+    migrations = sorted((ROOT / 'app/db/migrations').glob('*.sql'))
     if len(migrations) != 15 or migrations[-1].name != '015_mvp_data_foundation.sql':
         raise ValueError('Review a new migration set before deployment')
     for path in migrations:

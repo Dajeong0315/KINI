@@ -35,7 +35,7 @@ DO $$ DECLARE t text; BEGIN
  END LOOP;
 END $$;""")
     if add_labels:
-        parts.append((ROOT/'db/private_v2/demo_labels.sql').read_text(encoding='utf-8'))
+        parts.append((ROOT/'app/db/private_v2/demo_labels.sql').read_text(encoding='utf-8'))
     parts.append('SET LOCAL search_path=kini_private,pg_catalog;')
     parts.append(f"""INSERT INTO accounts(id,login_name,password_hash,household_name,settings,active,data_label)
  VALUES('{ACCOUNT}','demo',{literal(password_hash)},'[가짜·시연용] 예시 가정',

@@ -15,7 +15,7 @@ from app.services.local_stt import transcribe_audio
 from app.services.local_tts import OUTPUT_DIR, synthesize_speech
 
 
-SAMPLE_DIR = PROJECT_ROOT / "samples" / "audio"
+SAMPLE_DIR = PROJECT_ROOT / "tests" / "fixtures" / "audio"
 SUPPORTED_EXTENSIONS = {".wav", ".mp3", ".m4a", ".webm", ".ogg", ".mp4"}
 
 
@@ -25,7 +25,7 @@ def main() -> int:
         if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
     )
     if not samples:
-        print("테스트할 지원 음성 파일이 samples/audio에 없습니다.")
+        print("테스트할 지원 음성 파일이 tests/fixtures/audio에 없습니다.")
         return 1
 
     failures = 0

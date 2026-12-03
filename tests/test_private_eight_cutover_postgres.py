@@ -32,7 +32,7 @@ def database_url():
     with psycopg.connect(url, autocommit=True) as db:
         db.execute('CREATE SCHEMA kini_private AUTHORIZATION kini_migrator')
         db.execute('SET search_path=kini_private,pg_catalog')
-        for path in sorted((ROOT / 'db/migrations').glob('*.sql')):
+        for path in sorted((ROOT / 'app/db/migrations').glob('*.sql')):
             if not path.name.startswith('018_'):
                 db.execute(path.read_text(encoding='utf-8'))
         db.execute("INSERT INTO households(id,name) VALUES(501,'synthetic household')")
@@ -246,7 +246,7 @@ def test_simultaneous_retry_changes_balance_only_once(database_url):
 def test_non_destructive_rollback_before_app_writes(database_url):
     with psycopg.connect(database_url) as connection:
         # End with rollback, so the cutover stays available to other tests.
-        script=(ROOT/'db/private_v2/rollback.sql').read_text(encoding='utf-8')
+        script=(ROOT/'app/db/private_v2/rollback.sql').read_text(encoding='utf-8')
         connection.execute(script.replace('COMMIT;', ''))
         assert connection.execute('SELECT count(*) FROM kini_private.local_accounts').fetchone()[0] == 1
         assert connection.execute('SELECT count(*) FROM kini_private_v2_retired_20261202.accounts').fetchone()[0] == 1

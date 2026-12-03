@@ -29,7 +29,7 @@ def test_isolated_visible_seed_and_conserved_original_records(database_url):
         assert db.execute('SELECT count(*) FROM kini_private.inventory_events WHERE account_id=%s',(ACCOUNT,)).fetchone()[0]==2
         assert db.execute('SELECT count(*) FROM kini_private.meals WHERE member_id=%s',(MEMBER,)).fetchone()[0]==1
         assert db.execute("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kini_private' AND c.relkind='r' AND c.relrowsecurity AND c.relforcerowsecurity").fetchone()[0]==8
-        overview=(Path(__file__).resolve().parents[1]/'db/private_v2/demo_overview.sql').read_text(encoding='utf-8')
+        overview=(Path(__file__).resolve().parents[1]/'app/db/private_v2/demo_overview.sql').read_text(encoding='utf-8')
         rows=db.execute(overview.replace('BEGIN READ ONLY;','').replace('COMMIT;','')).fetchall()
         assert len(rows)==8 and all(r[0]==LABEL and r[3]>=1 for r in rows)
         with pytest.raises(psycopg.Error):
@@ -48,7 +48,7 @@ def test_rollback_refuses_seeded_data_without_changing_schemas(database_url):
     root = Path(__file__).resolve().parents[1]
     with psycopg.connect(database_url) as db:
         db.execute(build().replace('COMMIT;', ''))
-        rollback = (root / 'db/private_v2/rollback.sql').read_text(encoding='utf-8')
+        rollback = (root / 'app/db/private_v2/rollback.sql').read_text(encoding='utf-8')
         rollback = rollback.replace('BEGIN;', '').replace('COMMIT;', '')
         with pytest.raises(psycopg.Error, match='new_data_exists_manual_reconciliation_required'):
             with db.transaction():

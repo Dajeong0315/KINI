@@ -3,7 +3,7 @@
 ※ main.py(KINI_API_URL 경로)·tools/kini_e2e_check.py 가 쓰는 대기열·재전송 창구(KiniInventorySink).
    같은 폴더의 kini_inventory_client.py 는 팀원이 main 에 올린 별도 구현이라 그대로 둠 (이름 충돌을 피해 이 파일 이름을 바꿈).
 
-계약: docs/api/A_API_명세서.md (A-API-02~05), docs/api/A_로컬_로그인_API.md
+계약: docs/02_기술문서/15_A_API_명세서.md (A-API-02~05), docs/02_기술문서/17_A_로컬_로그인_API.md
   - Vision 은 '인식 후보'만 보낸다: POST /api/data/inventory/events (status=pending_confirmation)
   - 재고 변경(확정)은 사람이 표준 재료 ID·중량(g)·재고 행을 골라 /confirm 해야 한다.
     Vision 은 g·재료 ID·재고 행을 모르므로 **절대 자동으로 confirm 하지 않는다.**

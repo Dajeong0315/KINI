@@ -2,7 +2,7 @@
 
 - 작성일: 2026-11-25
 - 대상: KINI `fridge_vision` 모듈 (부스 시연용 Vision AI 냉장고)
-- 관련 코드: `vision.py`(인식·보정·Unknown), `main.py`(실행·사용자 입력), `supabase_sync.py`(재고 DB 연동), `config.py`(설정)
+- 관련 코드: `vision.py`(인식·보정·Unknown), `main.py`(실행·사용자 입력), `supabase_sync.py`(재고 DB 연동), `app/config.py`(설정)
 - 실험 코드: `train_kaggle_cls.py`, `train_clip_probe.py`, `test_fridge_cls.py`, `eval_kaggle_cls.py`, `log_clip_probe.py`
 - 하이퍼파라미터·실험 기록: [`hyperparameters.csv`](hyperparameters.csv)
 
@@ -35,7 +35,7 @@
 
 요구사항
 - GPU 없는 노트북에서 동작 (부스 PC)
-- 시연 품목 25종 (우유, 버터, 수박, 오렌지, 포도, 주스 등 — `config.ITEMS`)
+- 시연 품목 25종 (우유, 버터, 수박, 오렌지, 포도, 주스 등 — `app/config.ITEMS`)
 - 목록에 없는 물체는 "모른다"고 할 수 있어야 함
 - 인식 결과를 팀 재고 DB(Supabase)에 반영
 
@@ -93,7 +93,7 @@ GPU 가 없어서 **연산량이 모델 선택과 학습 방식을 결정하는 
 ### 4.2 왜 열린 어휘 모델인가
 - 일반 YOLO 탐지 모델(YOLOv8/11/26)은 COCO 80종으로 학습되어 있다. 버터, 수박, 우유팩, 두부, 김치, 주스병 등 시연 품목 다수가 COCO 에 없다.
 - 이를 쓰려면 품목마다 **상자 라벨이 달린 학습 데이터**가 필요한데 현재 없다.
-- 따라서 **품목 이름(글자)만으로 찾는 열린 어휘 모델**(YOLO-World, YOLOE)이 필수였다. 품목은 `config.YOLO_PROMPTS` 의 영어 검색어로 지정한다.
+- 따라서 **품목 이름(글자)만으로 찾는 열린 어휘 모델**(YOLO-World, YOLOE)이 필수였다. 품목은 `app/config.YOLO_PROMPTS` 의 영어 검색어로 지정한다.
 
 ### 4.3 상위 모델 비교 실측 (h264 영상, 가려진 4번째 오렌지)
 
@@ -131,7 +131,7 @@ YOLOE 단독 결과에는 같은 물건이 before 에선 사과, after 에선 �
 **요청 내용**: 모델을 두 개 띄우기 무거운 환경이므로 `set_classes()` 에 구체 품목과 함께 포괄 단어(`"object"`, `"item"`, `"obstacle"` 등)를 넣는다. YOLOE 의 글자 임베딩은 의미 유사도로 품목을 고르므로, 어느 품목에도 안 맞는 물체는 포괄 단어로 밀려난다. 그 상자를 화면에 `Unknown` 으로 표시하고, 배경(벽·선반)이 잡히지 않도록 평소보다 높은 점수(0.5~0.6 이상)에서만 인정한다.
 
 **구현**
-- `config.YOLO_GENERIC_PROMPTS = ["object", "item"]`, `YOLO_UNKNOWN_CONF = 0.5`
+- `app/config.YOLO_GENERIC_PROMPTS = ["object", "item"]`, `YOLO_UNKNOWN_CONF = 0.5`
 - 클래스 순서: `[품목 25종] [범용어] [손·팔]`. 범용어가 1등인 상자 중 점수 0.5 이상만 Unknown.
 - Unknown 은 재고 개수에 넣지 않고 `result["unknown"]` 에 따로 셈. 개수가 바뀌면 '확인 필요'.
 
@@ -263,7 +263,7 @@ YOLOE 의 품목 혼동(오렌지/레몬, 오일병/주스 등)을 줄이려고 
 ### 8.2 공통 근거
 1. **크기(m)는 요구사항이었다**: "yolov8m 정도로" 요청 + GPU 없는 CPU 환경. 속도를 정하는 것은 버전보다 크기다.
 2. **병목은 버전이 아니었다**: 실사 실패 원인은 (1) 물건끼리 가림, (2) 학습 데이터와 냉장고 사진의 도메인 차이. 버전을 올려도 그대로다 (8.3, 8.4 실측).
-3. **교체 비용이 거의 없다**: 탐지는 `config.YOLO_MODEL` 한 줄, 분류는 `train_kaggle_cls.py --model <이름>` 인자 하나로 바뀐다.
+3. **교체 비용이 거의 없다**: 탐지는 `app/config.YOLO_MODEL` 한 줄, 분류는 `train_kaggle_cls.py --model <이름>` 인자 하나로 바뀐다.
 
 ### 8.3 A. 탐지
 - 일반 YOLO11/26 탐지 모델은 COCO 80종이라 시연 품목 다수를 모른다. 실제 비교 대상은 "v8 vs 11 vs 26" 이 아니라 **"YOLOE-v8 vs YOLOE-11 vs YOLOE-26"** 이다.
@@ -375,7 +375,7 @@ DB 는 팀 DB 담당이 설계한 구조(테이블 4개 + 뷰 + 함수 3개)를 
 | 3 | **데이터 수집 모드**: 촬영 시 YOLOE 상자 crop 과 사용자 이름표를 품목 폴더에 저장 | 실사 학습 데이터 확보 |
 | 4 | 부스 사진 품목당 30~100장 + Kaggle 데이터로 분류층 재학습 (특징 캐시 방식이라 수 분) | 실사 정확도, 오렌지/망고 혼동 해소 |
 | 5 | 오일·식초병 등 자주 나오는 비품목을 검색어 목록에 추가해 흡수 | 주스 과다 집계 해소 |
-| 6 | YOLOE-26m 을 같은 두 영상으로 비교 (`config.YOLO_MODEL` 한 줄) | 정답 유지 + 0.4초 이하면 교체 |
+| 6 | YOLOE-26m 을 같은 두 영상으로 비교 (`app/config.YOLO_MODEL` 한 줄) | 정답 유지 + 0.4초 이하면 교체 |
 
 ---
 
@@ -383,7 +383,7 @@ DB 는 팀 DB 담당이 설계한 구조(테이블 4개 + 뷰 + 함수 3개)를 
 
 | 경로 | 내용 |
 |---|---|
-| `vision.py`, `main.py`, `config.py` | 인식·보정·Unknown·사용자 입력 |
+| `vision.py`, `main.py`, `app/config.py` | 인식·보정·Unknown·사용자 입력 |
 | `supabase_sync.py`, `supabase/schema.sql`, `tests/test_supabase_sync.py`, `docs/DB_재고테이블_설계_설명.md` | 재고 DB 연동·스키마·시험·설계 설명 |
 | `models/kaggle_fridge_cls.pt` (Git 미포함) | 1단계 YOLOv8m-cls (test 0.876) |
 | `models/clip_probe.pt` (Git 미포함) | 최종 분류 앙상블 (test 0.9476) |

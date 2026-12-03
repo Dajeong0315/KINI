@@ -27,7 +27,7 @@ def db(database_url):
         con.execute("CREATE TABLE kini_private.fridges(fridge_id uuid PRIMARY KEY,account_id uuid REFERENCES kini_private.accounts(id),fridge_name text)")
         con.execute("INSERT INTO kini_private.fridges VALUES(%s,%s,'synthetic fridge')",(uuid4(),ORIGINAL_ACCOUNT))
         con.execute('CREATE VIEW kini_private.fridge_current_stock AS SELECT id,name,quantity FROM kini_private.inventory_items')
-        script=(ROOT/'db/private_v2/readable_columns_and_views.sql').read_text(encoding='utf-8')
+        script=(ROOT/'app/db/private_v2/readable_columns_and_views.sql').read_text(encoding='utf-8')
         con.execute(script.replace('COMMIT;',''))
         yield con
         con.rollback()

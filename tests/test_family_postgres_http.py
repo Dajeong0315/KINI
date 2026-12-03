@@ -244,7 +244,7 @@ def test_migrations_fresh_upgrade_repeat_and_profile_cascade(start):
         try:
             with psycopg.connect(url, options=f'-c search_path={schema}', autocommit=True) as db:
                 if start == 'step1':
-                    db.execute((ROOT / 'db/migrations/001_step1_postgresql.sql').read_text(encoding='utf-8'))
+                    db.execute((ROOT / 'app/db/migrations/001_step1_postgresql.sql').read_text(encoding='utf-8'))
                     db.execute('INSERT INTO households(id,name) VALUES (9001,%s)', ('synthetic preserved family',))
                     db.execute('INSERT INTO members(id,household_id,name,age) VALUES (9002,9001,%s,10)', ('synthetic preserved member',))
                     db.execute('INSERT INTO local_accounts(id,login_name,password_hash) VALUES (%s,%s,%s)',

@@ -43,7 +43,7 @@ def test_reference_setup_login_recommendation_and_saved_provenance(monkeypatch):
         assert db.execute(alias_query).fetchall() == [(900003,)]
         db.execute("DELETE FROM kini_private.ingredient_aliases WHERE alias='당근'")
         db.execute('SET search_path TO kini_private, pg_catalog')
-        backfill = (root/'db/migrations/013_demo_carrot_alias.sql').read_text(encoding='utf-8')
+        backfill = (root/'app/db/migrations/013_demo_carrot_alias.sql').read_text(encoding='utf-8')
         db.execute(backfill)
         db.execute(backfill)
         assert db.execute(alias_query).fetchall() == [(900003,)]

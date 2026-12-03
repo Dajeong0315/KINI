@@ -1,4 +1,4 @@
-"""Supabase 연동(db/, supabase_sync.py) 단위 테스트 — 네트워크 없이 가짜 Supabase 클라이언트로.
+"""Supabase 연동(app/db/, supabase_sync.py) 단위 테스트 — 네트워크 없이 가짜 Supabase 클라이언트로.
 
   python -m pytest tests/test_db_repository.py -q
 

@@ -11,7 +11,7 @@ from app.services.postgres_repository import connect_postgres, database_schema
 def main():
     if os.getenv("KINI_DB_BACKEND", "").lower() != "postgres":
         raise SystemExit("Set KINI_DB_BACKEND=postgres before running migrations")
-    migrations = sorted((Path(__file__).parents[1] / 'db' / 'migrations').glob('*.sql'))
+    migrations = sorted((Path(__file__).parents[1] / 'app/db' / 'migrations').glob('*.sql'))
     db = connect_postgres()
     try:
         # Serialize explicit migration runners, independently of service writes.

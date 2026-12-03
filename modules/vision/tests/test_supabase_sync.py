@@ -3,7 +3,7 @@
 1) 단위 시험: 결과 → stock_event 행 변환 (어디서나 실행)
 2) 통합 시험: 진짜 PostgreSQL(pgserver)에 schema.sql 을 그대로 실행하고,
    Supabase REST(PostgREST)의 필요한 부분만 흉내 낸 작은 서버가 요청을 SQL 로 바꿔
-   service_role(서버 키) / anon(화면 키) 역할로 실행 → supabase-py 클라이언트(db/)로 함수·권한·RLS·외래키를 실제로 검증
+   service_role(서버 키) / anon(화면 키) 역할로 실행 → supabase-py 클라이언트(app/db/)로 함수·권한·RLS·외래키를 실제로 검증
 
 통합 시험 준비 (Python 3.12 권장, 한 번만):  pip install pgserver "psycopg[binary]" python-dotenv supabase==2.34.1 pytest
 실행:  python -m pytest tests/test_supabase_sync.py -q   (pgserver·supabase 가 없으면 통합 시험은 건너뜀)

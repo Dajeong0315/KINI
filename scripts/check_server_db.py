@@ -42,7 +42,7 @@ def check():
             "AND pg_has_role(current_user, tableowner, 'MEMBER'))", (schema,)
         ).fetchone()[0]:
             raise RuntimeError('runtime_role_must_not_own_tables')
-        expected = {p.stem for p in (Path(__file__).resolve().parents[1] / 'db/migrations').glob('*.sql')}
+        expected = {p.stem for p in (Path(__file__).resolve().parents[1] / 'app/db/migrations').glob('*.sql')}
         applied = {row[0] for row in db.execute('SELECT version FROM schema_migrations')}
         # Earlier local previews recorded these versions before their main integration.
         retired_preview_versions = {

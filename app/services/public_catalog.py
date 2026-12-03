@@ -246,7 +246,7 @@ class PublicCatalog:
 
 @lru_cache(maxsize=4)
 def _service(backend,url,catalog_backend='app'):
-    policy=json.loads((Path(__file__).resolve().parents[2]/'config/cache_policy.json').read_text(encoding='utf-8'))
+    policy=json.loads((Path(__file__).resolve().parents[2]/'app/config/cache_policy.json').read_text(encoding='utf-8'))
     if not policy['enabled']: backend='disabled'
     if backend=='redis': cache=RedisCache(url)
     elif backend=='memory': cache=MemoryCache(max_bytes=policy['memory_cache_target_bytes'],max_entries=policy['max_entries'])

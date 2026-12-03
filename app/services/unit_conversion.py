@@ -51,7 +51,7 @@ def convert_quantity(db, quantity, unit, ingredient_id=None, *, package_capacity
         item=db.execute('SELECT name,canonical_name FROM ingredients WHERE id=? AND active=TRUE',(ingredient_id,)).fetchone()
         if item:
             name=item['canonical_name'] or item['name']
-            reference=json.loads((Path(__file__).resolve().parents[2]/'config/general_quantity_references.json').read_text(encoding='utf-8'))
+            reference=json.loads((Path(__file__).resolve().parents[2]/'app/config/general_quantity_references.json').read_text(encoding='utf-8'))
             matched=[r for r in reference['rows'] if r['ingredient']==name and r['unit']==unit]
             if len(matched)==1:
                 row=matched[0]

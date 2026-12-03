@@ -1,6 +1,6 @@
 """인식 결과를 Supabase 고내 재고 DB(supabase/schema.sql)에 반영 — main.py 가 쓰는 창구.
 
-이 프로그램이 하는 일 (실제 DB 작업은 db/repository.py)
+이 프로그램이 하는 일 (실제 DB 작업은 app/db/repository.py)
   1) 인식 결과가 나오면        capture 1행 + stock_event(pending) 품목·칸별 1행씩 저장
   2) 재고에 반영하면(자동/y)    그 촬영의 pending 이벤트마다 confirm_stock_event()
      거절하면(n)               reject_stock_event()

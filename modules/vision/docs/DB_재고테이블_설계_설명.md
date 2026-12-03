@@ -2,7 +2,7 @@
 
 > 대상: DB·ERD 담당 팀원, 화면(iPad·모니터) 개발자
 > 함께 보는 파일: [`supabase/schema.sql`](../supabase/schema.sql) (Supabase SQL Editor에 그대로 붙여넣어 실행)
-> 연동 코드: [`db/`](../../../modules/vision/db)(supabase-py, 읽기·쓰기 키 분리) + [`supabase_sync.py`](../supabase_sync.py)(main.py 창구) — 인식 결과를 이 DB에 저장·반영
+> 연동 코드: [`db/`](../db)(supabase-py, 읽기·쓰기 키 분리) + [`supabase_sync.py`](../supabase_sync.py)(main.py 창구) — 인식 결과를 이 DB에 저장·반영
 > 상태: 초안 + fridge_vision 연동 반영 — 표시된 **[결정 필요]** 항목은 팀에서 확정해 주세요.
 
 ---

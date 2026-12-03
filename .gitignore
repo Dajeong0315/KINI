@@ -21,9 +21,8 @@ data/import-logs/
 
 # Generated audio and local test audio
 output/audio/*
-!output/audio/.gitkeep
-samples/audio/*
-!samples/audio/.gitkeep
+tests/fixtures/audio/*
+!tests/fixtures/audio/.gitkeep
 
 # Downloaded local voice models
 models/
@@ -46,13 +45,10 @@ docs/images/
 docs/presentation/
 docs/research/
 output/**
-!output/audio/
-!output/audio/.gitkeep
 
 # Team setup
 node_modules/
 .idea/
 
-# CX source reports (keep only the guide)
+# Local source reports (never commit originals)
 /docs/00_source/**
-!/docs/00_source/README.md

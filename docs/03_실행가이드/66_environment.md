@@ -1,0 +1,57 @@
+# 공통 환경 설정
+
+**DOC-ENV-001 · 근거와 범위** — 상위: [문서 안내](../00_문서안내.md)의 DOC-NAV-001·023, [구조 변경](68_repository-structure.md)의 DOC-STRUCT-001~003, [운영 반영 기록](../04_작업기록/81_배포_통합_검증기록.md#source-25a0afad63)의 API-DEPLOY-001, 사용자의 2026-12-03 env 통합 요청. 새 제품 정책을 정의하지 않고 기존 설정 항목·실행 계약을 정리한다.
+
+## API-ENV-001 · 하나의 예시와 로컬 파일
+
+상위: DOC-ENV-001. 기존 루트·일반 서버·B 서버·Vision의 설정 예시 네 개를 [루트 `.env.example`](../../.env.example) 한 개로 합쳤다. 기존 45개 변수 이름을 모두 보존하고 공통 항목은 한 번만 정의했다. 서로 달랐던 DB·모델 기본값은 아래 환경별 차이를 따른다. 실제 비밀 설정과 현재 운영 서버는 변경하지 않았다.
+
+저장소 루트에서 `.env.example`을 `.env`로 복사해 필요한 항목을 입력한다. 이미 `.env`가 있으면 덮어쓰지 않는다. 모듈 하위에 별도 `.env`를 만들지 않는다.
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+- 웹 앱·로컬 도구는 기존처럼 루트 `.env`를 읽는다. Vision과 촬영 서버도 루트 파일을 읽도록 바꿨다. 실행 작업 디렉터리가 달라도 파일 위치는 같다.
+- 루트 bridge는 명령 실행 시 루트 `.env`를 읽는다. 모듈 import만으로 설정을 읽거나 통신하지 않는다.
+- 이미 주입된 OS 환경변수가 `.env`보다 우선한다. 모듈별 예전 `.env`를 병행해서 읽지 않는다. 설정을 바꾼 뒤 실행 프로세스를 다시 시작한다.
+- B 실행기는 로컬 `.env`를 자동으로 읽지 않는다. 기존 systemd의 `/etc/kini-b/runtime.env` 명시 주입을 유지한다. `.env.example`은 설정 목록이며 운영 배포 완료를 뜻하지 않는다.
+
+## TBL-ENV-001 · 환경별 차이
+
+상위: API-ENV-001.
+
+| 실행 환경 | 실제 설정 위치 | 공통 예시와 다른 점 |
+| --- | --- | --- |
+| 로컬 웹·Vision·촬영·bridge | 저장소 루트 `.env` | 기본 SQLite, Qwen2.5, 외부 AI·구형 재고 쓰기·사진 전송 비활성 |
+| 일반 서버 구성 | `/etc/kini/server.env` | `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, 검증된 TLS DB URL. 기존 서버 모델은 Qwen3.5였으므로 실제 설치 모델과 일치시킴 |
+| B 신규 합성 설치 | `/etc/kini-b/runtime.env` | installer가 DB 파일을 `/var/lib/kini-b/synthetic.sqlite3`, 피드백 옵션을 `/etc/kini-b/meal-feedback-options.v1.json`으로 설정. 기존 파일은 보존 |
+| B 실제 운영 | 같은 보호된 서버 경로 | 기존 승인된 AI/storage 모드·DB·모델·호출 예산을 사용. 이번 변경에서 전환하지 않음 |
+
+## AI-ENV-001 · 공통 기본값과 연결 이름
+
+상위: TBL-ENV-001. `KINI_USE_OPENAI=0`, `KINI_B_EXTERNAL_APPROVED=0`, `VISION_ALLOW_LEGACY_SUPABASE_WRITE=0`, `UPLOAD_PHOTOS=false`, 외부 tracing 비활성을 유지한다. API 키·비밀번호·토큰은 모두 비어 있다. `SUPABASE_URL`은 연결 주소이며 키 설정만으로 구형 재고 쓰기를 켜지 않는다.
+
+상위: API-ENV-001. Vision 장치 연결의 `KINI_API_URL`·`KINI_ACCESS_TOKEN`·로그인 항목과 bridge의 `KINI_A_API_URL`·`KINI_A_API_TOKEN`은 기존 요청 경계가 달라 변수명을 유지한다. `OPENAI_MODEL`은 선택적 Vision 엔진, `OPENAI_RECOMMENDATION_MODEL`은 추천 설명·순위 경로의 설정이다. 이름이 비슷하다는 이유로 서로 대체하지 않는다.
+
+## DOC-ENV-002 · 기존 파일 정리
+
+상위: API-ENV-001. 확인한 원래 작업 폴더의 실제 로컬 비밀 설정은 루트 `.env` 한 개였으며 병합할 하위 파일은 없었다. 해당 파일은 수정·복사·출력하지 않았다. 다른 PC에 하위 `.env`가 있다면 공통 루트 파일에 없는 항목만 옮기고, 같은 키에 다른 값이 있으면 사용할 값을 확인한다. 확인 전 원본 파일을 삭제하거나 덮어쓰지 않는다. 비밀 파일·토큰·서버 자격정보는 Git에 추가하지 않는다. `.env`뿐 아니라 `server.env`·`runtime.env` 같은 서버 설정 이름도 Git 제외에 포함하고, 루트 `.env.example`만 예외로 허용한다.
+
+과거 검증·준비 문서의 `deploy/server.env.example`, `deploy/b/runtime.env.example`, Vision `.env.example` 표기는 당시 위치다. 현재는 공통 예시를 사용하며 환경별 변경은 TBL-ENV-001을 따른다.
+
+## KPI-ENV-001 · 검증
+
+상위: API-ENV-001·AI-ENV-001.
+
+- 공통 예시 중복 키·비밀값 공란·기본 opt-in, 모듈 폴더 실행 시 루트 `.env` 선택, OS 환경변수 우선순위, 하위 `.env` 무시, bridge 로딩, Git 비밀 파일 제외 검사 8개 통과.
+- 서버 DB·로컬 모델·추천 Ollama 설정 검사 25개 통과. B 실행기 검사 36개 통과. 독립 Vision 검사 89개 통과, 전용 PostgreSQL 통합 검사 1개는 환경 미준비로 건너뜀.
+- installer shell 문법 검사와 임시 예시 파일에 대한 B 서버 경로 두 항목의 변환을 확인했다. 기존 환경 파일을 보존하는 설치 분기를 유지했다. 실제 시스템 설치·서버 재시작은 하지 않았다.
+- Step7 배포 묶음에 루트 `.env.example`만 포함되고 실제 `.env`·삭제한 서버별 예시는 포함되지 않음을 확인했다. bridge `--help`와 문서 링크 검사를 통과했다. 원본 보고서의 Git 제외 링크는 기존과 같다.
+- 실제 로컬 비밀 파일과 운영 DB·서비스·외부 AI는 변경·호출하지 않았다.
+
+**KPI-ENV-002 · 셀프 리뷰** — 상위 API-ENV-001, AI-ENV-001. 키·비밀번호·토큰은 예시에 비워 두었고 서버 환경 파일 이름도 Git 제외에 추가했다. 입력 검증·AI 타임아웃·실패 처리·API 요청/응답 형식은 변경하지 않았다. 환경 로딩과 배포 변경에 맞춰 README·환경 안내·경로 대조표를 갱신했다. main 직접 push·merge는 하지 않는다.
+
+## 사람이 결정해야 할 것
+
+**DEC-ENV-001** — 상위 DOC-ENV-001. 기본 합성·로컬 모드를 유지하므로 새 제품 정책 결정은 없다. 실제 운영의 DB·모델·키·AI 모드 변경은 이번 통합에 포함하지 않는다. 사용자의 후속 지시에 따라 main 반영은 오늘 마무리 단계까지 보류한다.

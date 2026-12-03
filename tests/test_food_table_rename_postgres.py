@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(
 def test_rename_preserves_catalog_and_capacity_guarded_writes(operational_gate):
     import psycopg
 
-    sql = (Path(__file__).parents[1] / 'db/supabase_rename_food_tables.sql').read_text()
+    sql = (Path(__file__).parents[1] / 'app/db/supabase_rename_food_tables.sql').read_text()
     # Keep the production script inside this test's rollback-only transaction.
     sql = '\n'.join(line for line in sql.splitlines() if line not in {'BEGIN;', 'COMMIT;'})
     names = ('food_nutrients', 'foods', 'import_quarantine', 'recipe_ingredients',

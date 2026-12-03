@@ -70,7 +70,7 @@ def sql_context(request, tmp_path, monkeypatch):
     try:
         with closing(connect()) as db:
             if request.param == 'postgres':
-                for migration in sorted((ROOT / 'db/migrations').glob('*.sql')):
+                for migration in sorted((ROOT / 'app/db/migrations').glob('*.sql')):
                     with db.cursor() as cursor:
                         cursor.execute(migration.read_text(encoding='utf-8'))
                 db.commit()

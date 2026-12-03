@@ -98,7 +98,7 @@ python server.py
 | ✖ 거절 | 촬영 기록과 이벤트는 남기고 `reject_stock_event()` (재고 그대로) |
 
 - 재고보다 많이 빼는 결과는 재고를 바꾸지 않고 "⚠️ 확인 필요" (이벤트는 대기 상태로 남음). 같은 결과를 두 번 반영해도 중복되지 않음.
-- DB 에 연결할 수 없으면 `modules/vision/state/db_outbox.jsonl` 에 쌓고 "DB 저장 대기 중 N건" 표시 → 다음 반영 때 다시 보냄.
+- DB 에 연결할 수 없으면 `modules/vision/state/app/db_outbox.jsonl` 에 쌓고 "DB 저장 대기 중 N건" 표시 → 다음 반영 때 다시 보냄.
 - 위쪽 표시가 **재고 DB 연결**이 아니라 **DB 미설정**이면 저장소 루트의 `.env` 의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY` 를 확인 (비교는 됨).
 - 사진은 PC 의 `modules/vision/captures/phone-<시각>/before.jpg·after.jpg·result.json` 에 저장 (main.py 촬영과 같은 위치). DB 에는 사진 경로만 저장.
 - 손에 든 핸드폰은 매번 다른 장면이라, 고정 카메라용 '위치·변화 기반 유지(트랙)'는 쓰지 않습니다. 등록한 용기를 다시 알아보는 갤러리는 그대로 씁니다.
@@ -138,7 +138,7 @@ PC 브라우저에서 `https://localhost:8443/compare-view` (첫 화면의 **�
 | 페이지가 안 열림 | 같은 와이파이인지, 방화벽에서 Python 을 허용했는지 확인. 주소는 `172.x` 말고 `192.168.x.x` 를 먼저 시도 |
 | "카메라를 열 수 없습니다" | 주소가 `https://` 인지 확인. 브라우저 설정 → 사이트 설정 → 카메라 허용 |
 | 인증서 경고에서 계속이 안 됨 (일부 iOS) | 경고 화면의 "세부사항 보기 → 이 웹 사이트 방문" |
-| 와이파이가 다르거나 회사망이라 접속이 막힘 | **USB 방식(Android)**: USB 디버깅 켜고 `adb reverse tcp:8443 tcp:8443` → `python server.py --http` → 핸드폰에서 `http://localhost:8443/camera` (localhost 는 HTTPS 없이도 카메라 허용) |
+| 와이파이가 다르거나 회사망이라 접속이 막힘 | **USB 방식(Android)**: USB 디버깅 켜고 `aapp/db reverse tcp:8443 tcp:8443` → `python server.py --http` → 핸드폰에서 `http://localhost:8443/camera` (localhost 는 HTTPS 없이도 카메라 허용) |
 | PC IP 가 바뀜 | 서버를 다시 켜면 인증서를 새 IP 로 자동으로 다시 만듦 |
 
 ---
@@ -161,7 +161,7 @@ PC 브라우저에서 `https://localhost:8443/compare-view` (첫 화면의 **�
 
 ## 5. 알려진 한계
 
-- 인식 속도는 PC 에 달려 있습니다 (i7-9700 + 내장 그래픽 기준 실시간 한 장 약 0.55초, 식재료 파악하기 약 9~15초 (사진 전체 OCR 포함)). 핸드폰 영상은 실시간이지만 상자는 약 0.5~1초 늦게 따라옵니다. 실시간/정밀 설정은 `modules/vision/config.py` 의 `DETECT_PROFILES`.
+- 인식 속도는 PC 에 달려 있습니다 (i7-9700 + 내장 그래픽 기준 실시간 한 장 약 0.55초, 식재료 파악하기 약 9~15초 (사진 전체 OCR 포함)). 핸드폰 영상은 실시간이지만 상자는 약 0.5~1초 늦게 따라옵니다. 실시간/정밀 설정은 `modules/vision/app/config.py` 의 `DETECT_PROFILES`.
 - 서버 시작에 약 25초 걸립니다 (YOLOE + CLIP + OCR 모델, 내장 그래픽용 CLIP 준비).
 - 사용자 이름표의 "같은 자리" 기준(상자 위치)은 고정 카메라용입니다. 손에 든 핸드폰은 계속 움직이므로 생김새 유사도 0.95 이상일 때만 자동 적용되고, 다시 물어볼 수 있습니다.
 - 영상·사진은 저장하지 않습니다. 단 Unknown 에 이름을 붙이면 그 물체의 생김새 특징값이 `modules/vision/user_labels.json` 에 저장됩니다.

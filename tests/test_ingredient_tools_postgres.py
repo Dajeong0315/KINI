@@ -154,7 +154,7 @@ def test_008_upgrade_preserves_unverified_legacy_rows():
         admin.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(schema)))
         try:
             with closing(PostgresConnection(psycopg.connect(url,options=f'-c search_path={schema}',row_factory=hybrid_row))) as db:
-                for migration in sorted((root/'db/migrations').glob('*.sql')):
+                for migration in sorted((root/'app/db/migrations').glob('*.sql')):
                     if migration.name>='008_': break
                     with db.cursor() as cursor: cursor.execute(migration.read_text(encoding='utf-8'))
                     db.execute('INSERT INTO schema_migrations(version) VALUES (?) ON CONFLICT DO NOTHING',(migration.stem,))

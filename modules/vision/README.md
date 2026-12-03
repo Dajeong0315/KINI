@@ -4,7 +4,7 @@ KINI의 기준 재고는 `kini_private`의 g 단위 lot이며 인식 결과만�
 
 `tools/check_supabase.py --write`의 reset 시험은 운영 Supabase에서 실행할 수 없습니다. 별도 loopback 시험 DB와 `VISION_DISPOSABLE_TEST_DB=1`에서만 허용됩니다. `--yes`도 이 제한을 우회하지 않습니다.
 
-KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/verification/7단계_Vision_연결_구현검증_2026-11-27.md`를 따릅니다.
+KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/04_작업기록/80_Vision_검증기록.md`를 따릅니다.
 
 아래 기존 문서의 `supabase_sync`·`current_stock`·자동 반영은 **별도 개수 재고용 기능**입니다. 이 경로는 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 KINI API URL이 없는 경우에만 활성화됩니다. KINI 통합의 기본 경로가 아닙니다. `phone_live`의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
 
@@ -386,7 +386,7 @@ captures/
 
 ## 6. Supabase 고내 재고 DB 연동
 
-DB 구조와 규칙은 [DB 설계 설명](docs/DB_재고테이블_설계_설명.md), 만드는 SQL 은 [`supabase/schema.sql`](supabase/schema.sql) 에 있습니다. 연동 코드는 [`db/`](../../modules/vision/db) (supabase-py) 와 [`supabase_sync.py`](supabase_sync.py)(main.py 창구)입니다.
+DB 구조와 규칙은 [DB 설계 설명](docs/DB_재고테이블_설계_설명.md), 만드는 SQL 은 [`supabase/schema.sql`](supabase/schema.sql) 에 있습니다. 연동 코드는 [`db/`](db) (supabase-py) 와 [`supabase_sync.py`](supabase_sync.py)(main.py 창구)입니다.
 
 > 2026-11-27 팀 결정: 재고는 로컬 DB 를 쓰지 않고 Supabase 에 올립니다. KINI `main` 의 일부 문서(README·A 개발현황)에는 아직 "실재고는 로컬 SQLite 전용"으로 적혀 있으니 팀 문서도 함께 갱신해야 합니다.
 

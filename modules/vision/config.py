@@ -446,7 +446,7 @@ DEMO_SCENARIO = [
 ]
 
 # ---------------------------------------------------------------------------
-# 7. Supabase 고내 재고 DB 연동 (db/ 폴더 + supabase_sync.py, 구조: supabase/schema.sql)
+# 7. Supabase 고내 재고 DB 연동 (app/db/ 폴더 + supabase_sync.py, 구조: supabase/schema.sql)
 #    인식 결과 → capture + stock_event(pending) 저장 → 재고 반영 시 confirm_stock_event() / 거절 시 reject_stock_event()
 #    키는 .env 에만 (코드·로그·git 에 값을 남기지 않음). 비어 있으면 연동하지 않고 로그만 남김.
 #      SUPABASE_URL             프로젝트 주소

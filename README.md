@@ -8,13 +8,13 @@
 
 | 목적 | 기준 문서 |
 | --- | --- |
-| 전체 문서 위치·최신/과거 구분 | [문서 안내](docs/index.md) |
-| 서비스 범위·요구사항 | [PRD](docs/product/01_PRD_MVP.md), [기능·비기능 요구사항](docs/product/04_기능_비기능요구사항.md) |
-| 실제 공개 DB를 쓰는 가족 추천 | [추천 연결 기록](docs/database/실제_DB_가족맞춤추천_연결_2026-12-01.md) |
-| 가족별 조정·대체 재료 | [조정·대체 구현 기록](docs/verification/추천_대체재료_구현검증_2026-12-01.md) |
-| 조리 중 자연어 대화 | [음성 조리 API](docs/api/08_음성조리_대화_API_및_팀연결.md), [서버 코드 동기화](docs/verification/10_서버전용_코드_main_동기화_2026-12-01.md) |
+| 전체 문서 위치·최신/과거 구분 | [문서 안내](docs/00_문서안내.md) |
+| 서비스 범위·요구사항 | [PRD](docs/01_제출문서/01_PRD_MVP.md), [기능·비기능 요구사항](docs/01_제출문서/04_기능_비기능요구사항.md) |
+| 실제 공개 DB를 쓰는 가족 추천 | [추천 연결 기록](docs/02_기술문서/50_실제_DB_가족맞춤추천_연결_2026-12-01.md) |
+| 가족별 조정·대체 재료 | [조정·대체 구현 기록](docs/04_작업기록/78_AI_추천_검증기록.md#source-432af3fa08) |
+| 조리 중 자연어 대화 | [음성 조리 API](docs/02_기술문서/08_음성조리_대화_API_및_팀연결.md), [서버 코드 동기화](docs/04_작업기록/81_배포_통합_검증기록.md#source-af2efdd5f0) |
 | 배포·실행 환경 구분 | [배포 안내](deploy/README.md) |
-| DB 구조·정리 검토 | [private DB 검토](docs/database/private-review/overview.md) |
+| DB 구조·정리 검토 | [private DB 검토](docs/02_기술문서/40_overview.md) |
 | Vision·휴대폰 촬영 | [Vision 설치/실행](modules/vision/README.md), [휴대폰 카메라](modules/camera/README.md) |
 
 ## 현재 구현을 읽는 기준
@@ -37,11 +37,11 @@ $env:APP_HOST = "127.0.0.1"
 .\.venv\Scripts\python.exe -m app.main
 ```
 
-[냉장고 화면](http://127.0.0.1:5000/fridge) 또는 [모바일 화면](http://127.0.0.1:5000/mobile)을 엽니다. 화면을 띄우는 것만으로 DB·모델·계정 준비가 완료되지는 않습니다. 기본 예시 설정은 SQLite이며 데모 seed는 꺼져 있습니다. 합성 데이터 준비는 [DB 설계](docs/architecture/DB_아키텍처_및_연동_설계.md)를 참고하세요.
+[냉장고 화면](http://127.0.0.1:5000/fridge) 또는 [모바일 화면](http://127.0.0.1:5000/mobile)을 엽니다. 화면을 띄우는 것만으로 DB·모델·계정 준비가 완료되지는 않습니다. 기본 예시 설정은 SQLite이며 데모 seed는 꺼져 있습니다. 합성 데이터 준비는 [DB 설계](docs/02_기술문서/24_DB_아키텍처_및_연동_설계.md)를 참고하세요.
 
-채팅·음성 기능은 Ollama 및 로컬 STT/TTS 모델을 별도로 준비합니다. `.env.example`은 `qwen2.5:3b-instruct-q4_K_M`, 모델 설정이 비었을 때 로컬 실행 도구는 `qwen3.5:4b-q4_K_M`을 사용하므로 **실제 `OLLAMA_MODEL`과 다운로드한 모델을 일치**시키세요. [음성 모델 준비](docs/ai/로컬_음성_모델_준비.md)와 [Qwen3.5 가이드](docs/ai/Qwen3_5_4B_실행가이드.md)를 참고하세요.
+채팅·음성 기능은 Ollama 및 로컬 STT/TTS 모델을 별도로 준비합니다. `.env.example`은 `qwen2.5:3b-instruct-q4_K_M`, 모델 설정이 비었을 때 로컬 실행 도구는 `qwen3.5:4b-q4_K_M`을 사용하므로 **실제 `OLLAMA_MODEL`과 다운로드한 모델을 일치**시키세요. [음성 모델 준비](docs/03_실행가이드/70_로컬_음성_모델_준비.md)와 [Qwen3.5 가이드](docs/03_실행가이드/64_Qwen3_5_4B_실행가이드.md)를 참고하세요.
 
-환경 설정 예시는 루트 `.env.example` **하나**입니다. 웹·Vision·촬영·bridge는 루트 `.env`를 함께 읽습니다. 서버의 별도 보호 경로와 설정 우선순위는 [환경 설정 안내](docs/operations/environment.md)를 따릅니다.
+환경 설정 예시는 루트 `.env.example` **하나**입니다. 웹·Vision·촬영·bridge는 루트 `.env`를 함께 읽습니다. 서버의 별도 보호 경로와 설정 우선순위는 [환경 설정 안내](docs/03_실행가이드/66_environment.md)를 따릅니다.
 
 `.env`, 키, 개인 DB, 모델 가중치는 Git에 올리지 않습니다. 실제 서비스 DB를 로컬 테스트 대상으로 사용하지 않습니다.
 
@@ -49,24 +49,17 @@ $env:APP_HOST = "127.0.0.1"
 
 | 경로 | 역할 |
 | --- | --- |
-| `app/` | Flask 웹/API, 공용 화면, 추천·조리·재고 서비스 |
-| `db/` | 스키마·마이그레이션·DB 관련 SQL |
-| `config/` | 공용 설정 파일 |
-| `deploy/` | 서버 설치·서비스·환경 예시, B 실행기 배포 설정 |
-| `modules/vision/` | 별도 의존성을 가진 식재료 인식 모듈 |
-| `modules/camera/` | Vision을 사용하는 휴대폰 촬영 서버 |
-| `scripts/` | 적재·점검·모델 준비·평가 도구 |
-| `tests/` | API·추천·DB·화면 테스트와 fixture |
-| `docs/` | 기획·화면·API·DB·AI·운영·검증을 주제별로 관리 |
-| `team-logs/` | 날짜별 작업 기록·템플릿 |
-| `models/`, `samples/`, `output/` | 로컬 모델·샘플·생성 결과. 큰 모델과 개인 자료는 커밋 제외 |
+| `app/` | 웹/API·서비스·화면. 공용 설정은 `app/config/`, SQL은 `app/db/` |
+| `modules/` | 독립 실행하는 Vision 인식·휴대폰 촬영 모듈 |
+| `deploy/` | 서버 서비스·설치·Redis Compose 등 배포 자산 |
+| `scripts/` | 적재·모델 준비·점검·평가·팀 기록 생성 도구 |
+| `tests/` | 테스트와 fixture. 음성 샘플 위치는 `tests/fixtures/audio/` |
+| `docs/` | 01~07 제출물·기술문서·실행가이드·날짜별 팀 기록 |
 
-Vision과 촬영 서버는 별도 실행 환경이라 각각의 README를 유지합니다. 배포 안내는 `deploy/README.md` 한 곳에서 시작합니다. 상세 API 예제와 과거 데모 설명은 루트에 반복해서 붙이지 않습니다.
-
-코드 이동: `fridge_vision/` → `modules/vision/`, `phone_live/` → `modules/camera/`. 기존 작업 폴더의 미추적 모델·사진·`.env`는 Git 이동에 포함되지 않습니다. 재사용 방법과 전체 경로 대조는 [구조 변경 안내](docs/operations/repository-structure.md)를 참고하세요.
+문서 전체 목록과 고정 제출 번호는 [문서 안내](docs/00_문서안내.md)를 따릅니다. 생성 음성은 실행 시 `output/audio/`에 만들며 로컬 모델·원본 보고서·개인 데이터와 함께 Git에서 제외합니다. 환경 설정은 루트 `.env.example` 한 곳에서 관리합니다.
 
 ## 검증·기여
 
 일반 Python 검사는 `python -m pytest`로 실행합니다. DB·브라우저·모델 검사는 각 문서의 준비 조건을 먼저 확인하세요. PostgreSQL 통합 테스트는 전용 일회용 DB를 사용합니다.
 
-브랜치·커밋·PR·셀프 리뷰 규칙은 [AGENTS.md](AGENTS.md) 한 곳에서 관리합니다. 사용하는 AI 도구가 자동으로 읽지 않으면 작업 시작 시 이 파일을 읽도록 명시하세요. 작업 기록 작성법은 [팀 기록 안내](team-logs/README.md)를 따릅니다.
+브랜치·커밋·PR·셀프 리뷰 규칙은 [AGENTS.md](AGENTS.md) 한 곳에서 관리합니다. 사용하는 AI 도구가 자동으로 읽지 않으면 작업 시작 시 이 파일을 읽도록 명시하세요. 작업 기록 작성법은 [팀 기록 안내](docs/03_실행가이드/76_팀기록_작성안내.md)를 따릅니다.

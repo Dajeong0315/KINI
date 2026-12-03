@@ -265,7 +265,7 @@ def test_migration_006_preserves_existing_drafts_inventory_and_intakes():
         try:
             raw = psycopg.connect(url,options=f'-c search_path={schema}',row_factory=hybrid_row)
             with closing(PostgresConnection(raw)) as db:
-                for migration in sorted((root/'db/migrations').glob('*.sql')):
+                for migration in sorted((root/'app/db/migrations').glob('*.sql')):
                     if migration.name >= '006_': break
                     with db.cursor() as cursor: cursor.execute(migration.read_text(encoding='utf-8'))
                     db.execute('INSERT INTO schema_migrations(version) VALUES (?) ON CONFLICT DO NOTHING',(migration.stem,))

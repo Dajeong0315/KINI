@@ -18,7 +18,7 @@ from .recommendation_repository import members
 from .substitution_search import approved_url, SearchUnavailable, TavilyPublicFoodSearch
 
 
-REGISTRY = Path(__file__).resolve().parents[2] / 'config/ingredient_substitutions.json'
+REGISTRY = Path(__file__).resolve().parents[2] / 'app/config/ingredient_substitutions.json'
 
 
 class Pair(BaseModel):
