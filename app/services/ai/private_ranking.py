@@ -48,6 +48,8 @@ class CandidateFacts(StrictModel):
     menu_role: Literal['main', 'side', 'soup', 'other'] = 'other'
     recent_meals_7d: int = Field(ge=0)
     history_known: bool = True
+    learned_preference_score: float = Field(default=0., ge=-15, le=15)
+    recurring_weekly: bool = False
 
 
 class RankingParticipant(StrictModel):
@@ -137,7 +139,9 @@ def prepare_payload(request, result, inspector):
             'inventory_matches': facts.get('inventory_matches', 0),
             'vegetable_ingredient_mentions': facts.get('vegetable_ingredient_mentions', 0),
             'menu_role': facts.get('menu_role', 'other'),
-            'recent_meals_7d': facts['recent_meals_7d'], 'history_known': facts.get('history_known', True)})
+            'recent_meals_7d': facts['recent_meals_7d'], 'history_known': facts.get('history_known', True),
+            'learned_preference_score': float(facts.get('learned_preference_score', 0)),
+            'recurring_weekly': facts.get('recurring_weekly', False)})
     payload = RankingPayload.model_validate({'schema_version': 'private-ranking-v1',
         'meal_type': request['meal_type'], 'cook_time_limit_minutes': request.get('cook_time_limit_minutes'),
         'purchase_allowed': bool(request.get('purchase_allowed', False)),
@@ -202,8 +206,10 @@ def apply_selection(result, payload, selection):
         messages = []
         for reason in entry.reason_codes:
             if reason == 'preference_fit':
-                if facts['disliked_matches']: raise ValueError('unsupported_preference_reason')
-                messages.append('선택한 가족의 등록된 비선호 재료와 일치하지 않습니다.')
+                if facts['disliked_matches'] or facts['learned_preference_score'] < 0: raise ValueError('unsupported_preference_reason')
+                messages.append('최근 두 완료 주에 매주 먹은 메뉴를 참고했습니다.' if facts['recurring_weekly'] else
+                    '선택한 가족의 취향을 참고했습니다.' if facts['learned_preference_score'] > 0 else
+                    '선택한 가족의 등록된 비선호 재료와 일치하지 않습니다.')
             elif reason == 'variety':
                 if facts['recent_meals_7d'] or not facts['history_known']: raise ValueError('unsupported_variety_reason')
                 messages.append('최근 7일의 기록된 식사에서 같은 메뉴가 확인되지 않았습니다.')

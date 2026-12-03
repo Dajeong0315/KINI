@@ -50,6 +50,22 @@ def test_catalog_identity_and_unknown_quantities_survive_to_response(fixture):
     assert subject.recommend_catalog(db, request, people)['status'] == 'no_safe_recommendation'
 
 
+def test_only_verified_public_links_inherit_weekly_intake(fixture, monkeypatch):
+    from datetime import date
+    db, rows, people, request = fixture
+    monkeypatch.setattr(subject,'kst_today',lambda:date(2026,12,3))
+    for at in ('2026-11-18','2026-11-25'):
+        session=db.execute("INSERT INTO meal_sessions(household_id,meal_type) VALUES (1,'dinner')").lastrowid
+        record=db.execute('INSERT INTO meal_records(session_id,recipe_id,eaten_at) VALUES (?,?,?)',(session,1,at)).lastrowid
+        db.execute('INSERT INTO meal_record_items(record_id,member_id,servings) VALUES (?,1,1)',(record,))
+    monkeypatch.setattr(subject,'linked_recipe_id',lambda _db,external:1 if external=='15' else None)
+    result=subject.recommend_catalog(db,request,people)
+    regular=next(c for c in result['recommendations'] if c['catalog_recipe_id']=='15')
+    assert regular['recipe_id'] is None
+    assert regular['ranking_facts']['recurring_weekly'] and regular['personalization_score']>0
+    assert all(not c['ranking_facts']['recurring_weekly'] for c in result['recommendations'] if c is not regular)
+
+
 @pytest.mark.parametrize('mutation', ['missing_nutrient','wrong_basis','grossly_inconsistent','sodium_limit','exclusion','allergy'])
 def test_catalog_never_uses_unknown_nutrition_or_bypasses_hard_constraints(fixture, mutation):
     db, rows, people, request = fixture

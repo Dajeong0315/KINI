@@ -30,3 +30,13 @@ stock or positive inventory_matches (pending quantity verification);
 preference_fit only with zero disliked_matches; variety only when history_known
 is true and recent_meals_7d is zero; nutrient_support only when goal_codes is nonempty. Reason codes
 will be rendered against the local source facts, not as free-form medical prose.
+
+Weekly preference policy: learned_preference_score is a local bounded ranking
+adjustment, not a confidence probability. recurring_weekly means actual intake
+of the same menu in each of the two previous completed KST Monday-Sunday weeks.
+Explicit statements/ratings take precedence over recurrence. A single meal in
+one week is recent history only. Do not apply the retired 90-day/five-event/
+confidence thresholds. Avoid treating a weekly regular menu as unwanted merely
+because it was eaten recently; keep variety in other choices. All hard filters
+and the verified candidate set still apply. Never infer every ingredient's taste
+from a whole-menu rating.
