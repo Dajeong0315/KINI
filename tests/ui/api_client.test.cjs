@@ -28,6 +28,21 @@ const response = (body, status = 200) => ({
   json: async () => body,
 });
 
+test('quantity previews retain natural units and capacity saves require the household token', async () => {
+  const {api,calls}=client(path => identity(path) || response({nutrition_status:'pending'}));
+  await api.login('synthetic','synthetic-password',1);
+  await api.previewUsage(7,{quantity:.5,unit:'팩',input_status:'USER_ESTIMATED'});
+  assert.equal(calls.at(-1).body.quantity,.5);
+  assert.equal(calls.at(-1).body.unit,'팩');
+  assert.equal(calls.at(-1).body.quantity_g,undefined);
+  assert.equal(calls.at(-1).headers.Authorization,'Bearer synthetic-token');
+  const capacity={amount:1000,unit:'ml',per_unit:'팩',source:'package_label',confirmed:true};
+  await api.confirmCapacity(7,capacity);
+  assert.equal(calls.at(-1).method,'PUT');
+  assert.equal(calls.at(-1).body.package_capacity.confirmed,true);
+  assert.equal(api.state.cooking,null);
+});
+
 test('goal substitutions preserve draft until explicit apply and clear after session changes', async () => {
   const candidate={ingredient_id:2,name:'synthetic replacement',quantity_g:100};
   const choices={source_ingredient_id:1,goal:'higher_protein',snapshot:'a'.repeat(64),candidates:[candidate]};
@@ -356,6 +371,26 @@ async function signedInClient(handler) {
   calls.length = 0;
   return { api, calls };
 }
+test("cancelled or mismatched voice replies leave the current recommendations visible", async () => {
+  const { api } = await signedInClient(() => response(success));
+  const conditions = { meal_type: "dinner", cook_time_limit_minutes: 30 };
+  await api.recommend(conditions);
+  const recommendation = { ...success, request_id: 2, participant_ids: [3, 4] };
+
+  const controller = new AbortController();
+  let respond;
+  const pending = api.recommendByVoice(() => new Promise(resolve => { respond = resolve; }),
+    conditions, { signal: controller.signal });
+  controller.abort();
+  respond({ recommendation });
+  await assert.rejects(pending);
+  assert.equal(api.state.result, success);
+
+  const mismatched = { ...recommendation, participant_ids: [3] };
+  await assert.rejects(api.recommendByVoice(async () => ({ recommendation: mismatched }),
+    conditions, { signal: new AbortController().signal }));
+  assert.equal(api.state.result, success);
+});
 test("login authenticates member lookup and clears a rejected session", async () => {
   for (const status of [200, 401, 403]) {
     const { api, calls } = client((path) =>

@@ -89,7 +89,7 @@ def initialize(db, *, seed_demo=None):
         'ingredient_aliases': {'normalized_alias':'TEXT', 'alias_type':"TEXT NOT NULL DEFAULT 'unknown'", 'confidence':'REAL', 'source_type':"TEXT NOT NULL DEFAULT 'unknown'"},
         'ingredient_nutrition': {'basis_amount_g':'REAL', 'source_type':"TEXT NOT NULL DEFAULT 'unknown'", 'source_reference':'TEXT', 'verified_at':'TEXT', 'confidence':'REAL'},
         'unit_conversions': {'from_unit':'TEXT', 'to_unit':'TEXT', 'factor':'REAL', 'confidence':'REAL', 'note':'TEXT', 'source_type':"TEXT NOT NULL DEFAULT 'unknown'"},
-        'inventory_items': {'original_name':'TEXT', 'quantity':'REAL', 'unit':'TEXT', 'data_status':"TEXT NOT NULL DEFAULT 'unknown'", 'product_name':'TEXT', 'label_confirmed':'INTEGER NOT NULL DEFAULT 0', 'expiry_date':'TEXT'},
+        'inventory_items': {'original_name':'TEXT', 'quantity':'REAL', 'unit':'TEXT', 'data_status':"TEXT NOT NULL DEFAULT 'unknown'", 'product_name':'TEXT', 'label_confirmed':'INTEGER NOT NULL DEFAULT 0', 'expiry_date':'TEXT', 'quantity_details_json':"TEXT NOT NULL DEFAULT '{}'"},
         'rag_documents': {'confidence':'REAL'}
     }
     for table, definitions in migrations.items():

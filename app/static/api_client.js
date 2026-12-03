@@ -336,6 +336,63 @@
       state.recordDetail = result;
       return result;
     }
+    function recommendationConditions(c) {
+      return {
+        ...mealRequest(c),
+        cook_time_limit_minutes: c.cook_time_limit_minutes,
+        purchase_allowed: !!c.purchase_allowed,
+        excluded_ingredients: [...(c.excluded_ingredients || [])],
+      };
+    }
+
+    function storeRecommendation(result) {
+      if (
+        ![
+          "recommendations_available", "no_safe_recommendation", "privacy_blocked",
+          "api_error", "stale_unvalidated",
+        ].includes(result?.status) || !Array.isArray(result.recommendations)
+      ) throw new APIError("추천 응답 계약을 확인해 주세요.");
+      if (result.status !== "recommendations_available") result.recommendations = [];
+      state.result = result;
+      for (const item of result.inventory_snapshot || [])
+        state.ingredientNames[item.ingredient_id] = item.name;
+      return result;
+    }
+
+    async function recommendByVoice(transport, c, { recording, signal, state: voiceState }) {
+      unlocked();
+      const previous = state.result;
+      if (!state.session || previous?.status !== "recommendations_available")
+        throw new APIError("현재 추천 메뉴를 다시 불러와 주세요.");
+      const issuedEpoch = sessionEpoch;
+      const conditions = recommendationConditions(c);
+      const reply = await transport({
+        recording, signal, state: voiceState, conditions, requestId: previous.request_id, apiRequest: request,
+      });
+      if (signal.aborted || issuedEpoch !== sessionEpoch || state.result !== previous)
+        throw new APIError("추천 화면이나 식사 대상이 변경되었습니다.");
+      unlocked();
+      if (!reply || typeof reply !== "object")
+        throw new APIError("음성 추천 응답을 확인할 수 없어요.");
+
+      const result = reply.recommendation;
+      if (!result) return reply;
+      if (result.status !== "recommendations_available" ||
+          !Array.isArray(result.recommendations) || !result.recommendations.length)
+        throw new APIError(result.message || "요청하신 조건의 추천 메뉴를 찾지 못했어요.");
+      const participants = new Set(Array.isArray(result.participant_ids) ? result.participant_ids : []);
+      if (!Number.isSafeInteger(result.request_id) || result.request_id <= 0 ||
+          participants.size !== conditions.participant_ids.length ||
+          !conditions.participant_ids.every(id => participants.has(id))) {
+        throw new APIError("음성 추천 응답의 식사 대상을 확인해 주세요.");
+      }
+      storeRecommendation(result);
+      state.picked = null;
+      state.meal = null;
+      seen = [];
+      return { ...reply, audio: { ...reply.audio, listen: false } };
+    }
+
     async function recommend(c, more = false, { recipeExternalId } = {}) {
       unlocked();
       const prior =
@@ -348,32 +405,14 @@
         const v = await request(
           "/api/recommendations",
           {
-            ...mealRequest(c),
-            cook_time_limit_minutes: c.cook_time_limit_minutes,
-            purchase_allowed: !!c.purchase_allowed,
-            excluded_ingredients: c.excluded_ingredients || [],
+            ...recommendationConditions(c),
             excluded_recipe_ids: seen.filter(Number.isInteger),
             excluded_catalog_recipe_ids: seen.filter(v => typeof v === "string" && v.startsWith("catalog:")).map(v => v.slice(8)),
             ...(recipeExternalId ? { inventory_recipe_external_id: recipeExternalId } : {}),
           },
           true,
         );
-        if (
-          ![
-            "recommendations_available",
-            "no_safe_recommendation",
-            "privacy_blocked",
-            "api_error",
-            "stale_unvalidated",
-          ].includes(v.status) ||
-          !Array.isArray(v.recommendations)
-        )
-          throw new APIError("추천 응답 계약을 확인해 주세요.");
-        if (v.status !== "recommendations_available") v.recommendations = [];
-        state.result = v;
-        for (const i of v.inventory_snapshot || [])
-          state.ingredientNames[i.ingredient_id] = i.name;
-        return v;
+        return storeRecommendation(v);
       } catch (e) {
         state.result = {
           status: "api_error",
@@ -619,7 +658,7 @@
           entries.push({
             clientId: eventKey(),
             name,
-            expiry: lot.expiry_date,
+            receivedAt: lot.received_at,
             eventId: null,
             applied: false,
             body: {
@@ -806,6 +845,7 @@
       mealFeedback,
       refreshData,
       recommend,
+      recommendByVoice,
       startCooking,
       changeIngredient,
       familyAdjustments,
@@ -818,6 +858,13 @@
       prepareOutflows,
       confirmOutflows,
       inventory,
+      previewUsage(inventoryItemId, body) {
+        return request('/api/inventory/usage-preview', { ...body, inventory_item_id: inventoryItemId }, true);
+      },
+      confirmCapacity(inventoryItemId, packageCapacity) {
+        return request(`/api/data/inventory/items/${inventoryItemId}/capacity`,
+          { package_capacity: packageCapacity }, true, 'PUT');
+      },
       async resolveVisionIngredient(name) {
         const normalized = await request('/api/inventory/normalize', { name, quantity: 1, unit: 'g' }, true);
         if (!normalized.ingredient?.ingredient_id || normalized.ingredient.match_status !== 'matched')

@@ -17,6 +17,20 @@ def _number(value):
 class SupabasePublicCatalog(PublicCatalog):
     _recipe_table = 'public.recipes'
 
+    def adjustment_ingredient_rows(self, db, release_id, recipe_id):
+        """Public culinary facts only; food_id is NOT a nutrition catalog link.
+
+        Keep unreviewed identities/weights pending until a reviewed, release-bound
+        food link and conversion evidence contract is available.
+        """
+        pointer = self._pointer(db, 'mfds_recipe')
+        if not pointer or str(pointer['release_id']) != str(release_id):
+            raise PublicRecordMissing()
+        return [dict(r) for r in db.execute('''SELECT ingredient_name, mapping_status,
+            quantity_g, conversion_method, conversion_confidence
+            FROM public.recipe_ingredients WHERE release_id=? AND recipe_id=?
+            ORDER BY line_no''', (release_id, recipe_id))]
+
     def recommendation_rows(self, db):
         """Two bounded-release reads; never one nutrition query per menu."""
         pointer = self._pointer(db, 'mfds_recipe')

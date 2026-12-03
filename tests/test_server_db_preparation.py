@@ -6,7 +6,16 @@ import pytest
 
 from app.services.postgres_repository import database_schema, connect_postgres
 from scripts.backup_sqlite import backup
-from scripts.check_server_db import check
+from scripts.check_server_db import check, pending_optional_migrations
+
+
+def test_only_quantity_persistence_may_be_pending():
+    expected={'001_base','017_inventory_scope','018_quantity_details'}
+    assert pending_optional_migrations(expected,expected)==[]
+    assert pending_optional_migrations(expected,expected-{'018_quantity_details'})==['018_quantity_details']
+    for applied in (expected-{'017_inventory_scope'},expected|{'019_unknown'},set()):
+        with pytest.raises(RuntimeError,match='migration_version_mismatch'):
+            pending_optional_migrations(expected,applied)
 
 
 @pytest.mark.parametrize('schema', ['a,b', 'public;DROP TABLE members', 'auth', 'pg_catalog', 'storage'])

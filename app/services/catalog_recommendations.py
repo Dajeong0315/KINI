@@ -110,7 +110,9 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
             continue
         dislikes = sum(_contains(p['value'], text) for person in people for p in person['preferences'] if p['kind'] == 'dislike')
         likes = sum(_contains(p['value'], text) for person in people for p in person['preferences'] if p['kind'] == 'like')
-        vegetable_mentions = sum(_contains(term, text) for term in VEGETABLE_TERMS)
+        vegetable_terms = {term for term in VEGETABLE_TERMS if _contains(term, text)}
+        vegetable_mentions = sum(not any(term != other and term in other for other in vegetable_terms)
+            for term in vegetable_terms)
         menu_role = {'밥':'main', '일품':'main', '반찬':'side', '국&찌개':'soup'}.get(row.get('category'), 'other')
         warnings = ['공개 레시피 1인분 영양이며 개인 목표 충족·질환 적합 판정이 아닙니다.',
                     '재료·제품 성분표와 실제 보유량을 확인해 주세요. 재고 충족은 검증 전입니다.']
@@ -133,6 +135,14 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
     # retrieval criteria so one protein score cannot erase other family goals.
     criteria = [lambda c: (-c['ranking_facts']['inventory_matches'], c['ranking_facts']['disliked_matches'],
                             -c['ranking_facts']['liked_matches'])]
+    # Reserve early retrieval opportunities for taste and vegetable goals.
+    # With four slots, appending these after several density orders starved them.
+    if any(p['kind'] in {'like','dislike'} for person in people for p in person['preferences']):
+        criteria.insert(0, lambda c: (c['ranking_facts']['disliked_matches'], -c['ranking_facts']['liked_matches'],
+            -c['ranking_facts']['inventory_matches']))
+    if 'vegetable_intake' in goals:
+        criteria.insert(1, lambda c: (c['ranking_facts']['disliked_matches'],
+            -c['ranking_facts']['vegetable_ingredient_mentions'], -c['ranking_facts']['liked_matches']))
     if 'protein_management' in goals:
         criteria.append(lambda c: -c['nutrition_per_serving']['protein_g'] / c['nutrition_per_serving']['energy_kcal'])
     if goals & {'carbohydrate_control', 'carbohydrate_awareness'}:
@@ -161,7 +171,7 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
         'allergen_reference_version_id': pointer['allergen_reference_version_id'] if pointer else None,
         '_catalog_context': nutrition_context if nutrition_context is not None else catalog_context(db), '_recipe_catalog_context': context,
         'candidate_pool_count': len(pool), 'eligible_catalog_count': len(candidates),
-        'catalog_read_count': len(rows), 'retrieval_policy': 'round_robin_inventory_preference_goal_density_v1',
+        'catalog_read_count': len(rows), 'retrieval_policy': 'round_robin_preference_vegetable_inventory_goal_density_v2',
         'ranking_source': 'pending_langchain', 'requires_confirmation': True, 'data_quality': 'confirmation_required',
         'warnings': ['공개 메뉴 추천은 재고 차감·섭취 기록 확정과 별도입니다.'],
         'validated_constraint_codes': ['nutrition:locally_validated'],

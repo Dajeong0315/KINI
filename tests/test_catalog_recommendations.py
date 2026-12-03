@@ -74,3 +74,21 @@ def test_more_excludes_public_ids_without_using_private_recipe_ids(fixture):
     assert not seen & {c['catalog_recipe_id'] for c in more['recommendations']}
     assert more['eligible_catalog_count'] == 11
     assert len(more['recommendations']) == 4
+
+
+def test_small_pool_gives_taste_and_vegetable_goal_a_retrieval_slot(fixture):
+    db,rows,people,request=fixture
+    # Synthetic pool has strongly competing nutrition and taste preferences.
+    for row in rows:
+        row['ingredients_text']='두부 100g, 버섯 50g, 쌀 100g'
+    rows[-1]['ingredients_text']='치즈 20g, 양파 50g, 당근 20g, 양배추 30g, 쌀 100g'
+    people[0]['preferences'] += [{'kind':'nutrition_goal','value':'채소 섭취 확대'},
+        {'kind':'dislike','value':'버섯'},{'kind':'like','value':'치즈'}]
+    result=subject.recommend_catalog(db,request,people)
+    assert len(result['recommendations'])==4
+    preferred=next(c for c in result['recommendations'] if c['catalog_recipe_id']=='15')
+    assert preferred['ranking_facts']['disliked_matches']==0
+    assert preferred['ranking_facts']['liked_matches']==1
+    assert preferred['ranking_facts']['vegetable_ingredient_mentions']==3
+    # Soft dislikes still allow otherwise eligible recipes into comparison.
+    assert result['eligible_catalog_count']==15

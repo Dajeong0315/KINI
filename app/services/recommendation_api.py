@@ -119,7 +119,9 @@ def inventory_normalize():
         postgres_identity(db)
         ingredient=normalize_ingredient(db,obj.name)
         conversion_id=ingredient['ingredient_id'] if ingredient['match_status'] in ('matched','needs_label_check') else None
-        conversion=convert_quantity(db,obj.quantity,obj.unit,conversion_id)
+        conversion=convert_quantity(db,obj.quantity,obj.unit,conversion_id,
+            package_capacity=obj.package_capacity.model_dump() if obj.package_capacity else None,
+            input_status=obj.input_status,preparation_state=obj.preparation_state)
         return jsonify({'ingredient':ingredient,'conversion':conversion,'requires_confirmation':ingredient['match_status']!='matched' or ingredient['warning'] is not None or conversion['quantity_g'] is None or conversion['warning'] is not None})
 
 @api.get('/api/ingredients/search')
@@ -146,10 +148,12 @@ def inventory_add():
         identity = authorize(db, auth[7:].strip(), household_id=obj.household_id, write=True)
         if not db.execute('SELECT 1 FROM households WHERE id=?',(identity['household_id'],)).fetchone(): raise ValueError('가구가 없습니다.')
         ingredient=normalize_ingredient(db,obj.name)
-        conversion=convert_quantity(db,obj.quantity,obj.unit,obj.ingredient_id)
-        if ingredient['ingredient_id']!=obj.ingredient_id or ingredient['match_status'] not in ('matched','needs_label_check') or conversion['quantity_g'] is None: raise ValueError('재료와 중량을 확인해 주세요.')
+        conversion=convert_quantity(db,obj.quantity,obj.unit,obj.ingredient_id,
+            package_capacity=obj.package_capacity.model_dump() if obj.package_capacity else None,
+            input_status=obj.input_status,preparation_state=obj.preparation_state)
+        if ingredient['ingredient_id']!=obj.ingredient_id or ingredient['match_status'] not in ('matched','needs_label_check'): raise ValueError('재료와 수량을 확인해 주세요.')
         status='needs_confirmation' if obj.product_name or ingredient['match_status']=='needs_label_check' else 'verified'
-        if status == 'verified':
+        if status == 'verified' and conversion['quantity_g'] is not None:
             event = inventory_events.ingest(db, auth[7:].strip(), {
                 'client_event_id': str(uuid4()), 'source': 'manual', 'action': 'stock_in',
                 'detected_label': obj.name, 'confidence': 1.0,
@@ -164,6 +168,10 @@ def inventory_add():
         else:
             cur=db.execute('INSERT INTO inventory_items(household_id,ingredient_id,original_name,quantity,unit,quantity_g,data_status,product_name,label_confirmed,expiry_date,use_by,opened_at,freshness_state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',(obj.household_id,obj.ingredient_id,obj.name,obj.quantity,obj.unit,conversion['quantity_g'],status,obj.product_name,int(obj.label_confirmed),obj.expiry_date,obj.expiry_date,obj.opened_at,obj.freshness_state))
             item_id=cur.lastrowid
+        quantity_details={'conversion':conversion,'preparation_state':obj.preparation_state}
+        if obj.package_capacity:quantity_details['package_capacity']=obj.package_capacity.model_dump()
+        db.execute('UPDATE inventory_items SET quantity_details_json=? WHERE id=?',
+            (json.dumps(quantity_details,ensure_ascii=False),item_id))
         return jsonify({'id':item_id,'ingredient':ingredient,'conversion':conversion,'data_status':status,'requires_confirmation':status!='verified'}),201
 
 @api.post('/api/voice/recommendations')
@@ -266,11 +274,15 @@ def meal_substitution_discovery():
         try:
             from .substitution_discovery import discover
             inspector, planner = meal_planning_dependencies()
-            return jsonify(discover(db, obj, inspector, planner,
-                search=current_app.config.get('B_PUBLIC_FOOD_SEARCH')))
-        except Exception:
-            return jsonify({'status':'discovery_unavailable', 'candidates':[], 'sources':[],
-                'message':'검색형 대체 제안을 완료하지 못했습니다. 기존 메뉴는 유지됩니다.'}),503
+            result=discover(db, obj, inspector, planner,
+                search=current_app.config.get('B_PUBLIC_FOOD_SEARCH'))
+            return jsonify({'request_stage':obj.stage,**result})
+        except Exception as exc:
+            from .family_planning_errors import discovery_failure
+            body,status=discovery_failure(exc,obj.stage)
+            current_app.logger.warning('substitution_discovery_failed request_stage=%s stage=%s code=%s',
+                body['request_stage'],body['failure_stage'],body['ai_error_code'])
+            return jsonify(body),status
 
 
 @api.post('/api/meal-plans/substitutions/preview')

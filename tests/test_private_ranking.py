@@ -116,6 +116,9 @@ def test_awareness_alone_never_enables_numeric_family_adjustments():
     with pytest.raises(ValidationError):
         schema.model_validate({'people':{'person_1':{'actions':[action]}}})
     action['delta_g'] = None
+    with pytest.raises(ValidationError):
+        schema.model_validate({'people':{'person_1':{'actions':[action]}}})
+    action.update(kind='keep',ingredient_term=None)
     schema.model_validate({'people':{'person_1':{'actions':[action]}}})
 
 
