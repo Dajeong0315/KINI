@@ -162,11 +162,17 @@ details[open] > summary { margin-bottom: 8px; }
   grid-template-columns: clamp(168px, 17vw, 218px) minmax(0, 1fr);
   min-height: calc(100dvh - var(--header));
 }
+.app-shell[data-device="mobile"] { --header: 64px; }
+.app-shell[data-device="mobile"] :is(.topbar, .app-layout, .sidebar) {
+  width: min(100%, var(--mobile-width));
+  margin-inline: auto;
+}
+.app-shell[data-device="mobile"] .topbar { gap: 8px; padding-inline: 12px; }
+.app-shell[data-device="mobile"] .wordmark img { width: 92px; }
+.app-shell[data-device="mobile"] .tagline { display: none; }
 .app-shell[data-device="mobile"] .app-layout {
   display: flex;
   flex-direction: column;
-  width: min(100%, var(--mobile-width));
-  margin-inline: auto;
 }
 .sidebar {
   position: sticky;
@@ -238,9 +244,7 @@ details[open] > summary { margin-bottom: 8px; }
   position: fixed;
   z-index: 2;
   inset: auto 0 0;
-  width: min(100%, var(--mobile-width));
   height: var(--bottom-nav-height);
-  margin-inline: auto;
   padding-bottom: calc(8px + var(--nav-safe-area));
   border: 0;
   border-top: 1px solid var(--line);
