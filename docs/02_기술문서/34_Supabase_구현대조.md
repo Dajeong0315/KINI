@@ -8,7 +8,7 @@
 - 구조 근거: [초기 구축 SQL](../../deploy/lg-kini-greenfield/20261203060210_kini_greenfield.sql), [식이섬유 JSON 이관 SQL](../../deploy/lg-kini-greenfield/20261203063927_kini_nutrition_fiber_jsonb.sql).
 - 후속 구조 근거: [총 조리시간 보완 SQL](../../deploy/lg-kini-greenfield/20261203080228_kini_recipe_time_details.sql).
 - 대조 근거: 2026-12-03 새 LG_KINI의 컬럼·제약·인덱스·함수·RLS·테이블 권한·마이그레이션 이력을 읽기 전용 조회했다.
-- 업무 범위는 `kini_private` 9개·101컬럼, `public` 5개·56컬럼, `sources` 5개·27컬럼으로 총 19개·184컬럼이다. 외래키는 복합키를 포함해 24개다.
+- 초기 구축의 핵심 업무 범위는 `kini_private` 9개·101컬럼, `public` 5개·50컬럼, `sources` 5개·27컬럼으로 총 19개·178컬럼이다. 외래키는 복합키를 포함해 24개다.
 - 이전 39테이블 설계와 기존 운영 DB의 015 마이그레이션 설명을 이 폴더에서 교체했다. 과거 내용은 Git 이력에 남는다. 운영 앱의 기존 DB·마이그레이션·연결 설정은 변경하지 않는다.
 
 
@@ -18,9 +18,10 @@
 |---|---|---|
 | 20261203060210 | kini_greenfield | 새 프로젝트에 적용됨 |
 | 20261203063927 | kini_nutrition_fiber_jsonb | 새 프로젝트에 적용됨 |
-| 20261203080228 | kini_recipe_time_details | 총 조리시간·근거 4컬럼 및 1,152건 보완 |
+| 20261203080228 | kini_recipe_time_details | 당시 총 시간·근거 4컬럼 추가(후속 버전에서 정리) |
+| 20261203083039 | kini_recipe_practical_time | 예상 시간 단일 칼럼 및 준비 재료 기준 재산정 |
 
-업무 테이블 19개·184컬럼·24외래키·8개 내부 함수를 확인했다. SQL은 [deploy/lg-kini-greenfield](../../deploy/lg-kini-greenfield)에 보관하며 기존 운영 앱의 `db/migrations` 실행 대상 밖에 있다. 이미 적용된 초기 SQL을 기존 DB에 재실행하지 않는다.
+업무 테이블 19개·178컬럼·24외래키·초기 업무 함수 8개를 확인했던 범위다. 별도 앱 접근 함수의 후속 추가는 해당 적용 이력을 확인한다. SQL은 [deploy/lg-kini-greenfield](../../deploy/lg-kini-greenfield)에 보관하며 기존 운영 앱의 `db/migrations` 실행 대상 밖에 있다. 이미 적용된 초기 SQL을 기존 DB에 재실행하지 않는다.
 
 ## IMP-LGK-002 스키마별 역할과 실제 권한
 
@@ -30,7 +31,7 @@
 | public | 공통 카탈로그 5개 | 5개 모두 ON | 없음 | SELECT·INSERT·UPDATE·DELETE·TRUNCATE·REFERENCES·TRIGGER |
 | sources | 출처·버전·원문·근거 5개 | 5개 모두 ON | 없음 | SELECT |
 
-이는 2026-12-03 `information_schema.role_table_grants`를 조회한 실제 상태다. 초기 SQL의 명시적 GRANT는 public에 SELECT를 추가하지만, 기존 기본 권한까지 회수하지 않으므로 public의 service_role 쓰기 권한이 남아 있다. service_role을 읽기 전용 역할로 해석하지 않는다. 이번 작업은 권한을 변경하지 않았다.
+이는 초기 인수인계 당시 `information_schema.role_table_grants`를 조회한 스냅샷이다. 별도 앱 접근 작업 이후의 권한은 해당 적용 이력과 현재 DB에서 확인한다. 초기 SQL의 명시적 GRANT는 public에 SELECT를 추가하지만, 기존 기본 권한까지 회수하지 않으므로 public의 service_role 쓰기 권한이 남아 있다. service_role을 읽기 전용 역할로 해석하지 않는다. 이번 작업은 권한을 변경하지 않았다.
 
 ## IMP-LGK-003 함수와 검증
 
@@ -67,4 +68,8 @@
 
 ## IMP-LGK-005 조리시간 후속 보완
 
-총 시간 컬럼은 확인 시간 우선·없으면 예상 시간의 생성열이다. 단계 분석 함수는 pg_temp에만 생성되어 영구 업무 함수는 8개로 유지된다. 원문·영양·재료의 보존 해시와 전체 1,152개 예상값의 격리/실제 DB 일치를 확인했다. recipe_time_estimate_v2 근거가 1,152건 추가돼 evidence는 2,927건이며 레시피 캐시 버전은 3에서 4로 올랐다. 신규 security·performance·health 경고는 없었다. 자세한 기준은 [조리시간 문서](49_식약처_조리시간.md)를 따른다.
+레시피에는 estimated_cook_time_minutes 하나만 남겼다. 1,152건의 새 예상 시간과 기존 6개 시간 칼럼·JSON 시간값의 백업을 sources.evidence의 recipe_time_practical_v3에 기록했다. 레시피 캐시 버전은 5다. 신규 점검 경고는 없고, 적용 전부터 존재한 별도 재고 영역의 RLS 성능 경고는 이 작업에서 변경하지 않았다. [시간 기준](49_식약처_조리시간.md)을 따른다.
+
+## SRC-LGK-002 실용 조리시간 후속 변경
+
+마이그레이션 `20261203083039`로 레시피 시간은 estimated_cook_time_minutes 하나로 통일했다. [최신 시간 기준과 전후 분석](49_식약처_조리시간.md)을 따른다. 이 문서의 핵심 ERD는 기존 19개 테이블·178컬럼·24외래키 범위다. 별도 재고 연동 작업의 fridge_stock·stock_event 테이블과 current_stock 조회 뷰는 이 ERD 범위에 포함하지 않는다. 병행 작업 영역의 권한·함수·앱 전환 상태는 별도 적용 이력을 확인한다.

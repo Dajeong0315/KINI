@@ -1,6 +1,6 @@
 Project lg_kini {
   database_type: 'PostgreSQL'
-  Note: 'LG_KINI rgmtyjsmojsfqzdzawvu | 2026-12-03 | 19 tables, 184 columns, 24 FKs | SRC-LGK-001'
+  Note: 'LG_KINI rgmtyjsmojsfqzdzawvu | 2026-12-03 | 19 tables, 178 columns, 24 FKs | SRC-LGK-001'
 }
 
 // DBML expresses physical foreign keys only. JSON references are documented in ERD.md.
@@ -320,16 +320,10 @@ Table public.recipes {
   release_id uuid [null]
   external_id text [null]
   servings numeric [null]
-  cook_time_minutes int4 [null]
   estimated_cook_time_minutes int4 [null]
-  cook_time_status text [null]
   cooking_steps jsonb [null]
   ingredients_text text [null]
   image_url text [null]
-  total_cook_time_minutes int4 [null, note: 'GENERATED ALWAYS AS (coalesce(cook_time_minutes, estimated_cook_time_minutes)) STORED; display as approximate when cook_time_status is 추정']
-  cook_time_estimate_basis text [null]
-  cook_time_step_total_minutes numeric(12,3) [null]
-  cook_time_estimate_version text [null]
 
   indexes {
     (release_id, external_id) [unique]
@@ -337,14 +331,12 @@ Table public.recipes {
 
   checks {
     `(((release_id IS NULL) = (external_id IS NULL))`
-    `((cook_time_minutes > 0)`
     `((jsonb_typeof(cooking) = 'object'::text)`
     `((jsonb_typeof(cooking_steps) = 'array'::text)`
     `((estimated_cook_time_minutes > 0)`
     `((jsonb_typeof(ingredients) = 'array'::text)`
     `((jsonb_typeof(nutrition) = 'object'::text)`
     `(((servings > (0)::numeric) AND (servings < 'Infinity'::numeric))`
-    `(((num_nonnulls(cook_time_estimate_basis, cook_time_step_total_minutes, cook_time_estimate_version) = 0) OR ((num_nonnulls(cook_time_estimate_basis, cook_time_step_total_minutes, cook_time_estimate_version) = 3) AND (estimated_cook_time_minutes IS NOT NULL) AND (cook_time_estimate_basis = ANY (ARRAY['step_duration'::text, 'method_and_steps'::text])) AND (cook_time_step_total_minutes >= (0)::numeric) AND (cook_time_step_total_minutes < 'Infinity'::numeric) AND ((estimated_cook_time_minutes)::numeric >= cook_time_step_total_minutes) AND (btrim(cook_time_estimate_version) <> ''::text)))`
   }
 
   Note: 'TBL-LGK-011 | 공통 레시피 카탈로그 | SRC-LGK-001 | FR-029~FR-040, FR-045~FR-046'

@@ -2,9 +2,9 @@
 
 2026-12-03 · 담당 김재웅 · 새 Supabase `LG_KINI` · 기준 브랜치 `feat/jaewoong/lg-kini-db-handoff`
 
-스키마와 테이블의 역할·용도는 [스키마·테이블 정리 PDF](86_LG_KINI_스키마_테이블_정리_2026-12-03.pdf)에 정리했다. 새 `LG_KINI`의 12개 스키마와 61개 기본 테이블을 다루며, 데이터 건수는 2026-12-03 NULL 점검 문서의 스냅샷이다.
+스키마와 테이블의 역할·용도는 [스키마·테이블 정리 PDF](86_LG_KINI_스키마_테이블_정리_2026-12-03.pdf)에 정리했다. 새 `LG_KINI`의 12개 스키마와 63개 기본 테이블 및 재고 조회 뷰을 다루며, 데이터 건수는 2026-12-03 NULL 점검 문서의 스냅샷이다.
 
-현재 ERD와 184개 컬럼 정의는 [데이터 설계](85_LG_KINI_데이터설계.md)를 기준으로 한다. 실제 역할 권한은 [Supabase 구현 대조](34_Supabase_구현대조.md)에 있으며, `service_role`은 `public` 카탈로그의 쓰기 권한도 보유한다.
+현재 핵심 ERD와 178개 컬럼 정의는 [데이터 설계](85_LG_KINI_데이터설계.md)를 기준으로 한다. 실제 역할 권한은 [Supabase 구현 대조](34_Supabase_구현대조.md)에 있으며, `service_role`은 `public` 카탈로그의 쓰기 권한도 보유한다.
 
 ## 다음 창에서 이어가기
 
@@ -20,7 +20,7 @@
 | `public` | 5 | 식자재·레시피·음식 영양·레시피 재료·환산 규칙 |
 | `sources` | 5 | 출처·릴리스·활성 릴리스·원천 응답·보완 근거 |
 
-업무 테이블은 총 19개, SQL 컬럼은 184개다. Supabase 관리 스키마는 서비스에서 계속 쓰인다. 새 업무 테이블의 RLS와 직접 조회 권한은 초기 구축 기록에 있다. 조직의 대시보드 Developer 역할과 앱 DB 접속 권한은 각각 관리한다.
+초기 핵심 업무 테이블은 19개, 핵심 SQL 컬럼은 178개다(별도 재고 연동 영역 제외). Supabase 관리 스키마는 서비스에서 계속 쓰인다. 새 업무 테이블의 RLS와 직접 조회 권한은 초기 구축 기록에 있다. 조직의 대시보드 Developer 역할과 앱 DB 접속 권한은 각각 관리한다.
 
 - 레시피 1,152건은 식품안전나라 `COOKRCP01`의 기존 KINI 수집본을 사용했다. 음식 영양 19,769건은 공식 음식 CSV 19,669건과 기존 식약처 음식 영양 API 검증본 100건이다. 서로 다른 릴리스와 원천 레코드로 보존했다. 음식의 `basis_amount`와 `basis_unit`을 합쳐 읽는다. 예를 들어 `100`과 `g`는 영양값이 100g 기준이라는 뜻이다. [레시피 API](https://www.foodsafetykorea.go.kr/api/newDatasetDetail.do?svc_no=COOKRCP01) · [음식 영양 API](https://www.data.go.kr/data/15127578/openapi.do) · [음식 영양 CSV](https://www.data.go.kr/data/15100070/standard.do)
 - 식이섬유는 `public.foods.nutrition.dietary_fiber_g`, `public.ingredients.nutrition.식이섬유_g`로 옮겼다. 식자재의 `storage_type`은 일반 보관 유형이다. 실제 냉장고 칸은 재고 위치로 기록한다. 기준량과 형태가 일치한 영양 수치만 보완하고 추적 근거는 `sources.evidence`에 저장했다. [원재료성식품 표준데이터](https://www.data.go.kr/data/15100065/standard.do)
@@ -49,3 +49,7 @@
 ## 레시피 조리시간 후속 보완 (2026-12-03)
 
 마이그레이션 `20261203080228 kini_recipe_time_details`를 새 LG_KINI에 적용했다. total_cook_time_minutes 생성열과 근거·단계 시간합·규칙 버전 4컬럼을 추가했다. 1,152건 모두 예상 시간이 있고, 403건은 시간 단서를 활용했다. 검토 표시 292건과 최초 시간 상태를 sources.evidence에 보관했다. evidence는 2,927건, mfds_recipe 캐시 버전은 4다. [조리시간 보완 기록](49_식약처_조리시간.md)을 최신 기준으로 본다. 기존 NULL 전수 점검과 초기 구축 기록은 보완 전 스냅샷이다.
+
+## 레시피 실용 시간 단일화 (2026-12-03 최신)
+
+`20261203083039 kini_recipe_practical_time`으로 레시피 시간은 estimated_cook_time_minutes 하나로 통일했다. 일반적인 준비 재료를 기준으로 1,152건을 재산정했고 팥빙수315→10분, 씨앗죽365→35분이다. 기존 시간 칼럼6개·JSON 중복2키를 정리하고 이전 값/근거는 sources.evidence에 보존했다. 레시피 캐시는5다. [최신 시간 문서](49_식약처_조리시간.md)를 기준으로 한다. 병행 작업에서 추가된 fridge_stock·stock_event 및 current_stock 뷰는 별도 영역이다.
