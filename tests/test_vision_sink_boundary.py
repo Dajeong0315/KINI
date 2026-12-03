@@ -1,7 +1,7 @@
 """The optional stream sink preserves the same local-only transport boundary."""
 import pytest
 import requests
-from fridge_vision.kini_inventory_sink import KiniApiError, KiniInventoryClient
+from modules.vision.kini_inventory_sink import KiniApiError, KiniInventoryClient
 
 
 @pytest.mark.parametrize('url', ['https://example.com', 'http://127.0.0.1@evil.test',

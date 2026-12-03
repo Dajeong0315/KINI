@@ -135,7 +135,7 @@ COMMIT;
 def build():
     parts = [PRELUDE]
     for name in ('schema.sql', 'validation.sql', 'migrate_accounts_profiles_stock.sql'):
-        parts.append((ROOT / 'db/private_v2' / name).read_text(encoding='utf-8'))
+        parts.append((ROOT / 'app/db/private_v2' / name).read_text(encoding='utf-8'))
     return '\n'.join(parts + [FINISH])
 
 if __name__ == '__main__':

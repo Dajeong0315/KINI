@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-POLICY_PATH = Path(__file__).resolve().parents[3] / 'config/catalog_storage_policy.json'
+POLICY_PATH = Path(__file__).resolve().parents[3] / 'app/config/catalog_storage_policy.json'
 
 
 def policy():

@@ -20,8 +20,8 @@ def main():
     from werkzeug.serving import make_server
     from app.b_runtime import create_app
     from app.services.recommendation_repository import open_db
-    from fridge_vision.kini_inventory_client import KiniInventoryClient
-    from fridge_vision.kini_result_bridge import submit_result
+    from modules.vision.kini_inventory_client import KiniInventoryClient
+    from modules.vision.kini_result_bridge import submit_result
     from scripts.b_synthetic_store import prepare
     result = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
     with tempfile.TemporaryDirectory(prefix='kini-vision-synthetic-') as temporary:

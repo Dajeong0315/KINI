@@ -1,7 +1,7 @@
-"""Vision 연결부(fridge_vision/kini_inventory_sink.py) → A 재고 이벤트 API → 임시 SQLite 통합 검증.
+"""Vision 연결부(modules/vision/kini_inventory_sink.py) → A 재고 이벤트 API → 임시 SQLite 통합 검증.
 
 - 실제 A/B 서버 코드(app.main)를 로컬 HTTP 서버(127.0.0.1, 임의 포트)로 띄우고, 임시 SQLite + 합성 계정·데모 재고만 사용한다.
-- Vision 인식 결과는 **합성 입력**이다 (모델 실행 없음). 실제 인식 → API 시험은 fridge_vision/tools/kini_e2e_check.py.
+- Vision 인식 결과는 **합성 입력**이다 (모델 실행 없음). 실제 인식 → API 시험은 modules/vision/tools/kini_e2e_check.py.
 - 외부 AI·Supabase·Redis 로 아무것도 보내지 않는다 (KINI_USE_OPENAI=0, 연결부는 로컬 주소만 허용).
 - 재고를 직접 SQL 로 바꾸지 않는다. DB 는 결과 확인(읽기)과 시험용 계정 역할·만료 설정에만 쓴다.
 - 토큰·비밀번호를 출력하지 않는다 (--tb=short 권장).
@@ -22,7 +22,7 @@ import pytest
 import requests
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "fridge_vision"))
+sys.path.insert(0, str(ROOT / "modules" / "vision"))
 from kini_inventory_sink import (KiniApiError, KiniInventoryClient, KiniInventorySink,  # noqa: E402
                                    detected_label, events_from_result)
 
@@ -613,5 +613,5 @@ def test_legacy_inventory_items_endpoint_requires_auth_and_event_flow(env):
 def test_inventory_modules_do_not_use_cache_or_cloud():
     src = (ROOT / "app/services/inventory_events.py").read_text(encoding="utf-8")
     assert not any(w in src for w in ("redis", "cache", "supabase", "requests", "openai"))
-    client_src = (ROOT / "fridge_vision/kini_inventory_client.py").read_text(encoding="utf-8")
+    client_src = (ROOT / "modules/vision/kini_inventory_client.py").read_text(encoding="utf-8")
     assert "supabase" not in client_src.split('"""', 2)[2].lower()

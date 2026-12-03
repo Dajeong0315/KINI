@@ -14,8 +14,8 @@ from werkzeug.serving import make_server
 
 from app.services import local_identity
 from app.services.recommendation_repository import open_db
-from fridge_vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
-from fridge_vision.kini_result_bridge import submit_result
+from modules.vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
+from modules.vision.kini_result_bridge import submit_result
 
 
 pytestmark = pytest.mark.skipif(

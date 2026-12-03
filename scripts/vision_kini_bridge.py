@@ -11,12 +11,15 @@ import os
 from pathlib import Path
 import sys
 
+from dotenv import load_dotenv
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from fridge_vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
-from fridge_vision.kini_result_bridge import submit_result
+from modules.vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
+from modules.vision.kini_result_bridge import submit_result
 
 
 def main():
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--result', type=Path)
     parser.add_argument('--retry', action='store_true')

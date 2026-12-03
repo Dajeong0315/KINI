@@ -8,8 +8,8 @@ import requests
 from app.services import inventory_events as inventory
 from app.services.local_identity import create_account, login
 from app.services.recommendation_repository import open_db
-from fridge_vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
-from fridge_vision.kini_result_bridge import EVENT_NAMESPACE, events_from_result, submit_result
+from modules.vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
+from modules.vision.kini_result_bridge import EVENT_NAMESPACE, events_from_result, submit_result
 
 
 def real_result():

@@ -130,5 +130,5 @@ def test_evidence_cannot_query_arbitrary_text_or_unlinked_food(setup):
 
 
 def test_registry_is_empty_until_real_data_review():
-    registry = Path(__file__).resolve().parents[1] / 'config/ingredient_substitutions.json'
+    registry = Path(__file__).resolve().parents[1] / 'app/config/ingredient_substitutions.json'
     assert json.loads(registry.read_text(encoding='utf-8'))['pairs'] == []

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .public_catalog import service, PublicRecordMissing
 
-LINKS = Path(__file__).resolve().parents[2] / 'config/recipe_instruction_links.json'
+LINKS = Path(__file__).resolve().parents[2] / 'app/config/recipe_instruction_links.json'
 
 
 def ingredient_fingerprint(db, recipe_id):

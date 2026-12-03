@@ -20,7 +20,7 @@ def test_shared_meal_skip_save_edit_and_reconnect(tmp_path, monkeypatch, browser
     prepare(path, 'synthetic-feedback-ui', 'synthetic-password')
     monkeypatch.setenv('KINI_DB_PATH', str(path))
     monkeypatch.setenv('KINI_B_MEAL_FEEDBACK_ENABLED', '1')
-    monkeypatch.setenv('KINI_MEAL_FEEDBACK_OPTIONS_FILE', str(root / 'deploy/b/meal-feedback-options.v1.json'))
+    monkeypatch.setenv('KINI_MEAL_FEEDBACK_OPTIONS_FILE', str(root / 'deploy/api/meal-feedback-options.v1.json'))
     with open_db() as db:
         install(db)
         db.execute("INSERT INTO meal_sessions(id,household_id,meal_type) VALUES (901,1,'dinner')")

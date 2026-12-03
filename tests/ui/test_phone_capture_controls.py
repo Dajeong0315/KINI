@@ -8,7 +8,7 @@ from test_live_flow import browser_page
 
 
 def test_default_compare_ui_has_no_direct_inventory_commit(browser_page):
-    static = Path(__file__).resolve().parents[2] / 'phone_live/static'
+    static = Path(__file__).resolve().parents[2] / 'modules/camera/static'
     app = Flask('phone_capture_controls', static_folder=str(static), static_url_path='/static')
     @app.get('/compare')
     def screen(): return send_from_directory(static, 'compare.html')

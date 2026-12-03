@@ -11,7 +11,7 @@ from app.b_runtime import internal_app
 from app.services import inventory_events
 from app.services.local_identity import login
 from app.services.recommendation_repository import open_db
-from fridge_vision.kini_result_bridge import events_from_result
+from modules.vision.kini_result_bridge import events_from_result
 from scripts.b_synthetic_store import prepare
 from test_live_flow import browser_page
 

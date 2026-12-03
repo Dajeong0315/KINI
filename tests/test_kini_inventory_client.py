@@ -7,7 +7,7 @@ import requests
 from app.main import app
 from app.services.local_identity import create_account, login
 from app.services.recommendation_repository import open_db
-from fridge_vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
+from modules.vision.kini_inventory_client import KiniAPIError, KiniInventoryClient
 
 
 class LocalAPI:

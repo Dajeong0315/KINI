@@ -410,7 +410,7 @@ def test_feedback_bounded_put_approved_codes_and_missing_options(store, monkeypa
     assert client.put(path, json=body).status_code == 401
     missing = client.put(path, json=body, headers=headers)
     assert missing.status_code == 503 and missing.json['code'] == 'feedback_options_unconfigured'
-    options = Path(__file__).resolve().parents[1] / 'deploy/b/meal-feedback-options.v1.json'
+    options = Path(__file__).resolve().parents[1] / 'deploy/api/meal-feedback-options.v1.json'
     monkeypatch.setenv('KINI_MEAL_FEEDBACK_OPTIONS_FILE', str(options))
     assert client.get('/health/ready').status_code == 200
     saved = client.put(path, json=body, headers=headers)
