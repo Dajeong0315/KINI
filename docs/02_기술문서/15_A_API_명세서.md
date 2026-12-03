@@ -252,5 +252,5 @@ B 상태 recommendations_available/no_safe_recommendation/privacy_blocked/api_er
 tests/test_inventory_events.py, tests/test_data_platform.py.
 확인 항목: 인증, 가구 격리, 추가 필드 차단, 형식/수량 검사, 재시도, 거절, 원자성,
 동시 잔량 초과 차단, release/누락값, 지표 개인정보 차단.
-전체 실행 결과는 [개발 현황](../03_실행가이드/60_A_개발현황.md)에 기록한다.
+전체 실행 결과는 [개발 현황](../04_작업기록/60_A_개발현황_이력.md)에 기록한다.
 C의 화면 mock은 `tests/fixtures/api_contract/a_*.json`을 사용한다. 실제 API 연결 성공 증거로 취급하지 않는다.
