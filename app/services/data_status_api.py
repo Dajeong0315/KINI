@@ -154,7 +154,7 @@ def stock_question(db, token):
         return jsonify({'error': '질문은 1~500자로 입력해 주세요.'}), 400
     question = body['question'].strip()
     items = inventory_events.snapshot(db, token)['items']
-    if any(word in question for word in ('먹어', '안전', '상했', '괜찮', '보관')):
+    if any(word in question.replace('보관일', '') for word in ('먹어', '안전', '상했', '괜찮', '보관')):
         return jsonify({'answer': '등록된 재고만으로 섭취 안전이나 보관 상태를 판단할 수 없습니다. 제품의 보관 안내와 실제 상태를 확인하고, 의심되면 사용하지 마세요.',
                         'answer_source': 'local_guidance', 'selected_items': [], 'model': None})
     aliases = {}
@@ -164,13 +164,13 @@ def stock_question(db, token):
     matches = [item for item in items if item['quantity_g'] and
                (item['name'] in question or item['ingredient_id'] in aliases)]
     if not matches:
-        if any(word in question for word in ('재고', '식재료', '뭐', '무엇', '남아', '목록')):
+        if any(word in question for word in ('재고', '식재료', '뭐', '무엇', '남아', '목록', '보관일')):
             matches = [item for item in items if item['quantity_g']]
         else:
-            return jsonify({'answer': '재료 이름과 수량·소비기한을 질문해 주세요. 현재 가구의 등록된 재고만 조회하며 재고를 변경하지 않습니다.',
+            return jsonify({'answer': '재료 이름과 수량·보관일을 질문해 주세요. 현재 가구의 등록된 재고만 조회하며 재고를 변경하지 않습니다.',
                             'answer_source': 'household_inventory', 'selected_items': [], 'model': None})
     selected = matches[:10]
-    lines = [f"{item['name']}: {item['quantity_g']:g} g · 소비기한 {item['expiry_date'] or '미등록'}" for item in selected]
+    lines = [f"{item['name']}: {item['quantity_g']:g} g · 보관일 {item.get('received_at') or '미확인'}" for item in selected]
     answer = '\n'.join(lines) if lines else '현재 등록된 잔여 재고가 없습니다.'
     if len(matches) > 10:
         answer += '\n앞의 10개 재고를 표시했습니다. 전체 목록은 식재료 화면에서 확인해 주세요.'

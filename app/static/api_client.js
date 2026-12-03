@@ -658,7 +658,7 @@
           entries.push({
             clientId: eventKey(),
             name,
-            expiry: lot.expiry_date,
+            receivedAt: lot.received_at,
             eventId: null,
             applied: false,
             body: {

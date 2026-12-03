@@ -724,12 +724,13 @@ def test_legacy_queries_data_state_and_stale_start(live,browser_page):
     page.get_by_role('button',name='닫기',exact=True).click()
     page.get_by_text('기타 식재료 도구', exact=True).click()
     page.get_by_role('button',name='재고에 대해 질문',exact=True).click()
-    page.get_by_label('질문',exact=True).fill('재고 목록')
+    page.get_by_label('질문',exact=True).fill('재고 보관일')
     with page.expect_response(lambda response: response.url.endswith('/api/inventory/questions')) as stock_question:
         page.get_by_role('button',name='질문 보내기',exact=True).click()
     assert stock_question.value.status == 200
     assert stock_question.value.json()['answer_source'] == 'household_inventory'
-    page.get_by_role('dialog').get_by_text('소비기한',exact=False).last.wait_for()
+    assert '보관일 미확인' in stock_question.value.json()['answer']
+    page.get_by_role('dialog').get_by_text('보관일 미확인',exact=False).wait_for()
     # The separate local general-chat API remains backward compatible.
     legacy = page.request.post(base + '/api/chat', data={'question': '테스트 질문'})
     assert legacy.status == 200 and legacy.json()['answer'] == '로컬 채팅 테스트 응답'
@@ -773,6 +774,7 @@ def test_inventory_registration_uses_normalization_without_replacing_legacy_stoc
     open_recommend(page,base)
     page.locator('[data-view-link=inventory]:visible').first.click()
     page.get_by_role('button', name='+ 식재료 추가', exact=True).click()
+    assert page.get_by_role('dialog').get_by_text('보관일은 입고 확정일로 기록돼요.', exact=True).is_visible()
     page.get_by_label('등록할 정확한 재료명').fill('당근')
     page.get_by_label('측정 중량').fill('0.123')
     page.get_by_label('단위', exact=True).select_option('kg')
@@ -782,8 +784,10 @@ def test_inventory_registration_uses_normalization_without_replacing_legacy_stoc
     assert page.get_by_role('alert').count()==0
     from app.services.recommendation_repository import open_db
     with open_db() as db:
-        row=db.execute('SELECT quantity_g FROM inventory_items ORDER BY id DESC LIMIT 1').fetchone()
-        assert row[0]==123
+        row=db.execute('SELECT quantity_g,received_at,expiry_date FROM inventory_items ORDER BY id DESC LIMIT 1').fetchone()
+        assert row['quantity_g']==123
+        assert row['received_at']==datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+        assert row['expiry_date'] is None
     assert page.request.get(base+'/api/inventory').json()['items'][0]['quantity']!=123
 
 @pytest.mark.parametrize('device', ['fridge','mobile'])
@@ -858,20 +862,19 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
 
     today = datetime.now(timezone(timedelta(hours=9))).date()
     with open_db() as db:
-        db.execute('UPDATE inventory_items SET expiry_date=NULL WHERE household_id=1')
+        db.execute('UPDATE inventory_items SET expiry_date=NULL,received_at=NULL WHERE household_id=1')
         ids = db.execute('SELECT id FROM inventory_items WHERE household_id=1 AND quantity_g>0 ORDER BY id LIMIT 2').fetchall()
-        db.executemany('UPDATE inventory_items SET expiry_date=? WHERE id=?', [
-            ((today - timedelta(days=1)).isoformat(), ids[0]['id']),
-            ((today + timedelta(days=2)).isoformat(), ids[1]['id']),
+        db.executemany('UPDATE inventory_items SET received_at=?,expiry_date=? WHERE id=?', [
+            (today.isoformat(), (today + timedelta(days=2)).isoformat(), ids[0]['id']),
+            ((today - timedelta(days=7)).isoformat(), (today - timedelta(days=1)).isoformat(), ids[1]['id']),
         ])
 
     page.set_viewport_size({'width': width, 'height': height})
     page.goto(base + '/fridge')
     sign_in(page)
-    expiry_list = page.locator('[data-view=home] .expiry-list')
-    assert expiry_list.get_by_text('D-2 · 임박', exact=True).is_visible()
-    assert expiry_list.get_by_role('listitem').count() == 1
-    assert page.get_by_text('소비기한 지난 1개', exact=True).is_visible()
+    storage_list = page.locator('[data-view=home] .storage-list')
+    assert storage_list.locator('.badge').all_text_contents() == ['보관 7일', '오늘 보관']
+    assert not page.get_by_text('소비기한', exact=False).is_visible()
     assert not page.get_by_text('KINI가 궁금해요', exact=True).is_visible()
     assert page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).is_disabled()
     nav = page.get_by_role('navigation', name='주요 메뉴')
@@ -895,18 +898,17 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
             categories.get_by_role('button', name='채소', exact=True).click()
             assert page.locator('.inventory-table tbody td[data-label="분류"]').all_text_contents() == ['채소'] * 3
             categories.get_by_role('button', name='전체', exact=True).click()
-            expiry_filters = page.get_by_role('group', name='소비기한 필터')
+            storage_order = page.get_by_role('group', name='보관일 정렬')
             rows = page.locator('.inventory-table tbody tr')
-            expiry_filters.get_by_role('button', name='소비기한 지남', exact=True).click()
-            assert rows.count() == 1
-            assert rows.get_by_text('1일 지남', exact=True).is_visible()
-            expiry_filters.get_by_role('button', name='소비기한 임박', exact=True).click()
-            assert rows.count() == 1
-            assert rows.get_by_text('D-2 · 임박', exact=True).is_visible()
-            expiry_filters.get_by_role('button', name='기한 전체', exact=True).click()
+            storage_order.get_by_role('button', name='오래 보관한 순', exact=True).click()
+            assert rows.first.locator('time').get_attribute('datetime') == (today - timedelta(days=7)).isoformat()
+            assert rows.nth(1).get_by_text('오늘 보관', exact=True).is_visible()
+            assert rows.nth(2).get_by_text('보관일 미확인', exact=True).is_visible()
+            storage_order.get_by_role('button', name='기본 순서', exact=True).click()
             edit = page.locator('.inventory-table button', has_text='수정').first
             edit.click()
             assert page.get_by_role('dialog').get_by_label('식재료명').evaluate('(input) => input.readOnly')
+            assert page.get_by_role('dialog').get_by_label('보관일', exact=True).input_value() == today.isoformat()
             assert page.get_by_role('button', name='변경 저장', exact=True).is_disabled()
             page.keyboard.press('Escape')
             assert edit.evaluate('(button) => button === document.activeElement')

@@ -9,7 +9,7 @@
   const menuVoice = { capture: null, label: "", message: "" };
   const sharedRecipeId = new URLSearchParams(location.search).get('recipe');
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
-  const inventoryDefaults = { query: "", category: "all", expiry: "all", page: 1 };
+  const inventoryDefaults = { query: "", category: "all", storageOrder: "default", page: 1 };
   const inventoryView = { ...inventoryDefaults };
   const inventoryCategoryLabels = new Map([
     ["vegetable", "채소"], ["grain", "곡류"], ["protein", "단백질 식재료"], ["seasoning", "조미료"],
@@ -79,10 +79,12 @@
   }
   function openDialog(title, ...children) {
     const dialog = $("#scenario-dialog");
+    const dialogError = $("#dialog-error");
     if (!dialog.open) dialogTrigger = document.activeElement;
     $("#dialog-title").textContent = title;
+    dialog.append(dialogError);
     $("#dialog-body").replaceChildren(...children);
-    $("#dialog-error").hidden = true;
+    dialogError.hidden = true;
     if (!dialog.open) dialog.showModal();
   }
   function closeDialog() {
@@ -165,12 +167,15 @@
     }
     root.append(grid);
   }
-  async function run(action) {
+  async function run(action, dialogErrorAfter) {
     if (busy) return;
     busy = true;
     errorMessage = "";
     errorStatus = 0;
-    $("#dialog-error").hidden = true;
+    const dialog = $("#scenario-dialog");
+    const dialogError = $("#dialog-error");
+    dialogError.hidden = true;
+    dialog.append(dialogError);
     document.body.setAttribute("aria-busy", "true");
     const controls = [...document.querySelectorAll("button,input,select,textarea")];
     const disabled = controls.map((n) => n.disabled);
@@ -185,7 +190,9 @@
           : e.status === 409 && e.code === "inventory_confirmation_required"
             ? `출고 확인 필요 · ${e.message}`
             : e.message;
-      if ($("#scenario-dialog").open && !s.session) closeDialog();
+      if (dialog.open && !s.session) closeDialog();
+      else if (dialog.open && dialogErrorAfter && dialog.contains(dialogErrorAfter))
+        dialogErrorAfter.after(dialogError);
     } finally {
       busy = false;
       controls.forEach((n, i) => (n.disabled = disabled[i] || n.dataset.requestLocked === 'true'));
@@ -321,26 +328,21 @@
     if (!members.length) group.append(note("가족 관리에서 구성원을 추가해 주세요."));
     return group;
   }
-  function daysToExpiry(date) {
+  function storageInfo(date) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return null;
     const value = Date.parse(date + "T00:00:00Z");
     if (!Number.isFinite(value) || new Date(value).toISOString().slice(0, 10) !== date) return null;
-    const day = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
-    return (value - Date.parse(day + "T00:00:00Z")) / 86400000;
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
+    const days = (Date.parse(today + "T00:00:00Z") - value) / 86400000;
+    if (days < 0) return null;
+    return { date, label: days === 0 ? "오늘 보관" : `보관 ${days}일` };
   }
-  function expiryKind(date) {
-    const days = daysToExpiry(date);
-    if (days === null) return "undated";
-    if (days < 0) return "expired";
-    return days <= 3 ? "soon" : "regular";
+  function storageDateLabel(date) {
+    const storage = storageInfo(date);
+    return storage ? `보관일 ${storage.date}` : "보관일 미확인";
   }
-  function expiryBadge(date) {
-    const days = daysToExpiry(date);
-    if (days === null) return badge("미등록");
-    if (days < 0) return badge(`${-days}일 지남`, "danger");
-    if (days === 0) return badge("오늘까지", "warning");
-    if (days <= 3) return badge(`D-${days} · 임박`, "warning");
-    return badge("기한 등록", "positive");
+  function oldestStorageFirst(a, b) {
+    return (a.storage?.date || "9999").localeCompare(b.storage?.date || "9999");
   }
   function inventoryState() {
     if (s.inventoryStatus === "error") return connectionState("error", "재고를 불러오지 못했습니다. 식재료 화면에서 다시 시도해 주세요.");
@@ -348,7 +350,7 @@
     if (!s.inventory.items.length) return connectionState("empty", "등록된 식재료가 없어요.");
     return null;
   }
-  function expiryOverview(root) {
+  function storageOverview(root) {
     const state = inventoryState();
     if (state) {
       root.append(state);
@@ -359,31 +361,20 @@
       root.append(connectionState("empty", "보유 중인 식재료가 없어요."));
       return;
     }
-    const soon = stock.filter(item => expiryKind(item.expiry_date) === "soon");
-    const expired = stock.filter(item => expiryKind(item.expiry_date) === "expired");
-    const undated = stock.filter(item => expiryKind(item.expiry_date) === "undated");
-    const counts = node("div", undefined, "quality-labels");
-    if (undated.length !== stock.length)
-      counts.append(badge(`3일 내 임박 ${soon.length}개`, soon.length ? "warning" : "neutral"),
-        badge(`소비기한 지난 ${expired.length}개`, expired.length ? "danger" : "neutral"));
-    if (undated.length)
-      counts.append(badge(`소비기한 미등록 ${undated.length}개`));
-    root.append(counts);
-    if (soon.length) {
-      soon.sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
-      const rows = node("ul", undefined, "expiry-list");
-      for (const item of soon.slice(0, 4)) {
-        const row = node("li");
-        row.append(node("span", item.name), expiryBadge(item.expiry_date));
-        rows.append(row);
-      }
-      root.append(rows);
-    } else if (stock.length === undated.length) {
-      root.append(connectionState("insufficient", "소비기한을 등록한 식재료가 없어요."));
-    } else {
-      root.append(note("소비기한이 임박한 식재료가 없어요."));
+    const dated = stock.map(item => ({ name: item.name, storage: storageInfo(item.received_at) }))
+      .filter(item => item.storage).sort(oldestStorageFirst);
+    if (!dated.length) {
+      root.append(connectionState("insufficient", "보관일이 확인된 식재료가 없어요."));
+      return;
     }
-    root.append(note("오늘부터 3일 이내를 임박으로 표시해요."));
+    const rows = node("ul", undefined, "storage-list");
+    for (const { name, storage } of dated.slice(0, 4)) {
+      const row = node("li");
+      row.append(node("span", name), badge(storage.label));
+      rows.append(row);
+    }
+    root.append(rows);
+    if (dated.length < stock.length) root.append(note(`보관일 미확인 ${stock.length - dated.length}개`));
   }
   function refreshRecentMeals() {
     return run(() => {
@@ -443,9 +434,9 @@
     start.disabled = busy || active() || !s.selected.length;
     family.append(note(`${s.selected.length}명 선택`), start);
     if (active() || hasStandaloneGuide()) family.append(button("진행 중인 조리 보기", () => go("cook")));
-    const expiry = panel(grid, "냉장고 현황");
-    expiryOverview(expiry);
-    expiry.append(button("식재료 확인", () => go("inventory")));
+    const storage = panel(grid, "오래 보관한 재료");
+    storageOverview(storage);
+    storage.append(button("식재료 확인", () => go("inventory")));
 
     const purchases = panel(root, "KINI 맞춤 구매 제안");
     purchases.append(note("최근 30일 확정 출고 이력이 있고 등록된 잔량이 0g인 식재료를 사용 빈도순으로 제안해요."),
@@ -1087,7 +1078,7 @@
     const familyButton = button('가족별 조정안 만들기', () => run(async () => {
       await api.familyAdjustments(reference);
       renderResults();
-    }), menuDetail ? 'primary' : 'outline');
+    }, familyButton), menuDetail ? 'primary' : 'outline');
     const searchButton = button(menuDetail ? '대체 재료 검색' : '검색으로 대체 재료 찾기', () => run(async () => {
       await api.discoverMealSubstitutions(reference, goal.value);
       renderResults();
@@ -1484,7 +1475,7 @@
         list.append(
           node(
             "li",
-            `${entry.name} ${entry.body.quantity_g}g · 재고 #${entry.body.inventory_item_id} · ${entry.expiry || "기한 미기재"} · ${entry.applied ? `출고 확정 #${entry.eventId}` : "확정 전"}`,
+            `${entry.name} ${entry.body.quantity_g}g · 재고 #${entry.body.inventory_item_id} · ${storageDateLabel(entry.receivedAt)} · ${entry.applied ? `출고 확정 #${entry.eventId}` : "확정 전"}`,
           ),
         );
       }
@@ -1576,6 +1567,7 @@
     intake.append(form);
   }
   function inventoryEdit(item, remove = false) {
+    const storage = storageInfo(item.received_at);
     const action = button(remove ? "재고에서 삭제" : "변경 저장", () => {}, "primary");
     action.disabled = true;
     const footer = node("div", undefined, "dialog-actions");
@@ -1584,21 +1576,21 @@
     details.append(
       node("dt", "식재료"), node("dd", item.name),
       node("dt", "보유 수량"), node("dd", item.quantity_g == null ? "중량 미확인" : `${item.quantity_g} g`),
-      node("dt", "소비기한"), node("dd", item.expiry_date || "미등록"),
+      node("dt", "보관일"), node("dd", storage?.date || "미확인"),
     );
     const editor = node("div", undefined, "scenario-controls");
     if (!remove) {
       for (const control of [
         field("식재료명", { value: item.name }),
         field("수량 (g)", { type: "number", value: item.quantity_g ?? "" }),
-        field("소비기한", { type: "date", value: item.expiry_date || "" }),
+        field("보관일", { value: storage?.date || "미확인" }),
       ]) {
         control.input.readOnly = true;
         editor.append(control.wrap);
       }
     }
     openDialog(remove ? "식재료 삭제 확인" : "식재료 수정", remove ? details : editor,
-      connectionState("pending", remove ? "이 식재료를 삭제하는 기능은 연동 예정이에요." : "기존 재고의 수량·단위·소비기한 수정은 연동 예정이에요."), footer);
+      connectionState("pending", remove ? "이 식재료를 삭제하는 기능은 연동 예정이에요." : "기존 재고의 수량·단위·보관일 수정은 연동 예정이에요."), footer);
   }
   function showQuantityPreview(item) {
     const form=node('form'), output=node('div');
@@ -1673,23 +1665,22 @@
       e.preventDefault();
       run(async () => { answer.textContent = (await api.chat(q.input.value)).answer; });
     };
-    openDialog("재고 질문", note("로그인한 가구의 등록된 재고 수량과 소비기한을 조회합니다."), form, answer);
+    openDialog("재고 질문", note("로그인한 가구의 등록된 재고 수량과 보관일을 조회합니다."), form, answer);
   }
   function openInventoryForm() {
     const form = node("form"),
       name = field("등록할 정확한 재료명"),
       qty = field("측정 중량", { type: "number", min: 0.001, max: 1000000, step: "any" }),
       unit = field("단위", { value: "g", options: [["g", "g"], ["kg", "kg"]] }),
-      expiry = field("표시 소비기한 (선택)", { type: "date" }),
       confirm = checkbox("재료명·실제 중량을 확인했습니다"),
       save = button("입고 확정", () => {}, "primary");
     save.type = "submit";
     name.input.required = qty.input.required = confirm.input.required = true;
-    form.append(name.wrap, qty.wrap, unit.wrap, expiry.wrap, confirm.wrap, save);
+    form.append(name.wrap, qty.wrap, unit.wrap, note("보관일은 입고 확정일로 기록돼요."), confirm.wrap, save);
     form.onsubmit = (e) => {
       e.preventDefault();
       run(async () => {
-        const saved = await api.addInventory(name.input.value.trim(), Number(qty.input.value), expiry.input.value, unit.input.value);
+        const saved = await api.addInventory(name.input.value.trim(), Number(qty.input.value), null, unit.input.value);
         inventoryMessage = `재고 항목 ${saved.inventory_item_id}을 등록했습니다.`;
         Object.assign(inventoryView, inventoryDefaults);
         closeDialog();
@@ -1703,9 +1694,8 @@
     const incoming = event.action === 'stock_in';
     const form = node('form');
     const qty = field('실제 측정 중량 (g)', { type: 'number', min: 0.001, max: 1000000, step: 'any', value: draft?.quantity_g ?? '' });
-    const expiry = field('표시 소비기한 (선택)', { type: 'date', value: draft?.expiry_date || '' });
     const lots = (s.inventory?.items || []).filter(x => x.ingredient_id === ingredient.ingredient_id && x.quantity_g > 0);
-    const lot = field('출고할 실제 재고', { value: draft?.inventory_item_id || '', options: [['', '재고 선택'], ...lots.map(x => [x.id, `#${x.id} · ${x.quantity_g}g · ${x.expiry_date || '기한 미기재'}`])] });
+    const lot = field('출고할 실제 재고', { value: draft?.inventory_item_id || '', options: [['', '재고 선택'], ...lots.map(x => [x.id, `#${x.id} · ${x.quantity_g}g · ${storageDateLabel(x.received_at)}`])] });
     const check = checkbox('표준 재료·실제 중량과 입출고 방향을 확인했습니다');
     const save = button('재고 확정', () => {}, 'primary');
     save.disabled = false;
@@ -1713,17 +1703,17 @@
     qty.input.required = check.input.required = true;
     if (!incoming) lot.input.required = true;
     form.append(note(`표준 재료: ${ingredient.canonical_name || ingredient.name || ingredient.ingredient_id} · ${incoming ? '입고' : '출고'} · 인식 후보 #${event.event_id}`),
-      note('인식 개수는 중량이 아닙니다. 실제 저울 중량을 입력하세요.'), qty.wrap, incoming ? expiry.wrap : lot.wrap, check.wrap, save);
+      note('인식 개수는 중량이 아닙니다. 실제 저울 중량을 입력하세요.'), qty.wrap,
+      incoming ? note('보관일은 입고 확정일로 기록돼요.') : lot.wrap, check.wrap, save);
     const submit = async () => {
       const body = { ingredient_id: ingredient.ingredient_id, quantity_g: Number(qty.input.value) };
-      if (incoming) body.expiry_date = expiry.input.value || null;
-      else body.inventory_item_id = Number(lot.input.value);
+      if (!incoming) body.inventory_item_id = Number(lot.input.value);
       try {
-        await api.confirmVision(event.event_id, body);
+        await api.confirmVision(event.event_id, api.visionConfirmation(event.event_id) || body);
       } catch (error) {
         if (api.visionConfirmation(event.event_id)) {
-          for (const input of [qty.input, expiry.input, lot.input]) input.dataset.requestLocked = 'true';
-          qty.input.disabled = expiry.input.disabled = lot.input.disabled = true;
+          for (const input of [qty.input, lot.input]) input.dataset.requestLocked = 'true';
+          qty.input.disabled = lot.input.disabled = true;
           save.textContent = '같은 내용으로 확정 재시도';
         }
         throw error;
@@ -1732,7 +1722,7 @@
       inventoryMessage = `인식 후보 #${event.event_id}의 ${incoming ? '입고' : '출고'}를 반영했습니다.`;
       await api.inventory();
     };
-    if (draft) qty.input.disabled = expiry.input.disabled = lot.input.disabled = true;
+    if (draft) qty.input.disabled = lot.input.disabled = true;
     form.onsubmit = e => { e.preventDefault(); run(submit); };
     openDialog('인식 재료와 중량 확인', form);
   }
@@ -1779,10 +1769,9 @@
     const items = s.inventory.items.filter((item) =>
       item.quantity_g !== 0 &&
       item.name.toLocaleLowerCase("ko-KR").includes(query) &&
-      (inventoryView.category === "all" || inventoryCategory(item.category) === inventoryView.category) &&
-      (inventoryView.expiry === "all" || expiryKind(item.expiry_date) === inventoryView.expiry),
-    );
-    if (inventoryView.expiry !== "all") items.sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
+      (inventoryView.category === "all" || inventoryCategory(item.category) === inventoryView.category),
+    ).map(item => ({ ...item, storage: storageInfo(item.received_at) }));
+    if (inventoryView.storageOrder === "oldest") items.sort(oldestStorageFirst);
     const pages = Math.max(1, Math.ceil(items.length / 5));
     inventoryView.page = Math.min(inventoryView.page, pages);
     const start = (inventoryView.page - 1) * 5;
@@ -1792,7 +1781,7 @@
     }
     const table = node("table", undefined, "inventory-table");
     const thead = node("thead"), labels = node("tr"), tbody = node("tbody");
-    const columns = ["식재료명", "분류", "수량", "소비기한", "관리"];
+    const columns = ["식재료명", "분류", "수량", "보관일", "관리"];
     for (const label of columns) {
       const th = node("th", label);
       th.scope = "col";
@@ -1806,13 +1795,13 @@
       const name = node("td", item.name, "item-name");
       const category = node("td", inventoryCategory(item.category) || "미제공");
       const quantity = node("td", item.quantity_g == null ? "중량 미확인" : `${item.quantity_g} g`);
-      const expiry = node("td");
-      if (item.expiry_date && daysToExpiry(item.expiry_date) != null) {
-        const date = node("time", item.expiry_date);
-        date.dateTime = item.expiry_date;
-        expiry.append(date);
+      const storage = node("td");
+      if (item.storage) {
+        const date = node("time", item.storage.date);
+        date.dateTime = item.storage.date;
+        storage.append(date);
       }
-      expiry.append(expiryBadge(item.expiry_date));
+      storage.append(badge(item.storage?.label || "보관일 미확인"));
       const actions = node("td");
       const manage = node("div", undefined, "table-actions");
       for (const [label, action] of [
@@ -1826,7 +1815,7 @@
         manage.append(control);
       }
       actions.append(manage);
-      const cells = [name, category, quantity, expiry, actions];
+      const cells = [name, category, quantity, storage, actions];
       cells.forEach((cell, i) => { cell.dataset.label = columns[i]; });
       row.append(...cells);
       tbody.append(row);
@@ -1849,7 +1838,7 @@
   function inventory(root) {
     const add = button("+ 식재료 추가", openInventoryForm, "primary");
     add.disabled = busy || active() || s.session.role === "viewer";
-    heading(root, "식재료 관리", "냉장고 속 식재료의 수량과 소비기한을 확인하세요.", add);
+    heading(root, "식재료 관리", "냉장고 속 식재료의 수량과 보관일을 확인하세요.", add);
     if (inventoryMessage) {
       const confirmation = node("p", inventoryMessage, "inline-success");
       confirmation.setAttribute("role", "status");
@@ -1881,16 +1870,16 @@
       return group;
     };
     const categoryFilters = filters("식재료 분류", "category", [["all", "전체"], ...Array.from(available, category => [category, category])]);
-    const expiryFilters = filters("소비기한 필터", "expiry", [["all", "기한 전체"], ["soon", "소비기한 임박"], ["expired", "소비기한 지남"]]);
+    const storageOrder = filters("보관일 정렬", "storageOrder", [["default", "기본 순서"], ["oldest", "오래 보관한 순"]]);
     search.input.oninput = () => {
       inventoryView.query = search.input.value;
       inventoryView.page = 1;
       stockRows(list);
     };
-    toolbar.append(search.wrap, categoryFilters, expiryFilters);
+    toolbar.append(search.wrap, categoryFilters, storageOrder);
     card.append(toolbar);
     if (!available.size && s.inventory?.items.some(item => item.quantity_g !== 0))
-      card.append(note("분류가 등록된 식재료가 없어요. 이름이나 소비기한으로 찾을 수 있습니다."));
+      card.append(note("분류가 등록된 식재료가 없어요. 재료 이름으로 검색할 수 있어요."));
     card.append(list);
     stockRows(list);
     const actions = node("div", undefined, "button-row");
@@ -2734,6 +2723,7 @@
     const trigger = dialogTrigger;
     if (dialog.open) return;
     dialogTrigger = null;
+    dialog.append($("#dialog-error"));
     $("#dialog-body").replaceChildren();
     if (document.activeElement === document.body) {
       const target = trigger?.isConnected && !trigger.disabled ? trigger : $("#main-content");
