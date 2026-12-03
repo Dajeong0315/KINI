@@ -35,7 +35,7 @@ def test_edit_skip_and_guidance_change_next_recommendation_not_safety(tmp_path, 
     db.commit()
     create_account(db, 'feedback-policy-test', 'synthetic-password', 1)
     token = login(db, 'feedback-policy-test', 'synthetic-password', 1)
-    options = load_feedback_options(Path(__file__).resolve().parents[1] / 'deploy/b/meal-feedback-options.v1.json')
+    options = load_feedback_options(Path(__file__).resolve().parents[1] / 'deploy/api/meal-feedback-options.v1.json')
     service = MealFeedbackService(SqlFeedbackStore().transaction, options=options)
     before = recommend(db, request(), persist=False)
     original = next(c for c in before['recommendations'] if c['recipe_id'] == 501)

@@ -38,7 +38,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 상위: API-ENV-001. 확인한 원래 작업 폴더의 실제 로컬 비밀 설정은 루트 `.env` 한 개였으며 병합할 하위 파일은 없었다. 해당 파일은 수정·복사·출력하지 않았다. 다른 PC에 하위 `.env`가 있다면 공통 루트 파일에 없는 항목만 옮기고, 같은 키에 다른 값이 있으면 사용할 값을 확인한다. 확인 전 원본 파일을 삭제하거나 덮어쓰지 않는다. 비밀 파일·토큰·서버 자격정보는 Git에 추가하지 않는다. `.env`뿐 아니라 `server.env`·`runtime.env` 같은 서버 설정 이름도 Git 제외에 포함하고, 루트 `.env.example`만 예외로 허용한다.
 
-과거 검증·준비 문서의 `deploy/server.env.example`, `deploy/b/runtime.env.example`, Vision `.env.example` 표기는 당시 위치다. 현재는 공통 예시를 사용하며 환경별 변경은 TBL-ENV-001을 따른다.
+과거 검증·준비 문서의 `deploy/server.env.example`, `deploy/api/runtime.env.example`, Vision `.env.example` 표기는 당시 위치다. 현재는 공통 예시를 사용하며 환경별 변경은 TBL-ENV-001을 따른다.
 
 ## KPI-ENV-001 · 검증
 

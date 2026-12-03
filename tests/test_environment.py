@@ -24,7 +24,7 @@ def test_common_example_has_unique_keys_and_safe_opt_in_defaults():
         if key.endswith(("_KEY", "_TOKEN", "_PASSWORD")):
             assert value == "", key
     assert not (ROOT / "deploy/server.env.example").exists()
-    assert not (ROOT / "deploy/b/runtime.env.example").exists()
+    assert not (ROOT / "deploy/api/runtime.env.example").exists()
     assert not (ROOT / "modules/vision/.env.example").exists()
 
 
@@ -71,7 +71,7 @@ def test_bridge_command_uses_root_env_without_overriding_os(tmp_path, monkeypatc
 
 
 def test_local_and_server_secret_files_are_ignored_but_shared_example_is_allowed():
-    paths = [".env", "modules/vision/.env", "deploy/server.env", "deploy/b/runtime.env", "deploy/runtime.env.local"]
+    paths = [".env", "modules/vision/.env", "deploy/server.env", "deploy/api/runtime.env", "deploy/runtime.env.local"]
     result = subprocess.run(["git", "check-ignore", "--no-index", "-z", "--stdin"],
                             input=("\0".join(paths) + "\0").encode(), cwd=ROOT,
                             capture_output=True, check=True)

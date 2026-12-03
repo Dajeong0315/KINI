@@ -289,7 +289,7 @@ def test_participant_without_intake_can_share_evaluation(sql_context):
 def test_explicit_approved_option_file(monkeypatch, tmp_path):
     from app.meal_feedback_app import load_feedback_options
     path = tmp_path / 'approved-options.json'
-    approved = ROOT / 'deploy/b/meal-feedback-options.v1.json'
+    approved = ROOT / 'deploy/api/meal-feedback-options.v1.json'
     path.write_text(approved.read_text(encoding='utf-8'), encoding='utf-8')
     assert load_feedback_options(path).codes == load_feedback_options(approved).codes
     monkeypatch.setenv('KINI_MEAL_FEEDBACK_OPTIONS_FILE', str(path))
