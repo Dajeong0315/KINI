@@ -69,4 +69,4 @@ Vision과 촬영 서버는 별도 실행 환경이라 각각의 README를 유지
 
 일반 Python 검사는 `python -m pytest`로 실행합니다. DB·브라우저·모델 검사는 각 문서의 준비 조건을 먼저 확인하세요. PostgreSQL 통합 테스트는 전용 일회용 DB를 사용합니다.
 
-브랜치·커밋·PR·셀프 리뷰 규칙은 [AGENTS.md](AGENTS.md), 작업 기록 작성법은 [팀 기록 안내](team-logs/README.md)를 따릅니다.
+브랜치·커밋·PR·셀프 리뷰 규칙은 [AGENTS.md](AGENTS.md) 한 곳에서 관리합니다. 사용하는 AI 도구가 자동으로 읽지 않으면 작업 시작 시 이 파일을 읽도록 명시하세요. 작업 기록 작성법은 [팀 기록 안내](team-logs/README.md)를 따릅니다.

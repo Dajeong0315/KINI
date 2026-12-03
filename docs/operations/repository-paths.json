@@ -198,5 +198,6 @@
   "phone_live/static/viewer.html": "modules/camera/static/viewer.html",
   "deploy/server.env.example": ".env.example",
   "deploy/b/runtime.env.example": ".env.example",
-  "modules/vision/.env.example": ".env.example"
+  "modules/vision/.env.example": ".env.example",
+  "CLAUDE.md": "AGENTS.md"
 }
