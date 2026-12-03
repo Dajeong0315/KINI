@@ -1,0 +1,47 @@
+# LG_KINI DB 인수인계
+
+2026-12-03 · 담당 김재웅 · 새 Supabase `LG_KINI` · 기준 브랜치 `feat/jaewoong/lg-kini-db-handoff`
+
+스키마와 테이블의 역할·용도는 [스키마·테이블 정리 PDF](./LG_KINI_스키마_테이블_정리_2026-12-03.pdf)에 정리했다. 새 `LG_KINI`의 12개 스키마와 61개 기본 테이블을 다루며, 데이터 건수는 2026-12-03 NULL 점검 문서의 스냅샷이다.
+
+현재 ERD와 180개 컬럼 정의는 [데이터 설계](../09_데이터/README.md)를 기준으로 한다. 실제 역할 권한은 [Supabase 구현 대조](../09_데이터/Supabase_구현대조.md)에 있으며, `service_role`은 `public` 카탈로그의 쓰기 권한도 보유한다.
+
+## 다음 창에서 이어가기
+
+- 팀 저장소는 `Dajeong0315/KINI`, 개인 포크는 `brian180099/KINI`다. 두 저장소의 `feat/jaewoong/lg-kini-db-handoff`는 같은 변경을 가리킨다. 팀 기준점은 `29e5623`이다.
+- Supabase에서 조회할 프로젝트는 `LG_KINI` (`rgmtyjsmojsfqzdzawvu`)다. 이전 프로젝트는 `zyjrwychceuxxfdproev`다. 새 창에서 DB 도구의 대상 프로젝트를 확인한 뒤 작업한다. [LG_KINI 대시보드](https://supabase.com/dashboard/project/rgmtyjsmojsfqzdzawvu)
+- 이 문서는 작업 재개용이다. 초기 구조와 수집 이력은 [초기 구축 기록](./GREENFIELD.md), 영양 원본과 보완 기준은 [영양 보완 기록](./NUTRITION_BACKFILL.md), 최종 결측 건수와 이유는 [NULL 전수 점검](./NULL_AUDIT_2026-12-03.md)에 있다. 이 중 현재 집계는 NULL 점검을 기준으로 한다.
+
+## 적용된 구조와 데이터
+
+| 스키마 | 테이블 | 역할 |
+| --- | ---: | --- |
+| `kini_private` | 9 | 계정·가족·냉장고·실재고·재고 이벤트·추천·조리·식사·로그 |
+| `public` | 5 | 식자재·레시피·음식 영양·레시피 재료·환산 규칙 |
+| `sources` | 5 | 출처·릴리스·활성 릴리스·원천 응답·보완 근거 |
+
+업무 테이블은 총 19개, SQL 컬럼은 180개다. Supabase 관리 스키마는 서비스에서 계속 쓰인다. 새 업무 테이블의 RLS와 직접 조회 권한은 초기 구축 기록에 있다. 조직의 대시보드 Developer 역할과 앱 DB 접속 권한은 각각 관리한다.
+
+- 레시피 1,152건은 식품안전나라 `COOKRCP01`의 기존 KINI 수집본을 사용했다. 음식 영양 19,769건은 공식 음식 CSV 19,669건과 기존 식약처 음식 영양 API 검증본 100건이다. 서로 다른 릴리스와 원천 레코드로 보존했다. 음식의 `basis_amount`와 `basis_unit`을 합쳐 읽는다. 예를 들어 `100`과 `g`는 영양값이 100g 기준이라는 뜻이다. [레시피 API](https://www.foodsafetykorea.go.kr/api/newDatasetDetail.do?svc_no=COOKRCP01) · [음식 영양 API](https://www.data.go.kr/data/15127578/openapi.do) · [음식 영양 CSV](https://www.data.go.kr/data/15100070/standard.do)
+- 식이섬유는 `public.foods.nutrition.dietary_fiber_g`, `public.ingredients.nutrition.식이섬유_g`로 옮겼다. 식자재의 `storage_type`은 일반 보관 유형이다. 실제 냉장고 칸은 재고 위치로 기록한다. 기준량과 형태가 일치한 영양 수치만 보완하고 추적 근거는 `sources.evidence`에 저장했다. [원재료성식품 표준데이터](https://www.data.go.kr/data/15100065/standard.do)
+- 레시피 재료 13,040행 중 식자재 ID 1,409행을 연결하고 카탈로그 항목 108개를 추가해 총 621개를 확인했다. 원문에서 분량 50행과 전체 인분 60건을 복원했고, 재고 17건의 식자재 ID도 연결했다. 식자재 ID NULL 3,072행 중 43행은 구분 제목이다. 원문에 수량이 없는 재료, 동일 제품의 공개 영양값이 없는 품목, 기록되지 않은 소비기한·보관 위치·입고일·개봉일은 NULL로 남겼다.
+- 재고 이벤트의 같은 요청 재전송과 본문 불일치를 격리 DB에서 확인했다. 새 프로젝트와 팀 앱 사이의 실운영 접속 전환 및 로그인·가족·조리·식사 흐름 전체 검증은 아직 남아 있다.
+
+## DB 충돌을 피하는 작업 순서
+
+1. 새 창에서 팀 `main`을 먼저 가져오고 작업 브랜치를 연다. 개인 포크 `main`은 인수인계 기준으로 삼지 않는다. 작업 브랜치를 최신 팀 `main`에 맞춘 뒤 변경 파일 및 병합 결과를 확인한다.
+2. 기존 팀 앱 마이그레이션은 [db/migrations](../../../db/migrations), 새 프로젝트에 이미 적용된 SQL은 [deploy/lg-kini-greenfield](../../../deploy/lg-kini-greenfield)에서 확인한다. 새 SQL은 운영 앱의 마이그레이션 실행기가 검색하는 디렉터리 밖에 있다. 같은 `kini_private` 이름이 있어도 두 DB의 테이블·함수 계약은 각각 검사한다. 새 프로젝트의 적용 이력에는 `20261203060210`, `20261203063927`이 이미 들어 있다.
+3. 다음 스키마 변경은 대상 프로젝트와 적용 이력을 확인한 뒤 새 버전 파일로 준비한다. 운영 적용 전 별도 PostgreSQL 또는 스테이징에서 테스트하고, 직전 백업 및 복원 방법을 확인한다. 앱을 새 프로젝트에 연결하는 변경은 테이블·역할·호출 로직 검증 후 별도로 진행한다.
+4. 이 브랜치의 SQL로 구조를 재현할 수 있다. 카탈로그 본데이터, 수동 보완값, 사용자 재고의 스냅샷은 Git에 포함하지 않았다. 다른 DB로 옮길 때는 승인된 DB 연결을 통해 별도 백업·이관하고, 행 수·원천 ID·연결 일치 여부를 확인한다.
+
+## 확인한 병합 범위
+
+팀 `main`과 이 브랜치의 병합을 시뮬레이션했고 충돌이 없었다. 카탈로그 아키텍처, 음식 적재 개편, 저장소 구조 개편 브랜치와도 새 충돌이 없었다. 이전 `feat/jaewoong/db-requirements-normalization`은 이미 팀 `main`과 앱 파일 4개에서 충돌한다. 이 브랜치를 합칠 때도 같은 목록이어서 인수인계의 기준 브랜치에서 제외했다. 충돌 위치는 `app/b_runtime.py`, `app/services/inventory_events.py`, `app/services/recommendation_api.py`, `app/services/recommendation_repository.py`다.
+
+격리 PostgreSQL 17에서 두 SQL을 순서대로 적용해 19개 테이블, 180개 컬럼, RLS와 역할 권한, 식이섬유 0g 보존 및 영양의 동일 기준량·단위 매칭을 확인했다.
+
+## 팀이 결정할 항목
+
+- **[먼저 결정] 운영 DB 전환 시점과 범위**를 합의한다. 현재 팀 앱이 쓰는 DB와 새 `LG_KINI`의 호출 계약, 이전할 개인 데이터를 먼저 확정한다.
+- 인증·가족·냉장고·재고 이벤트·식사 저장에서 필요한 테이블, 역할, 함수 매핑을 정한 뒤 앱 연결을 바꾼다.
+- 식자재 미연결 행은 원문을 재분해하거나 정확한 제품·형태를 확인한 뒤 보완한다. 개인 재고의 일시·위치는 해당 기록으로 채운다.
