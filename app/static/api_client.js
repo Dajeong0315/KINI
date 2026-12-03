@@ -10,6 +10,7 @@
   }
   function createClient({
     fetchImpl = globalThis.fetch.bind(globalThis),
+    lgKini = false,
   } = {}) {
     const state = {
       household: null,
@@ -43,6 +44,7 @@
     let token = null;
     let submittedMeal = null;
     let incoming = null;
+    let outgoing = null;
     const visionConfirmations = new Map(), visionBusy = new Set();
     let sessionEpoch = 0, reportEpoch = 0, mealPlanEpoch = 0, owner = null, saving = false;
     let dialogueBusy = false;
@@ -152,6 +154,7 @@
       state.receipts = [];
       state.recentMeals = { status: "idle", records: [] };
       state.substitutions = null;
+      outgoing = null;
     }
     async function login(login_name, password, household_id) {
       if (
@@ -206,6 +209,7 @@
         state.cooking = null;
         state.outflows = null;
         incoming = null;
+        outgoing = null;
         visionConfirmations.clear();
         visionBusy.clear();
         submittedMeal = null;
@@ -938,8 +942,8 @@
         invalidate();
       },
       nutrition(name, ingredientId) {
-        const query = Number.isSafeInteger(ingredientId)
-          ? `ingredient_id=${ingredientId}` : `food_name=${encodeURIComponent(name)}`;
+        const query = Number.isSafeInteger(ingredientId) || (lgKini && typeof ingredientId === "string" && ingredientId)
+          ? `ingredient_id=${encodeURIComponent(ingredientId)}` : `food_name=${encodeURIComponent(name)}`;
         return request(`/api/nutrition?${query}`);
       },
       chat(question) {
@@ -1020,6 +1024,28 @@
         state.inventory = null;
         state.inventoryStatus = "idle";
         return v;
+      },
+      async takeStockOut(item, quantity) {
+        unlocked();
+        const body = { ingredient_id: item.ingredient_id, inventory_item_id: item.id, quantity_g: quantity };
+        const key = JSON.stringify(body);
+        if (outgoing && outgoing.key !== key)
+          throw new APIError("이전 출고의 결과를 먼저 확인하려면 같은 수량으로 다시 시도해 주세요.");
+        outgoing ||= { key, clientId: eventKey() };
+        try {
+          const event = await request("/api/data/inventory/events", {
+            source: "manual", action: "stock_out", client_event_id: outgoing.clientId,
+            detected_label: item.name,
+          }, true);
+          await request(`/api/data/inventory/events/${event.event_id}/confirm`, body, true);
+        } catch (error) {
+          if ([400, 401, 403, 404, 409, 422].includes(error.status)) outgoing = null;
+          throw error;
+        }
+        outgoing = null;
+        invalidate();
+        state.inventory = null;
+        state.inventoryStatus = "idle";
       },
     };
   }

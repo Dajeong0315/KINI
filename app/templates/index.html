@@ -13,7 +13,7 @@
   </head>
   <body>
     <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
-    <div class="app-shell" id="app-shell" data-device="{{ device_mode|default('auto') }}">
+    <div class="app-shell" id="app-shell" data-device="{{ device_mode|default('auto') }}" data-db-layout="{{ db_layout|default('legacy') }}">
       <header class="topbar">
         <a class="wordmark" href="#home" data-view-link="home" aria-label="KINI 홈">
           <img src="{{ url_for('static', filename='images/kini-logo.png') }}" alt="" width="1969" height="799" />

@@ -19,3 +19,7 @@
 ## 현재 시간 모델 (4번 후속 적용)
 
 [20261203083039_kini_recipe_practical_time.sql](20261203083039_kini_recipe_practical_time.sql)을 적용해 레시피 시간은 estimated_cook_time_minutes 하나다. 이전 v2 보완 컬럼은 제거됐으며 v2 전용 재계산/검증 파일은 현재 DB에 실행하지 않는다. 현재용 파일은 [v3 재계산 계획](recipe_time_practical_v3_backfill.sql)과 [v3 보상 원복 템플릿](recipe_time_practical_v3_rollback.sql)이다. 반드시 한 트랜잭션에서 실행하며 실제 적용 이력은 별도 앱 접근 작업의 마이그레이션과 함께 확인한다.
+
+## 로컬 미리보기 접속 권한
+
+[20261203120000_kini_app_access.sql](20261203120000_kini_app_access.sql)은 이미 생성된 `kini_app` 역할의 로그인 조회, 가구별 가족·재고 접근, 카탈로그와 기록 조회 권한을 정의한다. 새 LG_KINI에 등록한 이력 `20261203120000`을 확인한다. 실행 설정은 [로컬 미리보기 인수인계](../../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#scr-lg-kini-01--로컬-미리보기-이원준-2026-12-03)에 있다.

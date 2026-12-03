@@ -1,8 +1,9 @@
 /* Tablet screens. Network requests and writes live in api_client.js. */
 (() => {
-  const api = KINIAPI.createClient(),
-    s = api.state,
-    $ = (q, r = document) => r.querySelector(q);
+  const $ = (q, r = document) => r.querySelector(q);
+  const lgKini = $("#app-shell").dataset.dbLayout === "lg_kini";
+  const api = KINIAPI.createClient({ lgKini });
+  const s = api.state;
   const views = [...document.querySelectorAll("[data-view]")];
   const intakeDraft = {};
   const publicRecipes = { status: "idle", page: null, offset: 0 };
@@ -224,7 +225,7 @@
   function loginView(root) {
     heading(
       root,
-      "로컬 가구 로그인",
+      lgKini ? "LG_KINI 가구 로그인" : "로컬 가구 로그인",
       "가구 계정으로 로그인해 식사와 재고를 확인하세요.",
     );
     const p = panel(root, "가구 계정"),
@@ -246,7 +247,9 @@
     household.input.readOnly = active();
     const submit = button("로그인", () => {}, "primary");
     submit.type = "submit";
-    form.append(name.wrap, password.wrap, household.wrap, submit);
+    form.append(name.wrap, password.wrap);
+    if (!lgKini) form.append(household.wrap);
+    form.append(submit);
     form.onsubmit = (e) => {
       e.preventDefault();
       run(async () => {
@@ -255,7 +258,7 @@
           await api.login(
             name.input.value,
             password.input.value,
-            Number(household.input.value),
+            lgKini ? undefined : Number(household.input.value),
           );
           if (previousHousehold !== s.household.id) {
             resetScreenContext();
@@ -409,7 +412,8 @@
         const amount = item.servings == null ? "섭취량 미기록" : `${item.servings}인분`;
         summary.append(note(`${item.member_name} · ${amount}`));
       }
-      row.append(summary, button("식후 평가", () => feedbackDialog(record)));
+      row.append(summary);
+      if (!lgKini) row.append(button("식후 평가", () => feedbackDialog(record)));
       if (showNutrition) nutrition(row, record.nutrition_totals, reportNutrients);
       list.append(row);
     }
@@ -682,7 +686,7 @@
       }
     }
     content.append(node("h3", "조리 순서"), recipeStepList(steps));
-    mealAssistance(content, {catalog_recipe_id:id});
+    if (!lgKini) mealAssistance(content, {catalog_recipe_id:id});
     openDialog(item.name, content);
   }
 
@@ -1689,13 +1693,32 @@
       e.preventDefault();
       run(async () => {
         const saved = await api.addInventory(name.input.value.trim(), Number(qty.input.value), null, unit.input.value);
-        inventoryMessage = `재고 항목 ${saved.inventory_item_id}을 등록했습니다.`;
+        inventoryMessage = lgKini ? "식재료를 입고했어요." : `재고 항목 ${saved.inventory_item_id}을 등록했습니다.`;
         Object.assign(inventoryView, inventoryDefaults);
         closeDialog();
         await api.inventory();
       });
     };
     openDialog("식재료 추가", form);
+  }
+  function manualStockOut(item) {
+    const form = node("form");
+    const quantity = field("출고 중량 (g)", { type: "number", min: 0.001, max: item.quantity_g, step: "any" });
+    const confirmed = checkbox("출고할 식재료와 중량을 확인했어요");
+    const save = button("출고 확정", () => {}, "primary");
+    save.type = "submit";
+    quantity.input.required = confirmed.input.required = true;
+    form.append(quantity.wrap, confirmed.wrap, save);
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      run(async () => {
+        await api.takeStockOut(item, Number(quantity.input.value));
+        closeDialog();
+        inventoryMessage = "출고를 반영했어요.";
+        await api.inventory();
+      });
+    };
+    openDialog(`${item.name} 출고`, note(`현재 ${item.quantity_g} g`), form);
   }
   function openVisionConfirmation(event, ingredient) {
     const draft = api.visionConfirmation(event.event_id);
@@ -1715,7 +1738,7 @@
       incoming ? note('보관일은 입고 확정일로 기록돼요.') : lot.wrap, check.wrap, save);
     const submit = async () => {
       const body = { ingredient_id: ingredient.ingredient_id, quantity_g: Number(qty.input.value) };
-      if (!incoming) body.inventory_item_id = Number(lot.input.value);
+      if (!incoming) body.inventory_item_id = lgKini ? lot.input.value : Number(lot.input.value);
       try {
         await api.confirmVision(event.event_id, api.visionConfirmation(event.event_id) || body);
       } catch (error) {
@@ -1802,7 +1825,10 @@
       const row = node("tr");
       const name = node("td", item.name, "item-name");
       const category = node("td", inventoryCategory(item.category) || "미제공");
-      const quantity = node("td", item.quantity_g == null ? "중량 미확인" : `${item.quantity_g} g`);
+      const stockAmount = item.quantity_g == null
+        ? (lgKini ? `${item.quantity} ${item.unit} · 중량 미확인` : "중량 미확인")
+        : `${item.quantity_g} g`;
+      const quantity = node("td", stockAmount);
       const storage = node("td");
       if (item.storage) {
         const date = node("time", item.storage.date);
@@ -1812,16 +1838,19 @@
       storage.append(badge(item.storage?.label || "보관일 미확인"));
       const actions = node("td");
       const manage = node("div", undefined, "table-actions");
-      for (const [label, action] of [
+      const controls = [
         ["수정", () => inventoryEdit(item)],
         ["삭제", () => inventoryEdit(item, true)],
         ["영양 조회", () => showNutrition(item)],
         ["사용량 환산", () => showQuantityPreview(item)],
-      ]) {
+      ];
+      for (const [label, action] of lgKini ? [controls[2]] : controls) {
         const control = button(label, action, "text-button");
         if (label !== "영양 조회") control.setAttribute("aria-label", `${item.name} ${label}`);
         manage.append(control);
       }
+      if (lgKini && item.unit === "g" && item.ingredient_id && item.quantity_g > 0)
+        manage.append(button("출고", () => manualStockOut(item), "text-button"));
       actions.append(manage);
       const cells = [name, category, quantity, storage, actions];
       cells.forEach((cell, i) => { cell.dataset.label = columns[i]; });
@@ -1894,7 +1923,7 @@
     actions.append(button("재고 새로고침", () => run(() => api.inventory())));
     const tools = node("details", undefined, "options");
     tools.append(node("summary", "기타 식재료 도구"), button("재고에 대해 질문", showStockQuestion));
-    actions.append(tools);
+    if (!lgKini) actions.append(tools);
     card.append(actions);
     if (s.inventoryStatus === 'ready') pendingVision(root);
   }
@@ -2207,7 +2236,7 @@
     }
     detail.append(node("h3", "기록된 영양 합계"));
     nutrition(detail, record.nutrition_totals, reportNutrients);
-    detail.append(button("식후 평가", () => feedbackDialog(record)));
+    if (!lgKini) detail.append(button("식후 평가", () => feedbackDialog(record)));
     openDialog(record.recipe_name || "식사", detail);
   }
 
@@ -2384,7 +2413,7 @@
     const supplement = panel(bottom, "보완이 필요한 영양소");
     const needs = s.dailyNeeds?.members.find(member => member.member_id === person.id);
     supplement.append(note("개인별 적용 목표와 오늘 기록된 섭취량을 비교합니다. 목표의 근거와 계획 범위를 함께 확인해 주세요."));
-    supplement.append(button("오늘 기록 기준 확인", () => run(() => api.nutritionNeeds(person.id))));
+    if (!lgKini) supplement.append(button("오늘 기록 기준 확인", () => run(() => api.nutritionNeeds(person.id))));
     if (needs) {
       supplement.append(note(`${s.dailyNeeds.date} · ${s.dailyNeeds.notice}`));
       for (const [key, label, unit] of reportNutrients) {
