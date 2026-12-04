@@ -105,6 +105,10 @@ input:disabled, select:disabled, textarea:disabled { background: var(--soft); }
 input[type=checkbox], input[type=radio] { height: 20px; width: 20px; margin: 0; accent-color: var(--brown); }
 summary { cursor: pointer; font-weight: 700; min-height: 44px; padding-block: 10px; color: var(--brown); }
 details[open] > summary { margin-bottom: 8px; }
+.external-meal-photo { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: 12px; }
+.external-meal-photo[hidden] { display: none; }
+.external-meal-people { display: flex; flex-wrap: wrap; gap: 8px 14px; min-width: 0; }
+.external-meal-people label { display: flex; align-items: center; gap: 6px; }
 .skip-link, .sr-only {
   position: absolute;
   width: 1px;

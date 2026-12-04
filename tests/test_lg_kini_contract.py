@@ -125,6 +125,18 @@ def test_unconfirmed_or_declared_allergy_keeps_the_confirmation_guard(db,status,
         for row in result['excluded'] for reason in row['reasons'])
 
 
+def test_preview_allergy_review_remains_unconfirmed_and_excludes_positive_matches(db):
+    db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',('declared',json.dumps(['땅콩'])))
+    result=recommend(Repository(db,ACCOUNT),request_conditions(),include_allergy_review=True)
+    assert result['status']=='no_safe_recommendation' and result['recommendations']==[]
+    assert result['requires_confirmation'] is True
+    assert result['allergy_review_candidates'][0]['external_id']=='recipe:beans'
+    db.execute('UPDATE public.recipes SET ingredients_text=?',('콩과 땅콩',))
+    conflict=recommend(Repository(db,ACCOUNT),request_conditions(),include_allergy_review=True)
+    assert conflict['recommendations']==[] and conflict['allergy_review_candidates']==[]
+    assert conflict['excluded'][0]['allergen_conflicts']==['땅콩']
+
+
 def test_legacy_synthetic_mode_cannot_start_real_external_ranking(db,monkeypatch):
     from app.services.ai import recommendation_chain
     monkeypatch.setattr(recommendation_chain,'_rank_with_langchain',lambda *args:pytest.fail('Unexpected external ranking'))

@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import date
 import math
 import os
+import unicodedata
 
 from .lg_kini_repository import weekly_memory, recipe_key, number, obj, nutrients
 from .meal_reporting import kst_today
@@ -21,10 +22,10 @@ def verified_grams(item):
     if item['unit'] in {'g','kg'}:
         value=number(item['quantity'])
         return value*(1000 if item['unit']=='kg' else 1) if value is not None else None
-    return number(info.get('grams')) if info.get('status') in {'known','measured','confirmed'} else None
+    return number(info.get('grams')) if info.get('status') in {'exact','known','measured','confirmed'} else None
 
 
-def stock_for(recipe, stock, servings, *, today=None):
+def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
     today=today or kst_today()
     quantities=defaultdict(float); matched=set(); ages=[]
     for item in stock:
@@ -35,16 +36,22 @@ def stock_for(recipe, stock, servings, *, today=None):
         if item.get('ingredient_id') and weight is not None:
             quantities[item['ingredient_id']]+=weight
         if item.get('ingredient_id'): matched.add(item['ingredient_id'])
-    requirements=defaultdict(float); pending=False
+    requirements=defaultdict(float); pending=False; ids=set()
     scale=servings/recipe['servings'] if recipe['servings'] and recipe['servings']>0 else None
     for ingredient in recipe['ingredients']:
         iid,weight=ingredient['ingredient_id'],ingredient['quantity_g']
+        if storage_catalog is not None:
+            if ingredient.get('mapping_status') in {'연결 확인 필요', '기존 연결 확인 필요'}:
+                pending=True
+                continue
+            if storage_catalog.get(iid, {}).get('storage_type') == 'ambient':
+                continue
+        if iid: ids.add(iid)
         if not iid or weight is None or scale is None:
             pending=True
         else: requirements[iid]+=weight*scale
     missing=[{'ingredient_id':iid,'missing_g':round(max(0,g-quantities[iid]),3)}
         for iid,g in requirements.items() if quantities[iid]<g]
-    ids={i['ingredient_id'] for i in recipe['ingredients'] if i['ingredient_id']}
     for item in stock:
         if item.get('ingredient_id') in ids and number(item.get('quantity')) is not None and item['quantity']>0:
             if item.get('expires_on') and date.fromisoformat(str(item['expires_on']))<today: continue
@@ -69,11 +76,25 @@ def fiber_from_ingredients(recipe, ingredients):
     return round(grams/servings,3)
 
 
-def recommend(repo, req, *, ranker=None, only_recipe_id=None):
-    from .ai.recommendation_chain import _rank_with_langchain
+def allergy_key(label):
+    return ''.join(unicodedata.normalize('NFKC', label).casefold().split())
+
+
+def mentioned_allergies(recipe, ingredients, terms):
+    """Find positive matches in available recipe evidence for exclusion only."""
+    labels = [recipe['name'], recipe.get('ingredients_text')]
+    for line in recipe['ingredients']:
+        labels.extend((line['name'], line.get('original_text'), ingredients.get(line['ingredient_id'], {}).get('name')))
+    searchable = [allergy_key(label) for label in labels if isinstance(label, str)]
+    return [label for label, key in terms.items() if key and any(key in value for value in searchable)]
+
+
+def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_stock=False, include_allergy_review=False):
     from .ai.private_ranking import profile_goal_codes
     people=repo.members(req['participant_ids'])
     if not people: raise ValueError('참여자를 선택해 주세요.')
+    allergies = {label: allergy_key(label) for person in people for label in person['allergies']
+                 if isinstance(label, str)} if include_allergy_review else {}
     stock,ingredients,recipes=repo.inventory(),repo.ingredients(),repo.recipes()
     memory=weekly_memory(repo,people)
     candidates,excluded=[],[]
@@ -81,7 +102,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None):
         if only_recipe_id is not None and recipe['id'] not in ({only_recipe_id} if isinstance(only_recipe_id,str) else set(only_recipe_id)): continue
         if recipe['id'] in req.get('excluded_catalog_recipe_ids',[]): continue
         if req.get('desired_menu') and canonical(req['desired_menu']) not in canonical(recipe['name']): continue
-        reasons=[]
+        conflicts = mentioned_allergies(recipe, ingredients, allergies) if allergies else []
+        reasons = ['등록된 알레르기 재료: ' + ', '.join(conflicts)] if conflicts else []
         names=[i['name'] for i in recipe['ingredients'] if isinstance(i['name'],str)]
         nutrition=dict(recipe['nutrition']); basis=recipe['nutrition_basis']
         if basis['unit']!='serving' or not basis['amount']:
@@ -102,7 +124,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None):
         if any(canonical(t) in text for t in req.get('excluded_ingredients',[])): reasons.append('사용자 제외 재료')
         for person in people:
             if person['allergy_status']=='unknown': reasons.append('함께 먹을 가족의 알레르기 정보를 먼저 확인해 주세요.')
-            if person['allergies']: reasons.append('알레르기가 있는 가족이 있어요. 재료와 제품 성분표를 먼저 확인해 주세요.')
+            if person['allergies'] and not allergies: reasons.append('알레르기가 있는 가족이 있어요. 재료와 제품 성분표를 먼저 확인해 주세요.')
             for limit in person['constraints']:
                 if not isinstance(limit,dict): reasons.append('섭취 제한 형식 확인 필요'); continue
                 kind,value=limit.get('kind'),limit.get('value')
@@ -117,10 +139,14 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None):
         minutes=recipe['cook_time_minutes']
         if minutes is None: reasons.append('조리 시간 확인 필요')
         elif req.get('cook_time_limit_minutes') and minutes>req['cook_time_limit_minutes']: reasons.append('조리 시간 초과')
-        inventory=stock_for(recipe,stock,len(people))
+        inventory=stock_for(recipe,stock,len(people),storage_catalog=ingredients if ignore_ambient_stock else None)
         if not req.get('purchase_allowed') and inventory['status']!='complete': reasons.append('구매 불가: 보유 중량·레시피 인분 확인 필요')
         if reasons:
-            excluded.append({'catalog_recipe_id':recipe['id'],'name':recipe['name'],'reasons':sorted(set(reasons))}); continue
+            entry = {'catalog_recipe_id':recipe['id'],'name':recipe['name'],'reasons':sorted(set(reasons))}
+            if conflicts:
+                entry['allergen_conflicts'] = conflicts
+            excluded.append(entry)
+            continue
         dislikes=sum(canonical(p['value']) in text for person in people for p in person['preferences']
             if isinstance(p,dict) and p.get('kind')=='dislike' and isinstance(p.get('value'),str))
         likes=sum(canonical(p['value']) in text for person in people for p in person['preferences']
@@ -152,6 +178,15 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None):
         -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['learned_preference_score'],
         -c['ranking_facts']['storage_age_days'],0 if c['ranking_facts'].get('recurring_weekly') else c['ranking_facts']['recent_meals_7d'],
         -c['ranking_facts']['liked_matches'],c['candidate_key']))
+    if allergies:
+        review = [{
+            'external_id': candidate['catalog_recipe_id'], 'name': candidate['name'],
+            'estimated_cook_time_minutes': candidate['cook_time_minutes'], 'recipe_ref': candidate['recipe_ref'],
+        } for candidate in candidates[:3]]
+        return {'status':'no_safe_recommendation', 'recommendations':[], 'allergy_review_candidates':review,
+                'excluded':excluded, 'participant_ids':req['participant_ids'], 'ranking_source':'rules_only',
+                'data_quality':'confirmation_required', 'requires_confirmation':True, 'warnings':[]}
+
     result={'status':'recommendations_available' if candidates else 'no_safe_recommendation',
         'recommendations':candidates[:4],'excluded':excluded,'excluded_candidates':excluded,
         'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
@@ -171,4 +206,5 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None):
         result.update(status='api_error',recommendations=[],ai_error_code='v2_ai_mode_not_configured',
             message='새 DB의 AI 실행 모드를 확인해 주세요. 기존 메뉴는 유지됩니다.')
         return result
+    from .ai.recommendation_chain import _rank_with_langchain
     return _rank_with_langchain(req,result)
