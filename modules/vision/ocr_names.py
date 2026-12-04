@@ -265,6 +265,53 @@ def compose_text_name(fragments, foods: dict, brands: dict, *, min_sim: float = 
     return name, round(conf if conf >= fallback_min else conf * 0.5, 3), used
 
 
+def _adjacent(a: Fragment, b: Fragment, line_gap: float, max_h_ratio: float) -> bool:
+    """두 조각이 한 글씨 덩어리인지: 비슷한 크기이고, 위아래 줄(가로로 겹치고 줄 간격이 좁음)이거나
+    같은 줄(세로로 겹치고 낱말 간격이 좁음)."""
+    ha, hb = a.height, b.height
+    if min(ha, hb) <= 0 or max(ha, hb) / min(ha, hb) > max_h_ratio:
+        return False
+    h = max(ha, hb)
+    (ax1, ay1, ax2, ay2), (bx1, by1, bx2, by2) = a.box, b.box
+    xov = min(ax2, bx2) - max(ax1, bx1)                 # 음수 = 가로 간격
+    yov = min(ay2, by2) - max(ay1, by1)                 # 음수 = 세로 간격
+    narrow = max(1e-6, min(ax2 - ax1, bx2 - bx1))
+    if xov >= 0.3 * narrow and -yov <= line_gap * h:    # 위아래 줄 ('Custard' / 'Cake')
+        return True
+    return yov >= 0.5 * min(ha, hb) and -xov <= line_gap * h   # 같은 줄 ('비비고 왕교자')
+
+
+def text_blocks(fragments, min_conf: float = 0.4, line_gap: float = 0.8, max_h_ratio: float = 2.0) -> list[list[Fragment]]:
+    """가까이 붙은 글자 조각끼리 묶은 덩어리 목록 (포장 제목이 두 줄로 쓰인 'Custard' / 'Cake' 같은 것).
+    - 신뢰도 낮은 조각·글자 없는 조각은 다른 조각을 잇지 않도록 혼자 둠
+    - 같은 글씨가 반복된 조각('번데기' 캔 여러 개)은 서로 다른 물건일 수 있어 한 덩어리에 넣지 않음"""
+    n = len(fragments)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    good = [f.conf >= min_conf and bool(_HAS_LETTER.search(f.text)) for f in fragments]
+    keys = [_squash(f.text) for f in fragments]
+    members = {i: {keys[i]} for i in range(n)}
+    for i in range(n):
+        for j in range(i + 1, n):
+            if not (good[i] and good[j]) or not _adjacent(fragments[i], fragments[j], line_gap, max_h_ratio):
+                continue
+            ri, rj = find(i), find(j)
+            if ri == rj or members[ri] & members[rj]:  # 같은 글씨가 이미 들어 있으면 묶지 않음
+                continue
+            parent[rj] = ri
+            members[ri] |= members.pop(rj)
+    groups: dict[int, list[Fragment]] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(fragments[i])
+    return list(groups.values())
+
+
 def crop_for_ocr(frame_bgr: np.ndarray, xyxy, scale: float = 2.0, pad: float = 0.05) -> np.ndarray:
     """상자 영역을 잘라(약간 여유) scale 배 확대한 RGB 사진. numpy 슬라이싱 + PIL."""
     from PIL import Image

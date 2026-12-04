@@ -438,3 +438,54 @@ def test_tf_live_profile_reuses_full_analysis_text():
     assert names_of(boxes) == ["비비고 만두"] and comp._ocr_engine.calls == 1
     boxes, _, _ = comp.detect_frame(FRAME, "live")                            # 실시간: OCR 없이 재사용
     assert names_of(boxes) == ["비비고 만두"] and comp._ocr_engine.calls == 1
+
+
+# ---------------------------------------------------------------------------
+# 6. 두 줄 포장 이름이 겹친 상자 때문에 나뉘지 않게 (2026-11-30 실측: 'Custard Cake' → 'Cake' / 'Custard')
+# ---------------------------------------------------------------------------
+FRAME_HD = np.full((720, 1280, 3), 128, np.uint8)
+CUSTARD = fragment_at("Custard", 690, 180, 900, 255, conf=0.98)     # 포장 위쪽 큰 글씨 두 줄
+CAKE = fragment_at("Cake", 720, 262, 880, 330, conf=1.0)
+
+
+def test_tf_two_line_title_not_split_by_weak_partial_box():
+    # 기록 그대로: 포장 전체 0.92 + 포장 위쪽 절반·뒤 배경을 잡은 'box' 0.21 → 예전에는 'Custard' 를 작은 상자가 가져감
+    preds = [("food package", 0.92, (525, 143, 940, 632)), ("box", 0.206, (665, 13, 1071, 301))]
+    comp = tf_comparer(preds, [CUSTARD, CAKE], clip=[("__package__", 0.57), ("__package__", 0.74)])
+    boxes, _, _ = comp._detect(FRAME_HD)
+    assert names_of(boxes) == ["Custard Cake"]
+
+
+def test_tf_two_line_title_not_split_by_overlapping_object():
+    # 다른 물건(확실한 상자)이 'Custard' 줄 위에 겹쳐 있어도 두 줄을 다 감싸는 포장 상자가 이름을 가짐
+    preds = [("food package", 0.9, (525, 143, 940, 632)), ("drink can", 0.6, (660, 150, 930, 262))]
+    comp = tf_comparer(preds, [CUSTARD, CAKE], clip=[("__package__", 0.6), ("__package__", 0.4)])
+    boxes, _, _ = comp._detect(FRAME_HD)
+    names = names_of(boxes)
+    assert "Custard Cake" in names and "Custard" not in names and "Cake" not in names
+
+
+def test_text_blocks_group_lines_but_not_repeated_words():
+    blocks = ocr_names.text_blocks([CUSTARD, CAKE, fragment_at("500g", 1000, 600, 1060, 620)])
+    assert sorted(len(b) for b in blocks) == [1, 2]
+    # 쌓인 캔: 같은 글씨는 서로 다른 물건일 수 있어 한 덩어리로 묶지 않음
+    cans = [fragment_at("번데기", 120, 80, 280, 120), fragment_at("번데기", 120, 125, 280, 165)]
+    assert len(ocr_names.text_blocks(cans)) == 2
+
+
+def test_package_name_grows_to_fuller_reading():
+    k = vision.register_package_item("Kremlo Custard")
+    assert vision.register_package_item("Kremlo Custard Cake") == k          # 더 완전하게 읽음 → 같은 품목
+    assert config.ITEMS[k]["name"] == "Kremlo Custard Cake"                 # 표시 이름은 긴 쪽으로
+    assert vision.register_package_item("Kremlo Custard") == k              # 짧게 읽혀도 같은 품목
+
+
+def test_generic_package_name_does_not_absorb_others():
+    snack = vision.register_package_item("Snacks")                          # 흔한 낱말만 먼저 등록
+    honey = vision.register_package_item("Zorbo Honey Snacks")
+    pepper = vision.register_package_item("Zorbo Pepper Snacks")
+    assert len({snack, honey, pepper}) == 3                                  # 각자 품목 (예전: 모두 'Snacks')
+    assert config.ITEMS[honey]["name"] == "Zorbo Honey Snacks"
+    # 흔한 낱말만 새로 읽힘: 들어 있는 포장이 하나면 그 품목, 여럿이면 따로
+    cookie = vision.register_package_item("Lunox Cookie")
+    assert vision.register_package_item("cookie") == cookie
