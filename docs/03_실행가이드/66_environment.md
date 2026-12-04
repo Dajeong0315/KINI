@@ -74,3 +74,6 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 
 **API-ENV-003 · 2026-12-04 운영 후보 준비** — 상위: API-ENV-002. 404469e 소스의 별도 release와 보호 설정 후보를 준비했다. 기존 runtime.env·cooking-local-ai.env·recommendations.env의 effective 값을 보존하고 새 DB 계약·32자 이상 새 세션 키·서비스 계정용 음성 모델 경로·persistent speech를 후보에만 반영했다. 기존 OpenAI 원장을 유지하며 사용자가 승인한 누적 150회·총 $0.25를 후보 한도로 설정했다. 확인 당시 누적 112회·예약 비용 $0.1305870이었고 이 준비에서 유료 호출은 하지 않았다. 기존 운영 환경·drop-in·current·서비스 상태는 변경하지 않았다. 후보 검수·복구 경로와 실제 전환 전 확인 항목은 deploy/README.md의 KPI-DEPLOY-GUIDE-005를 따른다.
+
+
+**API-ENV-004 · 2026-12-04 운영 설정 반영** — 상위: API-ENV-003, API-ENV-002. 사용자의 운영 전환 지시에 따라 준비한 보호 설정을 runtime.env에 반영하고 current를 lg-kini-20261204-404469e0b994 release로 전환했다. 90-lg-kini-release.conf에서 이전 EnvironmentFile 목록을 초기화하고 단일 runtime.env와 current/.venv·deploy/api 실행 경로를 적용했다. 실행 중인 프로세스의 환경을 대조해 새 프로젝트의 kini_app·verify-full TLS, lg_kini_v2·real·LangChain·persistent speech, 32자 이상 세션 키와 승인한 누적 150회·총 $0.25를 확인했다. 운영·기존 HTTPS 건강성 검수는 통과했지만 실제 계정 정보 확인 전이므로 앱 로그인·가구 접근·DB 쓰기·외부 AI 실호출·기기 검수는 미완료다. 비밀값은 출력하거나 Git에 추가하지 않았다. 복구 경로와 운영 상태는 deploy/README.md의 KPI-DEPLOY-GUIDE-006을 따른다.
