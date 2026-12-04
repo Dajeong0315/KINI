@@ -91,8 +91,9 @@ def test_reports_failure_retry_and_expired_session_do_not_show_old_totals(live,b
     page.locator('[data-view-link=report]:visible').first.click()
     page.get_by_role('heading',name='최근 가족 식사 기록',exact=True).wait_for()
     assert page.locator('[data-view=report] [data-status=empty]').first.is_visible()
+    assert page.get_by_role('button',name='기록 다시 조회',exact=True).count()==0
     page.route('**/api/reports/nutrition?**',lambda route:route.fulfill(status=503,json={'error':'합성 조회 실패'}))
-    page.get_by_role('button',name='기록 다시 조회',exact=True).click()
+    page.get_by_role('button',name='오늘',exact=True).click()
     page.locator('[data-view=report] [data-status=error]').wait_for()
     assert page.locator('[data-view=report] .nutrient-grid').count()==0
     assert page.locator('[data-view=report] [data-status=empty]').count()==0
@@ -100,7 +101,7 @@ def test_reports_failure_retry_and_expired_session_do_not_show_old_totals(live,b
     page.get_by_role('button',name='조회 재시도',exact=True).click()
     page.get_by_role('heading',name='최근 가족 식사 기록',exact=True).wait_for()
     page.route('**/api/meal-records?**',lambda route:route.fulfill(status=401,json={'error':'합성 만료'}))
-    page.get_by_role('button',name='기록 다시 조회',exact=True).click()
+    page.get_by_role('button',name='최근 7일',exact=True).click()
     page.get_by_role('heading',name='로컬 가구 로그인',exact=True).wait_for()
     assert page.locator('[data-view=report] .nutrient-grid').count()==0
     assert not page.evaluate('localStorage.length || sessionStorage.length')
@@ -669,9 +670,7 @@ def test_real_api_cooking_and_saved_nutrition(live, browser_page, tmp_path, monk
     assert difficulty.get_by_role('button', name='이 항목 건너뛰기', pressed=True).is_visible()
     page.keyboard.press('Escape')
     page.locator('button[data-view-link=report]').click()
-    with page.expect_response(lambda r: r.url.endswith('/api/recommendations') and r.request.method == 'POST') as family_request:
-        report.get_by_role('button', name='가족 맞춤 메뉴 찾기', exact=True).click()
-    assert family_request.value.request.post_data_json['participant_ids'] == [1, 2, 3, 4]
+    assert report.get_by_role('button', name='가족 맞춤 메뉴 찾기', exact=True).count() == 0
 
 
 def test_terminal_states_never_show_previous_candidates(live, browser_page):
@@ -986,7 +985,7 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
         elif screen == 'report':
             assert page.get_by_role('heading', name='우리 가족 영양 밸런스', exact=True).is_visible()
             assert page.get_by_role('table').get_by_text('기록 없음', exact=True).count() > 0
-            assert page.get_by_role('button', name='가족 맞춤 메뉴 찾기', exact=True).is_enabled()
+            assert page.get_by_role('heading', name='가족 맞춤 영양 보완 메뉴', exact=True).count() == 0
         elif screen == 'recommend':
             assert page.get_by_role('heading', name='냉장고 속 재료로 만들 수 있는 메뉴', exact=True).is_visible()
             assert page.locator('.recipe-option').count() == 0

@@ -7,6 +7,14 @@ from app.services.errors import ServiceError
 from app.services import local_stt, local_tts
 
 
+def test_voice_file_test_page_uses_existing_upload_route():
+    response = main.app.test_client().get("/voice-test")
+    assert response.status_code == 200
+    page = response.get_data(as_text=True)
+    assert 'action="/api/voice"' in page
+    assert "음성 인식 결과" in page
+
+
 def test_voice_route_passes_local_stt_transcript_to_existing_safety_pipeline(monkeypatch):
     received_paths = []
 

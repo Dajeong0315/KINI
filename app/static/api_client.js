@@ -370,17 +370,19 @@
       return result;
     }
 
-    async function recommendByVoice(transport, c, { recording, signal, state: voiceState }) {
+    async function recommendByVoice(transport, c, { recording, signal, state: voiceState, onTranscript }) {
       unlocked();
       const previous = state.result;
       if (!state.session || !validPrivateId(previous?.request_id))
         throw new APIError("현재 추천 메뉴를 다시 불러와 주세요.");
       const issuedEpoch = sessionEpoch;
+      const isCurrent = () => !signal.aborted && issuedEpoch === sessionEpoch && state.result === previous;
       const conditions = recommendationConditions(c);
       const reply = await (transport || menuVoiceTransport)({
         recording, signal, state: voiceState, conditions, requestId: previous.request_id, apiRequest: request,
+        ...(onTranscript ? { onTranscript: text => { if (isCurrent()) onTranscript(text); } } : {}),
       });
-      if (signal.aborted || issuedEpoch !== sessionEpoch || state.result !== previous)
+      if (!isCurrent())
         throw new APIError("추천 화면이나 식사 대상이 변경되었습니다.");
       unlocked();
       if (!reply || typeof reply !== "object")
@@ -420,7 +422,7 @@
       return reply;
     }
 
-    async function menuVoiceTransport({ recording, signal, state: voiceState, conditions, requestId }) {
+    async function menuVoiceTransport({ recording, signal, state: voiceState, conditions, requestId, onTranscript }) {
       if (!recording || !recording.size || recording.size > 2*1024*1024)
         throw new APIError("2MB 이하의 음성을 다시 입력해 주세요.");
       const previous = state.result, epoch = sessionEpoch;
@@ -436,6 +438,7 @@
           !recognized.transcript.trim() || recognized.transcript.length > 1000)
         throw new APIError("인식한 음성 요청을 확인해 주세요.");
       const text = recognized.transcript.trim(), command = text.replace(/[\s.!?。]/g, '');
+      onTranscript?.(text);
       const context = voiceState?.source_request_id === requestId ? voiceState :
         { source_request_id: requestId, mode: 'active', prior_turns: [], pending_conditions: null };
       const reply = async (answer, next = context, refinement, extra = {}) => {

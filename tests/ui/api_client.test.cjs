@@ -502,20 +502,25 @@ test("refinement keeps old menus until applying and new conditions reset more ex
 
 test("default voice asks needs, proposes a draft, and recommends only after spoken confirmation", async () => {
   let text='별로야', refineCalls=0, recommendCalls=0;
+  const transcripts = [];
   const draft={cook_time_limit_minutes:20,purchase_allowed:true,required_ingredients:['두부'],
     excluded_ingredients:['새우'],nutrition_focus:['higher_fiber']};
   const {api,calls}=await signedInClient(path => {
     if (path==='/api/recommendations/speech') return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
     if (path.startsWith('/api/recommendations/transcribe?')) return response({source_request_id:1,transcript:text});
-    if (path==='/api/recommendations/refine') return response(++refineCalls===1
-      ? {source_request_id:1,status:'clarification_required',question:'어떤 점을 바꿀까요?'}
-      : {source_request_id:1,status:'conditions_proposed',conditions:draft});
+    if (path==='/api/recommendations/refine') {
+      assert.equal(transcripts.at(-1), text);
+      return response(++refineCalls===1
+        ? {source_request_id:1,status:'clarification_required',question:'어떤 점을 바꿀까요?'}
+        : {source_request_id:1,status:'conditions_proposed',conditions:draft});
+    }
     recommendCalls++;
     return response({...success,request_id:recommendCalls,participant_ids:[3,4]});
   });
   await api.recommend({});
   const previous=api.state.result;
-  const turn={recording:new Blob(['synthetic audio'],{type:'audio/webm'}),signal:new AbortController().signal};
+  const turn={recording:new Blob(['synthetic audio'],{type:'audio/webm'}),signal:new AbortController().signal,
+    onTranscript: transcript => transcripts.push(transcript)};
   const first=await api.recommendByVoice(undefined,{},turn);
   assert.equal(first.answer,'어떤 점을 바꿀까요?');
   assert.equal(first.audio.listen,true);
@@ -529,6 +534,7 @@ test("default voice asks needs, proposes a draft, and recommends only after spok
   text='좋아';
   const third=await api.recommendByVoice(undefined,{}, {...turn,state:second.state});
   assert.equal(third.audio.listen,false);
+  assert.deepEqual(transcripts, ['별로야', '20분 안에 두부 넣고 식이섬유 많은 것으로', '좋아']);
   assert.equal(api.state.result.request_id,2);
   assert.equal(refineCalls,2);
   const changed=calls.filter(call => call.path==='/api/recommendations').at(-1);
@@ -572,6 +578,7 @@ test('revised contract keeps UUID sessions and opaque recipe IDs through spoken 
 
 test("cancelled transcription never calls refinement or replaces current menus", async () => {
   let release,refined=0;
+  const transcripts = [];
   const {api}=await signedInClient(path => {
     if (path.startsWith('/api/recommendations/transcribe?')) return new Promise(resolve => {release=resolve;});
     if (path==='/api/recommendations/refine') refined++;
@@ -579,11 +586,13 @@ test("cancelled transcription never calls refinement or replaces current menus",
   });
   await api.recommend({});
   const before=api.state.result,controller=new AbortController();
-  const pending=api.recommendByVoice(undefined,{}, {recording:new Blob(['audio'],{type:'audio/webm'}),signal:controller.signal});
+  const pending=api.recommendByVoice(undefined,{}, {recording:new Blob(['audio'],{type:'audio/webm'}),signal:controller.signal,
+    onTranscript: transcript => transcripts.push(transcript)});
   controller.abort();
   release(response({source_request_id:1,transcript:'20분'}));
   await assert.rejects(pending);
   assert.equal(refined,0);
+  assert.deepEqual(transcripts, []);
   assert.equal(api.state.result,before);
 });
 

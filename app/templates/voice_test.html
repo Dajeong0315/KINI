@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>KINI · 음성 파일 테스트</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='scenario.css') }}">
+    <script defer src="{{ url_for('static', filename='voice_file_test.js') }}"></script>
+  </head>
+  <body>
+    <main class="voice-file-test">
+      <h1>음성 파일 테스트</h1>
+      <form id="voice-file-form" action="{{ url_for('voice_chat') }}" method="post" enctype="multipart/form-data">
+        <label class="scenario-field">
+          <span>음성 파일</span>
+          <input id="voice-file" type="file" name="audio" accept="audio/*,.mp4,.webm" required>
+        </label>
+        <button type="submit" class="primary">음성 분석</button>
+      </form>
+      <p id="voice-file-status" role="status" hidden></p>
+      <section id="voice-file-transcript" class="voice-transcript" aria-labelledby="voice-file-transcript-label" role="status" hidden>
+        <strong id="voice-file-transcript-label">음성 인식 결과</strong>
+        <p></p>
+      </section>
+      <section id="voice-file-answer" class="scenario-status" aria-labelledby="voice-file-answer-label" hidden>
+        <strong id="voice-file-answer-label">KINI 답변</strong>
+        <p></p>
+      </section>
+    </main>
+  </body>
+</html>
