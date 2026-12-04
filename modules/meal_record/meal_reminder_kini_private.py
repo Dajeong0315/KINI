@@ -8,11 +8,11 @@
 - 접속 정보는 환경변수 KINI_PRIVATE_DATABASE_URL에서만 읽는다(명령행 인자로 받지 않는다).
 
 실행 예 (<계정 UUID>는 accounts 결과의 account_id로 바꿔 넣는다):
-  python -m app.services.meal_reminder_kini_private accounts
-  python -m app.services.meal_reminder_kini_private members  --account <계정 UUID>
-  python -m app.services.meal_reminder_kini_private evaluate --account <계정 UUID> --cooking-state idle
-  python -m app.services.meal_reminder_kini_private respond  --account <UUID> --member <UUID> --slot lunch --action later --attempt 1
-  python -m app.services.meal_reminder_kini_private list     --account <계정 UUID>
+  python -m modules.meal_record.meal_reminder_kini_private accounts
+  python -m modules.meal_record.meal_reminder_kini_private members  --account <계정 UUID>
+  python -m modules.meal_record.meal_reminder_kini_private evaluate --account <계정 UUID> --cooking-state idle
+  python -m modules.meal_record.meal_reminder_kini_private respond  --account <UUID> --member <UUID> --slot lunch --action later --attempt 1
+  python -m modules.meal_record.meal_reminder_kini_private list     --account <계정 UUID>
 """
 from __future__ import annotations
 

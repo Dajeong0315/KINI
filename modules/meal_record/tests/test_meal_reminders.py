@@ -4,8 +4,8 @@ import threading
 
 import pytest
 
-from app.services import meal_reminders as mr
-from app.services.meal_reminders import KST, InMemoryReminderStore, MealKey, ReminderStoreError
+from modules.meal_record import meal_reminders as mr
+from modules.meal_record.meal_reminders import KST, InMemoryReminderStore, MealKey, ReminderStoreError
 
 DAY = date(2026, 12, 3)
 H = 'household-a'
