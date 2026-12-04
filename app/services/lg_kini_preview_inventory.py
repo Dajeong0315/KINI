@@ -38,7 +38,7 @@ def inventory_rows():
     return g.db.execute(
         """SELECT i.id,i.name,i.ingredient_id,i.quantity,i.unit,i.weight_info,i.received_at,
                   c.category,c.storage_type,c.details->>'storage_class' AS storage_class,
-                  i.expires_on,f.name AS fridge_name
+                  i.expires_on,f.name AS fridge_name,to_jsonb(c)->>'image_url' AS image_url
            FROM inventory_items i LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
            LEFT JOIN fridges f ON f.id=i.fridge_id AND f.account_id=i.account_id
            WHERE i.account_id=%s AND i.quantity>0 ORDER BY i.received_at NULLS LAST,i.id""",
@@ -73,6 +73,7 @@ def inventory():
         "received_at": row["received_at"].astimezone(KST).date().isoformat() if row["received_at"] else None,
         "location": row["fridge_name"], "expiry_date": row["expires_on"].isoformat() if row["expires_on"] else None,
         "capacity_storage_available": False, "quantity_details": {},
+        "image_url": row["image_url"],
     } for row in inventory_rows()]
     return jsonify(items=items, pending_events=[event_view(row) for row in events],
                    pending_vision_count=len(events), source="lg_kini")

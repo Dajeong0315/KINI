@@ -171,6 +171,7 @@ class Repository:
             item['storage_type'] = ingredient.get('storage_type','unknown')
             item['canonical_name'] = ingredient.get('name') or item['name']
             item['category']=ingredient.get('category')
+            item['image_url'] = ingredient.get('image_url')
             stock.append(item)
         return stock
 

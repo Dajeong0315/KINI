@@ -135,10 +135,10 @@ def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mo
             body = {'items': [
                     {'id': lot, 'ingredient_id': 'ingredient:chicken-raw',
                      'name': raw_name, 'quantity_g': 100, 'quantity': 100, 'unit': 'g',
-                     'received_at': '2026-12-01'},
+                     'received_at': '2026-12-01', 'image_url': '/static/images/ingredients/chicken-breast.webp'},
                     {'id': '10000000-0000-4000-8000-000000000004', 'ingredient_id': 'ingredient:chicken-cooked',
                      'name': cooked_name, 'quantity_g': 50, 'quantity': 50, 'unit': 'g',
-                     'received_at': '2026-12-01'}], 'pending_vision_count': 1,
+                     'received_at': '2026-12-01', 'image_url': '/static/images/ingredients/missing.webp'}], 'pending_vision_count': 1,
                     'pending_events': [{'event_id': event, 'source': 'yolo',
                     'action': 'stock_out', 'detected_label': '닭가슴살'}]}
         elif path == 'nutrition':
@@ -159,6 +159,12 @@ def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mo
     sign_in(page)
     names = page.locator('.inventory-table tbody .item-name')
     assert names.all_text_contents() == ['닭가슴살 (껍질 제거)', '삶은 닭가슴살 (껍질 제거)']
+    photo = names.first.locator('img')
+    photo.scroll_into_view_if_needed()
+    page.wait_for_function("document.querySelector('.inventory-item-photo')?.naturalWidth > 0")
+    assert photo.get_attribute('alt') == ''
+    names.nth(1).locator('img').wait_for(state='detached')
+    assert page.get_by_role('link', name='식재료 사진 출처').is_visible()
     search = page.get_by_label('식재료 검색')
     search.fill('닭가슴살')
     assert names.count() == 2

@@ -249,6 +249,24 @@ def http(db,monkeypatch):
     return client,headers
 
 
+def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
+    client, headers = http
+    url = '/static/images/ingredients/bean.webp'
+    db.execute('ALTER TABLE public.ingredients ADD COLUMN image_url TEXT')
+    db.execute('UPDATE public.ingredients SET image_url=? WHERE id=?', (url, 'ingredient:bean'))
+    lot = str(uuid4())
+    db.execute(
+        '''INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,weight_info)
+           VALUES (?,?,?,?,?,?,?)''',
+        (lot, ACCOUNT, 'ingredient:bean', '재고에 표시할 별도 이름', 100, 'g', '{}'),
+    )
+    db.connection.commit()
+    item = client.get('/api/data/inventory', headers=headers).json['items'][0]
+    assert (item['id'], item['image_url']) == (lot, url)
+    candidate = client.get('/api/ingredients/search', query_string={'q': '콩'}, headers=headers).json['ingredients'][0]
+    assert (candidate['ingredient_id'], candidate['image_url']) == ('ingredient:bean', url)
+
+
 def test_uuid_recommendation_round_trip_and_cross_account_denial(http,db):
     client,headers=http
     response=client.post('/api/recommendations',json=request_conditions(required_ingredients=['콩']),headers=headers)

@@ -1938,6 +1938,9 @@
   function inventoryCategory(category) {
     return inventoryCategoryLabels.get(category) ?? category;
   }
+  function isIngredientImage(value) {
+    return typeof value === "string" && /^\/static\/images\/ingredients\/[a-z0-9]+(?:-[a-z0-9]+)*\.webp$/.test(value);
+  }
   function stockRows(root) {
     root.replaceChildren();
     const state = inventoryState();
@@ -1972,7 +1975,19 @@
     thead.append(labels);
     for (const item of items.slice(start, start + 5)) {
       const row = node("tr");
-      const name = node("td", item.displayName, "item-name");
+      const name = node("td", undefined, "item-name");
+      const label = node("span", undefined, "inventory-item-label");
+      if (isIngredientImage(item.image_url)) {
+        const photo = node("img", undefined, "inventory-item-photo");
+        photo.alt = "";
+        photo.loading = "lazy";
+        photo.width = photo.height = 48;
+        photo.addEventListener("error", () => photo.remove(), { once: true });
+        photo.src = item.image_url;
+        label.append(photo);
+      }
+      label.append(node("span", item.displayName));
+      name.append(label);
       const category = node("td", inventoryCategory(item.category) || "미제공");
       const stockAmount = item.quantity_g == null
         ? (lgKini ? `${item.quantity} ${item.unit} · 중량 미확인` : "중량 미확인")
@@ -2076,6 +2091,13 @@
       card.append(note("분류가 등록된 식재료가 없어요. 재료 이름으로 검색할 수 있어요."));
     card.append(list);
     stockRows(list);
+    if (s.inventory?.items.some(item => item.quantity_g !== 0 && isIngredientImage(item.image_url))) {
+      const credits = node("a", "식재료 사진 출처", "data-note");
+      credits.href = "/static/images/ingredients/credits.html";
+      credits.target = "_blank";
+      credits.rel = "noopener";
+      card.append(credits);
+    }
     const actions = node("div", undefined, "button-row");
     actions.append(button("재고 새로고침", () => run(() => api.inventory())));
     const tools = node("details", undefined, "options");

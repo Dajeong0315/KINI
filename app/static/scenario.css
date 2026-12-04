@@ -254,6 +254,18 @@
 .inventory-table time { display: block; font-size: .88rem; margin-bottom: 4px; }
 .inventory-table button { min-width: 44px; padding-inline: 8px; }
 .item-name { font-weight: 700; }
+.inventory-item-label { display: flex; align-items: center; gap: 8px; }
+.inventory-item-label > span { min-width: 0; }
+.inventory-item-photo {
+  flex: none;
+  display: block;
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+}
 .pagination { display: flex; justify-content: center; align-items: center; gap: 10px; margin: 14px 0 0; }
 .nutrition-comparison { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
 .nutrition-comparison th, .nutrition-comparison td { padding: 8px 0 8px 8px; text-align: right; vertical-align: top; }
