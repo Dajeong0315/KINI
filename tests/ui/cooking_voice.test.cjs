@@ -166,3 +166,35 @@ test('blocked audio is reported instead of claiming inaudible speech is playing'
   assert.equal(h.stopped,1);
   assert.equal(h.status.some(row=>row[0]==='음성 안내 중'),false);
 });
+
+test('cooking displays a transcript returned by the voice adapter', async () => {
+  const transcripts = [];
+  const h = harness([], async ({ action }) => ({
+    answer: '두부를 구워 주세요.', state: { mode: 'active' }, audio: { listen: true },
+    transcript: action === 'start' ? '시작 요청의 전사 없음' : ' 두부는 얼마나 구워? ',
+  }), { listenImmediately: false, onTranscript: text => transcripts.push(text) });
+  await h.voice.start();
+  assert.deepEqual(transcripts, []);
+  await h.record();
+  assert.deepEqual(transcripts, ['두부는 얼마나 구워?']);
+  h.voice.stop();
+});
+
+test('an adapter can show the transcript before its answer and cannot update it after stop', async () => {
+  const transcripts = [];
+  let turn;
+  let resolve;
+  const h = harness([], request => {
+    turn = request;
+    return new Promise(done => { resolve = done; });
+  }, { onTranscript: text => transcripts.push(text) });
+  await h.voice.start();
+  await h.record();
+  turn.onTranscript('20분으로');
+  assert.deepEqual(transcripts, ['20분으로']);
+  h.voice.stop();
+  turn.onTranscript('중지한 뒤 도착한 문장');
+  resolve({ transcript: '늦은 문장', state: { mode: 'active' }, audio: { listen: true } });
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(transcripts, ['20분으로']);
+});
