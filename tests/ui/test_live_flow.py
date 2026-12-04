@@ -109,6 +109,8 @@ def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mo
     account = '10000000-0000-4000-8000-000000000001'
     lot = '10000000-0000-4000-8000-000000000002'
     event = '10000000-0000-4000-8000-000000000003'
+    raw_name = '닭고기, 가슴(껍질 제거), 생것'
+    cooked_name = '닭고기, 가슴(껍질 제거), 삶은것'
     confirmations = []
     if mode == 'lg_kini_v2':
         page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
@@ -130,14 +132,21 @@ def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mo
         elif path == f'households/{account}':
             body = {'id': account, 'name': '합성 가구', 'members': []}
         elif path == 'data/inventory':
-            body = {'items': [{'id': lot, 'ingredient_id': 'ingredient:beans',
-                    'name': '합성 콩', 'quantity_g': 100, 'quantity': 100, 'unit': 'g',
-                    'received_at': '2026-12-01'}], 'pending_vision_count': 1,
+            body = {'items': [
+                    {'id': lot, 'ingredient_id': 'ingredient:chicken-raw',
+                     'name': raw_name, 'quantity_g': 100, 'quantity': 100, 'unit': 'g',
+                     'received_at': '2026-12-01'},
+                    {'id': '10000000-0000-4000-8000-000000000004', 'ingredient_id': 'ingredient:chicken-cooked',
+                     'name': cooked_name, 'quantity_g': 50, 'quantity': 50, 'unit': 'g',
+                     'received_at': '2026-12-01'}], 'pending_vision_count': 1,
                     'pending_events': [{'event_id': event, 'source': 'yolo',
-                    'action': 'stock_out', 'detected_label': '합성 콩'}]}
+                    'action': 'stock_out', 'detected_label': '닭가슴살'}]}
+        elif path == 'nutrition':
+            assert 'ingredient_id=ingredient%3Achicken-raw' in route.request.url
+            body = {'food_name': raw_name, 'protein_g': 23}
         elif path == 'inventory/normalize':
-            body = {'ingredient': {'ingredient_id': 'ingredient:beans',
-                    'name': '합성 콩', 'match_status': 'matched'}}
+            body = {'ingredient': {'ingredient_id': 'ingredient:chicken-raw',
+                    'name': raw_name, 'match_status': 'matched'}}
         elif path == f'data/inventory/events/{event}/confirm':
             confirmations.append(route.request.post_data_json)
             body = {'status': 'confirmed'}
@@ -148,15 +157,25 @@ def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mo
     page.route('**/api/**', synthetic_api)
     page.goto(base + '/mobile#inventory')
     sign_in(page)
+    names = page.locator('.inventory-table tbody .item-name')
+    assert names.all_text_contents() == ['닭가슴살 (껍질 제거)', '삶은 닭가슴살 (껍질 제거)']
+    search = page.get_by_label('식재료 검색')
+    search.fill('닭가슴살')
+    assert names.count() == 2
+    search.fill(raw_name)
+    assert names.all_text_contents() == ['닭가슴살 (껍질 제거)']
+    page.get_by_role('button', name='영양 조회', exact=True).click()
+    page.get_by_role('dialog').get_by_role('heading', name='닭가슴살 (껍질 제거)').wait_for()
+    page.keyboard.press('Escape')
     page.get_by_role('button', name='재료·중량 확인', exact=True).click()
-    page.get_by_label('확인한 표준 재료명').fill('합성 콩')
+    page.get_by_label('확인한 표준 재료명').fill('닭가슴살')
     page.get_by_role('button', name='표준 재료 확인', exact=True).click()
     page.get_by_label('실제 측정 중량 (g)').fill('25')
     page.get_by_label('출고할 실제 재고').select_option(lot)
     page.get_by_label('표준 재료·실제 중량과 입출고 방향을 확인했습니다').check()
     page.get_by_role('button', name='재고 확정', exact=True).click()
     page.locator('body[aria-busy=false]').wait_for()
-    assert confirmations == [{'ingredient_id': 'ingredient:beans',
+    assert confirmations == [{'ingredient_id': 'ingredient:chicken-raw',
                               'quantity_g': 25, 'inventory_item_id': lot}]
 
 
