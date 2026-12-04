@@ -99,3 +99,22 @@ sudo systemctl stop kini-b
 **DEC-DEPLOY-GUIDE-001 · 사람이 결정해야 할 것:** 대상 서버·릴리스·DB 변경·권한·외부 AI 활성화는 배포 시 확인한다. 이번 문서 정리는 실제 설치·서버 재시작을 실행하지 않는다.
 
 **KPI-DEPLOY-GUIDE-011 · 지정 계정 추천·조리 저장 검수** — 상위: KPI-DEPLOY-GUIDE-010, 50번 API-REC-09/10·KPI-REC-19. 2026-12-04 별도 서버 소스 851b7e8의 real 내부 API에서 Ollama·LangChain/OpenAI 추천 저장과 조리 생성·중복 방지·중량 수정·잘못된 수정 후 보존을 확인했다. 사용자 허용 범위는 지정 계정의 추천·조리 초안이며 재고·식사·평가·기존 기록은 보존했다. Linux 회귀 67개·JS 40개 통과, 별도 RLS DB 검사 2개 skipped. 기존 보호 runtime에서 OpenAI 예산 모드만 unlimited→limited로 맞추고 같은 원장·누적 150회·총 USD0.25를 보존했다. 변경 전 설정은 서버 root 전용으로 보존했다. 누적115회·예약 USD0.1367535이며 진단 실패 호출도 포함한다. current는 404469e, 서비스 inactive로 유지했다. 새 소스의 운영 설치·RLS/gate 재통과·HTTPS 정상 로그인·Android 검수는 미완료이며 준비/내부 검사 성공을 공개 운영 완료로 보고하지 않는다.
+
+## API-DEPLOY-LG-002 · 권한 반영 후 읽기 전용 gate
+
+상위: TBL-LG-KINI-02, API-REC-07(PR #105). 대상은 새 LG_KINI 운영 어댑터,
+관리 역할은 DB 김재웅·앱 전환 담당자다. 2026-12-04 DB 권한·정책과 격리 SQL을 검증했다.
+운영 앱 실행·쓰기 검증 날짜를 의미하지 않는다.
+
+준비: [권한 적용 기록](../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#tbl-lg-kini-02--운영-권한rls-보완-김재웅-2026-12-04)의
+20261204005957 이력을 확인한다. 로그인명/계정 범위 전달과 accounts 7컬럼만 검사하는
+PR #105 코드를 사용한다. 보완 전 main의 예전 SELECT * gate는 불필요한 계정 컬럼 권한을 요구하므로
+DB 전체 SELECT 권한으로 맞추지 않는다.
+
+실행: 보호된 기존 kini_app 연결·verify-full TLS와 KINI_DB_CONTRACT=lg_kini_v2 설정으로
+`python scripts/check_server_db.py`를 실행한다. 성공은 status=ok와 contract=lg_kini_v2다.
+다음으로 계정 로그인과 다른 가구 조회 차단을 확인한다. 별도 합성 PostgreSQL DML 검증과 실제 앱 쓰기는 구분한다.
+
+실패 대응: 42501이면 해당 컬럼·호출 함수 권한을 확인하고, 0행이면 트랜잭션의 kini.login_name/
+kini.account_id 설정과 RLS 조건을 확인한다. 쓰기 시 23514/23503이면 트리거·참조 계약 문제로 분리한다.
+GRANT ALL, RLS 우회, 관리자 앱 연결로 gate를 통과시키지 않는다. 통과 전 운영 전환은 보류한다.

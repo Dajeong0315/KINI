@@ -86,6 +86,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 ## API-ENV-007 · 가구 계정 확인과 RLS 로그인 진단
 
+
 상위: API-ENV-002, [계정 정의](../02_기술문서/56_테이블정의서.md), FR-001~FR-007. 대상은 새 LG_KINI이며 담당은 DB 관리자와 앱 연결 담당이다. 2026-12-04 관리자 읽기 조회로 기존 계정과 활성 상태, 앱 역할의 컬럼 권한 및 RLS 정책을 확인했다. 실제 계정의 비밀번호 로그인·운영 배포 성공을 검증한 기록은 아니다.
 
 1. **기존 계정 확인:** 관리자는 LG_KINI 대시보드의 SQL Editor에서 아래 읽기 전용 조회를 실행한다. Table Editor의 전체 행이나 비밀번호 해시를 공유하지 않는다. 결과는 필요한 팀원에게만 전달하며 저장소에 실제 로그인 이름을 기록하지 않는다.
@@ -103,8 +104,10 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 4. **컬럼 권한:** 계정 SELECT는 필요한 컬럼을 명시한다. `SELECT *`는 `consents`, 생성·수정 일시 등 허용되지 않은 컬럼까지 요청하므로 RLS와 별개로 권한 오류가 난다. 배포 전 검사도 앱에 필요한 컬럼만 검사한다. 가구 로그인 이름·비밀번호, PostgreSQL `kini_app` 접속 비밀번호, Supabase 대시보드 로그인은 서로 다른 인증 정보다.
 5. **실패 대응:** 관리자 확인에서도 계정이 없거나 비활성이면 계정 담당자에게 확인한다. 진단 과정에서 자동 생성·재활성화·비밀번호 초기화를 실행하지 않는다. 로그인 실패 응답은 계정 존재 여부를 노출하지 않는 동일한 401을 유지한다.
 
-**KPI-ENV-003 · 재발 검사:** `tests/test_lg_kini_contract.py`는 범위 설정 순서·허용 컬럼·트랜잭션 재적용을 검사한다. `tests/test_lg_kini_account_rls_postgres.py`는 실제 PostgreSQL의 기존 구축/권한 SQL을 사용해 무범위 목록 차단, 이름별 조회, 가구 격리, 비활성·잘못된 비밀번호 거부, 세션 복원을 검사한다. 후자는 `KINI_ACCOUNT_RLS_TEST_ADMIN_URL`이 loopback의 전용 빈 DB `kini_account_rls_test`를 가리킬 때만 실행한다. 운영 DB를 테스트 대상으로 쓰지 않는다. 환경 변수가 없으면 건너뛰므로 skipped를 검증 완료로 세지 않는다.
+**KPI-ENV-006 · 재발 검사:** `tests/test_lg_kini_contract.py`는 범위 설정 순서·허용 컬럼·트랜잭션 재적용을 검사한다. `tests/test_lg_kini_account_rls_postgres.py`는 실제 PostgreSQL의 기존 구축/권한 SQL을 사용해 무범위 목록 차단, 이름별 조회, 가구 격리, 비활성·잘못된 비밀번호 거부, 세션 복원을 검사한다. 후자는 `KINI_ACCOUNT_RLS_TEST_ADMIN_URL`이 loopback의 전용 빈 DB `kini_account_rls_test`를 가리킬 때만 실행한다. 운영 DB를 테스트 대상으로 쓰지 않는다. 환경 변수가 없으면 건너뛰므로 skipped를 검증 완료로 세지 않는다.
 
 2026-12-04 검증: 계약·배포 전 검사 40개와 임시 Docker PostgreSQL 17의 RLS 통합 검사 2개 통과. 테스트 DB에는 합성 계정만 만들고 종료 후 컨테이너를 제거했다. 실제 LG_KINI에는 읽기 조회만 수행했다. 수정은 다정님의 미병합 `fix/dajeong/lg-kini-production-followup-20261204`에 있는 인증 범위·컬럼 수정과 동일하게 맞췄으며, 실제 PostgreSQL 재발 검사를 추가했다. 이 절차는 PR #111 작성 당시의 검증 기록이다. 현재 운영·계정 검증 상태는 위 API-ENV-004~006과 배포 기록을 따른다.
 
 **API-ENV-008 · 승인 예산의 실제 강제** — 상위: API-ENV-006, 50번 KPI-REC-19. 2026-12-04 기존 서버 runtime의 KINI_OPENAI_BUDGET_MODE=unlimited를 발견해 변경 전 보호 사본을 보존하고 limited로 수정했다. KINI_OPENAI_TEST_MAX_CALLS=150·KINI_OPENAI_TEST_MAX_USD=0.25와 기존 원장을 유지했다. 별도 real 검수에서도 같은 제한을 강제했다. 누적115회·예약 USD0.1367535이고 원장 초기화·교체는 하지 않았다. 공개 서비스는 중지 상태이며 설정 변경이 운영 재개를 뜻하지 않는다.
+
+**2026-12-04 병합 리허설:** 재웅님의 계정 접근·운영 권한 변경과 다정님의 알레르기 검수 기록 및 회귀 검사를 함께 유지했다. 추천 엔진과 미리보기 API가 알레르기 미확인 사유를 공유하도록 맞춰, 문구가 바뀌어도 확인 안내가 일반 추천 없음으로 내려가지 않게 했다. 격리 PostgreSQL에서 계약·가구 간 접근 차단·운영 최소 권한 SQL·미리보기 통합 검사를 통과했다. 합성 계정만 사용했으며 운영 DB, 운영 역할, 배포 상태는 변경하지 않았다.

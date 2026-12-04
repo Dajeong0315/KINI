@@ -81,3 +81,41 @@
 ## 레시피 실용 시간 단일화 (2026-12-03 최신)
 
 `20261203083039 kini_recipe_practical_time`으로 레시피 시간은 estimated_cook_time_minutes 하나로 통일했다. 일반적인 준비 재료를 기준으로 1,152건을 재산정했고 팥빙수315→10분, 씨앗죽365→35분이다. 기존 시간 칼럼6개·JSON 중복2키를 정리하고 이전 값/근거는 sources.evidence에 보존했다. 레시피 캐시는5다. [최신 시간 문서](49_식약처_조리시간.md)를 기준으로 한다. 병행 작업에서 추가된 fridge_stock·stock_event 및 current_stock 뷰는 별도 영역이다.
+
+## TBL-LG-KINI-02 · 운영 권한·RLS 보완 (김재웅, 2026-12-04)
+
+상위: API-LG-KINI-01, [PR #105](https://github.com/Dajeong0315/KINI/pull/105)의 TBL-REC-01.
+실제 DB 진단에서 미리보기용 GRANT가 운영 컬럼과 추천·조리·식사 저장을 포함하지 않았고,
+recommendations·cooking_sessions·출처 4테이블에는 kini_app 정책이 없었다.
+또한 추천·조리 검증 트리거가 호출하는 member_belongs·valid_recipe_ref의 실행 권한도 없었다.
+DB 인증/TLS와 별개로 SQL 권한 거부 또는 RLS에 따른 0행 조회가 발생하는 원인이다.
+
+[운영 권한 SQL](../../deploy/lg-kini-greenfield/20261204005957_kini_app_runtime_permissions.sql)을
+`rgmtyjsmojsfqzdzawvu`에 적용했다(서버 이력 20261204005957).
+accounts는 SELECT settings와 UPDATE settings/auth_version/updated_at만 추가했다.
+recommendations·cooking_sessions의 SELECT와 명시 INSERT 컬럼, TBL-REC-01의 UPDATE 컬럼,
+meals의 명시 INSERT 컬럼과 지정 UPDATE 컬럼, inventory_events의 지정 UPDATE 4컬럼,
+inventory_items.updated_at 권한을 추가했다. 비밀번호·consents 권한 확대나 DELETE 권한 추가는 없다.
+비공개 INSERT/UPDATE는 요청 kini.account_id와 account_id 일치를 검사하며 accounts는 id를 비교한다.
+SELECT와 이미 있던 정책은 보존한다. 함수 2개는 RLS를 우회하지 않는 SECURITY INVOKER다.
+
+출처 조회 조건은 기존 카탈로그 계약을 따른다. registry.rights_status='approved'이며
+active_data_releases가 가리키는 releases.status='published'인 릴리스만 공개한다.
+source_records는 그 릴리스만, evidence는 그 원본에 연결된 행만 허용한다.
+기존 active_data_releases의 무조건 허용 정책도 승인 출처로 제한했다.
+
+**KPI-LG-KINI-02 · 검증 범위** — 상위: TBL-LG-KINI-02.
+격리 PostgreSQL 17에서 같은 가구의 설정·세션 버전 갱신, 추천 생성·선택, 조리 생성·완료,
+식사 생성·평가 수정, 재고·이벤트 확정(수량 트리거 포함)을 확인했다.
+다른 가구의 조회·UPDATE·INSERT, 가구 이동, 비밀번호 수정·consents 조회·DELETE를 차단했다.
+범위 없는 요청·로그인명만 있는 쓰기 차단과 트랜잭션 종료 시 범위 제거,
+비승인·비공개·비활성 출처 원본/근거 차단도 확인했다.
+실제 DB는 적용 후 최소 컬럼·함수 권한, 추천/조리 정책 6개, 출처 정책 5개를 확인했다.
+보안 advisor의 정책 없음 항목은 8개에서 2개로 줄었다. 남은 fridge_stock·stock_event는 별도 영역이다.
+MCP의 postgres는 kini_app SET ROLE이 거부되어 실제 제한 역할의 조회·가구 격리 gate는 [확인 필요]다.
+비밀번호를 읽거나 공유하지 않았고 실제 업무 행·서버 환경·앱 연결은 변경하지 않았다.
+
+**DEC-LG-KINI-02 · 사람이 결정할 것** — 상위: KPI-LG-KINI-02.
+[먼저 결정] PR #105의 범위 전달 코드로 실제 kini_app 읽기 전용 gate와 계정별 조회를 재검사한 뒤
+운영 전환 여부를 결정한다. 동시 쓰기·앱 조리/식사 종단 동작은 별도 검증한다.
+커밋·push는 변경 요약에 대한 사용자 확인 후 진행한다.
