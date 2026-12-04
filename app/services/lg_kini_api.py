@@ -703,7 +703,8 @@ def cooking_dialogue(repo,account,session_id):
 def ingredient_search(repo,account):
     query=request.args.get('q','').strip()
     if not 0<len(query)<=150: raise ValueError()
-    rows=[{'id':r['id'],'ingredient_id':r['id'],'canonical_name':r['name'],'category':r['category']}
+    rows=[{'id':r['id'],'ingredient_id':r['id'],'canonical_name':r['name'],'category':r['category'],
+           'image_url':r.get('image_url')}
         for r in repo.ingredients().values() if query.casefold() in r['name'].casefold()]
     return jsonify(ingredients=rows[:30])
 

@@ -12,6 +12,8 @@ KINI 서버는 `kini_app` 역할로 세 조회 뷰를 읽습니다. 식약처 �
 
 **SCR-INVENTORY-01/식재료명 · 표시 기준** — 상위 근거는 [메뉴 구조도](../01_제출문서/06_메뉴구조도.md)의 SCR-INVENTORY-01과 [화면 설계서](../01_제출문서/07_화면설계서.md)의 SCR-DETECTION-01, SCR-RECOMMEND-01, SCR-COOK-01입니다. 화면의 식재료 이름에서는 기본 생재료 표기인 ‘생것’을 생략하고, 부위·품종·조리 상태처럼 품목을 구분하는 정보는 읽기 쉬운 표현으로 표시합니다. 예를 들어 `닭고기, 가슴(껍질 제거), 생것`은 `닭가슴살 (껍질 제거)`로 표시합니다. 표시 이름이 같은 품목은 상태 또는 품목 정보로 구분합니다. 재고 목록은 표시 이름과 원본 이름을 모두 검색하며, 영양 조회·재고 반영에는 기존 식재료 ID와 원본 이름을 사용합니다.
 
+**API-LGK-INGREDIENT-IMAGE-01 · 재고 사진** — 상위 근거는 SCR-INVENTORY-01입니다. LG_KINI 운영 어댑터와 로컬 미리보기의 인증된 `GET /api/data/inventory`는 `items[].image_url`을 반환합니다. 운영 어댑터의 `GET /api/ingredients/search`도 `ingredients[].image_url`을 반환합니다. 값은 식재료 ID로 연결된 `public.ingredients.image_url`의 앱 내부 URL 또는 `null`입니다. 재고 화면은 대표 사진을 식재료명 옆에 표시하고, URL이 없거나 로드가 실패하면 이름을 계속 표시합니다. 사진은 앱에 포함되며 사용자 화면에는 외부 호스트 직접 요청이 없습니다. [사진 원본·저작자·라이선스](../../app/static/images/ingredients/credits.html)
+
 ## 적용과 확인
 
 기존 Supabase 식약처 데이터와 `kini_private`, `kini_app` 설정을 전제로 합니다. 새 환경에서는 DB 관리자 역할로 [USDA 적재 SQL](../../app/db/supabase_usda_portions.sql)을 먼저 실행하고, [조회 SQL](../../app/db/supabase_food_lookups.sql)을 한 번 적용합니다. 운영 프로젝트에는 두 단계가 적용되어 있습니다. 뷰는 서버의 제한된 DB 역할에서 조회합니다.
