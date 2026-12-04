@@ -293,7 +293,6 @@
 .family-balance td .badge { width: 100%; min-width: 86px; justify-content: center; }
 .family-balance td .data-note { margin-top: 3px; font-size: .8rem; }
 .family-balance tr:last-child > * { border-bottom: 0; }
-.family-menu-action { width: 100%; }
 .family-meals { padding: 0; list-style: none; }
 .family-meals li + li { border-top: 1px solid var(--line); }
 .family-meal-button {

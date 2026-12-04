@@ -568,8 +568,9 @@
       card.append(connectionState("empty", "확인된 재고와 분량을 모두 충족하는 메뉴가 없어요."));
     }
     if (data.needs_review.length && (lgKini || !data.ready.length)) {
-      card.append(node("h3", "재료·분량 확인이 필요한 메뉴"),
-        publicRecipeList(data.needs_review, { fromInventory: true }));
+      const recipes = publicRecipeList(data.needs_review, { fromInventory: true });
+      if (lgKini) panel(root, "재료가 부족하거나 확인이 필요한 메뉴").append(recipes);
+      else card.append(node("h3", "재료·분량 확인이 필요한 메뉴"), recipes);
     }
     card.append(retry);
   }
@@ -766,8 +767,9 @@
     toggle.setAttribute("aria-pressed", String(Boolean(menuVoice.capture)));
     toggle.lastElementChild.textContent = menuVoice.capture
       ? `${menuVoice.label || "음성 준비 중"} · 중지` : "음성으로 메뉴 변경";
-    $("#recommendation-status").textContent = menuVoice.message ||
-      s.result?.message || messages[s.result?.status] || "";
+    const status = $("#recommendation-status");
+    if (!status.hidden)
+      status.textContent = menuVoice.message || s.result?.message || messages[s.result?.status] || "";
   }
 
   function stopMenuVoice({ preserveDialogue = false } = {}) {
@@ -847,49 +849,57 @@
 
   function recommendationResult(root) {
     root.replaceChildren();
+    const hasRecommendations = s.result?.status === "recommendations_available";
+    const showNutritionDirections = Boolean(s.result?.weekly_nutrition_directions?.length);
     const notice = node("div", undefined, "recommendation-notice");
     root.append(notice);
     const status = node("div", undefined, "scenario-status");
     status.id = "recommendation-status";
     status.setAttribute("role", "status");
     status.dataset.state = s.result?.status || (busy ? "loading" : "neutral");
-    status.textContent = s.result?.message || messages[s.result?.status] ||
-      (busy ? "추천 요청을 처리하는 중입니다…" : "가족을 선택하면 맞춤 메뉴를 추천받을 수 있어요.");
+    status.hidden = lgKini && hasRecommendations;
+    if (!status.hidden)
+      status.textContent = s.result?.message || messages[s.result?.status] ||
+        (busy ? "추천 요청을 처리하는 중입니다…" : "가족을 선택하면 맞춤 메뉴를 추천받을 수 있어요.");
     notice.append(status);
+    notice.hidden = status.hidden && !showNutritionDirections;
     if (!s.selected.length) return;
     if (!s.result) {
       Object.assign(recommendationConversation, { requestId: null, turns: [], question: "", draft: null });
       return;
     }
-    quality(notice, s.result);
-    if (s.result.weekly_nutrition_directions?.length)
+    if (!lgKini) quality(notice, s.result);
+    if (showNutritionDirections)
       notice.append(note(`지난주 ${s.result.weekly_memory?.window_start || "월요일"}~${s.result.weekly_memory?.window_end || "일요일"} 중 기록이 충분한 날의 영양 보완 방향을 반영했어요. 미기록 식사는 0으로 계산하지 않았고 프로필도 바꾸지 않았어요.`));
     recommendationRefinement(root);
-    if (s.result.status !== "recommendations_available") {
-      const review = s.result.allergy_review_candidates;
-      if (lgKini && Array.isArray(review) && review.length) {
-        const section = panel(root, "알레르기 성분표 확인이 필요한 후보");
-        if (s.result.allergy_excluded_count > 0)
-          section.append(note(`알레르기 재료가 확인된 메뉴 ${s.result.allergy_excluded_count}개를 제외했어요.`));
-        section.append(publicRecipeList(review, { allergyReview: true }));
-        return;
-      }
+    const review = s.result.allergy_review_candidates;
+    const hasReview = lgKini && Array.isArray(review) && review.length > 0;
+    if (!hasRecommendations && !hasReview) {
       status.append(button("다시 요청", () => requestRecommendation(false)));
       return;
     }
     const names = s.household.members.filter(member => s.selected.includes(member.id)).map(member => member.name);
     const title = node("div", undefined, "recommendation-heading");
-    title.append(node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title"));
-    if (!lgKini) {
-      const voice = button("", toggleMenuVoice, "outline menu-voice-toggle");
-      voice.id = "menu-voice-toggle";
-      voice.disabled = busy || active() || hasStandaloneGuide();
-      voice.append(node("span", undefined, "menu-voice-icon"), node("span"));
-      voice.firstElementChild.setAttribute("aria-hidden", "true");
-      title.append(voice);
-    }
-    root.append(title);
+    title.append(hasRecommendations
+      ? node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title")
+      : node("h2", "알레르기 성분표 확인이 필요한 후보"));
+    const voice = button("", toggleMenuVoice, "outline menu-voice-toggle");
+    voice.id = "menu-voice-toggle";
+    voice.disabled = lgKini || busy || active() || hasStandaloneGuide();
+    if (lgKini) voice.title = "음성 서비스 연결 대기 중";
+    voice.append(node("span", undefined, "menu-voice-icon"), node("span"));
+    voice.firstElementChild.setAttribute("aria-hidden", "true");
+    title.append(voice);
+    const resultSection = hasRecommendations ? root : node("section", undefined, "card scenario-section");
+    resultSection.append(title);
+    if (!hasRecommendations) root.append(resultSection);
     updateMenuVoice();
+    if (!hasRecommendations) {
+      if (s.result.allergy_excluded_count > 0)
+        resultSection.append(note(`알레르기 재료가 확인된 메뉴 ${s.result.allergy_excluded_count}개를 제외했어요.`));
+      resultSection.append(publicRecipeList(review, { allergyReview: true }));
+      return;
+    }
     const layout = node("div", undefined, "menu-grid");
     for (const r of s.result.recommendations) {
       const card = node("article", undefined, "card recipe-option");
@@ -901,10 +911,13 @@
       nutrition(card, r.nutrition_per_serving);
       if (r.catalog_recipe_id) {
         card.append(note(`공개 DB 레시피 · 1인분 영양 기준 · ${conditions.purchase_allowed ? '부족한 재료 구매 가능' : '보유 재료만 사용'} 조건`));
-        if (r.matched_inventory_names?.length) card.append(note(`보유 재료와 일치: ${r.matched_inventory_names.join(", ")} (분량 확인 필요)`));
-        for (const warning of r.warnings || []) card.append(note(warning));
+        if (r.matched_inventory_names?.length) {
+          const quantityNotice = lgKini ? "" : " (분량 확인 필요)";
+          card.append(note(`보유 재료와 일치: ${r.matched_inventory_names.join(", ")}${quantityNotice}`));
+        }
+        if (!lgKini) for (const warning of r.warnings || []) card.append(note(warning));
       }
-      if (r.requires_confirmation) card.append(badge("확인 필요", "warning"));
+      if (!lgKini && r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
         stopMenuVoice();
         if (r.catalog_recipe_id) {
@@ -2294,29 +2307,17 @@
   }
 
   function familyMenu(root) {
-    const card = panel(root, "가족 맞춤 영양 보완 메뉴");
     const memberIds = s.household.members.map(member => member.id);
     const result = s.result;
     const sameFamily = result?.participant_ids?.length === memberIds.length &&
       memberIds.every(id => result.participant_ids.includes(id));
     const candidate = sameFamily && result.status === "recommendations_available" && result.recommendations[0];
-    if (candidate) {
-      card.append(node("h3", candidate.name));
-      if (candidate.data_quality === "demo_data") card.append(badge("예시 데이터"));
-      const { protein_g, sodium_mg } = candidate.nutrition_per_serving;
-      card.append(note(`1인분 단백질 ${protein_g} g · 나트륨 ${sodium_mg} mg`));
-    } else if (sameFamily && result.status === "no_safe_recommendation") {
-      card.append(note("현재 가족 조건과 보유 재료를 모두 충족하는 메뉴가 없어요."));
-    } else {
-      card.append(note("가족의 식단 조건과 보유 재료로 만들 수 있는 메뉴를 찾아보세요."));
-    }
-    const suggest = button(candidate ? "가족 맞춤 메뉴 더보기" : "가족 맞춤 메뉴 찾기", () => {
-      api.selectMembers(memberIds);
-      go("recommend");
-      requestRecommendation(false);
-    }, "primary family-menu-action");
-    suggest.disabled = busy || active() || !memberIds.length;
-    card.append(suggest);
+    if (!candidate) return;
+    const card = panel(root, "가족 맞춤 영양 보완 메뉴");
+    card.append(node("h3", candidate.name));
+    if (candidate.data_quality === "demo_data") card.append(badge("예시 데이터"));
+    const { protein_g, sodium_mg } = candidate.nutrition_per_serving;
+    card.append(note(`1인분 단백질 ${protein_g} g · 나트륨 ${sodium_mg} mg`));
   }
 
   function familyMealCaption(record) {
@@ -2576,19 +2577,14 @@
       choice.setAttribute("aria-pressed", String(reportPeriod === key));
       period.append(choice);
     }
-    period.append(button("기록 다시 조회", () => run(() => reloadReports())));
     root.append(period);
-    if (s.reportsStatus === "loading") {
-      root.append(connectionState("loading", "저장된 식사 이력과 영양 리포트를 조회하고 있습니다."));
-      return;
-    }
     if (s.reportsStatus === "error") {
       root.append(connectionState("error", s.reportsError || "저장된 기록을 조회하지 못했습니다. 기록이 없다는 뜻은 아닙니다."));
       root.append(button("조회 재시도", () => run(() => reloadReports())));
       return;
     }
     if (!s.nutritionReport || !s.history) {
-      root.append(connectionState("insufficient", "기록 다시 조회를 눌러 저장된 식사 기록을 확인해 주세요."));
+      root.append(connectionState("loading", "저장된 식사 이력과 영양 리포트를 조회하고 있습니다."));
       return;
     }
     const storedReport = s.nutritionReport;
