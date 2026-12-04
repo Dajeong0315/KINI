@@ -63,13 +63,17 @@ def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
 
 def fiber_from_ingredients(recipe, ingredients):
     """Only a complete gram/serving calculation can supply missing recipe fiber."""
-    if recipe['nutrition'].get('fiber_g') is not None: return recipe['nutrition']['fiber_g']
+    direct = number(recipe['nutrition'].get('fiber_g'))
+    basis = recipe.get('nutrition_basis', {})
+    if direct is not None and basis.get('unit') == 'serving' and number(basis.get('amount')):
+        return direct / basis['amount']
     servings=recipe['servings']
     if not servings or not recipe['ingredients']: return None
     grams=0.0
     for line in recipe['ingredients']:
         row=ingredients.get(line['ingredient_id'])
-        if not row or line['quantity_g'] is None: return None
+        if (not row or number(line.get('quantity_g')) is None
+                or line.get('mapping_status') in {'연결 확인 필요','기존 연결 확인 필요','unreviewed','pending'}): return None
         facts,basis,unit=nutrients(row['nutrition'])
         if not basis or unit!='g' or facts['fiber_g'] is None: return None
         grams+=line['quantity_g']/basis*facts['fiber_g']
