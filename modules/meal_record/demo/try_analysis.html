@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KINI 먹은 음식 바로 분석 (OpenAI)</title>
+<style>
+  :root { --line:#d0d5dd; --muted:#5f6b7a; --danger:#b42318; --warn:#b54708; --info:#175cd3; --ok:#067647; }
+  * { box-sizing:border-box; }
+  body { font-family:"Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif; margin:0; background:#f6f7f9; color:#1d2939; }
+  .wrap { max-width:760px; margin:0 auto; padding:16px; }
+  h1 { font-size:20px; margin:4px 0 4px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px; margin:12px 0; }
+  h2 { font-size:16px; margin:0 0 10px; }
+  .muted { color:var(--muted); font-size:13px; }
+  textarea { width:100%; min-height:72px; font:inherit; padding:8px; border:1px solid var(--line); border-radius:8px; }
+  button, .filebtn { font:inherit; padding:9px 14px; border:1px solid var(--line); background:#fff; border-radius:8px; cursor:pointer; display:inline-block; }
+  .primary { background:#1d4ed8; color:#fff; border-color:#1d4ed8; width:100%; font-size:17px; padding:12px; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:6px 0; }
+  .member { border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+  .tag { display:inline-block; font-size:12px; padding:1px 7px; border-radius:10px; border:1px solid var(--line); margin:0 3px 3px 0; }
+  img#preview, video { max-width:100%; max-height:320px; border-radius:8px; display:block; margin-top:8px; }
+  .warn { padding:8px 10px; margin:6px 0; border-radius:6px; }
+  .w-danger { border-left:5px solid var(--danger); background:#fef3f2; }
+  .w-warning { border-left:5px solid var(--warn); background:#fffaeb; }
+  .w-caution { border-left:5px solid #fdb022; background:#fffcf5; }
+  .w-info { border-left:5px solid var(--info); background:#eff8ff; }
+  .err { color:var(--danger); }
+  .banner { padding:10px; border-radius:8px; background:#fffaeb; color:var(--warn); margin-top:8px; }
+  table { border-collapse:collapse; width:100%; }
+  td, th { border-bottom:1px solid #eaecf0; padding:6px; text-align:left; }
+  pre { white-space:pre-wrap; word-break:break-all; background:#f2f4f7; padding:8px; border-radius:6px; font-size:12px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>먹은 음식 바로 분석</h1>
+  <div class="muted" id="meta">불러오는 중…</div>
+  <div class="muted"><a href="/">알림 → 기록 흐름 화면으로</a></div>
+  <div id="keyBanner" class="banner hidden"></div>
+
+  <section>
+    <h2>1. 누가 먹었나요? <span class="muted">(건강 정보는 Supabase에서 조회만 해요)</span></h2>
+    <div id="members" class="row"></div>
+  </section>
+
+  <section>
+    <h2>2. 무엇을 먹었나요? <span class="muted">(글, 사진 중 하나 이상)</span></h2>
+    <textarea id="text" maxlength="300" placeholder="예: 점심에 회사 근처에서 짬뽕 한 그릇이랑 군만두 3개 먹었어요"></textarea>
+    <div class="row">
+      <label class="filebtn">📷 사진 찍기·고르기
+        <input id="file" type="file" accept="image/*" capture="environment" class="hidden"></label>
+      <button id="btnCam" class="hidden">PC 카메라로 찍기</button>
+      <button id="btnShot" class="hidden">찰칵</button>
+      <button id="btnClear" class="hidden">사진 지우기</button>
+    </div>
+    <video id="video" class="hidden" autoplay playsinline muted></video>
+    <img id="preview" class="hidden" alt="보낼 사진 미리보기">
+    <div class="muted">사진은 긴 변 1280px JPEG로 줄여 위치 등 부가 정보 없이 보내고, 저장하지 않아요.</div>
+  </section>
+
+  <button class="primary" id="btnAnalyze">OpenAI로 분석하기</button>
+  <div id="inputErr" class="err"></div>
+
+  <section id="result" class="hidden">
+    <h2>3. 분석 결과</h2>
+    <div id="status"></div>
+    <div id="foods"></div>
+    <div id="warnings"></div>
+    <h3 style="font-size:15px">1인분 기준 대략적인 영양 (AI 추정)</h3>
+    <table id="nutrients"></table>
+    <div id="cautions"></div>
+    <p class="muted" id="disclaimer"></p>
+    <details><summary class="muted">OpenAI로 보낸 내용 보기</summary><pre id="sent"></pre></details>
+    <details><summary class="muted">전체 응답(JSON)</summary><pre id="raw"></pre></details>
+  </section>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const NUT = {energy_kcal:['열량','kcal'], protein_g:['단백질','g'], carbohydrate_g:['탄수화물','g'], fat_g:['지방','g'],
+             sodium_mg:['나트륨','mg'], sugar_g:['당류','g'], fiber_g:['식이섬유','g']};
+const CODE = {limit_energy:'열량 줄이기', limit_carbohydrate:'탄수화물 줄이기', limit_sugar:'당류 줄이기', limit_fat:'지방 줄이기', limit_sodium:'나트륨 줄이기'};
+const LEVEL = {danger:'⚠ 위험', warning:'줄이는 것이 좋아요', caution:'참고', info:'안내'};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let photoBlob = null, stream = null;
+
+async function loadState() {
+  const r = await fetch('/api/state'); const s = await r.json();
+  if (!r.ok) throw new Error((s.error || {}).message || '구성원 정보를 읽지 못했어요.');
+  $('meta').textContent = `분석기: ${s.analyzer === 'openai' ? 'OpenAI ' + (s.model || '') : '시연용(네트워크 없음)'} · 가구 ${s.household_id}`;
+  if (s.analyzer === 'openai' && !s.openai_key_configured) {
+    $('keyBanner').textContent = 'OPENAI_API_KEY가 없어요. 실행 폴더의 .env에 OPENAI_API_KEY=... 를 넣고 서버를 다시 켜 주세요.';
+    $('keyBanner').classList.remove('hidden');
+  }
+  $('members').innerHTML = s.members.map(m => `<label class="member"><input type="checkbox" value="${esc(m.member_id)}"> <b>${esc(m.name)}</b><br>
+    <span class="muted">${m.conditions.map(c => `<span class="tag">${esc(c)}</span>`).join('')}${m.goals.map(g => `<span class="tag">${esc(g)}</span>`).join('')}
+    알레르기 ${m.allergy_status === 'declared' ? esc(m.allergies.join(', ')) : m.allergy_status === 'none' ? '없음' : '미확인'}</span></label>`).join('');
+}
+
+async function shrink(blob) {
+  const bitmap = await createImageBitmap(blob).catch(() => null);
+  if (!bitmap) throw new Error('이 사진 형식을 읽지 못했어요. 카메라 설정을 JPG로 바꾸거나 다른 사진을 골라 주세요.');
+  const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return new Promise(ok => canvas.toBlob(ok, 'image/jpeg', 0.85));
+}
+function showPhoto(blob) {
+  photoBlob = blob; $('preview').src = URL.createObjectURL(blob);
+  $('preview').classList.remove('hidden'); $('btnClear').classList.remove('hidden');
+}
+$('file').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { showPhoto(await shrink(f)); $('inputErr').textContent = ''; } catch (err) { $('inputErr').textContent = err.message; }
+};
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) $('btnCam').classList.remove('hidden');
+$('btnCam').onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}});
+    $('video').srcObject = stream; $('video').classList.remove('hidden'); $('btnShot').classList.remove('hidden');
+  } catch (err) { $('inputErr').textContent = '카메라를 열지 못했어요. 브라우저의 카메라 권한을 확인해 주세요.'; }
+};
+$('btnShot').onclick = async () => {
+  const v = $('video'), c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);
+  const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.9));
+  showPhoto(await shrink(blob));
+  stream.getTracks().forEach(t => t.stop()); v.classList.add('hidden'); $('btnShot').classList.add('hidden');
+};
+$('btnClear').onclick = () => { photoBlob = null; $('file').value = ''; $('preview').classList.add('hidden'); $('btnClear').classList.add('hidden'); };
+
+$('btnAnalyze').onclick = async () => {
+  const ids = [...document.querySelectorAll('#members input:checked')].map(i => i.value);
+  const fd = new FormData(); fd.append('text', $('text').value); fd.append('member_ids', ids.join(','));
+  if (photoBlob) fd.append('photo', photoBlob, 'meal.jpg');
+  $('btnAnalyze').disabled = true; $('inputErr').textContent = '';
+  const started = Date.now(); const tick = setInterval(() => { $('btnAnalyze').textContent = `분석 중… ${Math.round((Date.now() - started) / 1000)}초 (최대 15초)`; }, 300);
+  try {
+    const r = await fetch('/api/try/analyze', {method: 'POST', body: fd});
+    const a = await r.json();
+    if (!r.ok) throw new Error((a.error || {}).message || '요청이 실패했어요.');
+    render(a, ids.length);
+  } catch (err) { $('inputErr').textContent = err.message; }
+  finally { clearInterval(tick); $('btnAnalyze').disabled = false; $('btnAnalyze').textContent = 'OpenAI로 분석하기'; }
+};
+
+function render(a, memberCount) {
+  $('result').classList.remove('hidden');
+  const ok = a.status === 'completed';
+  $('status').innerHTML = ok ? `<b style="color:var(--ok)">분석 완료</b> <span class="muted">${esc(a.model || a.analyzer)} · ${a.latency_ms ? (a.latency_ms / 1000).toFixed(1) + '초' : ''}</span>`
+    : a.status === 'not_food' ? `<b class="err">음식을 알아보지 못했어요.</b>` : `<b class="err">${esc(a.error_message || '분석하지 못했어요.')}</b> <span class="muted">(${esc(a.error || a.status)})</span>`;
+  $('foods').innerHTML = (a.foods.length ? `<p>추정 음식: ${a.foods.map(f => `<span class="tag">${esc(f.name)} · ${esc(f.portion)} · 확신 ${({high:'높음',medium:'보통',low:'낮음'})[f.confidence]}</span>`).join('')}</p>` : '')
+    + (a.clarification ? `<p>💬 ${esc(a.clarification)}</p>` : '');
+  $('warnings').innerHTML = (memberCount ? '' : '<p class="muted">구성원을 고르면 건강 정보에 맞춘 주의 안내도 볼 수 있어요.</p>')
+    + a.warnings.map(w => `<div class="warn w-${w.level}"><b>${LEVEL[w.level]}</b> · ${esc(w.message)}</div>`).join('');
+  $('nutrients').innerHTML = '<tr><th>영양소</th><th>추정값</th></tr>' + Object.entries(NUT).map(([k, [label, unit]]) => {
+    const v = a.nutrients_per_serving[k];
+    return `<tr><td>${label}</td><td>${v == null ? '<span class="muted">반영 대기</span>' : v.toFixed(1) + ' ' + unit}</td></tr>`; }).join('');
+  const cs = Object.entries(a.cautions);
+  $('cautions').innerHTML = cs.length ? '<p class="muted">OpenAI 판단(구성원 건강 정보에서 나온 코드별)</p>' + cs.map(([c, v]) =>
+    `<div><span class="tag">${CODE[c] || c}</span> ${({ok:'괜찮음',caution:'주의',high:'많음'})[v.level]} — ${esc(v.reason)}</div>`).join('') : '';
+  $('disclaimer').textContent = a.disclaimer;
+  $('sent').textContent = JSON.stringify(a.sent_to_ai, null, 2) + (photoBlob ? '\n+ 사진 1장 (JPEG, 부가 정보 없음)' : '');
+  $('raw').textContent = JSON.stringify(a, null, 2);
+}
+loadState().catch(err => { $('meta').textContent = err.message; });
+</script>
+</body>
+</html>
