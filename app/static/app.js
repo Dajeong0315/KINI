@@ -15,7 +15,7 @@
   const inventoryCategoryLabels = new Map([
     ["vegetable", "채소"], ["grain", "곡류"], ["protein", "단백질 식재료"], ["seasoning", "조미료"],
   ]);
-  const mealLabels = { breakfast: "아침", lunch: "점심", dinner: "저녁", snack: "간식" };
+  const mealLabels = { breakfast: "아침", lunch: "점심", dinner: "저녁", snack: "간식", external: "외식" };
   let fieldId = 0, busy = false, restoringSession = true,
     errorMessage = "",
     errorStatus = 0,
@@ -424,7 +424,7 @@
       summary.append(node("h3", record.recipe_name || "식사"), note(when));
       for (const item of record.items) {
         const amount = item.servings == null ? "섭취량 미기록" : `${item.servings}인분`;
-        summary.append(note(`${item.member_name} · ${amount}`));
+        summary.append(note(record.meal_type === "external" ? item.member_name : `${item.member_name} · ${amount}`));
       }
       row.append(summary);
       if (!lgKini) row.append(button("식후 평가", () => feedbackDialog(record)));
@@ -561,14 +561,15 @@
       card.append(connectionState("empty", "재고와 비교할 식약처 레시피가 없어요."), retry);
       return;
     }
+    if (lgKini) card.append(note("상온 재료는 재고 비교에서 제외해요. 조리 전 전체 재료와 알레르기 조건을 확인해 주세요."));
     if (data.ready.length) {
       card.append(publicRecipeList(data.ready, { fromInventory: true }));
     } else {
       card.append(connectionState("empty", "확인된 재고와 분량을 모두 충족하는 메뉴가 없어요."));
-      if (data.needs_review.length) {
-        card.append(node("h3", "재료·분량 확인이 필요한 메뉴"),
-          publicRecipeList(data.needs_review, { fromInventory: true }));
-      }
+    }
+    if (data.needs_review.length && (lgKini || !data.ready.length)) {
+      card.append(node("h3", "재료·분량 확인이 필요한 메뉴"),
+        publicRecipeList(data.needs_review, { fromInventory: true }));
     }
     card.append(retry);
   }
@@ -632,7 +633,7 @@
     }
   }
 
-  function publicRecipeList(items, { fromInventory = false } = {}) {
+  function publicRecipeList(items, { fromInventory = false, allergyReview = false } = {}) {
     const list = node("ul", undefined, "receipts");
     for (const item of items) {
       const row = node("li");
@@ -643,15 +644,16 @@
       if (fromInventory) content.append(...inventoryRecipeNotes(item));
       appendRecipeTimeEstimate(content, item);
       preview.append(content);
-      const detail = button("조리법 보기", () => showPublicRecipe(item.external_id, fromInventory ? item : null));
-      detail.setAttribute("aria-label", `${item.name} 조리법 보기`);
+      const label = allergyReview ? "재료 확인" : "조리법 보기";
+      const detail = button(label, () => showPublicRecipe(item.external_id, fromInventory ? item : null, { allergyReview }));
+      detail.setAttribute("aria-label", `${item.name} ${label}`);
       row.append(preview, detail);
       list.append(row);
     }
     return list;
   }
 
-  async function showPublicRecipe(id, inventoryMatch) {
+  async function showPublicRecipe(id, inventoryMatch, { allergyReview = false } = {}) {
     stopMenuVoice();
     let item, cookingAvailable;
     await run(async () => {
@@ -666,6 +668,7 @@
     publicRecipeNutrition(content, item.nutrition);
     const steps = normalizedRecipeSteps(item.steps);
     content.append(node("h3", "재료"), note(item.ingredients_text));
+    if (allergyReview) content.append(node("p", "성분표 확인 필요 · 실제 제품의 성분과 조리 중 교차접촉을 확인해 주세요.", "inline-warning"));
     if (inventoryMatch) content.append(...inventoryRecipeNotes(inventoryMatch));
     if (inventoryMatch) {
       if (active() || hasStandaloneGuide()) {
@@ -740,7 +743,10 @@
   }
 
   function publicRecipeNutrition(root, nutrients, metrics = reportNutrients) {
-    const rows = metrics.map(([key]) => nutrients[key]).filter(Boolean);
+    const facts = Object.fromEntries(metrics.map(([key]) => [key, nutrients?.[key]])
+      .filter(([, row]) => Number.isFinite(row?.amount) && row.amount >= 0 &&
+        Number.isFinite(row.basis_amount) && row.basis_amount > 0 && ["serving", "g", "ml"].includes(row.basis_unit)));
+    const rows = Object.values(facts);
     if (!rows.length) {
       nutrition(root, null);
       return;
@@ -750,7 +756,7 @@
     const bases = new Set(rows.map(basis));
     const sharedBasis = bases.size === 1;
     root.append(note(sharedBasis ? `식약처 제공 · ${basis(rows[0])}` : "식약처 제공"));
-    nutrition(root, nutrients, metrics, (row, unit) =>
+    nutrition(root, facts, metrics, (row, unit) =>
       sharedBasis ? `${row.amount} ${unit}` : `${row.amount} ${unit} · ${basis(row)}`);
   }
 
@@ -860,17 +866,28 @@
       notice.append(note(`지난주 ${s.result.weekly_memory?.window_start || "월요일"}~${s.result.weekly_memory?.window_end || "일요일"} 중 기록이 충분한 날의 영양 보완 방향을 반영했어요. 미기록 식사는 0으로 계산하지 않았고 프로필도 바꾸지 않았어요.`));
     recommendationRefinement(root);
     if (s.result.status !== "recommendations_available") {
+      const review = s.result.allergy_review_candidates;
+      if (lgKini && Array.isArray(review) && review.length) {
+        const section = panel(root, "알레르기 성분표 확인이 필요한 후보");
+        if (s.result.allergy_excluded_count > 0)
+          section.append(note(`알레르기 재료가 확인된 메뉴 ${s.result.allergy_excluded_count}개를 제외했어요.`));
+        section.append(publicRecipeList(review, { allergyReview: true }));
+        return;
+      }
       status.append(button("다시 요청", () => requestRecommendation(false)));
       return;
     }
     const names = s.household.members.filter(member => s.selected.includes(member.id)).map(member => member.name);
     const title = node("div", undefined, "recommendation-heading");
-    const voice = button("", toggleMenuVoice, "outline menu-voice-toggle");
-    voice.id = "menu-voice-toggle";
-    voice.disabled = busy || active() || hasStandaloneGuide();
-    voice.append(node("span", undefined, "menu-voice-icon"), node("span"));
-    voice.firstElementChild.setAttribute("aria-hidden", "true");
-    title.append(node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title"), voice);
+    title.append(node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title"));
+    if (!lgKini) {
+      const voice = button("", toggleMenuVoice, "outline menu-voice-toggle");
+      voice.id = "menu-voice-toggle";
+      voice.disabled = busy || active() || hasStandaloneGuide();
+      voice.append(node("span", undefined, "menu-voice-icon"), node("span"));
+      voice.firstElementChild.setAttribute("aria-hidden", "true");
+      title.append(voice);
+    }
     root.append(title);
     updateMenuVoice();
     const layout = node("div", undefined, "menu-grid");
@@ -2312,6 +2329,10 @@
   function showFamilyMeal(record) {
     const detail = node("div", undefined, "recipe-detail");
     detail.append(note(familyMealCaption(record)));
+    if (record.meal_type === "external") {
+      openDialog(record.recipe_name || "외식 기록", detail);
+      return;
+    }
     for (const item of record.items) {
       const serving = item.servings == null ? "섭취량 미기록" : `${item.servings}인분`;
       detail.append(note(`${item.member_name} · ${serving}`));
@@ -2428,8 +2449,117 @@
     render();
     return pending;
   }
+
+  function openExternalMeal() {
+    const choices = node("div", undefined, "button-row");
+    choices.append(button("카메라로 찍기", () => externalMealForm("photo"), "outline"),
+      button("메뉴 이름 입력", () => externalMealForm("text"), "outline"));
+    openDialog("외식 기록", choices);
+  }
+
+  async function prepareMealPhoto(file, preview) {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    try {
+      image.src = url;
+      await image.decode();
+      const scale = Math.min(1, 960 / Math.max(image.naturalWidth, image.naturalHeight));
+      preview.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      preview.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      preview.getContext("2d").drawImage(image, 0, 0, preview.width, preview.height);
+      const jpeg = await new Promise(resolve => preview.toBlob(resolve, "image/jpeg", 0.82));
+      if (!jpeg || jpeg.size > 900 * 1024) throw Error("Photo is too large");
+      return jpeg;
+    } catch {
+      throw Error("사진을 읽을 수 없어요. 다른 사진을 선택하거나 메뉴 이름을 입력해 주세요.");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function externalMealForm(method) {
+    const form = node("form");
+    const requestId = api.newExternalMealId();
+    const menu = field("메뉴 이름");
+    menu.input.required = true;
+    menu.input.maxLength = 80;
+    menu.input.placeholder = "예: 돈가스";
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
+    const date = field("식사 날짜", { type: "date", value: today, max: today });
+    date.input.required = true;
+    const people = node("fieldset", undefined, "external-meal-people");
+    people.append(node("legend", "먹은 사람"));
+    const participants = s.household.members.map(member => {
+      const item = checkbox(member.name);
+      people.append(item.wrap);
+      return { id: member.id, input: item.input };
+    });
+    let photo = null;
+    if (method === "photo") {
+      const pick = field("음식 사진", { type: "file" });
+      pick.input.accept = "image/*";
+      pick.input.setAttribute("capture", "environment");
+      const preview = node("canvas", undefined, "external-meal-photo");
+      preview.hidden = true;
+      preview.setAttribute("aria-label", "선택한 음식 사진 미리보기");
+      const status = note("");
+      status.setAttribute("role", "status");
+      const recognize = button("사진으로 메뉴 찾기", () => run(async () => {
+        status.textContent = "음식 이름을 확인하고 있어요.";
+        try {
+          const { menu_name } = await api.identifyExternalMeal(photo);
+          if (menu_name) menu.input.value = menu_name;
+          status.textContent = menu_name ? "찾은 메뉴 이름을 확인하거나 수정해 주세요." : "음식 이름을 직접 입력해 주세요.";
+        } catch (error) {
+          status.textContent = "메뉴 이름을 직접 입력할 수 있어요.";
+          throw error;
+        }
+      }, recognize), "outline");
+      recognize.disabled = true;
+      pick.input.onchange = async () => {
+        await run(async () => {
+          photo = null;
+          preview.hidden = true;
+          status.textContent = "";
+          const file = pick.input.files?.[0];
+          if (!file) return;
+          photo = await prepareMealPhoto(file, preview);
+          preview.hidden = false;
+        }, pick.wrap);
+        recognize.disabled = !photo;
+      };
+      form.append(pick.wrap, preview, recognize, status);
+    }
+    const save = button("외식 기록 저장", () => {}, "primary");
+    save.type = "submit";
+    save.disabled = !participants.length;
+    const actions = node("div", undefined, "button-row");
+    actions.append(button("입력 방법 변경", openExternalMeal, "outline"), save);
+    form.append(menu.wrap, date.wrap, people, actions);
+    form.onsubmit = event => {
+      event.preventDefault();
+      const participantIds = participants.filter(person => person.input.checked).map(person => person.id);
+      return run(async () => {
+        if (!participantIds.length) throw Error("먹은 사람을 한 명 이상 선택해 주세요.");
+        const { record_id } = await api.saveExternalMeal({ request_id: requestId, menu_name: menu.input.value.trim(),
+          meal_date: date.input.value, participant_ids: participantIds, input_method: method });
+        closeDialog();
+        const record = await api.mealDetail(record_id);
+        reportPeriod = "week";
+        reportMember = "all";
+        await reloadReports();
+        await refreshRecentMeals();
+        showFamilyMeal(record);
+      }, actions);
+    };
+    openDialog("외식 기록", form);
+  }
+
   function report(root) {
-    heading(root, "영양 관리", "가족 구성원별 영양과 조리·식사 기록을 확인하세요.");
+    const external = lgKini && $("#app-shell").dataset.device === "mobile"
+      ? button("외식 기록", openExternalMeal, "primary") : null;
+    if (external) external.disabled = busy;
+    heading(root, "영양 관리", "가족 구성원별 영양과 조리·식사 기록을 확인하세요.", external);
     const filter = node("div", undefined, "button-row report-picker");
     filter.setAttribute("role", "group");
     filter.setAttribute("aria-label", "영양 현황 대상");

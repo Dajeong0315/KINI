@@ -6,7 +6,10 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request
 
 from .services.lg_kini_preview_api import ScopeError, api
-from .services import lg_kini_preview_catalog, lg_kini_preview_inventory  # Register the routes before the blueprint.
+from .services import (  # Register the routes before the blueprint.
+    lg_kini_preview_catalog, lg_kini_preview_external_meals, lg_kini_preview_inventory,
+    lg_kini_preview_recommendations,
+)
 
 
 def create_app():
@@ -20,6 +23,7 @@ def create_app():
         raise RuntimeError("Set the LG_KINI PostgreSQL connection URL.")
     app.secret_key = secret
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
+    app.config["B_RULES_ONLY"] = True
     app.register_blueprint(api)
 
     @app.errorhandler(ScopeError)
@@ -47,8 +51,12 @@ def create_app():
 
 
 if __name__ == "__main__":
-    from dotenv import load_dotenv
+    from dotenv import dotenv_values, load_dotenv
 
-    configuration = Path(__file__).resolve().parents[1] / ".env.supabase.local"
-    load_dotenv(configuration, interpolate=False)
+    root = Path(__file__).resolve().parents[1]
+    load_dotenv(root / ".env.supabase.local", interpolate=False)
+    photo_settings = dotenv_values(root / ".env", interpolate=False, encoding="utf-8-sig")
+    for setting in ("OPENAI_API_KEY", "OPENAI_MEAL_VISION_MODEL"):
+        if not os.environ.get(setting) and photo_settings.get(setting):
+            os.environ[setting] = photo_settings[setting]
     create_app().run(host=os.getenv("APP_HOST", "127.0.0.1"), port=int(os.getenv("APP_PORT", "5002")))
