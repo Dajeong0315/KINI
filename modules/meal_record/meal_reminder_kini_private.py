@@ -107,6 +107,14 @@ class KiniPrivateMealSource:
             'SELECT id::text, name FROM {schema}.members WHERE account_id=%s ORDER BY created_at, id',
             (_uuid(household_id, 'household_id'),))]
 
+    def member_profiles(self, household_id) -> list[dict]:
+        """먹은 음식 분석에 쓰는 구성원 건강 정보(알레르기·preferences의 질환·목표). 읽기만 한다."""
+        rows = self._query('''SELECT id::text, name, allergy_status, allergies, preferences
+                              FROM {schema}.members WHERE account_id=%s ORDER BY created_at, id''',
+                           (_uuid(household_id, 'household_id'),))
+        return [{'id': r[0], 'name': r[1], 'allergy_status': r[2], 'allergies': r[3] or [],
+                 'preferences': r[4] or {}} for r in rows]
+
     def meal_times(self, household_id, member_id) -> dict:
         rows = self._query('SELECT reminder_settings FROM {schema}.members WHERE account_id=%s AND id=%s',
                            (_uuid(household_id, 'household_id'), _uuid(member_id, 'member_id')))
@@ -206,6 +214,111 @@ class CombinedReminderStore:
         self.members, self.meal_times, self.meal_status = source.members, source.meal_times, source.meal_status
         self.get_reminder, self.list_reminders = states.get_reminder, states.list_reminders
         self.insert_reminder, self.replace_reminder = states.insert_reminder, states.replace_reminder
+
+
+class KiniPrivateMealRecordStore:
+    """먹은 음식 기록을 Supabase kini_private.meals에 저장한다(쓰기). 팀 POST /api/meal-records와 같은 규칙:
+
+    - 가구(accounts) 행을 잠가 같은 가구의 저장을 한 줄로 세운다.
+    - (계정, 구성원, 저장 키)가 이미 있으면 재전송: 내용이 같으면 기존 행, 다르면 거절.
+    - 같은 날짜·끼니에 작성 중(draft) 기록이 있으면 revision+1로 확정하고, 확정·먹지 않음 기록은 덮어쓰지 않는다.
+    - 접속이 끊겨 결과를 모르면 MealSaveUnknown(결과 조회부터), DB가 거절하면 MealSaveRejected.
+    """
+
+    def __init__(self, connect: Callable, *, schema: str = 'kini_private'):
+        self._connect, self._schema = connect, schema
+
+    def _sql(self, statement):
+        from psycopg import sql
+        return sql.SQL(statement).format(schema=sql.Identifier(self._schema))
+
+    def _rows(self, conn, account, request_key):
+        rows = conn.execute(self._sql(
+            '''SELECT member_id::text, meal_date, meal_slot, status, items, payload_hash, confirmed_at
+               FROM {schema}.meals WHERE account_id=%s AND save_request_key=%s ORDER BY member_id'''),
+            (account, request_key)).fetchall()
+        return [{'member_id': r[0], 'meal_date': r[1].isoformat(), 'meal_slot': r[2], 'status': r[3], 'items': r[4],
+                 'payload_hash': r[5], 'confirmed_at': r[6].isoformat() if r[6] else None} for r in rows]
+
+    def save(self, household_id, meal_date, meal_slot, request_key, digest, rows, now):
+        import psycopg
+        from psycopg.types.json import Jsonb
+        from .meal_intake import MealSaveRejected, MealSaveUnknown
+        account, key = _uuid(household_id, 'household_id'), _uuid(request_key, 'request_key')
+        try:
+            with closing(self._connect()) as conn:
+                conn.read_only = False
+                with conn.transaction():
+                    if not conn.execute(self._sql('SELECT id FROM {schema}.accounts WHERE id=%s FOR UPDATE'),
+                                        (account,)).fetchone():
+                        raise MealSaveRejected('가구 정보를 찾을 수 없어요. 다시 로그인해 주세요.')
+                    existing = self._rows(conn, account, key)
+                    if existing:
+                        if any(r['payload_hash'] != digest for r in existing):
+                            raise MealSaveRejected('같은 요청 식별자로 다른 내용을 저장할 수 없어요.')
+                        return existing
+                    for row in rows:
+                        member = _uuid(row['member_id'], 'member_id')
+                        old = conn.execute(self._sql(
+                            '''SELECT id, status FROM {schema}.meals WHERE account_id=%s AND member_id=%s
+                               AND meal_date=%s AND meal_slot=%s FOR UPDATE'''),
+                            (account, member, meal_date, meal_slot)).fetchone()
+                        if old and old[1] != 'draft':
+                            raise MealSaveRejected('이미 기록된 식사예요. 식사 상세에서 수정해 주세요.')
+                        if old:
+                            conn.execute(self._sql(
+                                '''UPDATE {schema}.meals SET status=%s, items=%s, feedback='{{}}'::jsonb,
+                                   save_request_key=%s, payload_hash=%s, revision=revision+1,
+                                   confirmed_at=now(), updated_at=now() WHERE account_id=%s AND id=%s'''),
+                                (row['status'], Jsonb(row['items']), key, digest, account, old[0]))
+                        else:
+                            conn.execute(self._sql(
+                                '''INSERT INTO {schema}.meals (account_id, member_id, meal_date, meal_slot, status, items,
+                                   save_request_key, payload_hash, confirmed_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,now())'''),
+                                (account, member, meal_date, meal_slot, row['status'], Jsonb(row['items']), key, digest))
+                    result = self._rows(conn, account, key)
+                return result
+        except (MealSaveRejected, MealSaveUnknown):
+            raise
+        except psycopg.OperationalError:
+            raise MealSaveUnknown('connection_failed') from None
+        except psycopg.errors.IntegrityError as error:
+            # 검증 트리거·UNIQUE 위반: 트랜잭션이 취소돼 저장되지 않음이 확실하다
+            raise MealSaveRejected(f'저장 형식이 맞지 않아 저장하지 못했어요({error.diag.message_primary or type(error).__name__}).') from None
+        except psycopg.Error as error:
+            raise MealSaveRejected(f'저장하지 못했어요({_error_kind(error)}).') from None
+
+    def lookup(self, household_id, request_key):
+        import psycopg
+        from .meal_intake import MealSaveUnknown
+        try:
+            with closing(self._connect()) as conn:
+                conn.read_only = True
+                rows = self._rows(conn, _uuid(household_id, 'household_id'), _uuid(request_key, 'request_key'))
+                conn.rollback()
+                return rows or None
+        except psycopg.Error:
+            raise MealSaveUnknown('lookup_failed') from None
+
+
+class LocalAwareReminderStore:
+    """다른 저장소의 기록 상태 앞에 로컬 식사 기록(SqliteMealRecordStore)을 먼저 본다.
+
+    이 화면에서 저장한 기록·먹지 않음이 바로 '기록됨'으로 보여 안내가 닫힌다(운영 DB에는 쓰지 않음).
+    """
+
+    def __init__(self, base, local_meals):
+        self._base, self._local = base, local_meals
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+    def meal_status(self, key: MealKey) -> str:
+        try:
+            local = self._local.meal_status(key.household_id, key.member_id, key.meal_date, key.meal_slot)
+        except sqlite3.Error:
+            raise ReminderStoreError('local meal store read failed') from None
+        return local or self._base.meal_status(key)
 
 
 # ---------------------------------------------------------------- 실행 진입점

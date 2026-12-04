@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KINI 식사 기록 시연 (SCR-NOTICE-01 · SCR-INTAKE-01)</title>
+<style>
+  :root { --line:#d0d5dd; --muted:#5f6b7a; --danger:#b42318; --warn:#b54708; --ok:#067647; --info:#175cd3; }
+  * { box-sizing: border-box; }
+  body { font-family: "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif; margin: 0; background:#f6f7f9; color:#1d2939; }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:12px 20px; display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+  header h1 { font-size:18px; margin:0 12px 0 0; }
+  main { display:grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 2fr); gap:16px; padding:16px 20px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  section { background:#fff; border:1px solid var(--line); border-radius:8px; padding:14px; }
+  h2 { font-size:16px; margin:0 0 10px; }
+  h3 { font-size:14px; margin:14px 0 6px; }
+  .no { display:inline-block; min-width:26px; font-size:12px; color:#fff; background:#344054; border-radius:4px; text-align:center; margin-right:6px; }
+  .muted { color:var(--muted); font-size:13px; }
+  button { font:inherit; padding:6px 10px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; }
+  button.primary { background:#1d4ed8; color:#fff; border-color:#1d4ed8; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  input, select, textarea { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; }
+  textarea { width:100%; min-height:60px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:10px; }
+  .card .actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .tag { display:inline-block; font-size:12px; padding:1px 6px; border-radius:10px; border:1px solid var(--line); margin-right:4px; }
+  .w-danger { border-left:4px solid var(--danger); background:#fef3f2; }
+  .w-warning { border-left:4px solid var(--warn); background:#fffaeb; }
+  .w-caution { border-left:4px solid #fdb022; background:#fffcf5; }
+  .w-info { border-left:4px solid var(--info); background:#eff8ff; }
+  .warn { padding:6px 10px; margin:4px 0; border-radius:4px; font-size:14px; }
+  .err { color:var(--danger); font-size:13px; }
+  .status { padding:8px 10px; border-radius:6px; background:#f2f4f7; margin-top:8px; }
+  .status.saved { background:#ecfdf3; color:var(--ok); }
+  .status.checking { background:#fffaeb; color:var(--warn); }
+  .status.unsaved { background:#fef3f2; color:var(--danger); }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  td, th { border-bottom:1px solid #eaecf0; padding:4px 6px; text-align:left; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>KINI 식사 기록 시연</h1>
+  <label>시각 <input id="now" type="datetime-local" step="60"></label>
+  <label>조리 상태 <select id="cooking">
+    <option value="idle">조리 중 아님</option><option value="active">조리 대화 중</option>
+    <option value="paused">일시정지</option><option value="unknown">알 수 없음</option></select></label>
+  <button class="primary" id="btnEvaluate">미기록 식사 확인</button>
+  <span class="muted" id="meta"></span>
+</header>
+<main>
+  <section>
+    <h2>알림함 <span class="muted">SCR-NOTICE-01</span></h2>
+    <div id="voiceNote" class="muted"></div>
+    <div id="notices"><p class="muted">“미기록 식사 확인”을 누르면 식사 시각 + 1시간이 지난 미기록 식사를 찾습니다.</p></div>
+    <h3>직접 기록 열기</h3>
+    <div class="row">
+      <input id="directDate" type="date">
+      <select id="directSlot"><option value="breakfast">아침</option><option value="lunch">점심</option><option value="dinner">저녁</option></select>
+    </div>
+    <div class="row" id="directMembers"></div>
+    <button id="btnDirect">기록 화면 열기</button>
+    <h3>구성원 건강 정보 <span class="muted">(분석에 쓰는 로컬 정보)</span></h3>
+    <div id="members" class="muted"></div>
+  </section>
+
+  <section id="intake" class="hidden">
+    <h2>섭취량 기록 <span class="muted">SCR-INTAKE-01</span></h2>
+    <div><span class="no">1</span><b id="ctxTitle"></b>
+      <span class="row">모드
+        <label><input type="radio" name="mode" value="home"> 집밥</label>
+        <label><input type="radio" name="mode" value="eating_out"> 외식·직접 입력</label></span>
+      <div class="muted" id="ctxFridge"></div></div>
+
+    <h3><span class="no">2</span>먹은 음식 입력 (글 또는 사진)</h3>
+    <textarea id="foodText" maxlength="300" placeholder="예: 회사 근처에서 짬뽕 한 그릇 먹었어요"></textarea>
+    <div class="row"><input id="foodPhoto" type="file" accept="image/jpeg,image/png">
+      <button id="btnInput">입력 반영</button><button class="primary" id="btnAnalyze">영양 분석</button></div>
+    <div class="muted">사진은 분석에만 쓰고 저장하지 않아요. 위치 같은 부가 정보는 지운 뒤 보냅니다.</div>
+    <div id="inputErr" class="err"></div>
+
+    <h3><span class="no">3</span>무엇을 드셨나요</h3>
+    <div id="analysis" class="muted">아직 분석하지 않았어요.</div>
+    <div class="row">메뉴 이름 <input id="menuName" size="30"><button id="btnMenu">메뉴 이름 수정</button></div>
+    <div id="warnings"></div>
+
+    <h3><span class="no">4</span>구성원별 실제 섭취량 · <span class="no">6</span>먹지 않음</h3>
+    <div id="memberRows"></div>
+
+    <h3><span class="no">5</span>영양정보 상태</h3>
+    <div id="nutrition" class="muted"></div>
+
+    <h3><span class="no">6</span>저장 전 요약</h3>
+    <div id="summary"></div>
+    <div id="errors" class="err"></div>
+    <div class="row"><button class="primary" id="btnSave">확인하고 저장</button></div>
+
+    <h3><span class="no">7</span>저장 상태 · <span class="no">8</span>다음 화면</h3>
+    <div id="saveState" class="status">작성 중</div>
+    <div class="row"><button id="btnRecheck">다시 확인</button><button id="btnRetry">저장 재시도</button></div>
+    <div id="nextLinks" class="muted"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const SLOT = {breakfast:'아침', lunch:'점심', dinner:'저녁'};
+const NUT = {energy_kcal:'열량', protein_g:'단백질', carbohydrate_g:'탄수화물', fat_g:'지방', sodium_mg:'나트륨', sugar_g:'당류', fiber_g:'식이섬유'};
+const REASON = {not_analyzed:'아직 분석하지 않음', ai_value_missing:'AI가 추정하지 못함', ai_value_out_of_range:'추정값이 범위를 벗어남',
+  ai_failed:'분석 실패', ai_timeout:'분석 시간 초과(15초)', ai_not_configured:'AI 분석 설정 없음', not_food:'음식을 알아보지 못함',
+  ratio_basis_unknown:'전체 조리 인분이 없어 환산 보류'};
+let state = null, draft = null, members = [];
+
+function nowValue() { const v = $('now').value; return v ? v + ':00+09:00' : null; }
+function setNowDefault() {
+  const d = new Date(Date.now() + 9*3600*1000);
+  $('now').value = d.toISOString().slice(0,16); $('directDate').value = d.toISOString().slice(0,10);
+}
+async function api(path, opts={}) {
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({error:{message:'응답을 읽지 못했어요.'}}));
+  if (!res.ok) throw data.error || {message:'요청이 실패했어요.'};
+  return data;
+}
+const post = (path, body) => api(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({...body, now: nowValue()})});
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+const nameOf = id => (members.find(m => m.member_id === id) || {}).name || id;
+
+async function loadState() {
+  state = await api('/api/state'); members = state.members;
+  $('meta').textContent = `가구 ${state.household_id} · 분석기 ${state.analyzer === 'openai' ? 'OpenAI' : '시연용(네트워크 없음)'}`;
+  $('members').innerHTML = members.map(m => `<div><b>${esc(m.name)}</b> · 알레르기 ${m.allergy_status === 'declared' ? esc(m.allergies.join(', ')) : m.allergy_status === 'none' ? '없음' : '미확인'}
+    ${m.conditions.length ? ' · 건강 ' + esc(m.conditions.join(', ')) : ''}${m.goals.length ? ' · 목표 ' + esc(m.goals.join(', ')) : ''}
+    ${m.cautions.length ? ' · 주의 ' + m.cautions.map(c => `<span class="tag">${esc(c)}</span>`).join('') : ''}</div>`).join('');
+  $('directMembers').innerHTML = members.map(m => `<label><input type="checkbox" value="${esc(m.member_id)}"> ${esc(m.name)}</label>`).join('');
+}
+
+function renderNotices(list, title) {
+  if (!list.length) { $('notices').innerHTML = `<p class="muted">${title}</p>`; return; }
+  $('notices').innerHTML = list.map(n => `<div class="card">
+      <b>${esc(n.title)}</b> <span class="tag">${esc(n.member_name || '')}</span><span class="tag">${n.meal_date}</span>
+      ${n.fridge ? `<span class="tag">냉장고: ${n.fridge.status === 'unchanged' ? '변화 없음' : n.fridge.status === 'changed' ? '재료 꺼냄' : '확인 불가'}</span>` : ''}
+      <div>${esc(n.body)}</div>
+      <div class="muted">${n.channels.voice ? '음성 안내 대상' : '화면 알림만' + (n.voice_suppressed_reason ? ` (${esc(n.voice_suppressed_reason)})` : '')}</div>
+      <div class="actions">${Object.entries(n.action_labels).map(([a, label]) =>
+        `<button data-act="${a}" data-n='${esc(JSON.stringify({member_id:n.member_id, meal_date:n.meal_date, meal_slot:n.meal_slot, attempt:n.attempt}))}'>${esc(label)}</button>`).join('')}</div>
+    </div>`).join('');
+}
+
+$('btnEvaluate').onclick = async () => {
+  try {
+    const r = await post('/api/evaluate', {cooking_state: $('cooking').value});
+    const active = await api('/api/notices' + (nowValue() ? '?now=' + encodeURIComponent(nowValue()) : ''));
+    $('voiceNote').textContent = r.notices.some(n => n.channels.voice) ? `새 알림 ${r.notices.length}건(음성 안내 포함)` : `새 알림 ${r.notices.length}건`;
+    renderNotices(active.notices, r.hold_reason ? '기록 상태를 확인하지 못해 안내를 보류했어요.' : '지금 안내할 미기록 식사가 없어요.');
+  } catch (e) { $('voiceNote').textContent = e.message; }
+};
+
+$('notices').onclick = async ev => {
+  const b = ev.target.closest('button[data-act]'); if (!b) return;
+  const n = JSON.parse(b.dataset.n);
+  try {
+    const r = await post('/api/notices/respond', {...n, action: b.dataset.act});
+    const msg = {later:'30분 뒤에 다시 확인할게요.', decline:'이 식사는 더 안내하지 않아요.', not_eaten: r.skip_saved ? '먹지 않음으로 저장했어요.' : '먹지 않음 저장 결과를 확인하지 못했어요.',
+      already_completed:'이미 기록된 식사예요.', stale_response:'이전 알림이에요. 새로 확인해 주세요.'};
+    $('voiceNote').textContent = r.accepted ? (msg[r.action] || '') : (msg[r.reason] || `처리하지 못했어요 (${r.reason})`);
+    if (r.draft) showDraft(r.draft);
+    $('btnEvaluate').onclick();
+  } catch (e) { $('voiceNote').textContent = e.message; }
+};
+
+$('btnDirect').onclick = async () => {
+  const ids = [...$('directMembers').querySelectorAll('input:checked')].map(i => i.value);
+  try { showDraft(await post('/api/intake', {meal_date: $('directDate').value, meal_slot: $('directSlot').value, member_ids: ids})); }
+  catch (e) { alert(e.message); }
+};
+
+function showDraft(d) {
+  draft = d; $('intake').classList.remove('hidden');
+  $('ctxTitle').textContent = `${d.meal_date} ${d.meal_slot_label} · ${d.members.map(m => m.member_name || m.member_id).join(', ')}${d.source === 'meal_reminder' ? ' (알림에서 열림)' : ''}`;
+  document.querySelectorAll('input[name=mode]').forEach(r => { r.checked = r.value === d.mode; });
+  const f = d.fridge;
+  $('ctxFridge').textContent = f ? (f.status === 'unchanged' ? '이 끼니 시간에 냉장고 재료를 꺼낸 기록이 없어 외식·직접 입력으로 열었어요.'
+     : f.status === 'changed' ? `냉장고에서 꺼낸 재료: ${f.removed.map(r => r.name + ' ' + r.quantity + '개').join(', ')}` : '냉장고 변화를 확인하지 못했어요.') : '';
+  if (document.activeElement !== $('foodText')) $('foodText').value = d.food_text || $('foodText').value;
+  $('menuName').value = d.menu_name || '';
+  const a = d.analysis;
+  if (!a) $('analysis').innerHTML = d.food_text || d.has_photo ? '입력을 반영했어요. “영양 분석”을 눌러 주세요.' : '아직 분석하지 않았어요.';
+  else {
+    const st = {completed:'분석 완료', not_food:'음식을 알아보지 못했어요', failed:'분석에 실패했어요. 메뉴와 섭취량은 그대로 저장할 수 있어요. “영양 분석”을 다시 누르면 재시도해요.',
+                timeout:'분석 시간이 15초를 넘었어요. 다시 시도하거나 그대로 저장할 수 있어요.', disabled:'AI 분석 설정이 없어 영양 분석을 하지 못했어요.'}[a.status];
+    $('analysis').innerHTML = `<div>${esc(st)} <span class="tag">${a.analyzer === 'openai' ? 'OpenAI 추정' : '시연용 값'}</span></div>
+      ${a.foods.length ? `<div>추정 음식: ${a.foods.map(f => `${esc(f.name)}(${esc(f.portion)}, 확신 ${esc(f.confidence)})`).join(', ')}</div>` : ''}
+      ${a.clarification ? `<div>확인 질문: ${esc(a.clarification)}</div>` : ''}`;
+  }
+  $('warnings').innerHTML = a ? a.warnings.map(w => `<div class="warn w-${w.level}">${{danger:'⚠ 위험', warning:'주의 필요', caution:'참고', info:'안내'}[w.level]} · ${esc(w.message)}</div>`).join('')
+      + (a.warnings.some(w => w.level !== 'info') ? `<div class="muted">${esc(a.disclaimer)}</div>` : '') : '';
+  $('memberRows').innerHTML = d.members.map(m => `<div class="card" data-m="${esc(m.member_id)}">
+      <b>${esc(m.member_name || m.member_id)}</b> <span class="tag">${m.state === 'ate' ? `${m.quantity}${m.quantity_type === 'servings' ? '인분' : ' 비율'}` : m.state === 'not_eaten' ? '먹지 않음' : '미입력'}</span>
+      <div class="row"><input class="q" type="number" step="0.1" min="0" placeholder="양" style="width:80px">
+        <select class="qt"><option value="servings">인분</option><option value="ratio">비율(0~1)</option></select>
+        <select class="rb"><option value="">비율 기준</option><option value="one_serving">1인분 대비</option><option value="whole_dish">전체 요리 대비</option></select>
+        <input class="ts" type="number" step="0.5" min="0" placeholder="전체 인분" style="width:90px">
+        <button data-do="set">적용</button><button data-do="not_eaten">먹지 않음</button><button data-do="clear">지우기</button></div>
+      <div class="err" data-err></div></div>`).join('');
+  $('nutrition').innerHTML = d.members.filter(m => m.state === 'ate').map(m => `<div><b>${esc(m.member_name || m.member_id)}</b><table>${
+      Object.entries(m.nutrition).map(([k, v]) => `<tr><td>${NUT[k]}</td><td>${v.status === 'estimated' ? esc(m.nutrition_display[k]) : '영양정보 반영 대기'}</td><td class="muted">${v.status === 'estimated' ? '' : esc(REASON[v.reason] || v.reason)}</td></tr>`).join('')}</table></div>`).join('')
+    || '섭취량을 입력하면 구성원별로 표시돼요. 간식은 아직 분석하지 않아요.';
+  $('summary').innerHTML = `<table><tr><th>구성원</th><th>날짜·끼니</th><th>메뉴</th><th>섭취</th></tr>${d.members.map(m =>
+      `<tr><td>${esc(m.member_name || m.member_id)}</td><td>${d.meal_date} ${d.meal_slot_label}</td><td>${m.state === 'ate' ? esc(d.menu_name || '') : '-'}</td>
+       <td>${m.state === 'ate' ? `${m.quantity} ${m.quantity_type === 'servings' ? '인분' : '비율'}` : m.state === 'not_eaten' ? '먹지 않음' : '<span class="err">미입력</span>'}</td></tr>`).join('')}</table>`;
+  $('errors').innerHTML = d.save_state === 'editing' || d.save_state === 'unsaved' ? d.errors.map(e => esc(e.message)).join('<br>') : '';
+  const label = {editing:'작성 중', saving:'저장 중', checking:'저장 결과 확인 중', saved:'저장 완료', unsaved:'저장되지 않음'}[d.save_state];
+  $('saveState').className = 'status ' + d.save_state; $('saveState').textContent = label + (d.save_message ? ' · ' + d.save_message : '');
+  $('btnSave').disabled = !['editing'].includes(d.save_state) || d.errors.length > 0;
+  $('btnRecheck').disabled = d.save_state !== 'checking';
+  $('btnRetry').disabled = d.save_state !== 'unsaved';
+  ['btnInput','btnAnalyze','btnMenu'].forEach(id => $(id).disabled = d.save_state !== 'editing');
+  $('nextLinks').innerHTML = d.next ? `저장된 기록 보기 → ${d.next.meal_detail.screen} · 영양 현황 보기 → ${d.next.nutrition.screen} (공용 화면 연결 예정)<br>
+    시연 화면은 Supabase를 조회만 해요. 확인한 기록은 Supabase 쓰기가 허용되기 전까지 이 PC의 확인 기록 파일에 보관돼요.` : '';
+}
+
+async function act(fn) { try { showDraft(await fn()); $('inputErr').textContent = ''; } catch (e) { $('inputErr').textContent = e.message; } }
+document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => act(() => post(`/api/intake/${draft.draft_id}/mode`, {mode: r.value})));
+$('btnInput').onclick = () => act(() => {
+  const fd = new FormData(); fd.append('text', $('foodText').value);
+  if ($('foodPhoto').files[0]) fd.append('photo', $('foodPhoto').files[0]);
+  return api(`/api/intake/${draft.draft_id}/input`, {method:'POST', body: fd});
+});
+$('btnAnalyze').onclick = async () => { $('analysis').textContent = '분석 중이에요(최대 15초)…'; $('btnAnalyze').disabled = true;
+  await act(() => post(`/api/intake/${draft.draft_id}/analyze`, {})); };
+$('btnMenu').onclick = () => act(() => post(`/api/intake/${draft.draft_id}/menu`, {name: $('menuName').value}));
+$('memberRows').onclick = async ev => {
+  const b = ev.target.closest('button[data-do]'); if (!b) return;
+  const card = b.closest('[data-m]'); const id = card.dataset.m;
+  const body = b.dataset.do === 'set' ? {member_id:id, quantity: card.querySelector('.q').value, quantity_type: card.querySelector('.qt').value,
+      ratio_basis: card.querySelector('.rb').value || null, total_servings: card.querySelector('.ts').value || null}
+    : {member_id:id, [b.dataset.do]: true};
+  try { showDraft(await post(`/api/intake/${draft.draft_id}/member`, body)); }
+  catch (e) { card.querySelector('[data-err]').textContent = e.message; }
+};
+$('btnSave').onclick = () => { if (confirm('요약한 내용으로 저장할까요?')) act(() => post(`/api/intake/${draft.draft_id}/save`, {confirmed: true})); };
+$('btnRecheck').onclick = () => act(() => post(`/api/intake/${draft.draft_id}/recheck`, {}));
+$('btnRetry').onclick = () => act(() => post(`/api/intake/${draft.draft_id}/retry`, {}));
+
+setNowDefault(); loadState().catch(e => { $('meta').textContent = e.message || '구성원 정보를 읽지 못했어요.'; });
+</script>
+</body>
+</html>
