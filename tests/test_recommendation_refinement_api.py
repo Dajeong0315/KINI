@@ -54,7 +54,7 @@ def test_followup_ingredient_and_fiber_preserve_time_without_saving(scenario,mon
     with closing(open_db()) as db: before=list(db.iterdump())
     pending=None
     turns=[]
-    for text in ['조리 시간은 20분으로 해줘','브로콜리 먹고 싶어','식이섬유도 많은 메뉴로 해줘']:
+    for text in ['조리 시간은 20분으로 해줘','브로콜리 먹고 싶어','식이섬유가 더 많은 메뉴를 추천해줘요']:
         body=dict(request_id=own,text=text,prior_turns=turns)
         if pending is not None: body['pending_conditions']=pending
         response=client.post('/api/recommendations/refine',headers=headers,json=body)
@@ -66,6 +66,11 @@ def test_followup_ingredient_and_fiber_preserve_time_without_saving(scenario,mon
         turns.append(text)
     assert pending['required_ingredients']==['브로콜리']
     assert pending['nutrition_focus']==['higher_fiber']
+    repeated=client.post('/api/recommendations/refine',headers=headers,json=dict(
+        request_id=own,text='식이섬유도 많은 메뉴를 추천해줘',prior_turns=turns,pending_conditions=pending))
+    assert repeated.status_code==200 and repeated.json['status']=='conditions_proposed'
+    assert repeated.json['conditions']==pending and repeated.json['changed_fields']==[]
+    assert '이미 반영' in repeated.json['message']
     with closing(open_db()) as db: assert list(db.iterdump())==before
 
 

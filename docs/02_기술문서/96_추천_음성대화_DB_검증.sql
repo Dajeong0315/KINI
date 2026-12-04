@@ -63,6 +63,22 @@ UPDATE kini_private.conversation_sessions SET current_revision=2,last_activity_a
  WHERE id='00000000-0000-0000-0000-000000000031' AND current_revision=0;
 SELECT pg_temp.assert_true((SELECT count(*)=2 AND bool_and(execution_status='not_requested')
  FROM kini_private.conversation_turns),'draft storage never executes recommendation');
+
+-- The featured-ingredient extension changes JSON allowlists, not table layout.
+SAVEPOINT featured_contract;
+INSERT INTO kini_private.conversation_turns
+ (id,account_id,session_id,base_revision,revision,action,parser_type,parser_version,
+ extracted_changes,changed_fields,conditions_before,conditions_after,interpretation_status,decision_status,payload_hash)
+ VALUES ('00000000-0000-0000-0000-000000000048','00000000-0000-0000-0000-000000000001',
+ '00000000-0000-0000-0000-000000000031',2,3,'refine','rule','featured-v1',
+ '{"featured_ingredients":["브로콜리"]}','["featured_ingredients"]',
+ '{"cook_time_limit_minutes":20,"required_ingredients":["브로콜리"]}',
+ '{"cook_time_limit_minutes":20,"required_ingredients":["브로콜리"],"featured_ingredients":["브로콜리"]}',
+ 'success','proposed',repeat('f',64));
+SELECT pg_temp.assert_true((SELECT conditions_after->'featured_ingredients'='["브로콜리"]'::jsonb
+ FROM kini_private.conversation_turns WHERE id='00000000-0000-0000-0000-000000000048'),
+ 'featured ingredient patch and snapshot retain the validated field');
+ROLLBACK TO SAVEPOINT featured_contract;
 SELECT pg_temp.expect_error($q$INSERT INTO kini_private.conversation_turns
  (id,account_id,session_id,base_revision,revision,action,conditions_before,conditions_after,
  interpretation_status,decision_status,payload_hash)

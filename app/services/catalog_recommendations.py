@@ -82,6 +82,10 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
         reasons = []
         text = row['ingredients_text'] or ''
         parsed = parse_ingredients(text)
+        if req.get('featured_ingredients'):
+            # This retired catalog path has names without structured roles or
+            # complete gram quantities. Never silently treat inclusion as main.
+            reasons.append('주재료 근거 확인 불가')
         absent = missing_required(req.get('required_ingredients', []), parsed.names)
         if absent: reasons.append('필수 포함 재료 확인 불가: ' + ', '.join(absent))
         if not nutrition or not text.strip(): reasons.append('영양 기준 또는 재료 원문 확인 필요')
