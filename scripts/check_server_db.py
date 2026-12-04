@@ -103,7 +103,10 @@ def check_lg_kini():
             if db.execute("SELECT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname=%s AND pg_has_role(current_user,tableowner,'MEMBER'))",(schema,)).fetchone()[0]:
                 raise RuntimeError('runtime_must_not_own_tables')
             for table in tables:
-                db.execute(psycopg.sql.SQL('SELECT * FROM {}.{} LIMIT 0').format(psycopg.sql.Identifier(schema),psycopg.sql.Identifier(table)))
+                projection = ('id,login_name,password_hash,household_name,settings,active,auth_version'
+                    if (schema,table)==('kini_private','accounts') else '*')
+                db.execute(psycopg.sql.SQL('SELECT {} FROM {}.{} LIMIT 0').format(
+                    psycopg.sql.SQL(projection),psycopg.sql.Identifier(schema),psycopg.sql.Identifier(table)))
         columns={(s,t,c,typ) for s,t,c,typ in db.execute("SELECT table_schema,table_name,column_name,data_type FROM information_schema.columns WHERE table_schema IN ('kini_private','public','sources')")}
         for col in [('kini_private','members','id','uuid'),('kini_private','members','profile','jsonb'),
             ('kini_private','meals','items','jsonb'),('public','ingredients','storage_type','text'),('public','recipes','cooking','jsonb')]:

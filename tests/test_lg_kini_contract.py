@@ -23,6 +23,8 @@ class Database:
             self.connection.execute(f"ATTACH DATABASE ':memory:' AS {schema}")
     def execute(self,sql,params=()):
         return self.connection.execute(sql.replace('::jsonb','').replace(' FOR UPDATE',''),tuple(str(p) if isinstance(p,UUID) else p for p in params))
+    def set_lg_scope(self, *, account_id=None, login_name=None):
+        self.scope = (account_id, login_name)
     def __enter__(self): return self
     def __exit__(self,*args): return self.connection.__exit__(*args)
     def close(self): pass  # fixture owns the memory database across HTTP calls
@@ -225,6 +227,94 @@ def test_logout_invalidates_previous_bearer(http):
     assert client.get('/api/members',headers=headers).status_code==200
     assert client.post('/api/auth/logout',json={}).status_code==200
     assert client.get('/api/members',headers=headers).status_code==401
+
+
+def test_authentication_sets_rls_scope_before_account_reads(http, db, monkeypatch):
+    from app.services.lg_kini_api import signer
+    client, headers = http
+    original = db.execute
+    reads = []
+
+    def guarded(sql, params=()):
+        if 'FROM kini_private.accounts' in sql:
+            if 'lower(login_name)' in sql:
+                assert db.scope == (None, 'synthetic')
+                assert 'SELECT *' not in sql.upper()
+            else:
+                assert db.scope == (str(params[0]), None)
+            reads.append(db.scope)
+        return original(sql, params)
+
+    monkeypatch.setattr(db, 'execute', guarded)
+    assert client.post('/api/auth/login', json={
+        'login_name': ' SYNTHETIC ', 'password': 'synthetic-password'}).status_code == 200
+    assert client.get('/api/members', headers=headers).status_code == 200
+    assert db.lg_account_id == ACCOUNT  # Used by existing substitution safety checks.
+    assert reads == [(None, 'synthetic'), (ACCOUNT, None)]
+    before = list(reads)
+    assert client.get('/api/members', headers={'Authorization': 'Bearer invalid'}).status_code == 401
+    assert reads == before  # An unverified account never reaches the RLS context.
+    other = signer().dumps({'account_id': OTHER, 'auth_version': 1})
+    assert client.get('/api/members', headers={'Authorization': 'Bearer ' + other}).status_code == 401
+    assert reads[-1] == (OTHER, None)
+
+
+@pytest.mark.parametrize('boundary', ['commit', 'rollback', 'context_commit', 'context_rollback'])
+def test_postgres_lg_scope_survives_transaction_boundaries_without_session_state(boundary):
+    """Model transaction-local GUC reset; real pooler/RLS checks remain separate."""
+    from types import SimpleNamespace
+    from app.services.postgres_repository import PostgresConnection
+
+    class Raw:
+        scope = None
+        applications = 0
+
+        def execute(self, query, params=()):
+            if 'set_config(' in query:
+                assert query.count(', true)') == 2
+                self.scope = tuple(params)
+                self.applications += 1
+            else:
+                assert self.scope is not None, 'RLS context missing after transaction boundary'
+            return SimpleNamespace(description=None, fetchone=lambda: self.scope)
+
+        def commit(self):
+            self.scope = None
+
+        rollback = commit
+
+    raw = Raw()
+    db = PostgresConnection(raw)
+    db.set_lg_scope(login_name='synthetic')
+    assert db.execute('SELECT protected_value').fetchone() == ('', 'synthetic')
+    db.set_lg_scope(account_id=ACCOUNT)
+    assert db.execute('SELECT protected_value').fetchone() == (ACCOUNT, '')
+    if boundary.startswith('context_'):
+        try:
+            with db:
+                if boundary == 'context_rollback':
+                    raise ValueError('synthetic failure')
+        except ValueError:
+            pass
+    else:
+        getattr(db, boundary)()
+    assert raw.scope is None
+    assert db.execute('SELECT protected_value').fetchone() == (ACCOUNT, '')
+    assert raw.applications == 3
+    assert db.execute('SELECT protected_value').fetchone() == (ACCOUNT, '')
+    assert raw.applications == 3  # No extra scope round trip within one transaction.
+
+
+def test_legacy_postgres_connections_do_not_set_lg_scope():
+    from unittest.mock import Mock, call
+    from app.services.postgres_repository import PostgresConnection
+    raw = Mock()
+    raw.execute.return_value.description = None
+    db = PostgresConnection(raw)
+    db.execute('SELECT 1')
+    db.commit()
+    db.execute('SELECT 2')
+    assert raw.execute.call_args_list == [call('SELECT 1', ()), call('SELECT 2', ())]
 
 
 def test_meal_intake_uses_database_nutrition_not_browser_totals(http,db):

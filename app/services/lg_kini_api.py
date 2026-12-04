@@ -129,6 +129,7 @@ def identity(db,token=None):
         account_id=uid(claims['account_id'])
     except (BadSignature,SignatureExpired,ValueError,KeyError,TypeError):
         raise AuthenticationError('다시 로그인해 주세요.') from None
+    db.set_lg_scope(account_id=account_id)
     row=db.execute('SELECT id,household_name,auth_version,active FROM kini_private.accounts WHERE id=?',(account_id,)).fetchone()
     if not row or not row['active'] or claims.get('auth_version')!=row['auth_version']:
         raise AuthenticationError('다시 로그인해 주세요.')
@@ -173,7 +174,9 @@ def login():
         name,password=data['login_name'],data['password']
         if not isinstance(name,str) or not 0<len(name)<=100 or not isinstance(password,str) or not 0<len(password)<=4096: raise ValueError()
         with closing(open_db()) as db:
-            row=db.execute('SELECT * FROM kini_private.accounts WHERE lower(login_name)=lower(?) AND active=TRUE',(name.strip(),)).fetchone()
+            db.set_lg_scope(login_name=name.strip().lower())
+            row=db.execute('SELECT id,login_name,password_hash,household_name,active,auth_version '
+                'FROM kini_private.accounts WHERE lower(login_name)=lower(?) AND active=TRUE',(name.strip(),)).fetchone()
             from .local_identity import _DUMMY_HASH
             valid=check_password_hash(row['password_hash'] if row else _DUMMY_HASH,password)
             if not row or not valid: raise PermissionError()
