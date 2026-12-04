@@ -37,7 +37,8 @@ def quantity_grams(row):
 def inventory_rows():
     return g.db.execute(
         """SELECT i.id,i.name,i.ingredient_id,i.quantity,i.unit,i.weight_info,i.received_at,
-                  c.category,i.expires_on,f.name AS fridge_name
+                  c.category,c.storage_type,c.details->>'storage_class' AS storage_class,
+                  i.expires_on,f.name AS fridge_name
            FROM inventory_items i LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
            LEFT JOIN fridges f ON f.id=i.fridge_id AND f.account_id=i.account_id
            WHERE i.account_id=%s AND i.quantity>0 ORDER BY i.received_at NULLS LAST,i.id""",

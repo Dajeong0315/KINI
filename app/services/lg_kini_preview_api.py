@@ -369,28 +369,36 @@ def common_report(member_id, period, first_day, last_day):
 @api.get("/api/meal-records")
 @session_required
 def recent_meals():
+    from .lg_kini_preview_external_meals import external_records
+
     _, member_id, period, first_day, last_day = report_scope()
     limit = query_integer("limit", 20, 1, 100)
     offset = query_integer("offset", 0, 0, 1000000)
-    rows = meal_rows(member_id, first_day, last_day)
+    records = [meal_view(row) for row in meal_rows(member_id, first_day, last_day)]
+    records.extend(external_records(first_day, last_day, member_id=member_id))
+    records.sort(key=lambda item: (reporting.eaten_time(item["eaten_at"]), item["record_id"]), reverse=True)
     return jsonify(
         **common_report(member_id, period, first_day, last_day), offset=offset, limit=limit,
-        records=[meal_view(row) for row in rows[offset:offset + limit]], has_more=offset + limit < len(rows),
+        records=records[offset:offset + limit], has_more=offset + limit < len(records),
     )
 
 
 @api.get("/api/meal-records/<record_id>")
 @session_required
 def meal_detail(record_id):
+    from .lg_kini_preview_external_meals import external_records
+
     if request.args.get("household_id"):
         assert_account(request.args["household_id"])
+    record_id = uuid_value(record_id)
     row = g.db.execute(
         MEAL_ROWS + " WHERE e.account_id=%s AND e.id=%s AND e.status='confirmed'",
-        (g.account["id"], uuid_value(record_id)),
+        (g.account["id"], record_id),
     ).fetchone()
-    if not row:
+    record = meal_view(row) if row else next(iter(external_records(record_id=record_id)), None)
+    if not record:
         raise ScopeError("식사 기록을 찾을 수 없어요.", 404)
-    return jsonify(household_id=str(g.account["id"]), units=reporting.UNITS, **meal_view(row))
+    return jsonify(household_id=str(g.account["id"]), units=reporting.UNITS, **record)
 
 
 @api.get("/api/reports/nutrition")

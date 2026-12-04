@@ -1151,6 +1151,13 @@
         state.inventory = null;
         state.inventoryStatus = "idle";
       },
+      newExternalMealId: eventKey,
+      identifyExternalMeal(photo) {
+        return request("/api/external-meals/identify", photo, true);
+      },
+      saveExternalMeal(record) {
+        return request("/api/external-meals", record, true);
+      },
     };
   }
   globalThis.KINIAPI = { createClient, APIError };

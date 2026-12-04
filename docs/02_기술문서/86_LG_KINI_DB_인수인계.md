@@ -56,6 +56,20 @@
 
 재고 API는 `inventory_items.received_at`을 한국 시간 기준 `YYYY-MM-DD`로 반환한다. 화면은 이 입고일로 보관 경과일을 계산한다. `inventory_events`는 계정별 요청 번호로 중복 반영을 막고 재고 수량과 이력을 한 트랜잭션에서 기록한다.
 
+재고 기준 레시피는 `public.recipe_ingredients.ingredient_id`로 `public.ingredients.storage_type`을 읽는다. 확정 연결된 `ambient` 재료는 후보 선택과 보유·부족 계산에서 제외한다. `refrigerated`와 `frozen` 재료는 보유량과 레시피 필요량을 g으로 합산해 비교한다. 재료 연결·보관 유형이나 필요한 중량이 미확인인 항목은 원문 확인으로 표시한다. 조리법에는 전체 재료를 표시하며, 재고 비교 결과를 가족별 알레르기 판정에 사용하지 않는다.
+
+레시피 상세 API는 `recipes.nutrition`의 영양값과 기준량·기준단위를 항목별 `amount`, `basis_amount`, `basis_unit`으로 반환한다. 화면에는 저장된 기준으로 값을 표시하고, 누락된 영양 항목은 미제공으로 표기한다.
+
+로컬 맞춤 메뉴의 `POST /api/recommendations`는 현재 공개된 식약처 레시피, 가구의 가족·재고·확정 식사 기록을 조회해 규칙 모드로 검색한다. 조리 시간, 알레르기 확인 상태와 섭취 제한, 1인분 영양 및 구매 가능 여부를 검사하고 취향과 기록으로 정렬한다. 상온 제외는 보유량 판단에 적용된다. 로컬 실행은 OpenAI 호출과 추천 결과 DB 저장을 사용하지 않는다.
+
+선택된 가족의 `members.allergies`를 레시피 원문·구조화 재료명과 연결 식자재명에 대조해 명시된 알레르기 재료가 일치하는 메뉴를 제외한다. 등록 알레르기가 있는 가족에게는 남은 후보를 `allergy_review_candidates`로 반환한다. 화면은 성분표 확인이 필요한 후보의 재료와 조리법만 보여 주며, 실제 제품의 성분이나 교차접촉이 확인된 것으로 표시하지 않는다. 알레르기 상태 미확인은 후보 표시를 보류한다.
+
+### API-LG-KINI-02 · 앱 외식 기록
+
+상위 ID는 SCR-LG-KINI-01이다. 앱 버전의 영양 관리 화면에서 카메라 촬영 또는 메뉴 이름 입력을 선택한다. 외식은 날짜·메뉴명·먹은 가족으로 기록한다. `POST /api/external-meals`는 요청 ID와 입력 내용을 대조해 재시도 중복을 막고, [외식 전용 테이블](../../deploy/lg-kini-greenfield/20261204120000_kini_external_meals.sql)에 가구 단위로 저장한다. `GET /api/meal-records`에서 조리 기록과 함께 조회한다. 외식 기록의 이름과 참석자는 이력에 표시되며, 확인된 영양 기록으로 영양 합계를 계산한다.
+
+`POST /api/external-meals/identify`는 사용자가 선택한 JPEG를 OpenAI Responses API에 보내 메뉴명 후보 하나를 얻는다. 서버의 `OPENAI_API_KEY`와 `OPENAI_MEAL_VISION_MODEL`을 사용하며, 모델 기본값은 `gpt-4o-mini`다. 브라우저는 전송 전 사진을 JPEG로 다시 인코딩하고, 저장 버튼을 누를 때 확인한 메뉴명·날짜·참가자·입력 방식만 기록한다.
+
 ### KPI-LG-KINI-01 · 검증
 
 상위 ID는 API-LG-KINI-01이다. `tests/test_lg_kini_connection.py`는 격리 PostgreSQL에서 로그인, 가구 간 접근 차단, 가족 수정, 입출고 재시도, 보관일, 레시피, 식사·영양 조회를 확인한다. 테스트에는 전용 격리 DB의 `KINI_GREENFIELD_TEST_ADMIN_URL`과 `KINI_GREENFIELD_TEST_APP_URL`이 필요하다.
