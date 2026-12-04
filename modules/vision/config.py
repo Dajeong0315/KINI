@@ -303,7 +303,8 @@ OPENVOCAB_GROUP_SKIP_SAME_LABEL = True
 
 # 포장 식품 이름 (OCR)
 #   "ocr_name": OCR 로 만든 이름을 라벨로 출력 (예: '비비고 왕교자'). 실행 중 새 품목(id: pkg_<해시>)으로 자동 추가
-#               → 재고·Supabase(food_item 자동 등록) 까지 그대로 동작. 못 읽으면 'unknown_package'
+#               → 재고까지 그대로 동작. DB 는 public.ingredients 에 같은 이름이 있을 때만 기록
+#               (없으면 '재료 목록에 없음' 로그, 자동 등록 안 함). 못 읽으면 'unknown_package'
 #   "generic" : 라벨은 'packaged_food' 하나. OCR 이름은 로그(logs/detections.jsonl)에만 남김
 PACKAGE_LABEL_MODE = os.getenv("PACKAGE_LABEL_MODE", "ocr_name").strip()
 OCR_ENGINE = "easyocr"               # OCR 엔진 (ocr_names.py 의 OcrEngine 인터페이스)
@@ -446,27 +447,44 @@ DEMO_SCENARIO = [
 ]
 
 # ---------------------------------------------------------------------------
-# 7. Supabase 고내 재고 DB 연동 (app/db/ 폴더 + supabase_sync.py, 구조: supabase/schema.sql)
-#    인식 결과 → capture + stock_event(pending) 저장 → 재고 반영 시 confirm_stock_event() / 거절 시 reject_stock_event()
-#    키는 .env 에만 (코드·로그·git 에 값을 남기지 않음). 비어 있으면 연동하지 않고 로그만 남김.
-#      SUPABASE_URL             프로젝트 주소
-#      SUPABASE_PUBLISHABLE_KEY sb_publishable_... (anon 역할, 읽기 전용: 현재 재고·대기 이벤트 조회, 점검 도구)
-#      SUPABASE_SECRET_KEY      sb_secret_...      (service_role 역할, 쓰기·함수 실행) — 이 PC 밖으로 절대 유출 금지
-#      SUPABASE_KEY             (예전 이름) SUPABASE_SECRET_KEY 가 비어 있으면 이 값을 Secret 으로 씀
+# 7. 고내 재고 DB 연동 — LG_KINI(Supabase) 의 kini_private 스키마 (db/ 폴더 + supabase_sync.py)
+#    구조: supabase/lg_kini_fridge_vision.sql (예전 supabase/schema.sql 은 쓰지 않음)
+#    연결: Postgres 직접 연결 (psycopg 3, Supabase Session pooler). supabase-py(Data API)는 DB 연동에 쓰지 않음
+#    인식 결과 → kini_private.stock_event(pending) 저장 → 재고 반영 시 kini_private.confirm_stock_event()
+#                                                     / 거절 시 kini_private.reject_stock_event()
+#    값은 .env 에만 (코드·로그·git 에 남기지 않음). 하나라도 비어 있으면 연동하지 않고 로그만 남김.
+#      DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD   Session pooler 접속 정보 (DB_PASSWORD 는 사람이 직접 입력)
+#      SUPABASE_ACCOUNT_ID / SUPABASE_FRIDGE_ID             이 냉장고의 가구·냉장고 uuid (kini_private.fridges)
 # ---------------------------------------------------------------------------
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-# Legacy count-based public inventory is separate from KINI's private gram lots.
-# Credentials alone must never turn it on during a KINI model run.
+DB_HOST = os.getenv("DB_HOST", "").strip()
+try:
+    DB_PORT = int(os.getenv("DB_PORT", "5432").strip() or "5432")
+except ValueError:
+    DB_PORT = 0                                # 잘못 넣음 → db/pg_client.py 가 '설정 오류'로 연동을 끔
+DB_NAME = os.getenv("DB_NAME", "").strip() or "postgres"
+DB_USER = os.getenv("DB_USER", "").strip()
+DB_PASSWORD = os.getenv("DB_PASSWORD", "")     # 값은 어디에도 출력하지 않음
+DB_CONNECT_TIMEOUT = 5                         # 초 (접속)
+DB_STATEMENT_TIMEOUT_MS = 5000                 # 밀리초 (SQL 1개). 네트워크가 느려도 화면은 멈추지 않음 (별도 스레드)
+SUPABASE_ACCOUNT_ID = os.getenv("SUPABASE_ACCOUNT_ID", "").strip()
+SUPABASE_FRIDGE_ID = os.getenv("SUPABASE_FRIDGE_ID", "").strip()
+
+# 이 DB 쓰기 경로는 명시적으로 켜야만 동작 (KINI 기본 재고 경로는 kini_private g 단위 lot + 후보 확인 API).
+#   VISION_ALLOW_LEGACY_SUPABASE_WRITE=1 이고 KINI_API_URL·KINI_A_API_URL 이 비어 있을 때만 활성화. 접속 정보만으로는 켜지지 않음
 VISION_ALLOW_LEGACY_SUPABASE_WRITE = os.getenv("VISION_ALLOW_LEGACY_SUPABASE_WRITE", "0") == "1"
-SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip()
+
+# 사진 Storage 업로드 전용 (supabase-py, UPLOAD_PHOTOS=true 일 때만 사용). DB 연동에는 쓰지 않음
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SECRET_KEY = (os.getenv("SUPABASE_SECRET_KEY", "") or os.getenv("SUPABASE_KEY", "")).strip()
-SUPABASE_KEY = SUPABASE_SECRET_KEY            # 예전 코드 호환 (쓰기 키)
-SUPABASE_TIMEOUT = 5.0            # 초 (요청 1건). 네트워크가 느려도 화면이 멈추지 않도록 별도 스레드에서 보냄
+SUPABASE_TIMEOUT = 5.0            # 초 (Storage 요청 1건)
 # 보내기 실패한 작업 → 다음 촬영 때 또는 tools/flush_outbox.py 로 다시 보냄
 SUPABASE_QUEUE_FILE = BASE_DIR / "state" / "db_outbox.jsonl"
-SUPABASE_OLD_QUEUE_FILE = CAPTURE_DIR / "supabase_queue.jsonl"   # 예전 위치 (있으면 새 위치로 옮김)
-# 사진 파일을 Supabase Storage 에 올릴지. 기본 끔 → before_path/after_path 에 로컬 상대 경로만 저장
-#   켜려면 .env 에 UPLOAD_PHOTOS=true 와 Storage 버킷(SUPABASE_PHOTO_BUCKET)이 필요. 원본 사진이 외부로 나가므로 팀 합의 후에만
+# 예전 구조(food_id·capture 테이블)용 작업은 보내지 않고 여기로 옮김 (사람이 확인 후 지우기)
+SUPABASE_LEGACY_QUEUE_FILE = BASE_DIR / "state" / "db_outbox_legacy.jsonl"
+SUPABASE_OLD_QUEUE_FILE = CAPTURE_DIR / "supabase_queue.jsonl"   # 더 예전 위치 (있으면 legacy 파일로 옮김)
+# 사진 파일을 Supabase Storage 에 올릴지. 기본 끔. 켜도 사진 경로는 DB 에 쓰지 않음 (result.json 과 사진은 로컬에만)
+#   켜려면 .env 에 UPLOAD_PHOTOS=true, SUPABASE_URL, SUPABASE_SECRET_KEY, Storage 버킷(SUPABASE_PHOTO_BUCKET)이 필요.
+#   원본 사진이 외부로 나가므로 팀 합의 후에만
 UPLOAD_PHOTOS = os.getenv("UPLOAD_PHOTOS", "false").strip().lower() in ("1", "true", "yes")
 SUPABASE_PHOTO_BUCKET = os.getenv("SUPABASE_PHOTO_BUCKET", "captures").strip()
 # 어떤 경우에도 DB 에 넣지 않는 라벨 (사용자가 이름을 붙이기 전의 모르는 물체)
@@ -475,19 +493,18 @@ SUPABASE_EXCLUDE_LABELS = {"unknown", "unknown_package", "packaged_food"}
 #   "local": 이 프로그램이 확인 (자동 반영 또는 창에서 y/n) → confirm/reject 함수 호출
 #   "ipad" : 이벤트를 pending 으로만 저장하고 iPad 화면에서 확인을 기다림
 SUPABASE_CONFIRM_MODE = os.getenv("SUPABASE_CONFIRM_MODE", "local")
-# 첫 촬영 때 DB 재고를 카메라가 본 before 개수에 맞출지 (source='manual' 이벤트로 기록)
-#   "auto": 영상 파일로 시험할 때만 맞춤 (부스 카메라는 reset_demo() 로 실제 냉장고와 맞춰 두고 시작)
+# 첫 촬영 때 DB 재고를 카메라가 본 before 개수에 맞출지 (source='manual' 이벤트를 만들고 바로 확인)
+#   "auto": 영상 파일로 시험할 때만 맞춤. DB 초기화 함수는 없으므로 부스 카메라도 재고를 맞추려면 이 방식(manual 이벤트)을 씀
 SUPABASE_BASELINE_ON_START = "auto"          # "auto" | True | False
-# food_item 에 없는 품목이 나오면 자동 등록할지 (외래키 때문) — 2026-11-27 결정: (b) 자동 추가
-#   대상: 새 인식 품목(바나나 등), 포장 글씨 이름(pkg_*), 사용자가 Unknown 에 붙인 이름(user_*)
-#   스키마 변경이 아니라 food_item 행 추가. False 면 DB 에 기록하지 않고 로그에만 남김 ((a) 방식)
-SUPABASE_REGISTER_MISSING_ITEMS = True
-SUPABASE_DEFAULT_SHELF_DAYS = 7              # 자동 등록 품목의 보관 일수 (임시값)
+# 인식 품목(item_id) → public.ingredients.id 매핑 (db/ingredient_map.py)
+#   ① ingredients.details->>'대표코드' = item_id  ② ingredients.name = config.ITEMS 이름(또는 결과의 표시 이름)
+#   ③ 못 찾으면 DB 에 쓰지 않고 로그·알림에 '재료 목록에 없음'. ingredients 에 자동 등록하지 않음
+INGREDIENT_CODE_KEY = "대표코드"
 
-# 위치(loc_x, loc_y) 계산: 사진 속 물체 상자 중심이 어느 칸인지 (DB 규칙: 3×2 격자)
-#   X: 화면을 가로로 나눈 칸 이름 (왼쪽부터) L=왼쪽, C=가운데, R=오른쪽
-#   Y: 냉장고 층. FRIDGE_FLOOR_SPLITS = 층 경계(화면 위에서부터 0~1 비율). 2층이면 경계 1개
+# 위치(loc_x, loc_y) 계산: 사진 속 물체 상자 중심이 어느 칸인지 (DB 규칙: 2×2 격자, 가운데 칸 없음)
+#   X: 화면을 가로로 2칸으로 나눈 칸 이름 (왼쪽부터) L=왼쪽, R=오른쪽
+#   Y: 냉장고 층. FRIDGE_FLOOR_SPLITS = 층 경계(화면 위에서부터 0~1 비율). 2층이면 경계 1개 (1 = 위 칸, 2 = 아래 칸)
 #      카메라 각도에 맞게 부스에서 조정하세요 (captures/*/after_yolo.jpg 로 확인)
-FRIDGE_X_LABELS = ["L", "C", "R"]
+FRIDGE_X_LABELS = ["L", "R"]
 FRIDGE_FLOOR_SPLITS = [0.5]                # 화면 위 절반 = 1층(위 칸), 아래 절반 = 2층(아래 칸)
 FRIDGE_FLOOR_NUMBER_FROM_TOP = True        # DB 규칙: 1 = 위 칸, 2 = 아래 칸

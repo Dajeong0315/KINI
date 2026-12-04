@@ -1,30 +1,45 @@
-"""Supabase 고내 재고 DB 점검. 결과는 표로 출력 (키 값은 출력하지 않음).
+"""LG_KINI 고내 재고 DB(kini_private) 점검 — 읽기 전용 연결로만. 결과는 표로 출력.
 
-  python tools/check_supabase.py            읽기 점검 (Publishable 키만 사용, 언제든 실행 가능, DB 를 바꾸지 않음)
-  python tools/check_supabase.py --write    + 쓰기 점검 (Secret 키, 실제 DB 데이터를 바꿈 → 실행 전에 확인을 받음)
+  python tools/check_supabase.py
 
-읽기 점검
-  1) food_item 행 수와 food_id ↔ 인식 라벨(config.ITEMS) 비교
-  2) current_stock 을 읽을 수 있는지와 현재 개수
-  3) Publishable 키로 쓰기·함수 실행을 시도하면 거부되는지 (거부돼야 정상) — 거부되지 않아도 데이터가 바뀌지 않는
-     시도만 함: 존재하지 않는 food_id 로 이벤트 넣기(외래키로도 실패), 없는 이벤트 번호(-1) 거절
-쓰기 점검 (--write)
-  reset_demo → 가짜 capture + 이벤트(우유 +1, 브로콜리 −1) → 확인 → current_stock 확인
-  → 닭고기 −3 → stock mismatch 처리 확인 → reset_demo 로 원상복구
+어떤 경우에도 DB 를 바꾸지 않음: 연결은 read_only(+ 서버 설정 default_transaction_read_only=on)이고,
+INSERT·UPDATE·함수 호출을 하지 않음 (함수는 pg_proc 에서 있는지만 확인). 패스워드는 출력하지 않음 (host:port 만).
+
+점검 항목
+  1) DB 접속 가능 여부, 읽기 전용인지
+  2) kini_private.stock_event / fridge_stock / current_stock 조회 가능 여부
+  3) kini_private.confirm_stock_event(bigint) / reject_stock_event(bigint) 존재 여부
+  4) SUPABASE_ACCOUNT_ID / SUPABASE_FRIDGE_ID 가 kini_private.fridges 에 있는지
+  5) config.ITEMS (+ 사용자 이름표 user_*) 전체의 재료 ID(public.ingredients) 매핑 성공·실패 목록
 """
-import argparse
-import os
+import json
 import sys
-from urllib.parse import urlsplit
-from datetime import datetime
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
-from db.repository import DbError, Repository, classify  # noqa: E402
-from db.supabase_client import Clients, SupabaseConfigError, make_reader, make_writer  # noqa: E402
+from db import pg_client  # noqa: E402
+from db.ingredient_map import IngredientMapper  # noqa: E402
+from db.repository import DbError, classify  # noqa: E402
+
+# 고정 SQL (읽기만)
+SQL_READ_ONLY = "show transaction_read_only"
+SQL_PROBE = {
+    "kini_private.stock_event": "select count(*) as n from kini_private.stock_event where fridge_id = %s",
+    "kini_private.fridge_stock": "select count(*) as n from kini_private.fridge_stock where fridge_id = %s and date_out is null",
+    "kini_private.current_stock": "select count(*) as n from kini_private.current_stock where fridge_id = %s",
+}
+SQL_FUNCTIONS = ("select p.proname as name, pg_get_function_identity_arguments(p.oid) as args, "
+                 "pg_get_function_result(p.oid) as result "
+                 "from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace "
+                 "where n.nspname = 'kini_private' and p.proname = any(%s) order by 1")
+SQL_FRIDGE = "select name from kini_private.fridges where account_id = %s and id = %s"
+SQL_FRIDGE_ANY = "select count(*) as n from kini_private.fridges where id = %s"
+FUNCTIONS = {"confirm_stock_event": ("p_event_id bigint", "integer"), "reject_stock_event": ("p_event_id bigint", "void")}
+NIL = uuid.UUID(int=0)              # 냉장고 ID 가 잘못됐을 때 조회 가능 여부만 확인하는 값
 
 ROWS = []
 
@@ -43,146 +58,126 @@ def print_table(title):
     ROWS.clear()
 
 
-def read_checks(reader) -> bool:
+def _query(conn, sql, params=None):
+    """읽기 1건 = 트랜잭션 1개 (실패하면 롤백, 연결은 계속 씀)."""
+    from psycopg.rows import dict_row
+    with conn.transaction():
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(sql, params)
+            return cur.fetchall()
+
+
+def item_labels() -> dict:
+    """config.ITEMS + 사용자 이름표(user_*) — vision 을 불러오지 않고 파일에서."""
+    labels = {k: v.get("name") for k, v in config.ITEMS.items() if k not in config.SUPABASE_EXCLUDE_LABELS}
+    try:
+        for k, name in json.loads(config.USER_LABELS_FILE.read_text(encoding="utf-8")).get("items", {}).items():
+            labels.setdefault(k, name)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return labels
+
+
+def mapping_report(conn) -> tuple[list, list]:
+    """(성공 [(item_id, 이름, ingredient_id, 방법)], 실패 [(item_id, 이름, 이유)])."""
+    from psycopg.rows import dict_row
+
+    def run_read(fn):
+        with conn.transaction():
+            with conn.cursor(row_factory=dict_row) as cur:
+                return fn(cur)
+    mapper = IngredientMapper(run_read, log=lambda m: None)
+    ok, bad = [], []
+    for k, name in item_labels().items():
+        m = mapper.resolve(k, name)
+        (ok.append((k, m.name or name, m.ingredient_id, m.how)) if m.ok else bad.append((k, m.name or name, m.how)))
+    return ok, bad
+
+
+def read_checks(conn) -> bool:
     ok_all = True
-    # 1) food_item
+    # 1) 읽기 전용
     try:
-        items = reader.table("food_item").select("food_id,food_name,demo_init_qty").order("food_id").execute().data
-        ids = {r["food_id"] for r in items}
-        labels = [k for k in config.ITEMS if k not in config.SUPABASE_EXCLUDE_LABELS]
-        try:                    # 사용자가 Unknown 에 붙인 이름 (user_*) — vision 을 불러오지 않고 파일에서
-            import json
-            labels += [k for k in json.loads(config.USER_LABELS_FILE.read_text(encoding="utf-8")).get("items", {})
-                       if k not in labels]
-        except (OSError, ValueError):
-            pass
-        missing = [k for k in labels if k not in ids]
-        extra = sorted(ids - set(config.ITEMS))
-        row("food_item 행 수", True, f"{len(items)}행 (설계 문서 기준 6행 + 연동용 추가 품목)")
-        row("인식 라벨 중 DB 에 없는 것", "참고",
-            f"{len(missing)}개 — 나오면 food_item 에 자동 추가 (shelf_days {config.SUPABASE_DEFAULT_SHELF_DAYS}): "
-            + (", ".join(missing[:12]) + (" …" if len(missing) > 12 else "") if missing else "없음"))
-        row("DB 에만 있는 food_id", "참고", ", ".join(extra[:12]) + (" …" if len(extra) > 12 else "") if extra else "없음")
-        demo = {r["food_id"]: r["demo_init_qty"] for r in items if r["demo_init_qty"]}
-        row("데모 초기 재고 (demo_init_qty)", True, ", ".join(f"{k} {v}" for k, v in demo.items()) or "없음")
+        ro = _query(conn, SQL_READ_ONLY)[0]["transaction_read_only"]
+        row("읽기 전용 연결", ro == "on", f"transaction_read_only = {ro}")
+        ok_all &= ro == "on"
     except Exception as e:  # noqa: BLE001
+        row("읽기 전용 연결", False, str(classify(e)))
+        return False
+    # 4) 가구·냉장고 ID
+    problems = pg_client.identity_problems()
+    fridge = NIL
+    if problems:
         ok_all = False
-        row("food_item 읽기", False, str(classify(e)))
-    # 2) current_stock
-    try:
-        stock = reader.table("current_stock").select("food_id,food_name,qty,nearest_expire").order("food_id").execute().data
-        have = [f"{r['food_name']}({r['food_id']}) {r['qty']}" for r in stock if r["qty"]]
-        row("current_stock 읽기", True, f"{len(stock)}품목, 재고 있는 것: " + (", ".join(have) or "없음"))
-    except Exception as e:  # noqa: BLE001
-        ok_all = False
-        row("current_stock 읽기", False, str(classify(e)))
-    # 3) Publishable 키로 쓰기 → 거부돼야 정상 (거부되지 않아도 데이터가 바뀌지 않는 시도만)
-    probes = [
-        ("Publishable 키로 이벤트 쓰기 → 거부", lambda: reader.table("stock_event").insert(
-            {"food_id": "__check_not_a_food__", "delta_qty": 1}).execute()),
-        ("Publishable 키로 함수 실행 → 거부", lambda: reader.rpc("reject_stock_event", {"p_event_id": -1}).execute()),
-    ]
-    for name, call in probes:
+        row("가구·냉장고 ID (.env)", False, ", ".join(problems))
+    else:
+        acc, fridge = uuid.UUID(config.SUPABASE_ACCOUNT_ID), uuid.UUID(config.SUPABASE_FRIDGE_ID)
         try:
-            call()
-            ok_all = False
-            row(name, False, "거부되지 않음! 권한 설정(schema.sql 7장) 확인 필요")
-        except Exception as e:  # noqa: BLE001
-            err = classify(e)
-            if err.kind == "permission":
-                row(name, True, f"거부됨 ({err.message[:60]})")
-            elif err.kind == "missing_schema":
-                ok_all = False
-                row(name, False, "확인 불가: 테이블·함수가 DB 에 없음 (supabase/schema.sql 미실행)")
+            found = _query(conn, SQL_FRIDGE, (acc, fridge))
+            if found:
+                row("가구·냉장고 ID → kini_private.fridges", True, f"냉장고 이름: {found[0]['name']}")
             else:
+                other = _query(conn, SQL_FRIDGE_ANY, (fridge,))[0]["n"]
                 ok_all = False
-                row(name, False, f"권한 거부가 아닌 다른 이유로 실패 → 권한이 열려 있을 수 있음: {err}")
-    return ok_all
-
-
-def write_checks(repo: Repository) -> bool:
-    ok_all = True
-    stock = lambda: {r["food_id"]: r["qty"] for r in repo._exec(repo.clients.writer.table("current_stock").select("food_id,qty")).data}
-    try:
-        n = repo.reset_demo()
-        s0 = stock()
-        row("reset_demo", True, f"초기 재고 {n}개 — " + ", ".join(f"{k} {v}" for k, v in s0.items() if v))
-        cid = "check-" + datetime.now().strftime("%Y%m%d-%H%M%S")
-        result = {"capture_id": cid, "source": "check_supabase", "needs_confirmation": False, "latency_sec": 0.0,
-                  "added": [{"item_id": "milk", "name": "우유", "quantity": 1, "locations": ["L,1"]}],
-                  "removed": [{"item_id": "broccoli", "name": "브로콜리", "quantity": 1, "locations": []}]}
-        repo.record_capture(result, before_path="(check)", after_path="(check)")
-        events = repo.create_events(cid, result["added"], result["removed"])
-        again = repo.create_events(cid, result["added"], result["removed"])
-        row("가짜 capture + 이벤트 (우유 +1, 브로콜리 −1)", len(events) == 2, f"pending {len(events)}건")
-        row("같은 capture_id 다시 저장 → 중복 없음", [e["event_id"] for e in again] == [e["event_id"] for e in events],
-            f"{len(again)}건 (같은 event_id)")
-        s_before = stock()
-        res = repo.decide_capture(cid, "confirm")
-        s1 = stock()
-        good = all(r["ok"] for r in res) and s1.get("milk", 0) == s_before.get("milk", 0) + 1 \
-            and s1.get("broccoli", 0) == s_before.get("broccoli", 0) - 1
-        row("확인 → current_stock", good, f"우유 {s_before.get('milk', 0)}→{s1.get('milk', 0)}, "
-                                          f"브로콜리 {s_before.get('broccoli', 0)}→{s1.get('broccoli', 0)}")
-        cid2 = cid + "-mismatch"
-        r2 = {"capture_id": cid2, "source": "check_supabase", "added": [],
-              "removed": [{"item_id": "chicken", "name": "닭고기", "quantity": 3, "locations": []}]}
-        repo.record_capture(r2, before_path="(check)", after_path="(check)")
-        repo.create_events(cid2, r2["added"], r2["removed"])
-        res2 = repo.decide_capture(cid2, "confirm")
-        s2 = stock()
-        pend = [e for e in repo.get_events(cid2) if e["status"] == "pending"]
-        good2 = res2 and not res2[0]["ok"] and res2[0].get("needs_confirmation") and s2.get("chicken") == s1.get("chicken") and pend
-        row("닭고기 −3 → stock mismatch", bool(good2),
-            f"확인 필요로 넘김, 재고 {s1.get('chicken')}→{s2.get('chicken')}, 이벤트 pending {len(pend)}건")
-        ok_all = bool(good and good2)
-    except (DbError, SupabaseConfigError) as e:
-        ok_all = False
-        row("쓰기 점검 중 오류", False, str(e))
-    finally:
-        try:
-            n = repo.reset_demo()
-            row("reset_demo (원상복구)", True, f"초기 재고 {n}개")
+                row("가구·냉장고 ID → kini_private.fridges", False,
+                    "냉장고 ID 는 있지만 다른 가구의 것" if other else "그 가구·냉장고 조합이 없음")
         except Exception as e:  # noqa: BLE001
             ok_all = False
-            row("reset_demo (원상복구)", False, str(classify(e)))
+            row("가구·냉장고 ID → kini_private.fridges", False, str(classify(e)))
+    # 2) 테이블·뷰 조회
+    for name, sql in SQL_PROBE.items():
+        try:
+            n = _query(conn, sql, (fridge,))[0]["n"]
+            row(f"{name} 조회", True, f"이 냉장고 {n}행" if fridge != NIL else "조회 가능 (냉장고 ID 없음)")
+        except Exception as e:  # noqa: BLE001
+            ok_all = False
+            row(f"{name} 조회", False, str(classify(e)))
+    # 3) 함수 존재 (호출하지 않음)
+    try:
+        have = {r["name"]: (r["args"], r["result"]) for r in _query(conn, SQL_FUNCTIONS, (list(FUNCTIONS),))}
+        for fn, sig in FUNCTIONS.items():
+            good = have.get(fn) == sig
+            ok_all &= good
+            row(f"함수 kini_private.{fn}", good,
+                f"({have[fn][0]}) → {have[fn][1]}" if fn in have else "없음 — supabase/lg_kini_fridge_vision.sql 적용 확인")
+    except Exception as e:  # noqa: BLE001
+        ok_all = False
+        row("함수 확인 (pg_proc)", False, str(classify(e)))
+    # 5) 재료 매핑
+    try:
+        ok, bad = mapping_report(conn)
+        row("재료 ID 매핑 성공", True, f"{len(ok)}개 — " + ", ".join(f"{k}→{ing}" for k, _, ing, _ in ok))
+        row("재료 ID 매핑 실패 (DB 에 쓰지 않음)", "참고" if bad else True,
+            f"{len(bad)}개 — " + (", ".join(f"{name}({k}): {why}" for k, name, why in bad) if bad else "없음"))
+    except DbError as e:
+        ok_all = False
+        row("재료 ID 매핑", False, str(e))
+    except Exception as e:  # noqa: BLE001
+        ok_all = False
+        row("재료 ID 매핑", False, str(classify(e)))
     return ok_all
 
 
 def main() -> int:
-    p = argparse.ArgumentParser()
-    p.add_argument("--write", action="store_true", help="쓰기 점검 (실제 DB 데이터를 바꿈)")
-    p.add_argument("--yes", action="store_true", help="쓰기 점검 확인 질문 건너뛰기")
-    args = p.parse_args()
-    if args.write and (os.getenv('VISION_DISPOSABLE_TEST_DB') != '1'
-                       or urlsplit(config.SUPABASE_URL).hostname not in ('localhost', '127.0.0.1', '::1')):
-        print('파괴적인 재고 시험은 별도 loopback 시험 DB와 VISION_DISPOSABLE_TEST_DB=1에서만 허용합니다. 운영 Supabase에서는 실행할 수 없습니다.')
-        return 2
-    print(f"Supabase 점검 — URL {'설정됨' if config.SUPABASE_URL else '없음'}, "
-          f"Publishable 키 {'설정됨' if config.SUPABASE_PUBLISHABLE_KEY else '없음'}, "
-          f"Secret 키 {'설정됨' if config.SUPABASE_SECRET_KEY else '없음'} (값은 출력하지 않음)")
-    try:
-        reader = make_reader()
-    except SupabaseConfigError as e:
-        print(f"[읽기 점검 불가] {e}")
+    print(f"LG_KINI DB 점검 (읽기 전용) — {pg_client.describe_target()} / DB_NAME {config.DB_NAME or '(없음)'} / "
+          f"패스워드 {'설정됨' if config.DB_PASSWORD else '없음'} (값은 출력하지 않음)")
+    problems = pg_client.connection_problems()
+    if problems:
+        print(f"[점검 불가] .env 의 접속 정보가 비었거나 잘못됨: {', '.join(problems)}")
         return 1
-    ok = read_checks(reader)
-    print_table("읽기 점검 (Publishable 키)")
-    if args.write:
-        if not args.yes:
-            ans = input("\n쓰기 점검은 실제 DB 의 촬영·이벤트·재고 기록을 지우고(reset_demo) 시험 데이터를 넣었다가 다시 초기화합니다. "
-                        "계속할까요? [y/N] ").strip().lower()
-            if ans != "y":
-                print("쓰기 점검을 건너뜀")
-                return 0 if ok else 1
-        try:
-            repo = Repository(Clients(reader=reader, writer=make_writer()), log=lambda m: None)
-        except SupabaseConfigError as e:
-            print(f"[쓰기 점검 불가] {e}")
-            return 1
-        ok = write_checks(repo) and ok
-        print_table("쓰기 점검 (Secret 키)")
-    print("\n결과:", "모두 정상" if ok else "실패 항목 있음")
+    try:
+        conn = pg_client.connect(read_only=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[접속 실패] {pg_client.describe_target()} — {classify(e)}")
+        return 1
+    try:
+        row("DB 접속", True, pg_client.describe_target())
+        ok = read_checks(conn)
+    finally:
+        conn.rollback()
+        conn.close()
+    print_table("읽기 점검 (DB 를 바꾸지 않음)")
+    print("\n결과:", "모두 정상" if ok else "실패·참고 항목 있음")
     return 0 if ok else 1
 
 

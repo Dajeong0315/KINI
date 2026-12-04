@@ -230,10 +230,14 @@ def run_stream(args) -> None:
         sync = sink_from_env(config.CAPTURE_DIR / "kini_queue.jsonl", log=log)
         if sync is not None:
             log("재고 연동: KINI A 재고 이벤트 API (로컬 SQLite). 확정은 앱에서 재료·중량 확인 후")
-        elif config.SUPABASE_URL:
+        else:
+            # LG_KINI kini_private 개수 재고 (Postgres 직접 연결). VISION_ALLOW_LEGACY_SUPABASE_WRITE=1 과
+            # .env 접속 설정이 모두 있을 때만 동작, 아니면 로그만 남기고 연동 없이 실행
             from supabase_sync import InventorySync
             b = config.SUPABASE_BASELINE_ON_START
             sync = InventorySync(log=log, baseline=is_file if b == "auto" else bool(b))
+            if not sync.enabled:
+                sync = None
     det = DoorEventDetector()
     pool = ThreadPoolExecutor(max_workers=1)
     pending = None          # (future, after_frame, capture_dir)
@@ -260,7 +264,7 @@ def run_stream(args) -> None:
         status = "applied: " + ascii_summary(result)
         log(f"재고 반영 → {stock_text(inventory)}")
         if sync is not None:
-            sync.decide(result, "confirm")   # Supabase: 이 촬영의 pending 이벤트 → confirm_stock_event()
+            sync.decide(result, "confirm")   # DB: 이 촬영의 pending 이벤트 → kini_private.confirm_stock_event()
 
     def start_vision(event):
         nonlocal pending, status, captured_any
@@ -334,10 +338,17 @@ def run_stream(args) -> None:
             log("문 닫힘 감지됐지만 이전 분석이 끝나지 않아 무시")
 
         # DB 알림: 재고보다 많이 빼는 결과(stock mismatch) → 재고는 그대로, 이벤트 pending → 확인 필요
+        #          재료 목록(public.ingredients)에 없는 품목 → DB 에 저장하지 않음
         for a in (sync.pop_alerts() if hasattr(sync, "pop_alerts") else []):
-            log(f"확인 필요 (DB 재고 불일치): {a['food_id']} {a['delta_qty']:+d} — 이벤트 {a['event_id']} pending 유지. "
+            if a.get("type") == "unmapped":
+                names = ", ".join(f"{u['name']} {u['quantity']}개" for u in a["items"])
+                log(f"재료 목록에 없음 → DB 에 저장 안 함: {names} ({a['capture_id']}). "
+                    f"public.ingredients 에 같은 이름·대표코드가 있어야 기록됩니다")
+                status = f"NOT IN INGREDIENTS: {', '.join(u['item_id'] for u in a['items'])}"
+                continue
+            log(f"확인 필요 (DB 재고 불일치): {a['ingredient_id']} {a['delta_qty']:+d} — 이벤트 {a['event_id']} pending 유지. "
                 f"화면에서 수정하거나 거절해 주세요 ({a['reason']})")
-            status = f"CHECK NEEDED: DB stock mismatch {a['food_id']} {a['delta_qty']:+d}"
+            status = f"CHECK NEEDED: DB stock mismatch {a['ingredient_id']} {a['delta_qty']:+d}"
 
         # Vision 결과 수신
         if pending and pending[0].done():
@@ -355,7 +366,7 @@ def run_stream(args) -> None:
                                                 after_frame, out.name, show=True)
                 save_json(out / "result.json", result)
                 if sync is not None:
-                    sync.record(result)      # Supabase: capture + stock_event(pending)
+                    sync.record(result)      # DB: kini_private.stock_event(pending)
                     n_wait = sync.outbox_count() if hasattr(sync, "outbox_count") else 0
                     if n_wait:
                         log(f"DB 저장 대기 중 {n_wait}건 (연결되면 다음 촬영 때 다시 보냄, 또는 python tools/flush_outbox.py)")
@@ -388,7 +399,7 @@ def run_stream(args) -> None:
                     status = "rejected"
                     log("결과 거절 → 재고·기준 화면 유지")
                     if sync is not None:
-                        sync.decide(result, "reject")   # Supabase: reject_stock_event()
+                        sync.decide(result, "reject")   # DB: kini_private.reject_stock_event()
 
     # 영상 파일이 끝날 때까지 문 닫힘이 한 번도 감지되지 않았으면 마지막 화면으로 촬영
     if not captured_any:
@@ -443,18 +454,18 @@ def main() -> None:
     p.add_argument("--mock", action="store_true", help="--engine mock 과 같음 (가짜 인식 결과)")
     p.add_argument("--no-window", action="store_true", help="화면 창 없이 실행 (확인 필요 결과도 자동 반영)")
     p.add_argument("--loop", action="store_true", help="영상 파일을 반복 재생")
-    p.add_argument("--no-sync", action="store_true", help="재고 이벤트를 보내지 않음 (KINI A API / Supabase)")
+    p.add_argument("--no-sync", action="store_true", help="재고 이벤트를 보내지 않음 (KINI A API / LG_KINI DB)")
     p.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), help="사진 2장만 비교")
     p.add_argument("--reset-reid", action="store_true",
                    help="데모 초기화: 냉장고 안 물체 목록(state/tracks.json)을 비움 (등록 갤러리는 남김). 단독으로 쓰면 비우고 끝냄")
     p.add_argument("--reset-demo", action="store_true",
-                   help="데모 초기화: Supabase reset_demo() (촬영·이벤트·재고 기록을 지우고 초기 재고로) + 재인식 트랙 비움. "
-                        "실제 DB 를 바꿈. 단독으로 쓰면 초기화하고 끝냄")
+                   help="재인식 트랙 비움 (--reset-reid 와 같음). DB 는 바꾸지 않음 — LG_KINI 에는 DB 초기화 함수가 없음. "
+                        "단독으로 쓰면 비우고 끝냄")
     args = p.parse_args()
     if args.reset_demo:
-        from supabase_sync import InventorySync
-        n = InventorySync(log=log).reset_demo()
-        log(f"Supabase 데모 초기화 완료: 초기 재고 {n}개")
+        log("DB 초기화 함수 없음 — 재고를 맞추려면 manual 이벤트로 기준 재고를 넣을 것 "
+            "(config.SUPABASE_BASELINE_ON_START: 첫 촬영 before 에 맞춰 source='manual' 이벤트를 만들고 확인함). "
+            "재인식 트랙만 비웁니다")
         args.reset_reid = True
     if args.reset_reid:
         from reid.tracks import TrackStore
