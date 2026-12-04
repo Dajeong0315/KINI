@@ -541,5 +541,9 @@
   "docs/02_기술문서/85_촬영서버_모듈_참조.md": "docs/02_기술문서/91_촬영서버_모듈_참조.md",
   "docs/04_작업기록/86_초기_시연_및_배포계획_이력.md": "docs/04_작업기록/92_초기_시연_및_배포계획_이력.md",
   "docs/minjun/미기록_식사감지.md": "docs/02_기술문서/93_미기록_식사감지.md",
-  "team-logs/2026-12-03/김진아.md": "docs/team-logs/2026-12-03/김진아.md"
+  "team-logs/2026-12-03/김진아.md": "docs/team-logs/2026-12-03/김진아.md",
+  "app/services/meal_reminders.py": "modules/meal_record/meal_reminders.py",
+  "app/services/meal_reminder_kini_private.py": "modules/meal_record/meal_reminder_kini_private.py",
+  "tests/test_meal_reminders.py": "modules/meal_record/tests/test_meal_reminders.py",
+  "tests/test_meal_reminder_kini_private.py": "modules/meal_record/tests/test_meal_reminder_kini_private.py"
 }
