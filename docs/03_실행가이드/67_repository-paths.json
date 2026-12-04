@@ -545,5 +545,13 @@
   "app/services/meal_reminders.py": "modules/meal_record/meal_reminders.py",
   "app/services/meal_reminder_kini_private.py": "modules/meal_record/meal_reminder_kini_private.py",
   "tests/test_meal_reminders.py": "modules/meal_record/tests/test_meal_reminders.py",
-  "tests/test_meal_reminder_kini_private.py": "modules/meal_record/tests/test_meal_reminder_kini_private.py"
+  "tests/test_meal_reminder_kini_private.py": "modules/meal_record/tests/test_meal_reminder_kini_private.py",
+  "team-logs/2026-11-12/김진아.md": "docs/team-logs/2026-11-12/김진아.md",
+  "team-logs/2026-11-13/김진아.md": "docs/team-logs/2026-11-13/김진아.md",
+  "team-logs/2026-11-16/김진아.md": "docs/team-logs/2026-11-16/김진아.md",
+  "team-logs/2026-11-18/김진아.md": "docs/team-logs/2026-11-18/김진아.md",
+  "team-logs/2026-11-19/김진아.md": "docs/team-logs/2026-11-19/김진아.md",
+  "team-logs/2026-11-20/김진아.md": "docs/team-logs/2026-11-20/김진아.md",
+  "team-logs/2026-11-23/김진아.md": "docs/team-logs/2026-11-23/김진아.md",
+  "team-logs/2026-11-24/김진아.md": "docs/team-logs/2026-11-24/김진아.md"
 }
