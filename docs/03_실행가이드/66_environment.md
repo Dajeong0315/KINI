@@ -73,3 +73,26 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 상위: API-ENV-001, AI-ENV-001, 사용자의 2026-12-03 실제 앱 연결 지시 및 다음 날 비밀번호 확인 결정. `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, `KINI_SEED_DEMO=0`을 새 프로젝트에만 함께 적용한다. `KINI_DATABASE_URL`은 rgmtyjsmojsfqzdzawvu 프로젝트의 기존 kini_app 연결과 `sslmode=verify-full`·올바른 `sslrootcert`를 포함해야 한다. 실제 값은 /etc/kini-b/runtime.env에만 저장하며 저장소·프론트 변수에 넣지 않는다. Supabase API 키나 기본 postgres 비밀번호를 앱 역할 비밀번호로 대체하지 않는다. `KINI_SESSION_SECRET`은 32자 이상의 보호된 무작위 값이며 변경 시 기존 세션은 재로그인해야 한다. 기본 .env.example은 새 계약을 자동 활성화하지 않는다.
 
 `KINI_PERSISTENT_SPEECH=1`은 로컬 음성 모델을 별도 프로세스에서 재사용한다. `LOCAL_STT_MODEL_DIR`·`LOCAL_TTS_MODEL_DIR`는 사전 준비된 모델의 위치이며 원문 음성 저장 경로가 아니다. 운영 의존성은 deploy/api/requirements.lock.txt를 사용한다. 실제 추천의 `KINI_B_AI_MODE=real`·`KINI_B_STORAGE=postgres`·`KINI_RECOMMENDATION_PIPELINE=langchain`, Ollama·외부 AI 승인·예산은 [서버 배포 절차](../../deploy/README.md)를 함께 따른다. 관련 Linux 합성 검사 328개와 JS 39개가 통과했지만 새 DB 비밀번호 인증과 실제 앱 전환은 보류 상태다.
+
+## API-ENV-003 · 가구 계정 확인과 RLS 로그인 진단
+
+상위: API-ENV-002, [계정 정의](../02_기술문서/56_테이블정의서.md), FR-001~FR-007. 대상은 새 LG_KINI이며 담당은 DB 관리자와 앱 연결 담당이다. 2026-12-04 관리자 읽기 조회로 기존 계정과 활성 상태, 앱 역할의 컬럼 권한 및 RLS 정책을 확인했다. 실제 계정의 비밀번호 로그인·운영 배포 성공을 검증한 기록은 아니다.
+
+1. **기존 계정 확인:** 관리자는 LG_KINI 대시보드의 SQL Editor에서 아래 읽기 전용 조회를 실행한다. Table Editor의 전체 행이나 비밀번호 해시를 공유하지 않는다. 결과는 필요한 팀원에게만 전달하며 저장소에 실제 로그인 이름을 기록하지 않는다.
+
+   ```sql
+   BEGIN READ ONLY;
+   SELECT login_name, active
+   FROM kini_private.accounts
+   ORDER BY login_name;
+   ROLLBACK;
+   ```
+
+2. **앱 역할의 빈 결과 해석:** `kini_app`은 RLS 우회 권한이 없으므로 범위를 설정하지 않은 계정 목록이 비어도 계정 부재로 판단하지 않는다. 전체 목록 확인은 관리자 경로에서 수행한다. 목록을 보기 위해 RLS를 끄거나 앱 역할에 전체 계정 접근을 부여하지 않는다.
+3. **로그인 경로:** 운영 `lg_kini_v2` API는 입력 이름을 공백 제거·소문자로 정리하고 계정 SELECT 전에 `set_lg_scope(login_name=...)`를 호출한다. 서명을 검증한 세션은 계정 SELECT 전에 `set_lg_scope(account_id=...)`를 호출한다. 이때 반대쪽 범위를 비우고 `set_config(..., true)`로 현재 트랜잭션에만 적용한다. commit/rollback 뒤에는 다음 조회 전에 범위를 재적용한다. 미리보기 `app.lg_kini`와 운영 `app.main`은 서로 다른 인증 어댑터이므로 각 경로를 검증한다.
+4. **컬럼 권한:** 계정 SELECT는 필요한 컬럼을 명시한다. `SELECT *`는 `consents`, 생성·수정 일시 등 허용되지 않은 컬럼까지 요청하므로 RLS와 별개로 권한 오류가 난다. 배포 전 검사도 앱에 필요한 컬럼만 검사한다. 가구 로그인 이름·비밀번호, PostgreSQL `kini_app` 접속 비밀번호, Supabase 대시보드 로그인은 서로 다른 인증 정보다.
+5. **실패 대응:** 관리자 확인에서도 계정이 없거나 비활성이면 계정 담당자에게 확인한다. 진단 과정에서 자동 생성·재활성화·비밀번호 초기화를 실행하지 않는다. 로그인 실패 응답은 계정 존재 여부를 노출하지 않는 동일한 401을 유지한다.
+
+**KPI-ENV-003 · 재발 검사:** `tests/test_lg_kini_contract.py`는 범위 설정 순서·허용 컬럼·트랜잭션 재적용을 검사한다. `tests/test_lg_kini_account_rls_postgres.py`는 실제 PostgreSQL의 기존 구축/권한 SQL을 사용해 무범위 목록 차단, 이름별 조회, 가구 격리, 비활성·잘못된 비밀번호 거부, 세션 복원을 검사한다. 후자는 `KINI_ACCOUNT_RLS_TEST_ADMIN_URL`이 loopback의 전용 빈 DB `kini_account_rls_test`를 가리킬 때만 실행한다. 운영 DB를 테스트 대상으로 쓰지 않는다. 환경 변수가 없으면 건너뛰므로 skipped를 검증 완료로 세지 않는다.
+
+2026-12-04 검증: 계약·배포 전 검사 40개와 임시 Docker PostgreSQL 17의 RLS 통합 검사 2개 통과. 테스트 DB에는 합성 계정만 만들고 종료 후 컨테이너를 제거했다. 실제 LG_KINI에는 읽기 조회만 수행했다. 수정은 다정님의 미병합 `fix/dajeong/lg-kini-production-followup-20261204`에 있는 인증 범위·컬럼 수정과 동일하게 맞췄으며, 실제 PostgreSQL 재발 검사를 추가했다. main 반영·운영 배포·기존 계정 비밀번호 검증은 별도 확인이 필요하다.
