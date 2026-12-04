@@ -1,5 +1,11 @@
 # API 서버 배포·점검·복구
 
+**KPI-DEPLOY-GUIDE-020 · 재료·영양 조건 누적 수정 운영 반영(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-019, 50번 API-REC-12, 69번 KPI-QA-USER-005~006. 사용자 순차 진행 지시로 PR #116을 셀프 리뷰·최신 main 충돌 없음·로컬 Python98개/JS45개 통과 확인 후 병합했다. 병합 소스0869ad6을 git archive로 준비하고 실제 .env·원본 자료 미포함과 SHA256을 확인했다. 현재 current는 `/opt/kini-b/releases/lg-kini-20261204-0869ad6`, kini-b active/running·MemoryMax2GB다. 원래 real/LangChain/Ollama·lg_kini_v2·기존 보호 설정과 세션 키를 유지했다.
+
+기존 의존성 잠금 일치를 확인하고 이전5b65095의 불변 venv를 링크로 재사용했다. Linux 관련 Python118개와 verify-full 읽기 전용 DB gate가 통과했다. 로컬98개와 Linux118개는 범위가 겹치므로 합산하지 않는다. 별도5102 후보에서 ready·live·모바일·냉장고·정적 파일200, 정적 파일 바이트 일치·비인증401·로컬 전용 /voice-test의 운영404를 확인하고 후보를 종료했다. 보호 설정 해시·기존 active current를 재대조한 뒤 원자 전환·서비스 재시작과 운영 ready를 확인했다. HTTPS의 live·모바일·냉장고·정적 파일200 및 파일 일치, 정상 로그인·쿠키 복원·본인 가구/구성원/재고/자료 상태/식사 조회200, 불일치 가구403·무인증/무효 bearer401을 확인했다. PC에서도 /mobile?voice_test=1을 TLS 검증 유지 상태로200 확인했다. ready는 배포 점검에서만 호출했으며 사용자 Android 검수 중 반복 호출하지 않는다.
+
+배포 전후 기존 OpenAI 원장은123회·예약USD0.1518707로 동일했다(limited150회·총USD0.25, 잔여27회·USD0.0981293). 이전119회 기록 이후 증가분을 이번 배포 호출로 계산하지 않는다. DB 업무 데이터 쓰기·추천 실행·로그아웃·유료 AI 호출·마이그레이션·권한 변경은 하지 않았다. 이전 active5b65095·보호 설정 사본·manifest·activation-result.json·rollback.py는 `/var/backups/kini-b/lg-kini-20261204-0869ad6`에 보존했다. rollback.py는 기본 dry-run이며 --apply에서만 이전 current와 active 서비스를 복구한다. DB·사용 원장은 되돌리지 않는다. venv 연결0869ad6→5b65095→b47ef62→05ca48f의 이전 release를 삭제하지 않는다. 수정 후 Android 실기는 미실행이며 기존 반복 질문 실패를 해결 완료로 표시하지 않는다. 아래 이전 current·검수 대기 설명은 각 시점의 이력이다.
+
 **KPI-DEPLOY-GUIDE-019 · 최신 UX/UI 운영 반영 완료(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-018. 현재 운영 current는 `/opt/kini-b/releases/lg-kini-20261204-5b65095`, kini-b는 active다. 최신 main78c6534를 포함한 통합 커밋5b65095를 별도 release로 설치했다. 서버에서도 관련 Python99개와 verify-full 읽기 전용 DB gate가 통과했다. 런타임 venv는 변경하지 않고 검사 도구만 별도 임시 경로에 준비했다. 기존 불변 venv는 b47ef62→05ca48f 링크를 통해 재사용하므로 두 이전 release를 삭제하면 안 된다.
 
 5102 후보의 ready·화면·정적 파일 점검 후 current를 원자 전환했다. 실제 운영 ready와 HTTPS live·모바일·냉장고200, JS/CSS4개와 release 파일의 바이트 일치를 확인했다. 보호 runtime·서비스·drop-in 해시와 MemoryMax2GB를 유지했다. 정상 로그인·쿠키 복원·본인 가구/구성원/재고/자료 상태/식사 조회200, 불일치 가구403, 무인증·무효 bearer401을 확인했다. 실제 DB 데이터 쓰기·유료 추천·로그아웃 요청은 하지 않았고 기존 원장은 검수 전후119회·예약USD0.1454424로 같았다. 이전117회 기록 이후 다른 검수에서 늘어난 수치를 이번 배포 호출로 계산하지 않는다.
