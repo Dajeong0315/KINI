@@ -22,7 +22,7 @@ def reserve(input_bytes, output_tokens, model):
         # change rather than applying the wrong price to a different model.
         if model != 'gpt-6-luna' or not path.is_absolute():
             raise ValueError
-        if mode == 'limited' and (not 1 <= maximum <= 100 or not usd.is_finite() or usd <= 0):
+        if mode == 'limited' and (not 1 <= maximum <= 150 or not usd.is_finite() or usd <= 0):
             raise ValueError
         reserved = (Decimal(input_bytes) * Decimal('0.10') + Decimal(output_tokens) * Decimal('0.50')) / Decimal(1_000_000)
         if not path.exists():
