@@ -103,10 +103,21 @@ def fast_intent(text, base):
     """Only complete, unambiguous control phrases bypass local inference."""
     # A punctuation cleanup must never turn 1.5 minutes into 15 minutes.
     if re.search(r'\d[.,]\d',text): return None
+    # Keep word boundaries here: compacting "브로콜리 안 먹고 싶어" must
+    # not turn the negation into part of an ingredient name.
+    preference=re.fullmatch(r'\s*([가-힣]{1,20}?)(?:을|를|도|은|는)?\s+먹고\s*싶(?:어|어요|습니다)[.!?。]*\s*',text)
+    if preference:
+        food=preference[1]
+        if (food in {'그거','이거','저거','그것','다른거','아무거나','뭐든지','메뉴','음식'}
+                or food.endswith(('안','못','말고'))):
+            return None
+        return {'clarification':'none',
+            'required_ingredients':list(dict.fromkeys([*base.get('required_ingredients',[]),food]))}
     compact=re.sub(r'[\s.!?。]','',text)
     if compact in {'별로야','다별로야','메뉴가마음에안들어','메뉴가맘에안들어','마음에안들어','맘에안들어'}:
         return {'clarification':'needs'}
-    correction=re.fullmatch(r'(?:싫어[,，]?)?([가-힣]{1,20}?)(?:말고다른걸로|(?:는|은)?빼줘|제외해줘)',compact)
+    correction=re.fullmatch(r'\s*(?:싫어\s*[,，]?\s*)?([가-힣]{1,20}?)'
+        r'(?:\s*말고\s*다른\s*걸로|(?:는|은)?\s*(?:빼줘|제외해줘))[.!?。]*\s*',text)
     if correction:
         food=correction[1]
         if food in {'그거','이거','저거','그것','다른거'}: return None
@@ -131,7 +142,7 @@ def fast_intent(text, base):
         rest=rest.replace(inclusion[0],'',1)
     focus=[]
     for pattern,code in ((r'단백질(?:이|을)?(?:많은|높은|늘리고|늘려줘)','higher_protein'),
-        (r'식이섬유(?:가|를)?(?:많은|높은|늘리고|늘려줘)','higher_fiber'),
+        (r'식이섬유(?:가|를|도)?(?:많은|높은|늘리고|늘려줘|높이고|높여줘)','higher_fiber'),
         (r'나트륨(?:이|을)?(?:적은|낮은|줄이고|줄여줘)','lower_sodium'),
         (r'탄수화물(?:이|을)?(?:적은|낮은|줄이고|줄여줘)','lower_carbohydrate')):
         match=re.search(pattern,rest)
