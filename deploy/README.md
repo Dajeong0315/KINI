@@ -33,6 +33,10 @@ DB 변경·마이그레이션·실데이터 이전은 별도 검토한 작업으
 
 **KPI-DEPLOY-GUIDE-008 · 운영 역할의 RLS 우회 설정 감지** — 상위: KPI-DEPLOY-GUIDE-007, API-DEPLOY-GUIDE-002. 사용자가 추가 접근 허용을 알린 뒤 READ ONLY 조회에서 활성 기존 앱 계정 2개가 보였고 운영 kini_app의 rolsuper=false·rolbypassrls=true를 확인했다. gate를 재실행해 restricted_runtime_role_required 실패를 확인한 뒤 운영 선행 조건을 유지하기 위해 kini-b를 중지했다. DB 역할·권한은 이 작업에서 바꾸지 않았고 이전 DB로 자동 대체하지 않았다. 별도 관리용 읽기 접근과 기존 계정 자격 증명을 확인하되 운영 앱 역할은 NOBYPASSRLS이어야 한다. 실제 계정명·비밀번호·해시는 저장소에 기록하지 않는다. 상세 이력은 50번 KPI-REC-15를 따른다.
 
+**KPI-DEPLOY-GUIDE-009 · 보호된 기존 자격 증명으로 분리 검수** — 상위: KPI-DEPLOY-GUIDE-008, 50번 KPI-REC-16. 계정 생성 스크립트가 지정한 서버 보호 파일 `/etc/kini-b/step2-demo.json`(0600)에 선택한 기존 검수 계정의 자격 증명이 있음을 확인했다. 생성 스크립트는 실행하지 않았으며 기존 파일의 비밀번호로 정상 로그인에 성공했다. 사용자 요청에 따라 RLS 복구를 제한 검수 기간의 보류 항목으로 두고, 운영 서비스·gate를 변경하지 않은 별도 프로세스의 내부 API 테스트 클라이언트로 검수했다. DB 연결은 READ ONLY와 SELECT/SET 필터를 적용했다.
+
+비밀번호 로그인·세션 복원·가구·구성원·재고·식사·영양·자료 상태 조회가 200이었다. 구성원 4명·재고 17개를 확인했고 실제 다른 가구 ID를 지정한 가구·구성원·query scope 3개 요청은 403, 무효 토큰은 401이었다. 이는 앱 접근 제어 검수이며 현재 BYPASSRLS 역할의 DB 행 격리 검증은 아니다. 운영 HTTPS 서비스를 다시 시작하지 않았고 DB 쓰기·로그아웃·유료 호출·비밀번호 초기화·계정 생성은 하지 않았다. 프로필의 알레르기 미확인 상태를 임의로 변경하지 않았으며 실제 추천·저장 검수는 승인 범위 확인 후 진행한다.
+
 **KPI-DEPLOY-GUIDE-005 · 2026-12-04 release·환경·복구 준비** — 상위: KPI-DEPLOY-GUIDE-004, API-DEPLOY-GUIDE-003. 검토 소스 404469e0b994314fc8f9bb133d481216ce06fecc를 git archive로 묶고 실제 .env·원본 보고서가 포함되지 않았음을 확인했다. `/opt/kini-b/releases/lg-kini-20261204-404469e0b994`에 별도 venv를 만들고 Linux 잠금 의존성 64개 일치와 pip check를 확인했다. 공개 음성 모델은 서비스 계정이 읽을 수 있는 `/opt/kini-b/models/lg-kini-20261203`에 복사했으며 원본 준비 모델은 유지했다.
 
 | 준비물 | 서버 경로·검증 범위 |
