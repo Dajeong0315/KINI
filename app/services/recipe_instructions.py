@@ -38,6 +38,36 @@ def linked_recipe_id(db, external_id):
     return None
 
 
+def reviewed_catalog_recipe_ids(db, public_rows):
+    """Resolve only already-reviewed identities against this active catalog.
+
+    Uses the same name, serving and ingredient fingerprint contract as
+    instructions(), without reloading steps for every recommendation candidate.
+    No name-only join and no link creation.
+    """
+    from collections import Counter
+    try:
+        links = _instruction_links()
+    except (ValueError, OSError):
+        return {}
+    external_counts = Counter(str(link.get('external_id')) for link in links)
+    recipe_counts = Counter(link.get('recipe_id') for link in links if type(link.get('recipe_id')) is int)
+    published = {str(row['external_id']): row for row in public_rows}
+    result = {}
+    for link in links:
+        external, local = str(link.get('external_id')), link.get('recipe_id')
+        row = published.get(external)
+        if (row is None or type(local) is not int or local<=0 or external_counts[external]!=1
+                or recipe_counts[local]!=1 or not link.get('reviewed_at') or not link.get('review_evidence')
+                or str(row['release_id'])!=link.get('release_id') or row['name']!=link.get('expected_public_name')):
+            continue
+        recipe = db.execute('SELECT name,servings FROM recipes WHERE id=?',(local,)).fetchone()
+        if (recipe and recipe['name']==link.get('expected_recipe_name') and recipe['servings']==link.get('servings')
+                and ingredient_fingerprint(db,local)==link.get('ingredients_sha256')):
+            result[external] = local
+    return result
+
+
 def instructions(db, recipe_id):
     recipe = db.execute('SELECT id,name,servings FROM recipes WHERE id=?', (recipe_id,)).fetchone()
     if not recipe:

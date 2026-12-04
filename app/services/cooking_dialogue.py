@@ -110,13 +110,13 @@ def _absolute_quantity(text, target, *, pending=False):
     return _quantity(body)
 
 
-def advance(context, request, *, select_step=None, interpret=None):
+def advance(context, request, *, select_step=None, interpret=None, state_factory=DialogueState, quantity_factory=DraftQuantity):
     """Pure, replayable reducer. `context` is supplied by the authenticated API.
 
     State is an untrusted browser draft, not a confirmed server record. All
     later persistence must revalidate it under its own authenticated contract.
     """
-    state = request.state.model_copy(deep=True) if request.state else DialogueState(
+    state = request.state.model_copy(deep=True) if request.state else state_factory(
         cooking_session_id=context['session_id'], context_version=context['version'])
     if (state.cooking_session_id != context['session_id'] or
             state.context_version != context['version']):
@@ -264,7 +264,7 @@ def advance(context, request, *, select_step=None, interpret=None):
             reason = 'unit_confirmation_required'
             answer = '이 재료에 확인된 개수 단위가 없거나 입력 단위와 달라요. 재고 단위를 먼저 확인해 주세요.'
         else:
-            state.pending_ai_change = DraftQuantity(ingredient_id=target['ingredient_id'], quantity=quantity[0], unit=quantity[1])
+            state.pending_ai_change = quantity_factory(ingredient_id=target['ingredient_id'], quantity=quantity[0], unit=quantity[1])
             reason = 'ai_change_confirmation_required'
             answer = f"{target['name']}를 최종 {quantity[0]:g}{quantity[1]} 사용으로 이해했어요. 이렇게 변경할까요?"
     elif intent == 'cancel_change':
@@ -315,7 +315,7 @@ def advance(context, request, *, select_step=None, interpret=None):
                 reason = 'unit_confirmation_required'
                 answer = '현재 확인된 재고 단위와 달라 반영하지 않았어요. 재료의 개수 단위를 먼저 확인해 주세요.'
             else:
-                item = DraftQuantity(ingredient_id=target['ingredient_id'], quantity=quantity[0], unit=quantity[1])
+                item = quantity_factory(ingredient_id=target['ingredient_id'], quantity=quantity[0], unit=quantity[1])
                 state.draft = [entry for entry in state.draft if entry.ingredient_id != item.ingredient_id] + [item]
                 if len(state.draft) > 100:
                     raise ValueError('Too many draft ingredients')

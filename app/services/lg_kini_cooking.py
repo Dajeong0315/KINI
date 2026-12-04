@@ -1,0 +1,323 @@
+"""Explicit cooking/inventory transactions using existing v2 JSON columns.
+
+Imported by the opt-in adapter only. No live migration/seed/deployment commands.
+Every write is scoped to one account, serialized and replay checked.
+"""
+from collections import defaultdict
+from datetime import datetime
+from hashlib import sha256
+import json
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from .lg_kini_repository import uid,obj,number,nutrients,WEEK_NUTRIENTS
+
+
+def digest(value):
+    return sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+
+def lock_account(repo):
+    repo.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)).fetchone()
+
+
+def session(repo,identifier):
+    row=repo.db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND id=?',
+        (repo.account_id,uid(identifier))).fetchone()
+    if not row: raise PermissionError()
+    result=dict(row)
+    result['id']=uid(result['id']); result['ingredients']=obj(result['ingredients'],list); result['recipe_ref']=obj(result['recipe_ref'])
+    result['recipe_id']=result['recipe_ref']['id']; result['household_id']=repo.account_id
+    result['planned_servings']=number(result['planned_servings'])
+    result['request_id']=uid(result['recommendation_id']) if result['recommendation_id'] else None
+    meals=repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
+        (repo.account_id,result['id'])).fetchall()
+    result['meal_record_id']=uid(meals[0]['id']) if meals else None
+    result['nutrition_per_serving']=cooking_nutrition(repo,result)
+    return result
+
+
+def cooking_nutrition(repo,draft):
+    ingredients=repo.ingredients(); totals=dict.fromkeys(WEEK_NUTRIENTS,0.0)
+    servings=draft.get('planned_servings')
+    if not servings or not draft['ingredients']: return dict.fromkeys(WEEK_NUTRIENTS)
+    for line in draft['ingredients']:
+        row=ingredients.get(line.get('ingredient_id')); weight=number(line.get('quantity_g'))
+        if not row or weight is None: return dict.fromkeys(WEEK_NUTRIENTS)
+        facts,basis,unit=nutrients(row['nutrition'])
+        for n in totals:
+            if totals[n] is None: continue
+            if facts[n] is None or not basis or unit!='g': totals[n]=None
+            else: totals[n]+=facts[n]*weight/basis/servings
+    return {n:round(v,4) if v is not None else None for n,v in totals.items()}
+
+
+def create(repo,data):
+    if set(data)-{'recommendation_request_id','recipe_id','confirmed'} or data.get('confirmed') is not True: raise ValueError()
+    recommendation=repo.recommendation(data['recommendation_request_id'])
+    if recommendation['status']!='completed': raise ValueError('추천을 다시 요청해 주세요.')
+    candidate=next((c for c in recommendation['candidates'] if c.get('recipe_id')==data['recipe_id']),None)
+    if candidate is None: raise ValueError()
+    from .lg_kini_recommendations import recommend
+    current=recommend(repo,recommendation['conditions'],only_recipe_id=candidate['catalog_recipe_id'],ranker=lambda req,result:result)
+    if not current['recommendations']: raise ValueError('프로필 또는 안전 조건이 변경됐습니다. 다시 추천해 주세요.')
+    checked=current['recommendations'][0]
+    if any(candidate.get(k)!=checked.get(k) for k in ('recipe_ref','ingredients','nutrition_per_serving','cook_time_minutes','stock_status')):
+        raise ValueError('레시피 또는 재고 조건이 변경됐습니다. 다시 추천해 주세요.')
+    release=repo.release(); ref=candidate['recipe_ref']
+    if not release or ref['release_id']!=release['release_id'] or ref['version']!=release['version']: raise ValueError('레시피가 변경됐습니다.')
+    people=repo.members(recommendation['participant_ids']); servings=len(people)
+    if not people: raise ValueError()
+    scale=servings/candidate['servings'] if candidate.get('servings') else None
+    ingredients=[{'ingredient_id':i['ingredient_id'],'name':i['name'],
+        'quantity_g':i['quantity_g']*scale if i.get('quantity_g') is not None and scale is not None else None}
+        for i in candidate['ingredients']]
+    with repo.db:
+        lock_account(repo)
+        rows=repo.db.execute("SELECT id,recipe_ref FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=? AND status='active'",
+            (repo.account_id,recommendation['id'])).fetchall()
+        if rows:
+            if obj(rows[0]['recipe_ref'])!=ref: raise ValueError('진행 중인 조리를 확인해 주세요.')
+            identifier=rows[0]['id']
+        else:
+            identifier=str(uuid4())
+            repo.db.execute('''INSERT INTO kini_private.cooking_sessions
+                (id,account_id,recommendation_id,recipe_ref,menu_name,planned_servings,ingredients)
+                VALUES (?,?,?,?::jsonb,?,?,?::jsonb)''',
+                (identifier,repo.account_id,recommendation['id'],json.dumps(ref),candidate['name'],servings,json.dumps(ingredients)))
+            repo.db.execute('UPDATE kini_private.recommendations SET selected_candidate_id=? WHERE account_id=? AND id=?',
+                (candidate['id'],repo.account_id,recommendation['id']))
+    return session(repo,identifier)
+
+
+def change(repo,identifier,data):
+    if set(data)!={'ingredient','quantity_g'} or number(data['quantity_g']) is None or data['quantity_g']>10000: raise ValueError()
+    with repo.db:
+        lock_account(repo); draft=session(repo,identifier)
+        if draft['status']!='active': raise ValueError()
+        matches=[i for i in draft['ingredients'] if i['name']==data['ingredient'] or i['ingredient_id']==data['ingredient']]
+        if len(matches)!=1: raise ValueError('조리안에 연결된 재료 하나를 선택해 주세요.')
+        matches[0]['quantity_g']=float(data['quantity_g'])
+        repo.db.execute('''UPDATE kini_private.cooking_sessions SET ingredients=?::jsonb,revision=revision+1,
+            updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',(json.dumps(draft['ingredients']),repo.account_id,draft['id']))
+    return session(repo,identifier)
+
+
+def event_create(repo,data):
+    if set(data)-{'source','action','client_event_id','detected_label'} or data.get('source')!='manual' or data.get('action') not in {'stock_in','stock_out'}: raise ValueError()
+    name=data.get('detected_label')
+    if not isinstance(name,str) or not 0<len(name)<=160: raise ValueError()
+    key=uid(data['client_event_id']); fingerprint=digest(data)
+    with repo.db:
+        lock_account(repo)
+        prior=repo.db.execute('SELECT id,payload_hash,status FROM kini_private.inventory_events WHERE account_id=? AND request_key=?',
+            (repo.account_id,key)).fetchone()
+        if prior:
+            if prior['payload_hash']!=fingerprint: raise ValueError('같은 이벤트 키의 내용이 다릅니다.')
+            return {'event_id':uid(prior['id']),'status':prior['status']}
+        identifier=str(uuid4())
+        repo.db.execute('''INSERT INTO kini_private.inventory_events
+            (id,account_id,request_key,payload_hash,event_type,source,status,items)
+            VALUES (?,?,?,?,?,?,'pending',?::jsonb)''',
+            (identifier,repo.account_id,key,fingerprint,data['action'],'manual',json.dumps([{'name':name}])))
+    return {'event_id':identifier,'status':'pending','requires_confirmation':True}
+
+
+def confirm_event(repo,identifier,data):
+    if set(data)-{'ingredient_id','inventory_item_id','quantity_g','fridge_id','expiry_date'}: raise ValueError()
+    grams=number(data.get('quantity_g'))
+    if grams is None or not 0<grams<=1000000: raise ValueError()
+    fingerprint=digest(data)
+    with repo.db:
+        lock_account(repo)
+        row=repo.db.execute('SELECT * FROM kini_private.inventory_events WHERE account_id=? AND id=? FOR UPDATE',
+            (repo.account_id,uid(identifier))).fetchone()
+        if not row: raise PermissionError()
+        details=obj(row['items'],list)
+        if row['status']=='applied':
+            if not details or details[0].get('confirmation_hash')!=fingerprint: raise ValueError('이미 다른 내용으로 확정했습니다.')
+            return {'event_id':uid(row['id']),'status':'applied','requires_confirmation':False}
+        if row['status']!='pending': raise ValueError()
+        ingredient=repo.ingredients().get(data.get('ingredient_id'))
+        if not ingredient: raise ValueError()
+        if row['event_type']=='stock_out':
+            lot=repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND id=? AND ingredient_id=? FOR UPDATE',
+                (repo.account_id,uid(data['inventory_item_id']),data['ingredient_id'])).fetchone()
+            if not lot: raise PermissionError()
+            from .lg_kini_recommendations import verified_grams
+            before=verified_grams(dict(lot))
+            if before is None or grams>before: raise ValueError('실제 보유 중량을 확인해 주세요.')
+            after=max(0,before-grams); quantity=after if lot['unit']=='g' else float(lot['quantity'])*after/before
+            weight={**obj(lot['weight_info']),'grams':after,'status':'confirmed'}
+            repo.db.execute('''UPDATE kini_private.inventory_items SET quantity=?,weight_info=?::jsonb,
+                updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',(quantity,json.dumps(weight),repo.account_id,uid(lot['id'])))
+            item_id=uid(lot['id'])
+        elif row['event_type']=='stock_in':
+            if data.get('inventory_item_id'): raise ValueError()
+            fridges=repo.db.execute('SELECT id FROM kini_private.fridges WHERE account_id=? ORDER BY id',(repo.account_id,)).fetchall()
+            fridge=uid(data['fridge_id']) if data.get('fridge_id') else uid(fridges[0]['id']) if len(fridges)==1 else None
+            if fridge is None or fridge not in {uid(f['id']) for f in fridges}: raise ValueError('입고할 냉장고를 선택해 주세요.')
+            item_id=str(uuid4()); before,after=0,grams
+            repo.db.execute('''INSERT INTO kini_private.inventory_items
+                (id,account_id,ingredient_id,name,quantity,unit,weight_info,received_at,fridge_id)
+                VALUES (?,?,?,?,?,'g',?::jsonb,CURRENT_TIMESTAMP,?)''',
+                (item_id,repo.account_id,data['ingredient_id'],ingredient['name'],grams,json.dumps({'grams':grams,'status':'confirmed','source':'user'}),fridge))
+        else: raise ValueError()
+        details=[{'ingredient_id':data['ingredient_id'],'inventory_item_id':item_id,'quantity_g':grams,
+            'before_quantity_g':before,'after_quantity_g':after,'confirmation_hash':fingerprint}]
+        repo.db.execute("UPDATE kini_private.inventory_events SET items=?::jsonb,status='applied',applied_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?",
+            (json.dumps(details),repo.account_id,uid(identifier)))
+    return {'event_id':uid(identifier),'status':'applied','requires_confirmation':False}
+
+
+def complete(repo,identifier,data):
+    if set(data)!={'confirmed','eaten_at','items','inventory_event_ids'} or data['confirmed'] is not True: raise ValueError()
+    at=datetime.fromisoformat(data['eaten_at'].replace('Z','+00:00'))
+    if at.tzinfo is None: raise ValueError('식사 시간대가 필요합니다.')
+    day=str(at.astimezone(ZoneInfo('Asia/Seoul')).date())
+    items=data['items']; events=data['inventory_event_ids']
+    if not isinstance(items,list) or not 1<=len(items)<=8 or not isinstance(events,list) or not 1<=len(events)<=100: raise ValueError()
+    event_ids=[uid(e) for e in events]
+    if len(set(event_ids))!=len(event_ids): raise ValueError()
+    signature=digest(data)
+    with repo.db:
+        lock_account(repo); draft=session(repo,identifier)
+        prior=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
+            (repo.account_id,draft['id'])).fetchall()
+        if draft['status']=='completed':
+            if not prior or any(p['payload_hash']!=signature for p in prior): raise ValueError('다른 내용으로 이미 저장한 조리입니다.')
+            return {'record_id':uid(prior[0]['id']),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
+        if draft['status']!='active': raise ValueError()
+        recommendation=repo.recommendation(draft['request_id']); participants=set(recommendation['participant_ids'])
+        mids=[uid(i['member_id']) for i in items]
+        if len(set(mids))!=len(mids) or not set(mids)<=participants: raise PermissionError()
+        if any(number(i.get('servings')) is None or not 0<i['servings']<=10 for i in items): raise ValueError()
+        if sum(i['servings'] for i in items)>draft['planned_servings']+1e-6:
+            raise ValueError('섭취 합계가 조리한 인분보다 많습니다. 조리량을 확인해 주세요.')
+        expected=defaultdict(float)
+        for line in draft['ingredients']:
+            grams=number(line.get('quantity_g'))
+            if not line.get('ingredient_id') or grams is None: raise ValueError('조리 재료의 실제 사용 중량을 먼저 확인해 주세요.')
+            expected[line['ingredient_id']]+=grams
+        used=defaultdict(float)
+        for eid in event_ids:
+            event=repo.db.execute('SELECT * FROM kini_private.inventory_events WHERE account_id=? AND id=? FOR UPDATE',
+                (repo.account_id,eid)).fetchone()
+            if not event or event['status']!='applied' or event['event_type']!='stock_out': raise ValueError('확정된 출고가 필요합니다.')
+            if event['cooking_session_id'] and uid(event['cooking_session_id'])!=draft['id']: raise ValueError('다른 조리에서 사용한 출고입니다.')
+            for line in obj(event['items'],list): used[line['ingredient_id']]+=line['quantity_g']
+        if set(expected)!=set(used) or any(abs(v-used[k])>1e-6 for k,v in expected.items()): raise ValueError('조리안과 확정 출고 중량이 다릅니다.')
+        slot=recommendation['conditions']['meal_type']
+        if slot not in {'breakfast','lunch','dinner'}: raise ValueError('기록할 식사 구분을 확인해 주세요.')
+        record_ids=[]
+        for intake,mid in zip(items,mids,strict=True):
+            identifier=str(uuid4()); record_ids.append(identifier)
+            snapshot={'name':draft['menu_name'],'quantity':intake['servings'],'quantity_type':'servings',
+                'recipe_ref':draft['recipe_ref'],'ingredients':[{'name':i.get('name')} for i in draft['ingredients']],
+                'nutrition':{n:({'status':'calculated','amount':v*intake['servings']} if v is not None else
+                    {'status':'pending','amount':None,'reason':'ingredient_nutrition_or_basis_missing'})
+                    for n,v in draft['nutrition_per_serving'].items()}}
+            # The v2 DB has one slot per profile/day. Never overwrite a previous
+            # meal silently; edit that record explicitly instead.
+            if repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
+                (repo.account_id,mid,day,slot)).fetchone(): raise ValueError('이미 기록한 끼니입니다. 해당 식사를 편집해 주세요.')
+            repo.db.execute('''INSERT INTO kini_private.meals
+                (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
+                VALUES (?,?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP)''',
+                (identifier,repo.account_id,mid,day,slot,json.dumps([snapshot]),draft['id'],signature))
+        for eid in event_ids:
+            repo.db.execute('UPDATE kini_private.inventory_events SET cooking_session_id=? WHERE account_id=? AND id=?',(draft['id'],repo.account_id,eid))
+        repo.db.execute("UPDATE kini_private.cooking_sessions SET status='completed',revision=revision+1,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?",
+            (repo.account_id,draft['id']))
+    return {'record_id':sorted(record_ids)[0],'record_ids':sorted(record_ids),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
+
+
+def dialogue_context(repo,draft):
+    from .family_meals import known_food_conflict
+    r=next((r for r in repo.recipes() if r['id']==draft['recipe_id']),None)
+    if not r: raise ValueError('현재 레시피를 다시 확인해 주세요.')
+    recommendation=repo.recommendation(draft['request_id']); people=repo.members(recommendation['participant_ids'])
+    ingredients=[{'ingredient_id':i['ingredient_id'],'name':i['name'],'aliases':[i['name']]} for i in draft['ingredients'] if i.get('ingredient_id') and i.get('name')]
+    units={i['ingredient_id']:[] for i in ingredients}
+    for item in repo.inventory():
+        if item.get('ingredient_id') in units and item['unit'] in {'개','모','통','봉','팩','장','알','송이','줄기','쪽'}:
+            units[item['ingredient_id']].append(item['unit'])
+    blocked=[i['ingredient_id'] for i in ingredients if any(known_food_conflict(repo.db,p,[i['name']],i['ingredient_id']) or p['constraints'] for p in people)]
+    scale=draft['planned_servings']/r['servings'] if r['servings'] else None
+    expected={i['ingredient_id']:i['quantity_g']*scale for i in r['ingredients'] if scale and i['quantity_g'] is not None and i['ingredient_id']}
+    actual={i['ingredient_id']:i['quantity_g'] for i in draft['ingredients']}
+    changed=expected.keys()!=actual.keys() or any(actual[k] is None or abs(actual[k]-v)>1e-6 for k,v in expected.items())
+    context={'session_id':draft['id'],'ingredients':ingredients,'blocked_ids':blocked,'allowed_units':units,
+        'steps':r['steps'],'source':draft['recipe_ref'],'instructions_status':'linked','recipe_changed':changed}
+    context['version']=digest([context,draft['revision'],draft['ingredients'],people,r['version']])
+    return context
+
+
+def substitution_candidates(repo,identifier,source_id,goal):
+    from copy import deepcopy
+    from .substitutions import reviewed_pairs
+    from .lg_kini_api import ReviewedPair
+    from .family_meals import known_food_conflict
+    from .lg_kini_catalog import family_context
+    from .recipe_combinations import CombinationIndex
+    from .recommendation_context import missing_required
+    from .recipe_combinations import canonical
+    if goal not in {'compare','higher_protein','lower_carbohydrate','lower_sodium'}: raise ValueError()
+    draft=session(repo,identifier)
+    if draft['status']!='active': raise ValueError()
+    source=next((i for i in draft['ingredients'] if i.get('ingredient_id')==source_id),None)
+    if not source: raise ValueError()
+    before=draft['nutrition_per_serving']; ingredients=repo.ingredients()
+    recommendation=repo.recommendation(draft['request_id']); people=repo.members(recommendation['participant_ids'])
+    results=[]; source_row=ingredients.get(source_id)
+    core=WEEK_NUTRIENTS[:5]
+    for pair in reviewed_pairs(model=ReviewedPair):
+        if pair.recipe_id!=draft['recipe_id'] or pair.source_ingredient_id!=source_id: continue
+        row=ingredients.get(pair.target_ingredient_id); grams=number(source.get('quantity_g'))
+        if not row or grams is None or any(before[n] is None for n in core): continue
+        if any(p['allergy_status']!='none' or p['allergies'] or known_food_conflict(repo.db,p,[row['name']],row['id']) for p in people): continue
+        quantity=grams*pair.grams_ratio
+        if not 0<quantity<=10000: continue
+        changed=deepcopy(draft)
+        changed['ingredients']=[i for i in changed['ingredients'] if i['ingredient_id']!=source_id]
+        existing=next((i for i in changed['ingredients'] if i['ingredient_id']==row['id']),None)
+        if existing:
+            if number(existing.get('quantity_g')) is None: continue
+            existing['quantity_g']+=quantity
+        else: changed['ingredients'].append({'ingredient_id':row['id'],'name':row['name'],'quantity_g':quantity})
+        conditions=recommendation['conditions']
+        if missing_required(conditions.get('required_ingredients',[]),[i['name'] for i in changed['ingredients']]): continue
+        names=canonical(' '.join(i['name'] for i in changed['ingredients']))
+        if any(canonical(name) in names for name in conditions.get('excluded_ingredients',[])): continue
+        after=cooking_nutrition(repo,changed)
+        if any(after[n] is None for n in core): continue
+        blocked=False
+        for person in people:
+            for constraint in person['constraints']:
+                if constraint['kind']=='meal_sodium_max_mg':
+                    try: ceiling=float(constraint['value'])
+                    except (ValueError,TypeError): ceiling=0
+                    if ceiling<=0 or after['sodium_mg']>ceiling: blocked=True
+                elif constraint['kind']!='excluded_ingredient': blocked=True
+            if any(known_food_conflict(repo.db,person,[i['name']],i['ingredient_id']) for i in changed['ingredients']): blocked=True
+        if blocked: continue
+        context=family_context(repo.db,draft['recipe_id'],draft=changed)
+        support=CombinationIndex(repo.db).check(context)
+        if not support['supported']: continue
+        directions={'higher_protein':('protein_g',1),'lower_carbohydrate':('carbohydrate_g',-1),'lower_sodium':('sodium_mg',-1)}
+        if goal in directions:
+            n,direction=directions[goal]
+            if (after[n]-before[n])*direction<=0: continue
+        original,basis,unit=nutrients(source_row['nutrition']) if source_row else ({},None,None)
+        facts,target_basis,target_unit=nutrients(row['nutrition'])
+        if not basis or unit!='g' or not target_basis or target_unit!='g': continue
+        results.append({'ingredient_id':row['id'],'name':row['name'],'quantity_g':quantity,
+            'nutrition_per_100g':{n:100*v/target_basis if v is not None else None for n,v in facts.items()},
+            'original_nutrition_per_100g':{n:100*v/basis if v is not None else None for n,v in original.items()},
+            'nutrition_per_serving':after,'nutrition_change_per_serving':{n:after[n]-before[n] if after[n] is not None and before[n] is not None else None for n in after},
+            'evidence_url':pair.evidence_url,'reviewed_at':pair.reviewed_at,'culinary_role':pair.culinary_role,
+            'combination_support':support,'requires_confirmation':True,'_ingredients':changed['ingredients']})
+    token=digest([draft['id'],draft['revision'],draft['ingredients'],source_id,goal,results])
+    return {'status':'substitutions_available' if results else 'no_verified_substitution','source_ingredient_id':source_id,
+        'goal':goal,'snapshot':token,'candidates':results,'message':'검토된 조리 비율과 현재 DB 영양으로 비교했습니다.' if results else
+        '현재 레시피에 검토된 대체 비율·재료 조합이 없습니다. 검색형 대체 제안에서 근거를 확인해 주세요.'}

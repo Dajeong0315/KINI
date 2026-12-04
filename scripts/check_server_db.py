@@ -18,6 +18,9 @@ def pending_optional_migrations(expected, applied):
 
 
 def check():
+    from app.services.lg_kini_repository import enabled
+    if enabled():
+        return check_lg_kini()
     if os.getenv('KINI_DB_BACKEND') != 'postgres' or os.getenv('KINI_SEED_DEMO') != '0':
         raise RuntimeError('postgres_required_and_demo_seed_must_be_disabled')
     schema = database_schema()
@@ -73,6 +76,40 @@ def check():
     finally:
         db.rollback()
         db.close()
+
+
+def check_lg_kini():
+    """Read-only new-contract gate; never run the retired migration gate."""
+    import psycopg
+    info=psycopg.conninfo.conninfo_to_dict(os.getenv('KINI_DATABASE_URL',''))
+    expected='rgmtyjsmojsfqzdzawvu'
+    if expected not in info.get('host','') and expected not in info.get('user',''):
+        raise RuntimeError('target_project_mismatch')
+    if os.getenv('KINI_DB_BACKEND')!='postgres' or os.getenv('KINI_SEED_DEMO')!='0':
+        raise RuntimeError('postgres_without_seed_required')
+    if info.get('sslmode')!='verify-full' or not info.get('sslrootcert'):
+        raise RuntimeError('verified_tls_required')
+    with psycopg.connect(os.environ['KINI_DATABASE_URL'],connect_timeout=5,
+        options='-c default_transaction_read_only=on -c statement_timeout=15000') as db:
+        db.execute('SET TRANSACTION READ ONLY')
+        role=db.execute('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user').fetchone()
+        if role[0] or role[1]: raise RuntimeError('restricted_runtime_role_required')
+        required={'kini_private':{'accounts','members','inventory_items','inventory_events','recommendations','cooking_sessions','meals','operation_logs','fridges'},
+            'public':{'recipes','ingredients','foods','recipe_ingredients','ingredient_conversions'},
+            'sources':{'registry','releases','active_data_releases','evidence','source_records'}}
+        for schema,tables in required.items():
+            if db.execute('SELECT has_schema_privilege(current_user,%s,%s)',(schema,'CREATE')).fetchone()[0]:
+                raise RuntimeError('runtime_must_not_create_tables')
+            if db.execute("SELECT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname=%s AND pg_has_role(current_user,tableowner,'MEMBER'))",(schema,)).fetchone()[0]:
+                raise RuntimeError('runtime_must_not_own_tables')
+            for table in tables:
+                db.execute(psycopg.sql.SQL('SELECT * FROM {}.{} LIMIT 0').format(psycopg.sql.Identifier(schema),psycopg.sql.Identifier(table)))
+        columns={(s,t,c,typ) for s,t,c,typ in db.execute("SELECT table_schema,table_name,column_name,data_type FROM information_schema.columns WHERE table_schema IN ('kini_private','public','sources')")}
+        for col in [('kini_private','members','id','uuid'),('kini_private','members','profile','jsonb'),
+            ('kini_private','meals','items','jsonb'),('public','ingredients','storage_type','text'),('public','recipes','cooking','jsonb')]:
+            if col not in columns: raise RuntimeError('schema_contract_mismatch')
+        db.rollback()
+    return {'status':'ok','database':'reachable','contract':'lg_kini_v2','schema_changes':False}
 
 
 if __name__ == '__main__':

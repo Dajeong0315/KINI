@@ -12,11 +12,15 @@ from .integrations.cache import CacheUnavailable
 NUTRIENTS = ('energy_kcal', 'protein_g', 'carbohydrate_g', 'fat_g', 'sodium_mg')
 
 
-def per_serving_nutrition(weighted_rows):
+def per_serving_nutrition(weighted_rows, *, include_fiber=False):
     """Rows carry validated nutrient facts and grams per serving."""
     rows = list(weighted_rows)
-    return {n: round(fsum(q[n] * grams / q['basis_amount_g'] for q, grams in rows), 2)
+    values = {n: round(fsum(q[n] * grams / q['basis_amount_g'] for q, grams in rows), 2)
             for n in NUTRIENTS}
+    if include_fiber:
+        values['fiber_g'] = (fsum(q['fiber_g'] * grams / q['basis_amount_g'] for q, grams in rows)
+            if rows and all(_valid_number(q.get('fiber_g')) for q, _ in rows) else None)
+    return values
 
 
 @dataclass(frozen=True)
@@ -70,8 +74,10 @@ class RecommendationNutritionProvider:
                     or (cloud and result.item['name'] != pointer['expected_name'])):
                     return None
                 values = {n: result.item['nutrients'].get(n) for n in NUTRIENTS}
+                fiber = result.item['nutrients'].get('fiber_g')
                 if all(_valid_number(v) for v in values.values()) and _valid_number(result.item['basis_amount'], positive=True):
                     values['basis_amount_g'] = result.item['basis_amount']
+                    values['fiber_g'] = fiber if _valid_number(fiber) else None
                     return NutritionRecord(values, 'catalog_published', result.item['release_id'], result.cache_status,
                                            result.item['external_id'])
                 return None

@@ -28,7 +28,7 @@ def fixture(tmp_path, monkeypatch):
     people = [{'id':1,'age':39,'name':'synthetic-person','preferences':[
         {'kind':'strategy','value':'protein_management'}], 'constraints':[], 'allergies':[]}]
     request = {'household_id':1,'participant_ids':[1],'meal_type':'dinner',
-               'purchase_allowed':True, 'cook_time_limit_minutes':30}
+               'purchase_allowed':True, 'cook_time_limit_minutes':None}
     yield db, rows, people, request
     db.close()
 
@@ -108,3 +108,54 @@ def test_small_pool_gives_taste_and_vegetable_goal_a_retrieval_slot(fixture):
     assert preferred['ranking_facts']['vegetable_ingredient_mentions']==3
     # Soft dislikes still allow otherwise eligible recipes into comparison.
     assert result['eligible_catalog_count']==15
+
+
+def test_required_ingredients_all_must_match_whole_food_names(fixture):
+    db, rows, people, request = fixture
+    request['required_ingredients'] = ['두부', '브로콜리']
+    rows[-1]['ingredients_text'] = '두부 100g, 브로콜리 50g, 쌀 100g'
+    rows[-2]['ingredients_text'] = '두부 100g, 브로콜리소스 50g, 쌀 100g'
+    result = subject.recommend_catalog(db, request, people)
+    assert [c['catalog_recipe_id'] for c in result['recommendations']] == ['15']
+    assert result['recommendations'][0]['required_ingredients_verified'] is True
+
+
+def test_missing_time_cannot_pass_a_hard_time_request(fixture):
+    db, rows, people, request = fixture
+    request['cook_time_limit_minutes'] = 20
+    assert subject.recommend_catalog(db, request, people)['recommendations'] == []
+
+
+def test_fiber_uses_nutrition_instead_of_vegetable_name_count(fixture):
+    db, rows, people, request = fixture
+    people[0]['preferences'] = [{'kind':'nutrition_goal','value':'채소 섭취 확대'}]
+    rows[-1]['nutrition']['fiber_g'] = {'amount':8.,'basis_amount':1.,'basis_unit':'serving'}
+    result = subject.recommend_catalog(db, request, people)
+    assert any(c['catalog_recipe_id']=='15' for c in result['recommendations'])
+    assert subject._nutrition(rows[0])['fiber_g'] is None
+
+
+def test_shared_recipe_taste_reaches_public_candidate_only_through_reviewed_identity(fixture,monkeypatch):
+    from app.services import recipe_instructions as links
+    db,rows,people,request=fixture
+    recipe=db.execute('SELECT name,servings FROM recipes WHERE id=1').fetchone()
+    approved={'recipe_id':1,'external_id':'15','release_id':'synthetic-release',
+        'expected_recipe_name':recipe['name'],'servings':recipe['servings'],
+        'expected_public_name':rows[-1]['name'],'reviewed_at':'2026-12-03',
+        'review_evidence':'synthetic only','ingredients_sha256':links.ingredient_fingerprint(db,1)}
+    monkeypatch.setattr(links,'_instruction_links',lambda:[approved])
+    from collections import defaultdict
+    from types import SimpleNamespace
+    monkeypatch.setattr(links,'service',lambda:SimpleNamespace(read=lambda *args:SimpleNamespace(item={**rows[-1],'steps':[]})))
+    state={'explicit':[],'ratings':{1:1},'meals':defaultdict(lambda:defaultdict(set)),'recent':{1:{1,2}}}
+    monkeypatch.setattr(subject,'load_preferences',lambda *_,**__:deepcopy(state))
+    result=subject.recommend_catalog(db,request,people)
+    chosen=next(c for c in result['recommendations'] if c['catalog_recipe_id']=='15')
+    assert chosen['ranking_facts']['learned_preference_score']==2
+    assert chosen['ranking_facts']['recent_meals_7d']==2
+    assert chosen['ranking_facts']['history_known'] is True
+    assert all(c['ranking_facts']['learned_preference_score']==0 for c in result['recommendations'] if c['catalog_recipe_id']!='15')
+    approved['ingredients_sha256']='unreviewed change'
+    unlinked=subject.recommend_catalog(db,request,people)
+    assert all(c['ranking_facts']['learned_preference_score']==0 for c in unlinked['recommendations'])
+    assert all(c['ranking_facts']['history_known'] is False for c in unlinked['recommendations'])

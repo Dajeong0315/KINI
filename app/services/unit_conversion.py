@@ -39,6 +39,16 @@ def convert_quantity(db, quantity, unit, ingredient_id=None, *, package_capacity
         if unit==capacity['per_unit']:
             target,factor=SI[capacity['unit']]
             return converted(quantity*capacity['amount']*factor,target,'confirmed_package',capacity['source'])
+    from .lg_kini_repository import enabled,number
+    if enabled():
+        rows=db.execute('''SELECT basis_quantity,grams FROM public.ingredient_conversions
+            WHERE ingredient_id=? AND unit_name=?''',(ingredient_id,unit)).fetchall() if ingredient_id else []
+        factors={float(r['grams'])/float(r['basis_quantity']) for r in rows if
+            number(r['grams']) is not None and number(r['basis_quantity']) is not None and float(r['basis_quantity'])>0}
+        if len(factors)==1:
+            return converted(quantity*next(iter(factors)),'g','ingredient_reference','public.ingredient_conversions',True,
+                ('DB의 재료별 일반 환산이며 개별 식재료의 실측 중량이 아닙니다.',))
+        return result
     rows=db.execute("SELECT factor,confidence,note,source_type FROM unit_conversions WHERE ingredient_id=? AND from_unit=? AND to_unit='g' AND source_type IN ('official_imported','verified_product')",(ingredient_id,unit)).fetchall() if ingredient_id is not None else []
     factors={row['factor'] for row in rows if row['factor'] is not None and math.isfinite(row['factor']) and row['factor']>0
         and row['confidence'] is not None and math.isfinite(row['confidence']) and .95<=row['confidence']<=1}

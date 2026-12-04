@@ -11,6 +11,12 @@
 
 DB 변경·마이그레이션·실데이터 이전은 별도 검토한 작업으로 실행한다. installer가 이를 자동 수행하지 않는다. 운영 DB에서 TRUNCATE 통합 테스트를 실행하지 않는다. 로컬 Flask·일반 deploy/kini.service 준비 구성을 API 실행기와 혼용하지 않는다.
 
+**API-DEPLOY-GUIDE-002 · LG_KINI 새 계약 전환** — 상위: API-DEPLOY-GUIDE-001, [환경 설정](../docs/03_실행가이드/66_environment.md)의 API-ENV-002, [검증 기록](../docs/02_기술문서/50_실제_DB_가족맞춤추천_연결_2026-12-01.md)의 API-REC-05~06·KPI-REC-07. 새 프로젝트 rgmtyjsmojsfqzdzawvu는 `KINI_DB_CONTRACT=lg_kini_v2`를 명시해야 한다. 제한된 기존 앱 역할·`verify-full` TLS와 CA·`KINI_DB_SCHEMA=kini_private`·seed 비활성을 준비하고 `python scripts/check_server_db.py`의 읽기 전용 검사를 먼저 통과한다. 구 계약 마이그레이션을 새 DB에 실행하거나 관리자 역할로 권한 검사를 우회하지 않는다. `KINI_SESSION_SECRET`은 보호된 서버 환경에서 32자 이상으로 준비한다. 실제 추천은 승인된 real 모드와 LangChain·로컬 Ollama·외부 호출 예산을 요구하며 기존 절차의 외부 AI 승인 범위를 유지한다.
+
+로컬 음성은 이 release의 Linux 잠금 파일에 Whisper·Piper를 포함한다. 공개 모델 파일을 별도로 준비하고 `LOCAL_STT_MODEL_DIR`·`LOCAL_TTS_MODEL_DIR`를 지정한다. `KINI_PERSISTENT_SPEECH=1`이면 메모리 모델을 재사용하며 인증·요청 크기·작업자 시간 제한은 유지한다. STT/TTS 사용자 원문을 파일이나 외부 음성 서비스로 보내지 않는다. 모델 준비만으로 실제 마이크 검수를 완료한 것으로 보지 않는다.
+
+**KPI-DEPLOY-GUIDE-002 · 2026-12-03 준비 검증** — 상위: API-DEPLOY-GUIDE-002. 운영과 분리한 Linux 환경에서 관련 합성 검사 328개와 의존성 검사, 로컬 음성 모델 로딩·메모리 WAV 생성을 확인했다. 새 DB의 기존 kini_app 역할은 조회했지만 입력된 비밀번호 인증은 거부되어 사용자 확인을 다음 날로 미뤘다. 운영 환경·current 링크·서비스·실제 앱은 전환하지 않았다. DB 스키마·데이터·권한도 변경하지 않았다. 다음 전환에서는 비밀번호 확인→읽기 전용 gate→release·보호 환경 백업/설치→ready·인증 범위 확인→기기 검수 순서를 따른다.
+
 ## 새 release 설치
 
 검토한 release 루트에서 다음을 실행한다. 적용 전 현재 서비스·환경·DB 상태를 확인한다.

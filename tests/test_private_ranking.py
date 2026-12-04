@@ -130,3 +130,42 @@ def test_substitution_ranking_uses_only_scoped_numeric_candidates(rules):
             assert 'private label' not in json.dumps(payload) and 'ingredient_id' not in json.dumps(payload)
             return {'candidate_codes': ['candidate_1']}, {}
     assert rank_candidates(result, facts, 'higher_protein', Inspector(), Ranker())['candidates'] == result['candidates']
+
+
+def test_weekly_signal_and_required_names_remain_local(rules):
+    rules['weekly_memory']={'private_raw_history':'never send this'}
+    rules['weekly_nutrition_directions']=[{'nutrient':'fiber_g','direction':'increase'}]
+    rules['recommendations'][0]['required_ingredients_verified']=True
+    rules['recommendations'][1]['required_ingredients_verified']=True
+    rules['recommendations'][0]['ranking_facts']['weekly_nutrients_compared']=1
+    request={**REQUEST,'required_ingredients':['브로콜리'],'nutrition_focus':['higher_fiber']}
+    payload=prepare_payload(request,rules,Inspector())
+    wire=json.dumps(payload,ensure_ascii=False)
+    assert '브로콜리' not in wire and 'private_raw_history' not in wire
+    assert payload['weekly_nutrition_directions']==['fiber_g:increase']
+    payload['candidates'][0]['required_ingredients_verified']=False
+    with pytest.raises(ValueError): apply_selection(rules,payload,dict(recommendations=[dict(candidate_code='candidate_1',reason_codes=['nutrient_support'])]))
+
+
+def test_unknown_time_rejected_even_with_a_different_reason(rules):
+    rules['recommendations'][0]['cook_time_minutes']=None
+    payload=prepare_payload({**REQUEST,'cook_time_limit_minutes':15},rules,Inspector())
+    with pytest.raises(ValueError):
+        apply_selection(rules,payload,dict(recommendations=[dict(candidate_code='candidate_1',reason_codes=['preference_fit'])]))
+
+
+def test_one_required_match_is_returned_without_inventing_three(rules,monkeypatch):
+    from flask import Flask
+    from app.services.ai.recommendation_chain import enrich_with_ai
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE','langchain')
+    rules['recommendations']=rules['recommendations'][:1]
+    rules['recommendations'][0]['required_ingredients_verified']=True
+    class Ranker:
+        def rank(self,payload):
+            assert len(payload['candidates'])==1
+            return dict(recommendations=[dict(candidate_code='candidate_1',reason_codes=['preference_fit'])]),{}
+    app=Flask(__name__)
+    app.config.update(B_RANKING_INSPECTOR=Inspector(),B_RANKING_CLIENT=Ranker())
+    with app.app_context():
+        result=enrich_with_ai({**REQUEST,'required_ingredients':['두부']},rules)
+    assert result['status']=='recommendations_available' and len(result['recommendations'])==1

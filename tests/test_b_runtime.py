@@ -38,6 +38,38 @@ def payload(**changes):
     return {'household_id': 1, 'participant_ids': [1, 3], 'meal_type': 'dinner', **changes}
 
 
+def test_voice_body_has_a_separate_limit_and_authenticated_scope(store):
+    app=internal_app('synthetic-fake')
+    calls=[]
+    app.config['B_STT_TRANSCRIBER']=lambda data:(calls.append(len(data)) or '20분으로')
+    client=app.test_client();headers=login(client)
+    rec=client.post('/api/recommendations',json=payload(),headers=headers).json
+    path=f"/api/recommendations/transcribe?request_id={rec['request_id']}"
+    result=client.post(path,headers=headers,data=b'x'*20000,content_type='audio/webm')
+    assert result.status_code==200 and calls==[20000]
+    assert client.post(path,headers=headers,data=b'x'*(2*1024*1024+1),content_type='audio/webm').status_code==413
+    assert client.post('/api/recommendations/refine',headers=headers,json={'text':'x'*20000}).status_code==413
+
+
+def test_voice_dispatch_forwards_binary_type_and_uses_a_fifteen_second_deadline(store,monkeypatch):
+    import app.b_runtime as runtime
+    monkeypatch.setenv('KINI_B_DEADLINE_SECONDS','35')
+    captured=[]
+    def fake(operation,args,budget):
+        captured.append((operation,args,budget))
+        return {'source_request_id':1,'transcript':'20분으로'},200
+    monkeypatch.setattr(runtime,'bounded',fake)
+    client=create_app().test_client()
+    result=client.post('/api/recommendations/transcribe?request_id=1',data=b'a'*20000,
+        content_type='audio/webm;codecs=opus',headers={'Authorization':'Bearer synthetic'})
+    assert result.status_code==200
+    operation,args,budget=captured[0]
+    assert operation=='http' and budget==15
+    assert args[2]=='request_id=1' and args[3]==b'a'*20000 and args[7]=='audio/webm;codecs=opus'
+    assert client.post('/api/recommendations',data=b'x'*20000,content_type='application/json').status_code==413
+    assert len(captured)==1
+
+
 def test_quantity_preview_and_capacity_use_b_household_boundary(store):
     client=create_app().test_client();headers=login(client)
     before=client.get('/api/data/inventory',headers=headers).json

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import uuid
 import wave
+from io import BytesIO
 from pathlib import Path
 from threading import Lock
 
@@ -64,3 +65,16 @@ def synthesize_speech(text: str) -> str:
         raise
     except Exception as exc:
         raise ServiceError("로컬 Piper 음성을 생성하지 못했습니다. 짧은 답변으로 다시 시도해 주세요.") from exc
+
+
+def synthesize_speech_bytes(text: str) -> bytes:
+    if not isinstance(text,str) or not 0<len(text.strip())<=500:
+        raise ServiceError('음성 안내 길이를 확인해 주세요.')
+    buffer=BytesIO()
+    try:
+        with wave.open(buffer,'wb') as wav_file:
+            _load_voice().synthesize_wav(text.strip(),wav_file)
+        return buffer.getvalue()
+    except Exception:
+        raise ServiceError('로컬 음성 안내를 생성하지 못했습니다.') from None
+    finally: buffer.close()

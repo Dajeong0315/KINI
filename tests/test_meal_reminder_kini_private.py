@@ -22,7 +22,7 @@ from app.services import meal_reminder_kini_private as kp  # noqa: E402
 from app.services.meal_reminders import KST, MealKey, ReminderStoreError, evaluate_household, respond  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_FILES = [ROOT / 'db/private_v2/schema.sql', ROOT / 'db/private_v2/validation.sql']
+SCHEMA_FILES = [ROOT / 'app/db/private_v2/schema.sql', ROOT / 'app/db/private_v2/validation.sql']
 DAY = date(2026, 12, 3)
 ACCOUNT = UUID('00000000-0000-4000-8000-0000000a0001')
 OTHER = UUID('00000000-0000-4000-8000-0000000a0002')
@@ -37,7 +37,7 @@ def at(hour, minute=0, day=DAY):
 @pytest.fixture(scope='module')
 def admin_url(tmp_path_factory):
     if not all(p.exists() for p in SCHEMA_FILES):
-        pytest.skip('db/private_v2 schema files are required')
+        pytest.skip('app/db/private_v2 schema files are required')
     url = os.getenv('KINI_REMINDER_TEST_ADMIN_URL')
     if url:
         yield url

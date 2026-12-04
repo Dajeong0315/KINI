@@ -202,6 +202,14 @@ if os.getenv('KINI_B_MEAL_FEEDBACK_ENABLED', '0') == '1':
     )))
 
 
+from app.services.lg_kini_repository import enabled as lg_kini_enabled
+if lg_kini_enabled():
+    # Both entry points use the same bounded UUID/JSON adapter. Never expose
+    # the legacy demo routes when the revised contract is explicitly selected.
+    from app.b_runtime import create_app
+    app = create_app()
+
+
 if __name__ == "__main__":
     debug = os.getenv("FLASK_DEBUG") == "1"
     host = os.getenv("APP_HOST", "0.0.0.0")
