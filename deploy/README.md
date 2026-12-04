@@ -120,3 +120,11 @@ kini.account_id 설정과 RLS 조건을 확인한다. 쓰기 시 23514/23503이�
 GRANT ALL, RLS 우회, 관리자 앱 연결로 gate를 통과시키지 않는다. 통과 전 운영 전환은 보류한다.
 
 **KPI-DEPLOY-GUIDE-012 · RLS 우회 해제 후 gate 재통과** — 상위: KPI-DEPLOY-GUIDE-011, 50번 KPI-REC-20. 2026-12-04 사용자의 관리자 해결 지시로 LG_KINI SQL Editor에서 기존 kini_app에 NOBYPASSRLS만 적용했다. 서버 실제 역할 false와 CA verify-full 읽기 전용 gate status=ok를 확인했다. 본인 가구 정상 로그인/조회 200·무인증/무효 세션 401·불일치 가구 요청 403, DB의 무범위/본인 외 행 차단과 transaction-local 범위 제거·재적용도 확인했다. 다른 실제 계정 로그인·쓰기·HTTPS·Android 검수로 확대해 보고하지 않는다. current=404469e와 서비스 inactive를 유지했다. 최신 소스 운영 설치와 공개 경로 검수는 다음 단계다.
+
+**KPI-DEPLOY-GUIDE-013 · 최신 운영 release 전환과 HTTPS 로그인 검수(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-012, 50번 KPI-REC-20, 사용자 운영 배포·로그인 검수 지시. 최신 main 7117dd7을 포함한 검토 커밋 05ca48f를 git archive로 배포했다. 실제 .env·원본 자료가 없는 것을 확인하고 `/opt/kini-b/releases/lg-kini-20261204-05ca48f`에 별도 venv를 만들었다. 잠금 의존성 63개 일치·pip check·CA verify-full 읽기 전용 DB gate 통과, 서비스 계정·운영 보호 조건을 적용한 별도 5102 preflight에서 live/ready와 웹·모바일·냉장고 화면 200·비인증 401을 확인한 뒤 종료했다.
+
+전환 직전 current·inactive 상태와 보호 파일 해시를 재대조했다. `/var/backups/kini-b/lg-kini-20261204-05ca48f`에 기존 runtime·unit·drop-in·current 대상·원래 inactive 상태를 보호 보존했다. rollback.py는 기본 사전 점검만 하며 --apply 때만 기존 release·파일·중지 상태로 복구한다. DB·역할·사용 원장은 복구하지 않는다. 사전 점검 통과 후 current를 새 release로 원자 전환하고 kini-b를 시작했다. 기존 단일 runtime.env와 current/.venv·deploy/api override, CA·DB 연결·세션 키·real·LangChain·Ollama·limited 150회/총 USD0.25·음성 모델 설정은 유지했다. 실행 프로세스의 보호 값 일치와 기존 설정/서비스 파일 해시 보존을 확인했다.
+
+**실제 운영 반영 완료:** kini-b active, current=lg-kini-20261204-05ca48f. 운영 5101과 기존 tailnet HTTPS에서 live/ready 200, 웹·모바일·냉장고 200을 확인했다. 정상 비밀번호 로그인 200, Secure·HttpOnly·SameSite=Strict 쿠키 및 세션 복원 200, 본인 가구·구성원·재고·식사·자료 상태 GET 200, 잘못된 비밀번호·무인증·무효 bearer 401, 임의 불일치 가구 및 query 범위 요청 403을 확인했다. Windows PC에서도 같은 HTTPS 이름으로 live 200을 확인했다. 서버는 자신의 MagicDNS 이름을 해석하지 못해 검수 프로세스에서만 해당 이름을 기존 자기 Tailscale IP로 해석했고 원래 이름의 TLS/SNI·인증서 검증을 유지했다. 시스템 DNS·Serve·포트 공개 설정은 변경하지 않았다.
+
+검수 전후 지정 계정의 모든 조회 가능한 행 해시가 동일했고 추천/조리/재고/식사/평가 쓰기 요청·로그아웃·유료 AI 호출은 하지 않았다. 원장은 누적115회·예약 USD0.1367535로 동일했다. 운영 소스는 최종 병합 코드 2a0b1e0과 동일한 코드이며 해당 Linux 회귀 81개 통과·전용 RLS 2개 skipped, 선행 JS 40개 통과 결과를 유지한다. Android 마이크·반향·안내 중 끊기·음성 확인 재추천 및 운영 HTTPS에서의 추천/조리 저장 재검수는 이번 로그인 검사에 포함되지 않는다. 활성 상태·검수 결과는 서버 `/var/tmp/kini-deploy-05ca48f/activation-result.json`·https-verification.json(보호 파일)에 보존했다.

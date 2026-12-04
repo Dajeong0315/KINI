@@ -111,3 +111,5 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 **API-ENV-008 · 승인 예산의 실제 강제** — 상위: API-ENV-006, 50번 KPI-REC-19. 2026-12-04 기존 서버 runtime의 KINI_OPENAI_BUDGET_MODE=unlimited를 발견해 변경 전 보호 사본을 보존하고 limited로 수정했다. KINI_OPENAI_TEST_MAX_CALLS=150·KINI_OPENAI_TEST_MAX_USD=0.25와 기존 원장을 유지했다. 별도 real 검수에서도 같은 제한을 강제했다. 누적115회·예약 USD0.1367535이고 원장 초기화·교체는 하지 않았다. 공개 서비스는 중지 상태이며 설정 변경이 운영 재개를 뜻하지 않는다.
 
 **2026-12-04 병합 리허설:** 재웅님의 계정 접근·운영 권한 변경과 다정님의 알레르기 검수 기록 및 회귀 검사를 함께 유지했다. 추천 엔진과 미리보기 API가 알레르기 미확인 사유를 공유하도록 맞춰, 문구가 바뀌어도 확인 안내가 일반 추천 없음으로 내려가지 않게 했다. 격리 PostgreSQL에서 계약·가구 간 접근 차단·운영 최소 권한 SQL·미리보기 통합 검사를 통과했다. 합성 계정만 사용했으며 운영 DB, 운영 역할, 배포 상태는 변경하지 않았다.
+
+**API-ENV-009 · 운영 프로세스의 보호 설정 일치 확인** — 상위: API-ENV-008, API-ENV-004, deploy KPI-DEPLOY-GUIDE-013. 2026-12-04 current를 검토 소스 05ca48f release로 바꾸고 kini-b active를 확인했다. 새 venv의 잠금 의존성 63개와 pip check·읽기 전용 DB gate가 통과했다. 실행 프로세스의 DB 연결·계약·schema·seed0·세션 키·real·LangChain·limited 예산·같은 원장 값이 보호 runtime과 일치함을 값 출력 없이 확인했다. runtime·unit·drop-in 파일은 변경 전 해시 그대로다. HTTPS 정상 로그인·쿠키 복원과 대표 인증 조회가 통과했으며 Android/브라우저 폼 조작은 별도다. 실제 자격 증명·환경 값은 Git에 넣지 않는다.
