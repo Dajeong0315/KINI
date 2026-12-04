@@ -97,3 +97,5 @@ sudo systemctl stop kini-b
 **KPI-DEPLOY-GUIDE-001 · 기록:** 배포/복구 release, 환경 변경 항목명, DB 이력, 점검 결과·실제/합성 범위를 남긴다. 비밀값은 기록하지 않는다.
 
 **DEC-DEPLOY-GUIDE-001 · 사람이 결정해야 할 것:** 대상 서버·릴리스·DB 변경·권한·외부 AI 활성화는 배포 시 확인한다. 이번 문서 정리는 실제 설치·서버 재시작을 실행하지 않는다.
+
+**KPI-DEPLOY-GUIDE-011 · 지정 계정 추천·조리 저장 검수** — 상위: KPI-DEPLOY-GUIDE-010, 50번 API-REC-09/10·KPI-REC-19. 2026-12-04 별도 서버 소스 851b7e8의 real 내부 API에서 Ollama·LangChain/OpenAI 추천 저장과 조리 생성·중복 방지·중량 수정·잘못된 수정 후 보존을 확인했다. 사용자 허용 범위는 지정 계정의 추천·조리 초안이며 재고·식사·평가·기존 기록은 보존했다. Linux 회귀 67개·JS 40개 통과, 별도 RLS DB 검사 2개 skipped. 기존 보호 runtime에서 OpenAI 예산 모드만 unlimited→limited로 맞추고 같은 원장·누적 150회·총 USD0.25를 보존했다. 변경 전 설정은 서버 root 전용으로 보존했다. 누적115회·예약 USD0.1367535이며 진단 실패 호출도 포함한다. current는 404469e, 서비스 inactive로 유지했다. 새 소스의 운영 설치·RLS/gate 재통과·HTTPS 정상 로그인·Android 검수는 미완료이며 준비/내부 검사 성공을 공개 운영 완료로 보고하지 않는다.

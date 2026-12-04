@@ -106,3 +106,5 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 **KPI-ENV-003 · 재발 검사:** `tests/test_lg_kini_contract.py`는 범위 설정 순서·허용 컬럼·트랜잭션 재적용을 검사한다. `tests/test_lg_kini_account_rls_postgres.py`는 실제 PostgreSQL의 기존 구축/권한 SQL을 사용해 무범위 목록 차단, 이름별 조회, 가구 격리, 비활성·잘못된 비밀번호 거부, 세션 복원을 검사한다. 후자는 `KINI_ACCOUNT_RLS_TEST_ADMIN_URL`이 loopback의 전용 빈 DB `kini_account_rls_test`를 가리킬 때만 실행한다. 운영 DB를 테스트 대상으로 쓰지 않는다. 환경 변수가 없으면 건너뛰므로 skipped를 검증 완료로 세지 않는다.
 
 2026-12-04 검증: 계약·배포 전 검사 40개와 임시 Docker PostgreSQL 17의 RLS 통합 검사 2개 통과. 테스트 DB에는 합성 계정만 만들고 종료 후 컨테이너를 제거했다. 실제 LG_KINI에는 읽기 조회만 수행했다. 수정은 다정님의 미병합 `fix/dajeong/lg-kini-production-followup-20261204`에 있는 인증 범위·컬럼 수정과 동일하게 맞췄으며, 실제 PostgreSQL 재발 검사를 추가했다. 이 절차는 PR #111 작성 당시의 검증 기록이다. 현재 운영·계정 검증 상태는 위 API-ENV-004~006과 배포 기록을 따른다.
+
+**API-ENV-008 · 승인 예산의 실제 강제** — 상위: API-ENV-006, 50번 KPI-REC-19. 2026-12-04 기존 서버 runtime의 KINI_OPENAI_BUDGET_MODE=unlimited를 발견해 변경 전 보호 사본을 보존하고 limited로 수정했다. KINI_OPENAI_TEST_MAX_CALLS=150·KINI_OPENAI_TEST_MAX_USD=0.25와 기존 원장을 유지했다. 별도 real 검수에서도 같은 제한을 강제했다. 누적115회·예약 USD0.1367535이고 원장 초기화·교체는 하지 않았다. 공개 서비스는 중지 상태이며 설정 변경이 운영 재개를 뜻하지 않는다.
