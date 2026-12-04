@@ -5,7 +5,7 @@ from flask import g, jsonify
 from .lg_kini_api import Conditions
 from .lg_kini_preview_api import ScopeError, api, assert_account, payload, session_required
 from .lg_kini_preview_inventory import inventory_rows
-from .lg_kini_recommendations import recommend
+from .lg_kini_recommendations import ALLERGY_STATUS_UNKNOWN_REASON, recommend
 from .lg_kini_repository import Repository, number
 from .postgres_repository import PostgresConnection
 
@@ -62,7 +62,7 @@ def recommendations():
     elif review:
         message = "후보를 골랐어요. 실제 제품 성분표와 조리 중 교차접촉을 확인해 주세요."
     elif not candidates:
-        if excluded and all("구성원 알레르기 확인 필요" in row["reasons"] for row in excluded):
+        if excluded and all(ALLERGY_STATUS_UNKNOWN_REASON in row["reasons"] for row in excluded):
             message = "선택한 가족의 알레르기 확인이 필요해요."
         elif allergy_excluded_count:
             message = "알레르기 재료가 확인된 메뉴를 제외한 뒤 현재 조건에 맞는 후보가 없어요."

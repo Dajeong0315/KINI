@@ -11,6 +11,9 @@ from .recommendation_context import missing_required, storage_priority, candidat
 from .recipe_combinations import canonical
 
 
+ALLERGY_STATUS_UNKNOWN_REASON = "함께 먹을 가족의 알레르기 정보를 먼저 확인해 주세요."
+
+
 def reference(recipe):
     return {'source':'mfds_recipe','id':recipe['id'],'release_id':recipe['release_id'], 'version':recipe['version']}
 
@@ -123,7 +126,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
         text=canonical(' '.join(names))
         if any(canonical(t) in text for t in req.get('excluded_ingredients',[])): reasons.append('사용자 제외 재료')
         for person in people:
-            if person['allergy_status']=='unknown': reasons.append('함께 먹을 가족의 알레르기 정보를 먼저 확인해 주세요.')
+            if person['allergy_status']=='unknown': reasons.append(ALLERGY_STATUS_UNKNOWN_REASON)
             if person['allergies'] and not allergies: reasons.append('알레르기가 있는 가족이 있어요. 재료와 제품 성분표를 먼저 확인해 주세요.')
             for limit in person['constraints']:
                 if not isinstance(limit,dict): reasons.append('섭취 제한 형식 확인 필요'); continue

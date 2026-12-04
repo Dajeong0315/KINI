@@ -41,7 +41,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 상위: TBL-ENV-001. `KINI_USE_OPENAI=0`, `KINI_B_EXTERNAL_APPROVED=0`, `VISION_ALLOW_LEGACY_SUPABASE_WRITE=0`, `UPLOAD_PHOTOS=false`, 외부 tracing 비활성을 유지한다. API 키·비밀번호·토큰은 모두 비어 있다. `SUPABASE_URL`은 연결 주소이며 키 설정만으로 구형 재고 쓰기를 켜지 않는다.
 
-상위: API-ENV-001. Vision 장치 연결의 `KINI_API_URL`·`KINI_ACCESS_TOKEN`·로그인 항목과 bridge의 `KINI_A_API_URL`·`KINI_A_API_TOKEN`은 기존 요청 경계가 달라 변수명을 유지한다. `OPENAI_MODEL`은 선택적 Vision 엔진, `OPENAI_RECOMMENDATION_MODEL`은 추천 설명·순위 경로의 설정이다. 이름이 비슷하다는 이유로 서로 대체하지 않는다.
+상위: API-ENV-001. Vision 장치 연결의 `KINI_API_URL`·`KINI_ACCESS_TOKEN`·로그인 항목과 bridge의 `KINI_A_API_URL`·`KINI_A_API_TOKEN`은 기존 요청 경계가 달라 변수명을 유지한다. `OPENAI_MODEL`은 선택적 Vision 엔진, `OPENAI_RECOMMENDATION_MODEL`은 추천 설명·순위 경로의 설정이다. (2026-12-04 조민준) `OPENAI_MEAL_ANALYSIS_MODEL`은 먹은 음식(글·사진) 영양 추정 경로의 설정이다(비면 `gpt-5.4-mini`). 이 경로는 사용자 지시로 `KINI_USE_OPENAI`와 관계없이 OpenAI를 기본으로 쓴다. `OPENAI_API_KEY`가 없으면 'AI 분석 설정 없음'으로 표시하고 영양값을 반영 대기로 둔다. `KINI_MEAL_ANALYZER=demo`이면 네트워크 없는 시연용 분석기를 쓴다([95번](../02_기술문서/95_먹은음식_입력_영양분석.md)). 이름이 비슷하다는 이유로 서로 대체하지 않는다.
 
 상위: TBL-ENV-001. (2026-12-03 조민준) Vision의 별도 개수 재고 경로는 LG_KINI `kini_private.stock_event`·`fridge_stock`에 Supabase Session pooler로 **Postgres 직접 연결**한다(supabase-py Data API 미사용). 이를 위해 `DB_HOST`·`DB_PORT`·`DB_NAME`·`DB_USER`·`DB_PASSWORD`·`SUPABASE_ACCOUNT_ID`·`SUPABASE_FRIDGE_ID`를 예시에 빈 값으로 추가했다. `DB_PORT`·`DB_NAME`이 비면 `5432`·`postgres`. 이 경로는 여전히 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`이고 `KINI_API_URL`·`KINI_A_API_URL`이 비어 있을 때만 켜지며, 접속 정보만으로는 활성화되지 않는다. `SUPABASE_PUBLISHABLE_KEY`·`SUPABASE_SECRET_KEY`는 이 경로에 필요 없고 사진 업로드(`UPLOAD_PHOTOS=true`)에만 쓴다. 상세는 `modules/vision/README.md` 6장.
 
@@ -81,3 +81,29 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 **API-ENV-004 · 2026-12-04 운영 설정 반영** — 상위: API-ENV-003, API-ENV-002. 사용자의 운영 전환 지시에 따라 준비한 보호 설정을 runtime.env에 반영하고 current를 lg-kini-20261204-404469e0b994 release로 전환했다. 90-lg-kini-release.conf에서 이전 EnvironmentFile 목록을 초기화하고 단일 runtime.env와 current/.venv·deploy/api 실행 경로를 적용했다. 실행 중인 프로세스의 환경을 대조해 새 프로젝트의 kini_app·verify-full TLS, lg_kini_v2·real·LangChain·persistent speech, 32자 이상 세션 키와 승인한 누적 150회·총 $0.25를 확인했다. 운영·기존 HTTPS 건강성 검수는 통과했지만 실제 계정 정보 확인 전이므로 앱 로그인·가구 접근·DB 쓰기·외부 AI 실호출·기기 검수는 미완료다. 비밀값은 출력하거나 Git에 추가하지 않았다. 복구 경로와 운영 상태는 deploy/README.md의 KPI-DEPLOY-GUIDE-006을 따른다.
 
 **API-ENV-005 · 기존 검수 자격 증명의 보호 위치** — 상위: API-ENV-004, API-ENV-002. scripts/prepare_step2_demo.py는 생성 당시의 비밀번호를 `/etc/kini-b/step2-demo.json`에 보호 저장한다. 2026-12-04 기존 파일의 계정 일치·비밀번호 존재·0600을 확인하고 원래 비밀번호를 서버 메모리에서만 사용해 분리 API 정상 로그인을 확인했다. 비밀번호 값은 Git 문서에 저장하지 않는다. 경로 확인을 위해 계정 생성 스크립트를 재실행하거나 파일을 덮어쓰지 않는다. 같은 이름이라도 다른 DB에 적용되는지는 정상 비밀번호 인증 결과로 확인하며, 이 기록은 DB 비밀번호와 앱 비밀번호를 동일하게 취급하지 않는다. 검수 범위와 현재 서비스 중지 상태는 deploy KPI-DEPLOY-GUIDE-009·008과 50번 KPI-REC-16을 따른다.
+
+
+## API-ENV-006 · 가구 계정 확인과 RLS 로그인 진단
+
+상위: API-ENV-002, [계정 정의](../02_기술문서/56_테이블정의서.md), FR-001~FR-007. 대상은 새 LG_KINI이며 담당은 DB 관리자와 앱 연결 담당이다. 2026-12-04 관리자 읽기 조회로 기존 계정과 활성 상태, 앱 역할의 컬럼 권한 및 RLS 정책을 확인했다. 실제 계정의 비밀번호 로그인·운영 배포 성공을 검증한 기록은 아니다.
+
+1. **기존 계정 확인:** 관리자는 LG_KINI 대시보드의 SQL Editor에서 아래 읽기 전용 조회를 실행한다. Table Editor의 전체 행이나 비밀번호 해시를 공유하지 않는다. 결과는 필요한 팀원에게만 전달하며 저장소에 실제 로그인 이름을 기록하지 않는다.
+
+   ```sql
+   BEGIN READ ONLY;
+   SELECT login_name, active
+   FROM kini_private.accounts
+   ORDER BY login_name;
+   ROLLBACK;
+   ```
+
+2. **앱 역할의 빈 결과 해석:** `kini_app`은 RLS 우회 권한이 없으므로 범위를 설정하지 않은 계정 목록이 비어도 계정 부재로 판단하지 않는다. 전체 목록 확인은 관리자 경로에서 수행한다. 목록을 보기 위해 RLS를 끄거나 앱 역할에 전체 계정 접근을 부여하지 않는다.
+3. **로그인 경로:** 운영 `lg_kini_v2` API는 입력 이름을 공백 제거·소문자로 정리하고 계정 SELECT 전에 `set_lg_scope(login_name=...)`를 호출한다. 서명을 검증한 세션은 계정 SELECT 전에 `set_lg_scope(account_id=...)`를 호출한다. 이때 반대쪽 범위를 비우고 `set_config(..., true)`로 현재 트랜잭션에만 적용한다. commit/rollback 뒤에는 다음 조회 전에 범위를 재적용한다. 미리보기 `app.lg_kini`와 운영 `app.main`은 서로 다른 인증 어댑터이므로 각 경로를 검증한다.
+4. **컬럼 권한:** 계정 SELECT는 필요한 컬럼을 명시한다. `SELECT *`는 `consents`, 생성·수정 일시 등 허용되지 않은 컬럼까지 요청하므로 RLS와 별개로 권한 오류가 난다. 배포 전 검사도 앱에 필요한 컬럼만 검사한다. 가구 로그인 이름·비밀번호, PostgreSQL `kini_app` 접속 비밀번호, Supabase 대시보드 로그인은 서로 다른 인증 정보다.
+5. **실패 대응:** 관리자 확인에서도 계정이 없거나 비활성이면 계정 담당자에게 확인한다. 진단 과정에서 자동 생성·재활성화·비밀번호 초기화를 실행하지 않는다. 로그인 실패 응답은 계정 존재 여부를 노출하지 않는 동일한 401을 유지한다.
+
+**KPI-ENV-006 · 재발 검사:** `tests/test_lg_kini_contract.py`는 범위 설정 순서·허용 컬럼·트랜잭션 재적용을 검사한다. `tests/test_lg_kini_account_rls_postgres.py`는 실제 PostgreSQL의 기존 구축/권한 SQL을 사용해 무범위 목록 차단, 이름별 조회, 가구 격리, 비활성·잘못된 비밀번호 거부, 세션 복원을 검사한다. 후자는 `KINI_ACCOUNT_RLS_TEST_ADMIN_URL`이 loopback의 전용 빈 DB `kini_account_rls_test`를 가리킬 때만 실행한다. 운영 DB를 테스트 대상으로 쓰지 않는다. 환경 변수가 없으면 건너뛰므로 skipped를 검증 완료로 세지 않는다.
+
+2026-12-04 검증: 계약·배포 전 검사 40개와 임시 Docker PostgreSQL 17의 RLS 통합 검사 2개 통과. 테스트 DB에는 합성 계정만 만들고 종료 후 컨테이너를 제거했다. 실제 LG_KINI에는 읽기 조회만 수행했다. 수정은 다정님의 미병합 `fix/dajeong/lg-kini-production-followup-20261204`에 있는 인증 범위·컬럼 수정과 동일하게 맞췄으며, 실제 PostgreSQL 재발 검사를 추가했다. main 반영·운영 배포·기존 계정 비밀번호 검증은 별도 확인이 필요하다.
+
+**2026-12-04 병합 리허설:** 재웅님의 계정 접근·운영 권한 변경과 다정님의 알레르기 검수 기록 및 회귀 검사를 함께 유지했다. 추천 엔진과 미리보기 API가 알레르기 미확인 사유를 공유하도록 맞춰, 문구가 바뀌어도 확인 안내가 일반 추천 없음으로 내려가지 않게 했다. 격리 PostgreSQL에서 계약·가구 간 접근 차단·운영 최소 권한 SQL·미리보기 통합 검사를 통과했다. 합성 계정만 사용했으며 운영 DB, 운영 역할, 배포 상태는 변경하지 않았다.
