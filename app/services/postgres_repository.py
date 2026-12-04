@@ -35,8 +35,26 @@ class PostgresConnection:
 
     def __init__(self, connection):
         self._connection = connection
+        self._lg_scope = None
+        self._lg_scope_pending = False
+
+    def set_lg_scope(self, *, account_id=None, login_name=None):
+        """Use transaction-local RLS context; never leave scope on a pooled session."""
+        if (account_id is None) == (login_name is None):
+            raise ValueError('Exactly one LG account or login scope is required')
+        self._lg_scope = (account_id or '', login_name or '')
+        self._lg_scope_pending = True
+        self._ensure_lg_scope()
+
+    def _ensure_lg_scope(self):
+        if self._lg_scope_pending:
+            self._connection.execute(
+                "SELECT set_config('kini.account_id', %s, true), "
+                "set_config('kini.login_name', %s, true)", self._lg_scope)
+            self._lg_scope_pending = False
 
     def execute(self, query, params=()):
+        self._ensure_lg_scope()
         query = _qmark_to_postgres(query)
         match = re.match(r"\s*INSERT\s+INTO\s+([a-z_]+)\s*\([^)]*\)", query, re.I)
         if match and "RETURNING" not in query.upper() and match.group(1) in {"households", "members", "ingredients", "inventory_items", "inventory_events", "meal_sessions", "recipes", "recommendation_requests", "recommendation_feedback", "preference_evidence", "inferred_preferences", "meal_records", "meal_record_items", "cooking_sessions"}:
@@ -44,18 +62,26 @@ class PostgresConnection:
         return PostgresCursor(self._connection.execute(query, params))
 
     def executemany(self, query, params_seq):
+        self._ensure_lg_scope()
         with self._connection.cursor() as cursor:
             cursor.executemany(_qmark_to_postgres(query), params_seq)
             return cursor
 
     def cursor(self, *args, **kwargs):
+        self._ensure_lg_scope()
         return self._connection.cursor(*args, **kwargs)
 
     def commit(self):
-        return self._connection.commit()
+        try:
+            return self._connection.commit()
+        finally:
+            self._lg_scope_pending = self._lg_scope is not None
 
     def rollback(self):
-        return self._connection.rollback()
+        try:
+            return self._connection.rollback()
+        finally:
+            self._lg_scope_pending = self._lg_scope is not None
 
     def close(self):
         return self._connection.close()
@@ -65,9 +91,9 @@ class PostgresConnection:
 
     def __exit__(self, exc_type, exc_value, traceback):
         if exc_type is None:
-            self._connection.commit()
+            self.commit()
         else:
-            self._connection.rollback()
+            self.rollback()
         return False
 
 
