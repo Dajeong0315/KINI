@@ -1,5 +1,7 @@
 # LG_KINI 초기 구축 SQL
 
+**TBL-VOICE-REF-02 · 추천 음성 대화 후속 설계(2026-12-04)** — 상위 USER-85, FR-166·FR-191. [96 설계·SQL·검증](../../docs/02_기술문서/96_추천_음성대화_DB_설계.md)은 3개 대화 테이블·가구 RLS·30일 보관을 정의한 미적용 참조다. 아래 적용 이력과 구분한다. 운영 적용자는 새 migration을 생성·검토하고 정리 작업을 준비한 뒤 별도 적용하며, 기존 앱 실행기나 installer가 자동 실행하지 않는다.
+
 이 디렉터리는 새 Supabase 프로젝트 `LG_KINI`에 적용된 SQL의 보관본이다. 기존 팀 앱은 `scripts/run_migrations.py`에서 `app/db/migrations/*.sql`을 읽는다. 새 프로젝트용 파일은 그 경로와 Supabase CLI 기본 마이그레이션 경로 밖에 둔다.
 
 | 적용 순서 | 파일 | 내용 |
