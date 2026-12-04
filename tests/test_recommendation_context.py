@@ -99,6 +99,71 @@ def test_refinement_preserves_scope_resets_more_and_asks_when_vague():
         refine(base,'prompt injection',parser=lambda *_:dict(clarification='none',household_id=99))
 
 
+@pytest.mark.parametrize('text,minutes',[
+    ('20분으로 바꿔줘',20),('조리 시간은 20분으로 해줘',20),
+    ('조리시간 30분으로 바꿔줘',30),('조리 제한 시간을 40분으로 바꿔주세요',40),
+    ('시간은 20분 이내로 해주세요',20),('이십 분으로 바꿔줘',20),
+    ('조리 시간은 삼십 분으로 해줘',30),('사십 분',40),('백이십 분 이내로 해줘',120),
+    ('제한 시간은 이백사십 분으로 해줘',240),
+])
+def test_explicit_time_phrases_never_wait_for_the_model(monkeypatch,text,minutes):
+    from app.services import recommendation_refinement as module
+    monkeypatch.setattr(module,'local_intent',lambda *_:pytest.fail('Unnecessary model request'))
+    base=dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=10,
+        required_ingredients=['두부'],excluded_ingredients=['새우'],nutrition_focus=['higher_fiber'])
+    before=deepcopy(base);result=refine(base,text)
+    assert result['status']=='conditions_proposed'
+    assert result['conditions']['cook_time_limit_minutes']==minutes
+    assert result['changed_fields']==['cook_time_limit_minutes']
+    for key in ('household_id','participant_ids','meal_type','required_ingredients','excluded_ingredients','nutrition_focus'):
+        assert result['conditions'][key]==base[key]
+    assert base==before
+
+
+@pytest.mark.parametrize('text,focus',[
+    ('식이섬유 많은 메뉴 추천해줘','higher_fiber'),
+    ('식이섬유가 많은 메뉴로 추천해주세요','higher_fiber'),
+    ('단백질이 높은 메뉴 추천해줘','higher_protein'),
+    ('나트륨 낮은 메뉴 추천해주세요','lower_sodium'),
+    ('식이섬유를 늘려줘','higher_fiber'),('탄수화물을 줄여줘','lower_carbohydrate'),
+])
+def test_explicit_nutrition_requests_never_wait_for_the_model(monkeypatch,text,focus):
+    from app.services import recommendation_refinement as module
+    monkeypatch.setattr(module,'local_intent',lambda *_:pytest.fail('Unnecessary model request'))
+    result=refine(dict(household_id=1,participant_ids=[1],meal_type='dinner'),text)
+    assert result['status']=='conditions_proposed'
+    assert result['conditions']['nutrition_focus']==[focus]
+
+
+def test_explicit_combined_changes_keep_unmentioned_conditions(monkeypatch):
+    from app.services import recommendation_refinement as module
+    monkeypatch.setattr(module,'local_intent',lambda *_:pytest.fail('Unnecessary model request'))
+    result=refine(dict(household_id=1,participant_ids=[1],meal_type='dinner',
+        required_ingredients=['두부'],excluded_ingredients=['새우'],nutrition_focus=['higher_fiber']),
+        '조리 시간은 20분으로 그리고 단백질 많은 메뉴 추천해줘')
+    assert result['status']=='conditions_proposed'
+    assert result['conditions']['cook_time_limit_minutes']==20
+    assert result['conditions']['nutrition_focus']==['higher_fiber','higher_protein']
+    assert result['conditions']['required_ingredients']==['두부']
+    assert result['conditions']['excluded_ingredients']==['새우']
+
+
+@pytest.mark.parametrize('text',[
+    '20분 말고 30분으로 바꿔줘','조리시간은 20분 이상으로 해줘',
+    '20분으로 하되 매운 메뉴는 빼줘','식이섬유 많은 메뉴는 싫어',
+    '조리시간은 1.5분으로 해줘','조리시간은 1,5분으로 해줘','0분으로 해줘',
+    '241분으로 해줘','1020분으로 해줘','삼삼분으로 해줘',
+])
+def test_ambiguous_negative_or_unhandled_text_is_not_partially_applied(monkeypatch,text):
+    from app.services import recommendation_refinement as module
+    calls=[]
+    monkeypatch.setattr(module,'local_intent',lambda text,*_:(calls.append(text) or {'clarification':'unsupported'}))
+    result=refine(dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=40),text)
+    assert calls==[text]
+    assert result['status']=='clarification_required' and result['changed_fields']==[]
+    assert result['conditions']['cook_time_limit_minutes']==40
+
+
 def test_learning_needs_independent_days_not_replayed_consumption(db):
     for _ in range(10):
         add_evidence(db,1,1,'conversation','ingredient','당근','prefer',observed_at='2026-12-02T12:00:00+09:00')
