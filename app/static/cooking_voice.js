@@ -4,7 +4,7 @@
   const formats = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"];
 
   window.createCookingVoice = function ({
-    transport, apiRequest, recipeExternalId, cookingSessionId, onStatus, onEnd, onUnauthorized,
+    transport, apiRequest, recipeExternalId, cookingSessionId, onStatus, onEnd, onUnauthorized, onTranscript,
     listenImmediately = false, onError,
     turnTimeoutMs = 20000,
     allowInterruption = false,
@@ -167,11 +167,22 @@
     async function runTurn(action, recording) {
       onStatus(action === "start" ? "음성 안내 연결 중…" : "음성을 확인하는 중…", answer);
       timeout = setTimeout(() => fail(new Error("Voice API timed out.")), Math.min(60000,Math.max(1000,turnTimeoutMs)));
+      let transcriptShown = false;
+      let turnPending = true;
+      const publishTranscript = onTranscript && action === "utterance" ? value => {
+        if (!turnPending || !isActive() || transcriptShown || typeof value !== "string" || value.length > 1000) return;
+        const text = value.trim();
+        if (!text) return;
+        transcriptShown = true;
+        onTranscript(text);
+      } : undefined;
       try {
         const reply = await transport({
           action, recipeExternalId, cookingSessionId, state, recording, signal: request.signal, apiRequest,
+          ...(publishTranscript ? { onTranscript: publishTranscript } : {}),
         });
         if (!isActive()) return;
+        publishTranscript?.(reply.transcript);
         state = reply.state;
         answer = reply.answer || "";
         const shouldListen = reply.audio?.listen === true && state?.mode !== 'ended';
@@ -181,6 +192,7 @@
       } catch (error) {
         fail(error);
       } finally {
+        turnPending = false;
         clearTimeout(timeout);
       }
     }

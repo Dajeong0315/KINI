@@ -84,6 +84,11 @@ def index():
     return render_template("index.html", model=configured_model(), device_mode=device_mode)
 
 
+@app.get("/voice-test")
+def voice_test():
+    return render_template("voice_test.html")
+
+
 @app.get("/api/inventory")
 def get_inventory():
     try:

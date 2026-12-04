@@ -223,6 +223,13 @@
 .recommendation-notice .scenario-status button { margin-left: 10px; }
 .recommendation-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .menu-voice-toggle[aria-pressed="true"]:not(:disabled) { background: var(--selected); border-color: var(--gold-edge); }
+.voice-transcript { padding: 12px 14px; border: 1px solid var(--gold-edge); border-radius: 12px; background: var(--selected); color: var(--ink); }
+.voice-transcript strong { color: var(--brown); font-size: .85rem; }
+.voice-transcript p { margin: 4px 0 0; font-weight: 700; overflow-wrap: anywhere; }
+.voice-file-test { max-width: 600px; padding: 24px 16px; margin: 0 auto; display: grid; gap: 14px; }
+.voice-file-test form { display: grid; gap: 10px; }
+.voice-file-test form button { justify-self: start; }
+.voice-file-test section p { overflow-wrap: anywhere; }
 .menu-voice-icon {
   position: relative;
   display: inline-block;

@@ -7,8 +7,10 @@
   const views = [...document.querySelectorAll("[data-view]")];
   const intakeDraft = {};
   const publicRecipes = { status: "idle", page: null, offset: 0 };
-  const menuVoice = { capture: null, label: "", message: "" };
-  const sharedRecipeId = new URLSearchParams(location.search).get('recipe');
+  const menuVoice = { capture: null, label: "", message: "", transcript: "" };
+  const query = new URLSearchParams(location.search);
+  const sharedRecipeId = query.get('recipe');
+  const showVoiceTranscript = query.get("voice_test") === "1";
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
   const inventoryDefaults = { query: "", category: "all", storageOrder: "default", page: 1 };
   const inventoryView = { ...inventoryDefaults };
@@ -203,6 +205,10 @@
       render();
     }
   }
+  function screenUrl(device, view) {
+    return `/${device}${showVoiceTranscript ? "?voice_test=1" : ""}#${view}`;
+  }
+
   function go(name, { historyEntry = true } = {}) {
     const next = views.some((v) => v.dataset.view === name) ? name : "home";
     if (current !== next) {
@@ -214,7 +220,7 @@
       current = next;
       errorMessage = "";
       errorStatus = 0;
-      if (historyEntry) history.pushState(null, "", `/${$("#app-shell").dataset.device}#${current}`);
+      if (historyEntry) history.pushState(null, "", screenUrl($("#app-shell").dataset.device, current));
     }
     render();
     $("#main-content").focus({ preventScroll: true });
@@ -761,6 +767,22 @@
       sharedBasis ? `${row.amount} ${unit}` : `${row.amount} ${unit} · ${basis(row)}`);
   }
 
+  function voiceTranscriptBox(id) {
+    const box = node("div", undefined, "voice-transcript");
+    box.id = id;
+    box.hidden = true;
+    box.setAttribute("role", "status");
+    box.append(node("strong", "음성 인식 결과"), node("p"));
+    return box;
+  }
+
+  function displayVoiceTranscript(id, text) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    box.hidden = !text;
+    box.lastElementChild.textContent = text;
+  }
+
   function updateMenuVoice() {
     const toggle = $("#menu-voice-toggle");
     if (!toggle) return;
@@ -770,13 +792,15 @@
     const status = $("#recommendation-status");
     if (!status.hidden)
       status.textContent = menuVoice.message || s.result?.message || messages[s.result?.status] || "";
+    displayVoiceTranscript("menu-voice-transcript", menuVoice.transcript);
   }
 
-  function stopMenuVoice({ preserveDialogue = false } = {}) {
+  function stopMenuVoice({ preserveDialogue = false, preserveTranscript = false } = {}) {
     if (!preserveDialogue) recommendationConversation.turns = [];
-    if (!menuVoice.capture && !menuVoice.message) return;
+    if (!menuVoice.capture && !menuVoice.message && !menuVoice.transcript) return;
     menuVoice.capture?.stop();
     Object.assign(menuVoice, { capture: null, label: "", message: "" });
+    if (!preserveTranscript) menuVoice.transcript = "";
     updateMenuVoice();
   }
 
@@ -787,6 +811,7 @@
     }
     const transport = window.KiniMenuVoiceApi;
     menuVoice.message = "";
+    menuVoice.transcript = "";
     menuVoice.capture = window.createCookingVoice({
       listenImmediately: true,
       turnTimeoutMs: 60000,
@@ -820,17 +845,21 @@
         }
         return reply;
       },
+      onTranscript: showVoiceTranscript ? text => {
+        menuVoice.transcript = text;
+        displayVoiceTranscript("menu-voice-transcript", text);
+      } : undefined,
       onStatus(message, _answer, finished) {
         if (finished) {
-          stopMenuVoice();
+          stopMenuVoice({ preserveTranscript: true });
           return;
         }
         menuVoice.label = message;
         updateMenuVoice();
       },
-      onEnd: stopMenuVoice,
+      onEnd: () => stopMenuVoice({ preserveTranscript: true }),
       onError(error) {
-        stopMenuVoice();
+        stopMenuVoice({ preserveTranscript: true });
         menuVoice.message = ["NotAllowedError", "SecurityError", "NotFoundError"].includes(error?.name)
           ? "마이크를 사용할 수 없어요. 브라우저 권한을 확인해 주세요."
           : error instanceof KINIAPI.APIError ? error.message : "음성으로 메뉴를 변경하지 못했어요. 다시 시도해 주세요.";
@@ -892,6 +921,7 @@
     title.append(voice);
     const resultSection = hasRecommendations ? root : node("section", undefined, "card scenario-section");
     resultSection.append(title);
+    if (showVoiceTranscript) resultSection.append(voiceTranscriptBox("menu-voice-transcript"));
     if (!hasRecommendations) root.append(resultSection);
     updateMenuVoice();
     if (!hasRecommendations) {
@@ -1297,7 +1327,9 @@
 
   function stopCookingVoice() {
     const guide = cookingGuide;
-    if (!guide?.voice) return;
+    if (!guide) return;
+    guide.voiceTranscript = "";
+    if (!guide.voice) return;
     guide.voice.stop();
     guide.voice = null;
     guide.voiceStatus = { message: "음성 안내가 중지되었어요.", answer: "", canRetry: true };
@@ -1334,6 +1366,11 @@
       apiRequest: api.request,
       recipeExternalId: guide.recipeExternalId,
       cookingSessionId: guide.cookingSessionId,
+      onTranscript: showVoiceTranscript ? text => {
+        if (cookingGuide !== guide) return;
+        guide.voiceTranscript = text;
+        displayVoiceTranscript("cooking-voice-transcript", text);
+      } : undefined,
       onStatus(message, answer, canRetry = false) {
         guide.voiceStatus = { message, answer, canRetry };
         showCookingVoiceStatus(guide);
@@ -1354,6 +1391,7 @@
     if (!status || cookingGuide !== guide) return;
     const { message = "음성 안내를 준비하고 있어요.", answer, canRetry } = guide.voiceStatus || {};
     status.textContent = message;
+    displayVoiceTranscript("cooking-voice-transcript", guide.voiceTranscript || "");
     const caption = $("#cooking-voice-answer");
     caption.textContent = answer || "";
     caption.hidden = !answer;
@@ -1377,7 +1415,9 @@
     caption.id = "cooking-voice-answer";
     const retry = button("음성 다시 시작", () => startCookingVoice(guide));
     retry.id = "cooking-voice-retry";
-    voice.append(status, caption, retry);
+    voice.append(status);
+    if (showVoiceTranscript) voice.append(voiceTranscriptBox("cooking-voice-transcript"));
+    voice.append(caption, retry);
     showCookingVoiceStatus(guide);
     const steps = node("div");
     steps.id = "cooking-guide-steps";
@@ -2905,7 +2945,7 @@
     const main = $("#main-content");
     const root = views.find(view => view.dataset.view === current);
     const section = root.dataset.parentView || current;
-    history.replaceState(null, "", `/${shell.dataset.device}#${current}`);
+    history.replaceState(null, "", screenUrl(shell.dataset.device, current));
     document.title = `KINI · ${screenNames[section]}`;
     main.setAttribute("aria-label", screenNames[section]);
     for (const view of views) {
@@ -2995,7 +3035,7 @@
     const device = choice?.dataset.deviceChoice;
     if (busy || !device || device === $("#app-shell").dataset.device) return;
     setDevice(device);
-    history.pushState(null, "", `/${device}#${current}`);
+    history.pushState(null, "", screenUrl(device, current));
   });
   const explicit = ["/fridge", "/mobile"].includes(location.pathname)
     ? location.pathname.slice(1)
