@@ -106,7 +106,16 @@ def register_package_item(name: str) -> str:
         hit = ocr_names.find_word([ocr_names.Fragment(text, 1.0, (0, 0, 1, 1))], config.FOOD_WORDS, config.OCR_FUZZY_MIN)
         return hit[0] if hit else None
 
+    generic = getattr(config, "OCR_GENERIC_NAME_WORDS", set())
+
+    def generic_only(text):                     # 흔한 낱말로만 된 이름 ('Cake', '초코 과자')
+        words = text.lower().split()
+        return bool(words) and all(w in generic for w in words)
+
     mine = food_of(name)
+    new_generic = generic_only(name)
+    contained_in = []                           # 흔한 낱말 이름이 들어 있는 기존 포장들
+    best = None                                 # (점수, item_id, 더 완전한 이름인지) — 여럿 맞으면 가장 가까운 것
     for k, v in config.ITEMS.items():          # 실행 중 생긴 포장 이름과 비슷하면 합침
         if not v.get("package"):
             continue
@@ -114,9 +123,31 @@ def register_package_item(name: str) -> str:
         if mine and other and mine != other:    # 다른 식품 ('참치' ≠ '고추참치') 은 합치지 않음
             continue
         o = _name_key(v["name"])
-        if (min(len(o), len(t)) >= 3 and (o in t or t in o)) or \
-                difflib.SequenceMatcher(None, o, t).ratio() >= config.OCR_NAME_MERGE_RATIO:
-            return k
+        if min(len(o), len(t)) >= 3 and (o in t or t in o):
+            if generic_only(v["name"]):         # 'Cake' 가 'Custard Cake' 를 빨아들이지 않음 → 따로 품목
+                continue
+            if new_generic:                     # 'Cake' 만 읽힘 → 들어 있는 포장이 하나뿐일 때만 (아래)
+                contained_in.append(k)
+                continue
+            # 포함 관계: 두 이름의 길이가 가까울수록 같은 제품 ('Kremlo Custard Cake' 는 'Custard Cake' 보다 'Kremlo Custard' 쪽)
+            score = (2, min(len(o), len(t)) / max(len(o), len(t)))
+            cand = (score, k, o in t and len(t) > len(o))
+        else:
+            r = difflib.SequenceMatcher(None, o, t).ratio()
+            if r < config.OCR_NAME_MERGE_RATIO:
+                continue
+            cand = ((1, r), k, False)
+        if best is None or cand[0] > best[0]:
+            best = cand
+    if best is not None:
+        _, k, fuller = best
+        if fuller:                              # 더 완전하게 읽음 ('Custard' → 'Custard Cake'): 같은 품목, 이름만 갱신
+            v = config.ITEMS[k]                 #   (id 는 그대로 → 전/후 사진에서 한쪽만 짧게 읽혀도 같은 품목)
+            v["name"] = name.strip()
+            v["description"] = f"packaged food read by OCR: {name.strip()}"
+        return k
+    if len(contained_in) == 1:
+        return contained_in[0]
     k = "pkg_" + hashlib.sha1(t.encode("utf-8")).hexdigest()[:8]
     config.ITEMS[k] = {"name": name.strip(), "description": f"packaged food read by OCR: {name.strip()}",
                        "user": True, "package": True}       # user: 검색어가 없는 품목 (YOLOE 에 넣지 않음)
@@ -931,6 +962,36 @@ class YoloComparer:
             out.append([box[0], a, box[2], b] if vertical else [a, box[1], b, box[3]])
         return out
 
+    def _pick_owner(self, owners):
+        """글자를 줄 상자 고르기: 포장류 우선, 그다음 가장 작은 상자.
+        단 신뢰도 낮은 상자(OBJECT_MIN_CONF 미만)가 신뢰도 높은 상자에 '걸쳐' 있으면(대부분이 그 안에 들어 있지 않음
+        = 안쪽의 다른 물건이 아니라 헛잡은 부분 상자) 높은 상자를 씀
+        (실측: 'Custard Cake' 포장 위쪽 절반 + 뒤 배경을 'box' 0.21 로 잡아 'Custard' 를 가져감)"""
+        strong = [d for d in owners if d["s"] >= config.OBJECT_MIN_CONF]
+        if strong:
+            owners = strong + [d for d in owners if d["s"] < config.OBJECT_MIN_CONF
+                               and any(self._inside(d["box"], o["box"]) >= 0.8 for o in strong)]
+        produce = lambda d: d["kind"] == "item" and ITEM_IDS[d["ref"]] in config.PRODUCE_LABELS
+        return min(owners, key=lambda d: (produce(d), (d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1])))
+
+    def _assign_fragments(self, cands, whole):
+        """사진 전체 OCR 조각 → 후보 상자. 붙어 있는 글씨 덩어리(두 줄 제목 'Custard' / 'Cake')는 나누지 않고
+        덩어리 전체를 감싸는 상자에 줌 → 다른 물건이 겹쳐 있어도 'Custard' 와 'Cake' 가 서로 다른 물건이 되지 않음.
+        덩어리를 다 감싸는 상자가 없으면 예전처럼 조각마다 감싸는 상자에."""
+        import ocr_names
+
+        free = [d for d in cands if d["ocr"] != "cached"]
+        for block in ocr_names.text_blocks(whole, min_conf=config.OCR_MIN_CONF):
+            if len(block) > 1:
+                owners = [d for d in free if all(self._inside(f.box, d["box"]) >= 0.7 for f in block)]
+                if owners:
+                    self._pick_owner(owners)["frags"].extend(block)
+                    continue
+            for f in block:
+                owners = [d for d in free if self._inside(f.box, d["box"]) >= 0.7]
+                if owners:
+                    self._pick_owner(owners)["frags"].append(f)
+
     def _distinct_hits(self, hits):
         """같은 위치(겹치는 조각)는 하나로 → 서로 다른 위치에 쓰인 횟수."""
         keep = []
@@ -989,11 +1050,7 @@ class YoloComparer:
         whole = []
         if ocr_on and need:
             whole = self._ocr_whole(frame)
-            produce = lambda d: d["kind"] == "item" and ITEM_IDS[d["ref"]] in config.PRODUCE_LABELS
-            for f in whole:                                   # 조각을 감싸는 후보 상자 중 포장류 우선, 그다음 가장 작은 상자
-                owners = [d for d in cands if d["ocr"] != "cached" and self._inside(f.box, d["box"]) >= 0.7]
-                if owners:
-                    min(owners, key=lambda d: (produce(d), (d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1])))["frags"].append(f)
+            self._assign_fragments(cands, whole)
             for i, d in enumerate(cands):
                 if d["ocr"] != "cached":
                     d["ocr"] = "read"
