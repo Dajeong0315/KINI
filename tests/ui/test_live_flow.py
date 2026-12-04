@@ -85,6 +85,23 @@ def request_recommend(page):
     page.locator('body[aria-busy=false]').wait_for()
 
 
+def test_family_allergy_summary_distinguishes_confirmed_none_from_unknown(live,browser_page):
+    base,_=live
+    page=browser_page
+    def allergy_states(route):
+        response=route.fetch()
+        body=response.json()
+        assert len(body['members'])>=2
+        body['members'][0].update(allergies=[],allergy_status='none')
+        body['members'][1].update(allergies=[],allergy_status='unknown')
+        route.fulfill(response=response,json=body)
+    page.route('**/api/households/1',allergy_states)
+    page.goto(base+'/mobile#profile')
+    sign_in(page)
+    page.get_by_text('없다고 확인했어요',exact=True).wait_for()
+    assert page.get_by_text('아직 확인하지 않았어요',exact=True).is_visible()
+
+
 @pytest.mark.parametrize('mode', ['lg_kini_v2', 'lg_kini_preview'])
 def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mode):
     base, _ = live
