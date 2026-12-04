@@ -4,9 +4,9 @@
 
 | 적용 순서 | 파일 | 내용 |
 | --- | --- | --- |
-| 1 | [20261203060210_kini_greenfield.sql](./20261203060210_kini_greenfield.sql) | 업무 스키마·카탈로그·가족과 재고·출처 관리, RLS와 역할 권한 |
-| 2 | [20261203063927_kini_nutrition_fiber_jsonb.sql](./20261203063927_kini_nutrition_fiber_jsonb.sql) | 식이섬유를 영양 JSON으로 이관하고 조건이 맞는 기존 음식 영양을 보완 |
-| 3 | [20261203080228_kini_recipe_time_details.sql](./20261203080228_kini_recipe_time_details.sql) | 총 시간 생성열·근거 3컬럼 추가 및 레시피 1,152건 예상시간 보완 |
+| 1 | [20261203060210_kini_greenfield.sql](20261203060210_kini_greenfield.sql) | 업무 스키마·카탈로그·가족과 재고·출처 관리, RLS와 역할 권한 |
+| 2 | [20261203063927_kini_nutrition_fiber_jsonb.sql](20261203063927_kini_nutrition_fiber_jsonb.sql) | 식이섬유를 영양 JSON으로 이관하고 조건이 맞는 기존 음식 영양을 보완 |
+| 3 | [20261203080228_kini_recipe_time_details.sql](20261203080228_kini_recipe_time_details.sql) | 총 시간 생성열·근거 3컬럼 추가 및 레시피 1,152건 예상시간 보완 |
 
 최초 세 버전과 아래 4번 버전 모두 실제 `LG_KINI`의 Supabase 마이그레이션 이력에 등록돼 있다. 적용된 DB의 이력을 다시 확인하고 필요한 후속 변경만 새 버전으로 작성한다.
 

@@ -6,11 +6,31 @@
   window.createCookingVoice = function ({
     transport, apiRequest, recipeExternalId, cookingSessionId, onStatus, onEnd, onUnauthorized,
     listenImmediately = false, onError,
+    turnTimeoutMs = 20000,
+    allowInterruption = false,
   }) {
     const request = new AbortController();
     const isActive = () => !request.signal.aborted;
     let context, microphone, recorder, analyser, samples, timer, timeout, player, state;
     let chunks = [], answer = "";
+    let spoken;
+    let speaking = false, playbackEpoch = 0, recordingAccepted = true;
+
+    function cancelOutput() {
+      playbackEpoch++;
+      speaking = false;
+      if (player) {
+        player.onended = null;
+        try { player.stop(); } catch {}
+        player.disconnect();
+        player = null;
+      }
+      if (spoken) {
+        spoken.onend = spoken.onerror = null;
+        window.speechSynthesis.cancel();
+        spoken = null;
+      }
+    }
 
     function stop() {
       if (!isActive()) return;
@@ -18,7 +38,7 @@
       clearInterval(timer);
       clearTimeout(timeout);
       if (recorder?.state === "recording") recorder.stop();
-      player?.disconnect();
+      cancelOutput();
       microphone?.getTracks().forEach(track => track.stop());
       if (context && context.state !== "closed") context.close().catch(() => {});
       chunks = [];
@@ -39,26 +59,35 @@
     }
 
     function listen() {
-      onStatus(state?.mode === "paused" ? "재개 명령 대기 중" : "듣는 중", answer);
-      let started = 0, lastSpeech = 0;
+      if (timer || !isActive()) return;
+      if (!speaking) onStatus(state?.mode === "paused" ? "재개 명령 대기 중" : "듣는 중", answer);
+      let started = 0, lastSpeech = 0, speechSince = 0;
       timer = setInterval(() => {
         analyser.getFloatTimeDomainData(samples);
         let energy = 0;
         for (const sample of samples) energy += sample * sample;
         const now = performance.now();
-        if (Math.sqrt(energy / samples.length) >= 0.015) {
+        if (Math.sqrt(energy / samples.length) >= (speaking ? 0.03 : 0.015)) {
+          if (!speechSince || now-lastSpeech>100) speechSince=now;
           lastSpeech = now;
           if (recorder.state === "inactive") {
             try {
               recorder.start();
               started = now;
+              recordingAccepted = !speaking;
             } catch (error) {
               fail(error);
             }
           }
+          if (speaking && allowInterruption && state?.mode!=='ended' && now-speechSince>=90) {
+            recordingAccepted = true;
+            cancelOutput();
+            onStatus("듣는 중 · 말씀으로 조건을 고쳐 주세요", answer);
+          }
         }
         if (recorder.state === "recording" && (now - lastSpeech >= 700 || now - started >= 9000)) {
           clearInterval(timer);
+          timer = null;
           recorder.stop();
         }
       }, 35);
@@ -66,11 +95,18 @@
 
     function afterPlayback(shouldListen) {
       if (!isActive()) return;
+      speaking = false;
+      if (recorder?.state === 'recording' && !recordingAccepted) {
+        clearInterval(timer); timer = null;
+        recorder.stop();
+        return;
+      }
       if (shouldListen) {
         listen();
       } else {
         stop();
         onStatus("음성 안내가 종료되었어요.", answer, true);
+        if (state?.mode === 'ended') onEnd();
       }
     }
 
@@ -80,38 +116,67 @@
       player = context.createBufferSource();
       player.buffer = buffer;
       player.connect(context.destination);
+      const epoch=++playbackEpoch;
+      speaking=true;
       player.onended = () => {
+        if (epoch!==playbackEpoch || !isActive()) return;
         player = null;
         afterPlayback(shouldListen);
       };
       player.start();
       onStatus("음성 안내 중", answer);
+      if (allowInterruption && shouldListen) listen();
+    }
+
+    function speakLocal(shouldListen) {
+      // Only OS/browser voices explicitly marked local. Never use a remote
+      // speech service as an implicit fallback for private condition dialogue.
+      const voice = window.speechSynthesis?.getVoices().find(v => v.localService===true && /^ko(?:-|$)/i.test(v.lang));
+      if (!voice || !window.SpeechSynthesisUtterance || !answer) {
+        afterPlayback(shouldListen);
+        return;
+      }
+      spoken = new window.SpeechSynthesisUtterance(answer);
+      const epoch=++playbackEpoch;
+      speaking=true;
+      spoken.voice = voice;
+      spoken.lang = voice.lang;
+      spoken.onend = spoken.onerror = () => {
+        if (epoch!==playbackEpoch || !isActive()) return;
+        spoken = null;
+        afterPlayback(shouldListen);
+      };
+      try {
+        window.speechSynthesis.speak(spoken);
+        onStatus("음성 안내 중", answer);
+        if (allowInterruption && shouldListen) listen();
+      } catch {
+        spoken = null;
+        afterPlayback(shouldListen);
+      }
     }
 
     function handleRecording() {
       if (!isActive()) return;
       const recording = new Blob(chunks, { type: recorder.mimeType });
       chunks = [];
-      if (recording.size) runTurn("utterance", recording);
+      if (recording.size && recordingAccepted) runTurn("utterance", recording);
       else listen();
     }
 
     async function runTurn(action, recording) {
       onStatus(action === "start" ? "음성 안내 연결 중…" : "음성을 확인하는 중…", answer);
-      timeout = setTimeout(() => fail(new Error("Voice API timed out.")), 20000);
+      timeout = setTimeout(() => fail(new Error("Voice API timed out.")), Math.min(60000,Math.max(1000,turnTimeoutMs)));
       try {
         const reply = await transport({
           action, recipeExternalId, cookingSessionId, state, recording, signal: request.signal, apiRequest,
         });
         if (!isActive()) return;
         state = reply.state;
-        if (state?.mode === "ended") {
-          onEnd();
-          return;
-        }
         answer = reply.answer || "";
-        const shouldListen = reply.audio?.listen === true;
+        const shouldListen = reply.audio?.listen === true && state?.mode !== 'ended';
         if (reply.speech) await play(reply.speech, shouldListen);
+        else if (reply.audio?.local_text) speakLocal(shouldListen);
         else afterPlayback(shouldListen);
       } catch (error) {
         fail(error);

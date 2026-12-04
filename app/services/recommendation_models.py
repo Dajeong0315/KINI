@@ -11,6 +11,18 @@ class RecommendationRequest(BaseModel):
     purchase_allowed: bool = False
     desired_menu: Optional[str] = None
     excluded_ingredients: List[str] = Field(default_factory=list)
+    required_ingredients: list[Annotated[str, Field(strict=True, min_length=1, max_length=60, pattern=r'^[가-힣A-Za-z][가-힣A-Za-z ·()\-]*$')]] = Field(default_factory=list, max_length=20)
+    nutrition_focus: list[Literal['higher_protein','higher_fiber','lower_sodium','lower_carbohydrate']] = Field(default_factory=list, max_length=4)
+
+    @model_validator(mode='after')
+    def required_ingredient_conditions(self):
+        from .recipe_combinations import canonical
+        names = [canonical(name) for name in self.required_ingredients]
+        if any(not name for name in names) or len(names) != len(set(names)):
+            raise ValueError('필수 재료는 중복 없이 입력해 주세요.')
+        if set(names) & {canonical(name) for name in self.excluded_ingredients}:
+            raise ValueError('같은 재료를 필수 포함과 제외로 함께 지정할 수 없습니다.')
+        return self
     excluded_recipe_ids: List[int] = Field(default_factory=list)
     excluded_catalog_recipe_ids: List[Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=list, max_length=200)
 

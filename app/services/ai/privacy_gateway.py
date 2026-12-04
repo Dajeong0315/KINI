@@ -101,6 +101,8 @@ class PrivacyGateway:
         self._required = required
 
     def prepare(self, request: dict[str, Any], rule_result: dict[str, Any]) -> PrivacyDecision:
+        if request.get('required_ingredients') and any(not c.get('required_ingredients_verified') for c in rule_result.get('recommendations', [])):
+            return PrivacyDecision('privacy_blocked', reason='required_ingredient_not_verified')
         unsafe = _unsafe_source_field(request)
         if unsafe:
             return PrivacyDecision("privacy_blocked", reason=f"forbidden_source:{unsafe}")

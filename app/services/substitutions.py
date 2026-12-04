@@ -32,7 +32,7 @@ class Pair(BaseModel):
     reviewed_at: str = Field(min_length=10, max_length=40)
 
 
-def reviewed_pairs():
+def reviewed_pairs(*, model=Pair):
     data = json.loads(REGISTRY.read_text(encoding='utf-8'))
     if set(data) != {'schema_version', 'pairs'} or data['schema_version'] != 'reviewed-substitutions-v1':
         raise ValueError('대체 재료 검토 목록을 확인해 주세요.')
@@ -40,7 +40,7 @@ def reviewed_pairs():
         raise ValueError('대체 재료 검토 목록을 확인해 주세요.')
     result, identities = [], set()
     for raw in data['pairs']:
-        pair = Pair.model_validate(raw)
+        pair = model.model_validate(raw)
         identity = (pair.recipe_id, pair.source_ingredient_id, pair.target_ingredient_id)
         if (identity[1] == identity[2] or identity in identities or not approved_url(pair.evidence_url)):
             raise ValueError('대체 재료 검토 근거를 확인해 주세요.')

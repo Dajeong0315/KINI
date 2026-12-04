@@ -194,6 +194,8 @@ def ingredient_nutrition_row(db, ingredient_id):
 
 
 def members(db, household_id, ids=None, *, include_physical_profile=False):
+    from .lg_kini_repository import enabled,Repository
+    if enabled(): return Repository(db,household_id).members(ids)
     fields = ('id', 'household_id', 'name', 'age', 'targets')
     if include_physical_profile:
         fields += ('height_cm', 'weight_kg', 'activity_level', 'reference_sex', 'target_sources')

@@ -27,8 +27,10 @@ def issue(cache,obj,context,candidate):
 
 def per_100g(food):
     basis=number(food['basis_amount'])
+    from .lg_kini_repository import enabled
+    keys=(*NUTRIENTS,'fiber_g') if enabled() else NUTRIENTS
     return {n:round(value*100/basis,4) if basis and food['basis_unit']=='g' and
-        (value:=number(food['nutrients'].get(n))) is not None else None for n in NUTRIENTS}
+        (value:=number(food['nutrients'].get(n))) is not None else None for n in keys}
 
 
 def preview(db,obj,cache=None):
@@ -68,12 +70,14 @@ def preview(db,obj,cache=None):
     facts=[per_100g(food) for food in foods]
     portions=[{n:round(v*q/100,4) if v is not None else None for n,v in row.items()}
         for row,q in zip(facts,(obj.source_quantity_g,obj.target_quantity_g))]
-    delta={n:round(portions[1][n]-portions[0][n],4) if portions[0][n] is not None and portions[1][n] is not None else None for n in NUTRIENTS}
+    delta={n:round(portions[1][n]-portions[0][n],4) if portions[0][n] is not None and portions[1][n] is not None else None for n in facts[0]}
     baseline_verified=any(e.get('public_title')==foods[0]['name'] and
         e.get('grams_per_serving') is not None and abs(e['grams_per_serving']-obj.source_quantity_g)<1e-6
         for e in context.get('ingredients',[]))
+    baseline=dict(context['wire']['nutrition_per_serving'])
+    if 'fiber_g' in delta: baseline['fiber_g']=context.get('fiber_per_serving')
     after={n:round(v+delta[n],4) if baseline_verified and v is not None and delta[n] is not None and v+delta[n]>=0 else None
-        for n,v in context['wire']['nutrition_per_serving'].items()}
+        for n,v in baseline.items()}
     people=members(db,obj.household_id,obj.participant_ids);checks=[]
     for person in people:
         tags={'allergen_label_confirmation_required'}

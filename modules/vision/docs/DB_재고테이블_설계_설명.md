@@ -2,7 +2,7 @@
 
 > 대상: DB·ERD 담당 팀원, 화면(iPad·모니터) 개발자, 노트북 프로그램 담당
 > 기준 SQL: `supabase/lg_kini_fridge_vision.sql` — **LG_KINI 에 이미 적용돼 있음.** 코드는 DB 를 바꾸지 않고 이 구조에 맞춰 씁니다.
-> 연동 코드: [`db/`](../db/)(psycopg 3 로 Postgres 직접 연결) + [`supabase_sync.py`](../supabase_sync.py)(main.py 창구)
+> 연동 코드: [`db/`](../db)(psycopg 3 로 Postgres 직접 연결) + [`supabase_sync.py`](../supabase_sync.py)(main.py 창구)
 > 예전 설계(`public.food_item`·`capture`·`stock_event`·`fridge_stock`·`current_stock`·`reset_demo()`, [`supabase/schema.sql`](../supabase/schema.sql))는 **LG_KINI 에 없으며 쓰지 않습니다.** schema.sql 은 기록용이니 LG_KINI 에 실행하지 마세요.
 
 ---

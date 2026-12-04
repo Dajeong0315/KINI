@@ -121,6 +121,8 @@ class SupabasePublicCatalog(PublicCatalog):
             # NULL is missing, never zero. The provider requires all five core values.
             result.update(basis_amount=_number(row['basis_amount']), basis_unit=row['basis_unit'],
                           nutrients={key: _number(row[key]) for key in NUTRIENTS if row[key] is not None})
+            if dict(row).get('fiber_g') is not None:
+                result['nutrients']['fiber_g'] = _number(row['fiber_g'])
         else:
             result.update(servings=_number(row['servings']), cook_time_minutes=row['cook_time_minutes'],
                           ingredients_text=row['ingredients_text'],

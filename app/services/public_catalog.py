@@ -102,7 +102,7 @@ def _validate(value):
     cache_key(value['source'],value['release_id'],value['cache_version'],value['kind'],value['external_id'])
     if not isinstance(value['name'],str): raise ValueError('이름 형식 오류')
     nutrients=value['nutrients'] if value['kind']=='food' else value['nutrition']
-    if not isinstance(nutrients,dict) or not set(nutrients)<=NUTRIENTS: raise ValueError('영양 필드 오류')
+    if not isinstance(nutrients,dict) or not set(nutrients)<=NUTRIENTS|{'fiber_g'}: raise ValueError('영양 필드 오류')
     for item in nutrients.values():
         amount=item if value['kind']=='food' else item.get('amount') if isinstance(item,dict) else None
         if type(amount) not in (float,int) or not math.isfinite(amount) or amount<0: raise ValueError('영양 수치 오류')
@@ -264,5 +264,9 @@ def _service(backend,url,catalog_backend='app'):
 
 
 def service():
+    from .lg_kini_repository import enabled
+    if enabled():
+        from .lg_kini_catalog import LGPublicCatalog
+        return LGPublicCatalog()
     return _service(os.getenv('KINI_CACHE_BACKEND','memory'),os.getenv('REDIS_URL','redis://127.0.0.1:6379/0'),
                     os.getenv('KINI_PUBLIC_CATALOG_BACKEND','app'))

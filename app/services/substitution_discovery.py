@@ -48,6 +48,10 @@ def clearance_key(payload,inspector):
 
 
 def validate_participants(db,obj):
+    from .lg_kini_repository import enabled,Repository
+    if enabled():
+        Repository(db,obj.household_id).members(obj.participant_ids)
+        return
     ids=obj.participant_ids
     if not ids or len(ids)>8:raise ValueError('참여자는 해당 가구의 구성원이어야 합니다.')
     placeholders=','.join('?' for _ in ids)
@@ -58,6 +62,17 @@ def validate_participants(db,obj):
 
 def current_restrictions(db,ids):
     """Fresh per-request restrictions; never put family facts in shared caches."""
+    from .lg_kini_repository import enabled,obj as json_obj
+    if enabled():
+        # validate_participants has already checked the household. The scoped
+        # connection additionally binds account_id, never query UUIDs globally.
+        account_id=getattr(db,'lg_account_id',None)
+        if account_id is None: raise PermissionError('가구 범위가 필요합니다.')
+        from .lg_kini_repository import Repository
+        people=Repository(db,account_id).members(ids)
+        if any(p['allergy_status']=='unknown' for p in people): raise ValueError('알레르기 확인이 필요합니다.')
+        return {str(t).replace(' ','').casefold() for p in people for t in
+            [*p['allergies'],*(c['value'] for c in p['constraints'] if c['kind']=='excluded_ingredient')] if t}
     placeholders=','.join('?' for _ in ids)
     terms={r[0] for r in db.execute(f'SELECT ingredient FROM member_allergies WHERE member_id IN ({placeholders})',tuple(ids))}
     terms.update(r[0] for r in db.execute(f'''SELECT value FROM member_health_constraints

@@ -15,7 +15,7 @@
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-- 웹 앱·로컬 도구는 기존처럼 루트 `.env`를 읽는다. Vision과 촬영 서버도 루트 파일을 읽도록 바꿨다. 실행 작업 디렉터리가 달라도 파일 위치는 같다.
+- 기존 웹 앱·로컬 도구는 루트 `.env`를 읽는다. 별도 app.lg_kini 미리보기는 API-ENV-LG-001의 분리된 설정을 따른다. Vision과 촬영 서버도 루트 파일을 읽도록 바꿨다. 실행 작업 디렉터리가 달라도 파일 위치는 같다.
 - 루트 bridge는 명령 실행 시 루트 `.env`를 읽는다. 모듈 import만으로 설정을 읽거나 통신하지 않는다.
 - 이미 주입된 OS 환경변수가 `.env`보다 우선한다. 모듈별 예전 `.env`를 병행해서 읽지 않는다. 설정을 바꾼 뒤 실행 프로세스를 다시 시작한다.
 - B 실행기는 로컬 `.env`를 자동으로 읽지 않는다. 기존 systemd의 `/etc/kini-b/runtime.env` 명시 주입을 유지한다. `.env.example`은 설정 목록이며 운영 배포 완료를 뜻하지 않는다.
@@ -33,7 +33,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 ## API-ENV-LG-001 · LG_KINI 로컬 미리보기
 
-상위: API-ENV-001. 미리보기는 루트의 Git 제외 파일 `.env.supabase.local` 또는 실행 환경에서 `KINI_DB_SCHEMA=kini_private`, `KINI_DATABASE_URL`, `KINI_GREENFIELD_SESSION_SECRET`을 읽는다. DB URL에는 `kini_app` 역할과 신뢰하는 CA를 사용한 `sslmode=verify-full`을 설정한다. 서명 비밀값에는 32자 이상의 임의 값을 사용한다. 포트 기본값은 `5002`다. [미리보기 실행 절차](64_로컬_실행_및_문제해결.md#lg_kini-로컬-미리보기)
+상위: API-ENV-001. 미리보기는 루트의 Git 제외 파일 `.env.supabase.local` 또는 실행 환경에서 `KINI_DB_SCHEMA=kini_private`, `KINI_DATABASE_URL`, `KINI_GREENFIELD_SESSION_SECRET`을 읽는다. DB URL에는 `kini_app` 역할과 신뢰하는 CA를 사용한 `sslmode=verify-full`을 설정한다. 서명 비밀값에는 32자 이상의 임의 값을 사용한다. 포트 기본값은 `5002`다. 공통 예시를 복사했다면 APP_PORT를 5002로 명시한다. 기존 앱·운영 API용 DB 설정을 그대로 복사하지 말고 LG_KINI 대상·역할·키를 확인한다. 공통 예시에는 미리보기 전용 KINI_GREENFIELD_SESSION_SECRET 항목도 포함하며 실제 값은 비워 둔다. [미리보기 실행 절차](64_로컬_실행_및_문제해결.md#lg_kini-로컬-미리보기)
 
 ## AI-ENV-001 · 공통 기본값과 연결 이름
 
@@ -64,3 +64,10 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ## 사람이 결정해야 할 것
 
 **DEC-ENV-001** — 상위 DOC-ENV-001. 기본 합성·로컬 모드를 유지하므로 새 제품 정책 결정은 없다. 실제 운영의 DB·모델·키·AI 모드 변경은 이번 통합에 포함하지 않는다. 사용자의 후속 지시에 따라 main 반영은 오늘 마무리 단계까지 보류한다.
+
+
+## API-ENV-002 · LG_KINI 계약과 로컬 음성 운영 설정
+
+상위: API-ENV-001, AI-ENV-001, 사용자의 2026-12-03 실제 앱 연결 지시 및 다음 날 비밀번호 확인 결정. `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, `KINI_SEED_DEMO=0`을 새 프로젝트에만 함께 적용한다. `KINI_DATABASE_URL`은 rgmtyjsmojsfqzdzawvu 프로젝트의 기존 kini_app 연결과 `sslmode=verify-full`·올바른 `sslrootcert`를 포함해야 한다. 실제 값은 /etc/kini-b/runtime.env에만 저장하며 저장소·프론트 변수에 넣지 않는다. Supabase API 키나 기본 postgres 비밀번호를 앱 역할 비밀번호로 대체하지 않는다. `KINI_SESSION_SECRET`은 32자 이상의 보호된 무작위 값이며 변경 시 기존 세션은 재로그인해야 한다. 기본 .env.example은 새 계약을 자동 활성화하지 않는다.
+
+`KINI_PERSISTENT_SPEECH=1`은 로컬 음성 모델을 별도 프로세스에서 재사용한다. `LOCAL_STT_MODEL_DIR`·`LOCAL_TTS_MODEL_DIR`는 사전 준비된 모델의 위치이며 원문 음성 저장 경로가 아니다. 운영 의존성은 deploy/api/requirements.lock.txt를 사용한다. 실제 추천의 `KINI_B_AI_MODE=real`·`KINI_B_STORAGE=postgres`·`KINI_RECOMMENDATION_PIPELINE=langchain`, Ollama·외부 AI 승인·예산은 [서버 배포 절차](../../deploy/README.md)를 함께 따른다. 관련 Linux 합성 검사 328개와 JS 39개가 통과했지만 새 DB 비밀번호 인증과 실제 앱 전환은 보류 상태다.

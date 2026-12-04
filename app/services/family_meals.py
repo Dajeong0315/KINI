@@ -175,6 +175,19 @@ def inspect_payload(payload, inspector, *, reuse_approval=False):
 
 
 def context_for_request(db, obj, *, catalog=None):
+    from .lg_kini_repository import enabled,Repository,uid,obj as json_obj
+    if enabled():
+        from .lg_kini_catalog import family_context
+        repo=Repository(db,obj.household_id)
+        repo.members(obj.participant_ids)
+        if obj.cooking_session_id is not None:
+            row=db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND id=?',
+                (repo.account_id,uid(obj.cooking_session_id))).fetchone()
+            if not row: raise PermissionError()
+            draft=dict(row); draft['ingredients']=json_obj(draft['ingredients'],list)
+            ref=json_obj(draft['recipe_ref'])
+            return family_context(db,ref['id'],draft=draft)
+        return family_context(db,obj.catalog_recipe_id)
     if obj.cooking_session_id is not None:
         from .cooking import _session
         draft = _session(db, obj.cooking_session_id)
@@ -284,7 +297,16 @@ def profile_context(db, household_id, participant_ids):
     today = datetime.now(ZoneInfo('Asia/Seoul')).date().isoformat()
     consumed_by_member={}
     target_ids=tuple(p['id'] for p in people if p['targets'])
-    if target_ids:
+    from .lg_kini_repository import enabled,Repository,meal_nutrition
+    if enabled():
+        for m in Repository(db,household_id).meals(today,today,participant_ids):
+            if m['status']!='confirmed': continue
+            facts=meal_nutrition(m['items'])
+            totals=consumed_by_member.setdefault(m['member_id'],{})
+            for n,v in facts.items():
+                # One incomplete meal makes that day's nutrient unavailable.
+                totals[n]=None if v is None or (n in totals and totals[n] is None) else totals.get(n,0)+v
+    elif target_ids:
         marks=','.join('?' for _ in target_ids)
         for row in db.execute(f'''SELECT member_id,nutrient,SUM(amount) total
             FROM nutrition_intakes JOIN meal_record_items ON meal_record_items.id=record_item_id
@@ -317,6 +339,14 @@ def profile_context(db, household_id, participant_ids):
 def known_food_conflict(db, person, food_names, ingredient_id=None):
     terms = set(person['allergies'])
     terms.update(c['value'] for c in person['constraints'] if c['kind'] == 'excluded_ingredient')
+    from .lg_kini_repository import enabled
+    if enabled():
+        if person.get('allergy_status')=='unknown': return True
+        if ingredient_id is not None:
+            item=db.execute('SELECT name FROM public.ingredients WHERE id=?',(ingredient_id,)).fetchone()
+            if item: food_names=[*food_names,item['name']]
+        normalized=[str(n).replace(' ','').casefold() for n in food_names]
+        return any(str(t).replace(' ','').casefold() in n for t in terms for n in normalized if t)
     if ingredient_id is not None:
         item = db.execute('SELECT name,category FROM ingredients WHERE id=?', (ingredient_id,)).fetchone()
         if item: food_names = [*food_names, item['name'], item['category']]

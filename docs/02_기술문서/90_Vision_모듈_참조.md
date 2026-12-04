@@ -302,7 +302,7 @@ captures/
 ## 6. 고내 재고 DB 연동 (LG_KINI · kini_private 스키마)
 
 DB 구조와 규칙은 [DB 설계 설명](../../modules/vision/docs/DB_재고테이블_설계_설명.md) 에 있습니다 (기준 SQL: `supabase/lg_kini_fridge_vision.sql`, **LG_KINI 에 이미 적용돼 있음**).
-연동 코드는 [`db/`](../../modules/vision/db/) (psycopg 3 로 **Postgres 직접 연결**, Supabase Session pooler) 와 [`supabase_sync.py`](../../modules/vision/supabase_sync.py)(main.py 창구)입니다.
+연동 코드는 [`db/`](../../modules/vision/db) (psycopg 3 로 **Postgres 직접 연결**, Supabase Session pooler) 와 [`supabase_sync.py`](../../modules/vision/supabase_sync.py)(main.py 창구)입니다.
 supabase-py(Data API)는 DB 연동에 쓰지 않습니다. 예전 [`supabase/schema.sql`](../../modules/vision/supabase/schema.sql)(public.food_item·capture·reset_demo 등)은 기록용이며 **LG_KINI 에 실행하지 마세요.**
 
 ```text

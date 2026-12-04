@@ -1,0 +1,308 @@
+"""LG_KINI's 2026-12-03 contract. No migrations, seed, or implicit writes.
+
+Private IDs are UUIDs; recipe/ingredient IDs are opaque text. All private reads
+are account scoped. Only the explicitly called save methods issue DML.
+"""
+from collections import Counter, defaultdict
+from datetime import date, timedelta
+import json
+import math
+import os
+from uuid import UUID, uuid4
+
+from .meal_reporting import kst_today
+from .recommendation_context import WEEK_NUTRIENTS, REGULAR_MEALS, valid_number
+
+CONTRACT = 'lg_kini_v2'
+NUTRIENT_KEYS = {'energy_kcal':'열량_kcal', 'protein_g':'단백질_g',
+    'carbohydrate_g':'탄수화물_g', 'fat_g':'지방_g', 'sodium_mg':'나트륨_mg',
+    'sugar_g':'당류_g', 'fiber_g':'식이섬유_g'}
+
+
+def enabled():
+    return os.getenv('KINI_DB_CONTRACT') == CONTRACT
+
+
+def uid(value):
+    return str(UUID(str(value)))
+
+
+def obj(value, kind=dict):
+    if isinstance(value, str):
+        value = json.loads(value)
+    return value if isinstance(value, kind) else kind()
+
+
+def number(value):
+    return float(value) if valid_number(value) else None
+
+
+def nutrients(payload, *, basis_amount=None, basis_unit=None):
+    """One basis only. A missing nutrient remains None, including dietary fiber."""
+    payload = obj(payload)
+    result={}; conflicts=set()
+    for key,local in NUTRIENT_KEYS.items():
+        aliases=(local,key,'dietary_fiber_g') if key=='fiber_g' else (local,key)
+        present=[payload[k] for k in aliases if payload.get(k) is not None]
+        values={number(v) for v in present if number(v) is not None}
+        if any(number(v) is None for v in present) or len(values)>1: conflicts.add(key)
+        result[key]=next(iter(values)) if len(values)==1 and key not in conflicts else None
+    # Published detailed facts may be on a different basis; never mix them.
+    basis=number(payload.get('기준량',payload.get('basis_amount',basis_amount)))
+    unit=payload.get('기준단위',payload.get('basis_unit',basis_unit))
+    for fact in obj(payload.get('세부영양'), list):
+        if (isinstance(fact, dict) and fact.get('code') in result and
+                fact.get('basis_unit') == unit and number(fact.get('basis_amount')) == basis):
+            key = fact['code']
+            if result[key] is None and key not in conflicts: result[key] = number(fact.get('amount'))
+    return result, basis, unit
+
+
+def profile(row):
+    raw = dict(row)
+    physical, preferences, targets = obj(raw.get('profile')), obj(raw.get('preferences')), obj(raw.get('nutrition_targets'))
+    result = {'id':uid(raw['id']), 'household_id':uid(raw['account_id']),
+        'name':raw['name'], 'age':raw['age'], 'allergy_status':raw['allergy_status'],
+        'allergies':obj(raw.get('allergies'), list),
+        'preferences':obj(preferences.get('food'), list),
+        'constraints':obj(preferences.get('health_constraints'), list), 'targets':{}, 'target_sources':{}}
+    result['dislikes']=[p['value'] for p in result['preferences'] if isinstance(p,dict) and p.get('kind')=='dislike' and isinstance(p.get('value'),str)]
+    for key in ('height_cm','weight_kg','activity_level','reference_sex'):
+        result[key] = physical.get(key)
+    for raw_key, fact in targets.items():
+        key = 'fiber_g' if raw_key == 'dietary_fiber_g' else raw_key
+        if key not in WEEK_NUTRIENTS: continue
+        value = number(fact.get('amount')) if isinstance(fact, dict) else number(fact)
+        if value is not None:
+            result['targets'][key] = value
+            result['target_sources'][key] = fact.get('source_type','configured') if isinstance(fact,dict) else 'configured'
+    return result
+
+
+def recipe(row, version):
+    row = dict(row)
+    nutrition, basis, unit = nutrients(row.get('nutrition'))
+    cooking, lines = obj(row.get('cooking')), obj(row.get('ingredients'), list)
+    steps = obj(row.get('cooking_steps'), list) or obj(cooking.get('조리단계'), list)
+    steps = [s if isinstance(s,str) else s.get('설명','') for s in steps if isinstance(s,(str,dict))]
+    explicit, estimate = row.get('cook_time_minutes'), row.get('estimated_cook_time_minutes')
+    if estimate is None: estimate = cooking.get('조리시간_분')
+    minutes = explicit if explicit is not None else estimate
+    if type(minutes) is not int or not 0 < minutes <= 600: minutes = None
+    ingredients = []
+    for line in lines:
+        if not isinstance(line,dict) or '항목유형' in line: continue
+        ingredients.append({'ingredient_id':line.get('식자재ID'), 'name':line.get('이름'),
+            'quantity_g':number(line.get('중량_g')), 'quantity':number(line.get('수량')),
+            'unit':line.get('단위'), 'mapping_status':line.get('연결상태'), 'original_text':line.get('원문')})
+    return {'id':row['id'], 'external_id':row.get('external_id'), 'name':row['name'],
+        'release_id':str(row['release_id']) if row.get('release_id') else None,
+        'version':version, 'category':row.get('category'), 'servings':number(row.get('servings')),
+        'nutrition':nutrition, 'nutrition_basis':{'amount':basis,'unit':unit},
+        'cook_time_minutes':minutes, 'cook_time_status':'published' if explicit is not None else 'estimated',
+        'ingredients':ingredients, 'ingredients_text':row.get('ingredients_text') or cooking.get('재료원문',''),
+        'steps':[s for s in steps if s], 'image_url':row.get('image_url') or cooking.get('이미지')}
+
+
+def meal_nutrition(items):
+    totals = {}
+    for nutrient in WEEK_NUTRIENTS:
+        values = []
+        for item in items:
+            fact = obj(item.get('nutrition')).get(nutrient)
+            if nutrient == 'fiber_g' and fact is None:
+                fact = obj(item.get('nutrition')).get('dietary_fiber_g')
+            # Stored meal amounts are already consumed totals, not per serving.
+            value = number(fact.get('amount')) if isinstance(fact,dict) and fact.get('status') == 'calculated' else None
+            values.append(value)
+        totals[nutrient] = math.fsum(values) if values and all(v is not None for v in values) else None
+    return totals
+
+
+class Repository:
+    def __init__(self, db, account_id):
+        self.db, self.account_id = db, uid(account_id)
+
+    def members(self, ids=None):
+        rows = self.db.execute('SELECT * FROM kini_private.members WHERE account_id=? ORDER BY id', (self.account_id,))
+        people = [profile(row) for row in rows]
+        if ids is not None:
+            wanted = {uid(i) for i in ids}
+            people = [p for p in people if p['id'] in wanted]
+            if len(people) != len(wanted): raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
+        return people
+
+    def release(self, source='mfds_recipe'):
+        row = self.db.execute('''SELECT a.release_id,a.cache_version,s.rights_status,r.status
+            FROM sources.active_data_releases a JOIN sources.registry s ON s.code=a.source_code
+            JOIN sources.releases r ON r.id=a.release_id AND r.source_code=a.source_code
+            WHERE a.source_code=? AND a.release_status='published' ''', (source,)).fetchone()
+        if not row or row['rights_status'] != 'approved' or row['status'] != 'published':
+            return None
+        return {'release_id':str(row['release_id']), 'version':row['cache_version'], 'source':source}
+
+    def recipes(self):
+        release = self.release()
+        if not release: return []
+        return [recipe(r,release['version']) for r in self.db.execute(
+            'SELECT * FROM public.recipes WHERE release_id=? ORDER BY id', (release['release_id'],))]
+
+    def ingredients(self):
+        return {r['id']:dict(r) for r in self.db.execute('SELECT * FROM public.ingredients ORDER BY id')}
+
+    def inventory(self):
+        ingredients = self.ingredients()
+        account = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)).fetchone()
+        overrides = obj(obj(account['settings']).get('inventory_storage_classes')) if account else {}
+        stock = []
+        for row in self.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? ORDER BY id',(self.account_id,)):
+            item = dict(row); item['id'] = uid(item['id'])
+            for key in ('received_at','opened_at','updated_at'):
+                if item.get(key) is not None: item[key]=item[key].isoformat() if hasattr(item[key],'isoformat') else str(item[key])
+            item['quantity']=number(item['quantity'])
+            info = obj(item.get('weight_info'))
+            ingredient = ingredients.get(item.get('ingredient_id'), {})
+            item['quantity_g'] = number(info.get('grams')) if info.get('status') in {'known','measured','confirmed'} else None
+            if item['unit'] in {'g','kg'} and info.get('status')!='estimated':
+                item['quantity_g'] = number(item['quantity'])*(1000 if item['unit']=='kg' else 1) if number(item['quantity']) is not None else None
+            # Refrigerated/ambient describe a location, NOT shelf life.
+            item['storage_class'] = obj(ingredient.get('details')).get('storage_class')
+            item['storage_class_override'] = overrides.get(item['id'])
+            item['storage_type'] = ingredient.get('storage_type','unknown')
+            item['canonical_name'] = ingredient.get('name') or item['name']
+            item['category']=ingredient.get('category')
+            stock.append(item)
+        return stock
+
+    def meals(self, start, end, member_ids=None):
+        rows = self.db.execute('''SELECT * FROM kini_private.meals WHERE account_id=?
+            AND meal_date>=? AND meal_date<=? ORDER BY meal_date,id''', (self.account_id,start,end))
+        wanted = {uid(i) for i in member_ids} if member_ids is not None else None
+        result = []
+        for raw in rows:
+            row = dict(raw); row['id'],row['member_id'] = uid(row['id']),uid(row['member_id'])
+            if wanted is not None and row['member_id'] not in wanted: continue
+            row['items'],row['feedback'] = obj(row['items'],list),obj(row['feedback'])
+            row['meal_date'] = str(row['meal_date'])
+            result.append(row)
+        return result
+
+    def recommendation(self, request_id):
+        row = self.db.execute('SELECT * FROM kini_private.recommendations WHERE account_id=? AND id=?',
+            (self.account_id,uid(request_id))).fetchone()
+        if not row: raise PermissionError('추천에 접근할 수 없습니다.')
+        result = dict(row)
+        for key,kind in (('conditions',dict),('candidates',list),('participant_ids',list)):
+            result[key] = obj(result[key],kind)
+        result['id'] = uid(result['id'])
+        return result
+
+    def save_recommendation(self, conditions, result):
+        """Called only by an explicit HTTP write, never during schema inspection."""
+        identifier = str(uuid4())
+        candidates = [{**c,'id':c.get('id') or str(uuid4()),'rank':rank}
+            for rank,c in enumerate(result.get('recommendations',[]),1)]
+        conditions = {**conditions, '_outcome':{k:result[k] for k in
+            ('status','rules_version','ranking_source','warnings','ai_status') if k in result}}
+        with self.db:
+            self.db.execute('''INSERT INTO kini_private.recommendations
+                (id,account_id,request_key,participant_ids,conditions,candidates,status,completed_at)
+                VALUES (?,?,?,?::jsonb,?::jsonb,?::jsonb,?,CURRENT_TIMESTAMP)''',
+                (identifier,self.account_id,str(uuid4()),json.dumps(conditions['participant_ids']),
+                 json.dumps(conditions,ensure_ascii=False),json.dumps(candidates,ensure_ascii=False),
+                 'completed' if result.get('status') == 'recommendations_available' else 'failed'))
+        return {**result,'request_id':identifier,'recommendations':candidates}
+
+
+def weekly_memory(repo, people, *, today=None):
+    """Rebuild from current confirmed per-profile meals; do not update profiles."""
+    from .recipe_combinations import canonical
+    from .weekly_preferences import week_bounds, score_preferences, POLICY_VERSION
+    today = today or kst_today()
+    monday = today-timedelta(days=today.weekday())
+    start,end = monday-timedelta(days=7),monday-timedelta(days=1)
+    result = {'window_start':str(start),'window_end':str(end),
+        'basis':'previous_completed_kst_calendar_week','directions':[], 'participants':[],
+        'recipe_counts':{},'recent_recipe_counts':{},'ingredient_counts':{},'learned':[]}
+    previous,last,monday = week_bounds(today)
+    meals = repo.meals('0001-01-01',str(today),[p['id'] for p in people])
+    preference_state = {'explicit':[], 'ratings':{}, 'meals':defaultdict(lambda:defaultdict(set))}
+    current_ratings = {}
+    names_by_recipe = defaultdict(set)
+    recipes, recent, ingredients = Counter(),Counter(),Counter()
+    seen_week,seen_recent=set(),set()
+    days = defaultdict(lambda:defaultdict(list))
+    for meal in meals:
+        if meal['status'] != 'confirmed': continue
+        day = date.fromisoformat(meal['meal_date']); items = meal['items']
+        if not items: continue
+        if start <= day <= end and meal['meal_slot'] in REGULAR_MEALS: days[meal['member_id']][day].append(meal)
+        for item in items:
+            if not isinstance(item,dict) or not valid_number(item.get('quantity')) or item['quantity'] <= 0: continue
+            ref = obj(item.get('recipe_ref')); rid = ref.get('id')
+            if not isinstance(rid,str): continue
+            # Recipe identity is release-bound, not name based.
+            key = recipe_key(ref)
+            meal_key=(day,meal['meal_slot'],key)
+            names_by_recipe[key].update(i['name'] for i in obj(item.get('ingredients'),list) if isinstance(i,dict) and isinstance(i.get('name'),str))
+            if previous <= day < monday:
+                preference_state['meals'][(meal['member_id'],key)][0 if day < last else 1].add(meal['id'])
+            if start <= day <= end and meal_key not in seen_week:
+                seen_week.add(meal_key)
+                recipes[key] += 1
+                ingredients.update({canonical(i['name']) for i in obj(item.get('ingredients'),list)
+                    if isinstance(i,dict) and isinstance(i.get('name'),str)})
+            if today-timedelta(days=6) <= day <= today and meal_key not in seen_recent:
+                seen_recent.add(meal_key); recent[key] += 1
+            feedback = obj(item.get('feedback'))
+            # A profile's meal taste belongs to that profile; never distribute
+            # one shared assessment across every family member.
+            direction = feedback.get('taste')
+            if 'taste' in meal['feedback']:
+                direction=meal['feedback']['taste'] if len(items)==1 else None
+            order=(day,meal['meal_slot'],str(meal['id']))
+            personal_key=(meal['member_id'],key)
+            if personal_key not in current_ratings or order > current_ratings[personal_key][0]:
+                current_ratings[personal_key]=(order,{'good':1,'bad':-1}.get(direction,0))
+    signals = defaultdict(set)
+    for person in people:
+        counts,directions = {},{}
+        by_day = days[person['id']]
+        for nutrient,target in person.get('targets',{}).items():
+            totals=[]
+            if not valid_number(target) or target<=0: continue
+            for daily in by_day.values():
+                if {m['meal_slot'] for m in daily} != REGULAR_MEALS: continue
+                values=[meal_nutrition(m['items']).get(nutrient) for m in daily]
+                if all(valid_number(v) for v in values): totals.append(math.fsum(values))
+            counts[nutrient] = len(totals)
+            if len(totals)<3: continue
+            mean=math.fsum(totals)/len(totals)
+            direction=('increase' if nutrient in {'protein_g','fiber_g'} and mean<target else
+                'decrease' if nutrient in {'sodium_mg','sugar_g'} and mean>target else None)
+            if direction: directions[nutrient]=direction; signals[nutrient].add(direction)
+        result['participants'].append({'member_id':person['id'],'recorded_days':len(by_day),
+            'complete_days_by_nutrient':counts,'directions':directions})
+    # The current rating is direct evidence; do not wait for five events or
+    # count a positive rating again as a recurring-consumption sample.
+    ratings = defaultdict(set)
+    for (mid,key),(order,value) in current_ratings.items():
+        ratings[key].add(value)
+    preference_state['ratings'] = {key:next(iter(values)) if len(values)==1 else 0 for key,values in ratings.items()}
+    scores = {}
+    for key,names in names_by_recipe.items():
+        points,applied,ignored,recurring = score_preferences(preference_state,people,key,names)
+        scores[key] = {'points':points,'recurring_weekly':recurring}
+        if points:
+            result['learned'].extend({'member_id':mid,'feature_type':'recipe','feature_value':key,
+                'inference':'prefer' if value>0 else 'avoid','status':'active'}
+                for (mid,rid),(order,value) in current_ratings.items() if rid==key and value)
+    result['preference_scores'] = scores
+    result['preference_policy'] = POLICY_VERSION
+    result.update(recipe_counts=dict(recipes),recent_recipe_counts=dict(recent),ingredient_counts=dict(ingredients),
+        directions=[{'nutrient':n,'direction':next(iter(ds))} for n,ds in sorted(signals.items()) if len(ds)==1])
+    return result
+
+
+def recipe_key(ref):
+    return json.dumps([ref.get('source'),str(ref.get('release_id') or ''),ref.get('id'),str(ref.get('version') or '')],separators=(',',':'))
