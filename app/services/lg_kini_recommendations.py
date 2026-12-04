@@ -12,7 +12,7 @@ from .recipe_combinations import canonical
 
 
 def reference(recipe):
-    return {'source':'mfds_recipe','id':recipe['id'],'release_id':recipe['release_id'], 'version':recipe['version']}
+    return {'source':'mfds_recipe','id':recipe['id'],'release_id':recipe['release_id'], 'version':str(recipe['version'])}
 
 
 def verified_grams(item):

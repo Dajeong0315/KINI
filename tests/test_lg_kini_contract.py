@@ -389,6 +389,42 @@ def test_meal_intake_uses_database_nutrition_not_browser_totals(http,db):
     assert client.post('/api/meal-records',json=body,headers=headers).status_code==409
 
 
+def test_recommendation_and_cooking_draft_match_live_json_contract(http,db):
+    client,headers=http
+    result=client.post('/api/recommendations',json=request_conditions(),headers=headers)
+    assert result.status_code==201
+    candidate=result.json['recommendations'][0]
+    assert candidate['recipe_ref']['version']=='5'
+    payload={'recommendation_request_id':result.json['request_id'],'recipe_id':'recipe:beans','confirmed':True}
+    cooking=client.post('/api/cooking-sessions',headers=headers,json=payload)
+    assert cooking.status_code==201
+    sid=cooking.json['id']; line=cooking.json['ingredients'][0]
+    assert str(UUID(line['id']))==line['id']
+    assert line['quantity']==line['quantity_g']==100 and line['unit']=='g'
+    duplicate=client.post('/api/cooking-sessions',headers=headers,json=payload)
+    assert duplicate.json['id']==sid and duplicate.json['ingredients'][0]['id']==line['id']
+    changed=client.post(f'/api/cooking-sessions/{sid}/ingredients',headers=headers,
+        json={'ingredient':line['ingredient_id'],'quantity_g':90})
+    assert changed.status_code==200
+    updated=changed.json['ingredients'][0]
+    assert updated['id']==line['id'] and updated['quantity']==updated['quantity_g']==90
+    assert updated['unit']=='g'
+
+
+@pytest.mark.parametrize('missing',['servings','ingredient_weight'])
+def test_unmeasured_recipe_does_not_create_zero_filled_cooking_draft(http,db,missing):
+    client,headers=http
+    if missing=='servings': db.execute('UPDATE public.recipes SET servings=NULL')
+    else: db.execute('UPDATE public.recipes SET ingredients=?',
+        (json.dumps([{'식자재ID':'ingredient:bean','이름':'콩','중량_g':None}]),))
+    result=client.post('/api/recommendations',json=request_conditions(),headers=headers)
+    assert result.status_code==201 and result.json['recommendations']
+    response=client.post('/api/cooking-sessions',headers=headers,json={
+        'recommendation_request_id':result.json['request_id'],'recipe_id':'recipe:beans','confirmed':True})
+    assert response.status_code==400
+    assert db.execute('SELECT count(*) FROM kini_private.cooking_sessions').fetchone()[0]==0
+
+
 def test_new_schema_cooking_outflow_and_intake_are_replay_safe(http,db):
     client,headers=http
     stock=str(uuid4())
