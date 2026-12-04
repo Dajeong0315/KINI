@@ -90,8 +90,19 @@ def pending_base(stored, pending, *, model=RecommendationRequest):
     return proposed
 
 
+def minute_number(value):
+    if value.isascii() and value.isdigit(): return int(value)
+    match=re.fullmatch(r'(?:(?P<h>[일이])?백)?(?:(?P<t>[일이삼사오육칠팔구])?십)?(?P<u>[일이삼사오육칠팔구])?',value)
+    if not match or not value: return None
+    digits={word:index for index,word in enumerate('일이삼사오육칠팔구',1)}
+    return ((digits.get(match['h'],1)*100 if '백' in value else 0)
+        +(digits.get(match['t'],1)*10 if '십' in value else 0)+digits.get(match['u'],0))
+
+
 def fast_intent(text, base):
     """Only complete, unambiguous control phrases bypass local inference."""
+    # A punctuation cleanup must never turn 1.5 minutes into 15 minutes.
+    if re.search(r'\d[.,]\d',text): return None
     compact=re.sub(r'[\s.!?。]','',text)
     if compact in {'별로야','다별로야','메뉴가마음에안들어','메뉴가맘에안들어','마음에안들어','맘에안들어'}:
         return {'clarification':'needs'}
@@ -101,17 +112,15 @@ def fast_intent(text, base):
         if food in {'그거','이거','저거','그것','다른거'}: return None
         return {'clarification':'none','required_ingredients':[n for n in base.get('required_ingredients',[]) if n!=food],
             'excluded_ingredients':list(dict.fromkeys([*base.get('excluded_ingredients',[]),food]))}
-    duration=re.fullmatch(r'(\d{1,3})분(?:안에|이내로|이내|으로)(?:바꿔줘|해줘)?',compact)
-    if duration and 1<=int(duration[1])<=240:
-        return {'clarification':'none','cook_time_limit_minutes':int(duration[1])}
     # Parse a complete narrow grammar, never drop an unknown phrase. For
     # example a cuisine/taste request left over below must reach Ollama.
     rest=compact; patch={}
-    durations=list(re.finditer(r'(\d{1,3})분(?:안에|이내로|이내)',rest))
+    durations=list(re.finditer(r'(?<!\d)(?:(?:조리)?(?:제한)?시간(?:은|을|는)?)?'
+        r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분(?:안에|이내로|이내|으로|로)?',rest))
     if len(durations)>1: return None
     if durations:
-        minutes=int(durations[0][1])
-        if not 1<=minutes<=240: return None
+        minutes=minute_number(durations[0][1])
+        if minutes is None or not 1<=minutes<=240: return None
         patch['cook_time_limit_minutes']=minutes
         rest=rest.replace(durations[0][0],'',1)
     inclusion=re.search(r'([가-힣]{1,20}?)(?:는|은|을|를)?(?:꼭|반드시)(?:넣고|넣어줘|포함하고|포함해줘)',rest)
@@ -121,14 +130,14 @@ def fast_intent(text, base):
         patch['required_ingredients']=list(dict.fromkeys([*base.get('required_ingredients',[]),food]))
         rest=rest.replace(inclusion[0],'',1)
     focus=[]
-    for pattern,code in ((r'단백질(?:이)?(?:많은|높은|늘리고|늘려줘)','higher_protein'),
-        (r'식이섬유(?:가)?(?:많은|높은|늘리고|늘려줘)','higher_fiber'),
-        (r'나트륨(?:이)?(?:적은|낮은|줄이고|줄여줘)','lower_sodium'),
-        (r'탄수화물(?:이)?(?:적은|낮은|줄이고|줄여줘)','lower_carbohydrate')):
+    for pattern,code in ((r'단백질(?:이|을)?(?:많은|높은|늘리고|늘려줘)','higher_protein'),
+        (r'식이섬유(?:가|를)?(?:많은|높은|늘리고|늘려줘)','higher_fiber'),
+        (r'나트륨(?:이|을)?(?:적은|낮은|줄이고|줄여줘)','lower_sodium'),
+        (r'탄수화물(?:이|을)?(?:적은|낮은|줄이고|줄여줘)','lower_carbohydrate')):
         match=re.search(pattern,rest)
         if match: focus.append(code); rest=rest.replace(match[0],'',1)
     if focus: patch['nutrition_focus']=list(dict.fromkeys([*base.get('nutrition_focus',[]),*focus]))
-    rest=re.sub(r'(?:메뉴로|메뉴|바꿔줘|해줘|해주세요|그리고|로|으로|[,，])','',rest)
+    rest=re.sub(r'(?:추천해주세요|추천해줘|바꿔주세요|바꿔줘|해주세요|해줘|메뉴로|메뉴|그리고|으로|로|[,，])','',rest)
     if patch and not rest: return {'clarification':'none',**patch}
     return None
 

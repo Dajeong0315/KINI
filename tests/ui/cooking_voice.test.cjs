@@ -18,12 +18,15 @@ function harness(voices, transport = async () => ({answer:'어떤 재료를 넣�
       stop(){this.state='inactive';this.ondataavailable({data:new Blob(['audio'])});this.onstop();}
     },
     AudioContext:class {
+      constructor(){h.context=this;h.resumeCalls=0;}
       state='running';
-      async resume(){}
+      async resume(){h.resumeCalls++;this.state='running';}
       async close(){this.state='closed';}
       async decodeAudioData(){return {};}
       createBufferSource(){
-        const source={connect(){},disconnect(){},start(){},stop(){h.audioStopped=(h.audioStopped||0)+1;}};
+        const source={connect(){},disconnect(){},start(){
+          assert.equal(h.context.state,'running','playback must not start in a suspended context');
+        },stop(){h.audioStopped=(h.audioStopped||0)+1;}};
         h.sources ||= []; h.sources.push(source); return source;
       }
       createMediaStreamSource(){return {connect(){}};}
@@ -123,6 +126,45 @@ test('final confirmation is spoken before ending the microphone session',async()
   h.sources[0].onended();
   assert.equal(h.ended,true);
   assert.equal(h.stopped,1);
+});
+
+test('server speech resumes Android audio suspended while awaiting the response',async()=>{
+  const h=harness([],async()=>{
+    h.context.state='suspended';
+    return {answer:'20분으로 바꿀까요?',state:{mode:'active'},speech:new ArrayBuffer(8),audio:{listen:true}};
+  });
+  await h.voice.start();await h.record();
+  assert.equal(h.error,undefined);
+  assert.equal(h.resumeCalls,2);
+  assert.equal(h.sources.length,1);
+  assert.ok(h.status.some(row=>row[0]==='음성 안내 중'));
+  h.voice.stop();
+});
+
+test('stopping while Android audio resumes cannot start stale playback',async()=>{
+  let resume;
+  const h=harness([],async()=>{
+    h.context.state='suspended';
+    h.context.resume=()=>new Promise(resolve=>{resume=resolve;});
+    return {answer:'확인해 주세요',state:{mode:'active'},speech:new ArrayBuffer(8),audio:{listen:true}};
+  });
+  await h.voice.start();await h.record();
+  h.voice.stop();resume();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.sources?.length||0,0);
+  assert.equal(h.stopped,1);
+  assert.equal(h.status.some(row=>row[0]==='음성 안내 중'),false);
+});
+
+test('blocked audio is reported instead of claiming inaudible speech is playing',async()=>{
+  const h=harness([],async()=>{
+    h.context.state='suspended';h.context.resume=async()=>{};
+    return {answer:'확인해 주세요',state:{mode:'active'},speech:new ArrayBuffer(8),audio:{listen:true}};
+  });
+  await h.voice.start();await h.record();
+  assert.equal(h.error?.name,'AudioPlaybackError');
+  assert.equal(h.stopped,1);
+  assert.equal(h.status.some(row=>row[0]==='음성 안내 중'),false);
 });
 
 test('cooking displays a transcript returned by the voice adapter', async () => {

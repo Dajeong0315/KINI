@@ -36,6 +36,38 @@ def test_persistent_reservations_bound_concurrent_attempts(budget):
         assert db.execute('SELECT calls FROM budget').fetchone()[0] == 3
 
 
+def test_approved_150_call_limit_preserves_ledger_and_stops_at_limit(budget,monkeypatch):
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_CALLS','150')
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_USD','0.25')
+    with sqlite3.connect(budget) as db:
+        db.execute('CREATE TABLE budget(id INTEGER PRIMARY KEY,calls INTEGER,reserved_usd TEXT)')
+        db.execute("INSERT INTO budget VALUES(1,149,'0.13')")
+    reserve(1000,768,'gpt-6-luna')
+    with sqlite3.connect(budget) as db:
+        saved=db.execute('SELECT calls,reserved_usd FROM budget').fetchone()
+    assert saved[0]==150 and float(saved[1])>0.13
+    with pytest.raises(OpenAIClientError):reserve(1000,768,'gpt-6-luna')
+    with sqlite3.connect(budget) as db:
+        assert db.execute('SELECT calls,reserved_usd FROM budget').fetchone()==saved
+
+
+def test_approved_150_call_limit_still_obeys_total_cost(budget,monkeypatch):
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_CALLS','150')
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_USD','0.25')
+    with sqlite3.connect(budget) as db:
+        db.execute('CREATE TABLE budget(id INTEGER PRIMARY KEY,calls INTEGER,reserved_usd TEXT)')
+        db.execute("INSERT INTO budget VALUES(1,112,'0.24999')")
+    with pytest.raises(OpenAIClientError):reserve(1000,768,'gpt-6-luna')
+    with sqlite3.connect(budget) as db:
+        assert db.execute('SELECT calls,reserved_usd FROM budget').fetchone()==(112,'0.24999')
+
+
+def test_unapproved_call_limit_is_rejected_before_ledger_creation(budget,monkeypatch):
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_CALLS','151')
+    with pytest.raises(OpenAIClientError):reserve(1000,768,'gpt-6-luna')
+    assert not budget.exists()
+
+
 def test_unlimited_preserves_existing_usage_and_can_restore_limit(budget, monkeypatch):
     reserve(1000, 768, 'gpt-6-luna')
     monkeypatch.setenv('KINI_OPENAI_BUDGET_MODE', 'unlimited')

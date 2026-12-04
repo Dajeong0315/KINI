@@ -860,7 +860,9 @@
       onEnd: () => stopMenuVoice({ preserveTranscript: true }),
       onError(error) {
         stopMenuVoice({ preserveTranscript: true });
-        menuVoice.message = ["NotAllowedError", "SecurityError", "NotFoundError"].includes(error?.name)
+        menuVoice.message = error?.name === 'AudioPlaybackError'
+          ? "안내 소리를 재생하지 못했어요. 음성 버튼을 다시 눌러 주세요. 화면의 변경안은 유지돼요."
+          : ["NotAllowedError", "SecurityError", "NotFoundError"].includes(error?.name)
           ? "마이크를 사용할 수 없어요. 브라우저 권한을 확인해 주세요."
           : error instanceof KINIAPI.APIError ? error.message : "음성으로 메뉴를 변경하지 못했어요. 다시 시도해 주세요.";
         updateMenuVoice();
@@ -2878,8 +2880,10 @@
         const sex = nutritionSexLabels[member.reference_sex] || "미설정";
         details.append(node("dt", "영양 기준 성별"), node("dd", sex));
       }
+      const allergySummary = member.allergies.join(", ") ||
+        ({none: "없다고 확인했어요", unknown: "아직 확인하지 않았어요"}[member.allergy_status] || "미설정");
       details.append(
-        node("dt", "알레르기"), node("dd", member.allergies.join(", ") || "미설정"),
+        node("dt", "알레르기"), node("dd", allergySummary),
         node("dt", "건강 및 식단"), node("dd", constraints.map(condition => condition.kind === "meal_sodium_max_mg"
           ? `한 끼 나트륨 최대 ${condition.value} mg` : condition.kind === "excluded_ingredient" ? `제외 재료 ${condition.value}` : "설정 있음").join(" · ") || "미설정"),
         node("dt", "음식 취향"), node("dd", preferences.map(option => `${option.kind === "dislike" ? "비선호 " : ""}${preferenceLabels[option.value] || option.value}`).join(" · ") || "미설정"),

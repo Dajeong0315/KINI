@@ -113,6 +113,16 @@
     async function play(audio, shouldListen) {
       const buffer = await context.decodeAudioData(audio);
       if (!isActive()) return;
+      // Android may suspend output while the microphone/network turn runs.
+      // Scheduling a source in that state succeeds but produces no sound.
+      if (context.state !== 'running') {
+        onStatus('안내 소리 준비 중', answer);
+        const error = new Error('Local audio playback could not resume.');
+        error.name = 'AudioPlaybackError';
+        try { await context.resume(); } catch { throw error; }
+        if (!isActive()) return;
+        if (context.state !== 'running') throw error;
+      }
       player = context.createBufferSource();
       player.buffer = buffer;
       player.connect(context.destination);

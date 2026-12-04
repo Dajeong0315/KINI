@@ -65,12 +65,14 @@ def create(repo,data):
     if any(candidate.get(k)!=checked.get(k) for k in ('recipe_ref','ingredients','nutrition_per_serving','cook_time_minutes','stock_status')):
         raise ValueError('레시피 또는 재고 조건이 변경됐습니다. 다시 추천해 주세요.')
     release=repo.release(); ref=candidate['recipe_ref']
-    if not release or ref['release_id']!=release['release_id'] or ref['version']!=release['version']: raise ValueError('레시피가 변경됐습니다.')
+    if not release or ref['release_id']!=release['release_id'] or ref['version']!=str(release['version']): raise ValueError('레시피가 변경됐습니다.')
     people=repo.members(recommendation['participant_ids']); servings=len(people)
     if not people: raise ValueError()
     scale=servings/candidate['servings'] if candidate.get('servings') else None
-    ingredients=[{'ingredient_id':i['ingredient_id'],'name':i['name'],
-        'quantity_g':i['quantity_g']*scale if i.get('quantity_g') is not None and scale is not None else None}
+    if scale is None or not candidate['ingredients'] or any(i.get('quantity_g') is None for i in candidate['ingredients']):
+        raise ValueError('레시피의 인분과 재료별 중량을 먼저 확인해 주세요.')
+    ingredients=[{'id':str(uuid4()),'ingredient_id':i['ingredient_id'],'name':i['name'],
+        'quantity':i['quantity_g']*scale,'unit':'g','quantity_g':i['quantity_g']*scale}
         for i in candidate['ingredients']]
     with repo.db:
         lock_account(repo)
@@ -98,6 +100,8 @@ def change(repo,identifier,data):
         matches=[i for i in draft['ingredients'] if i['name']==data['ingredient'] or i['ingredient_id']==data['ingredient']]
         if len(matches)!=1: raise ValueError('조리안에 연결된 재료 하나를 선택해 주세요.')
         matches[0]['quantity_g']=float(data['quantity_g'])
+        matches[0]['quantity']=float(data['quantity_g'])
+        matches[0]['unit']='g'
         repo.db.execute('''UPDATE kini_private.cooking_sessions SET ingredients=?::jsonb,revision=revision+1,
             updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',(json.dumps(draft['ingredients']),repo.account_id,draft['id']))
     return session(repo,identifier)
