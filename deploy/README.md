@@ -118,3 +118,5 @@ DB 전체 SELECT 권한으로 맞추지 않는다.
 실패 대응: 42501이면 해당 컬럼·호출 함수 권한을 확인하고, 0행이면 트랜잭션의 kini.login_name/
 kini.account_id 설정과 RLS 조건을 확인한다. 쓰기 시 23514/23503이면 트리거·참조 계약 문제로 분리한다.
 GRANT ALL, RLS 우회, 관리자 앱 연결로 gate를 통과시키지 않는다. 통과 전 운영 전환은 보류한다.
+
+**KPI-DEPLOY-GUIDE-012 · RLS 우회 해제 후 gate 재통과** — 상위: KPI-DEPLOY-GUIDE-011, 50번 KPI-REC-20. 2026-12-04 사용자의 관리자 해결 지시로 LG_KINI SQL Editor에서 기존 kini_app에 NOBYPASSRLS만 적용했다. 서버 실제 역할 false와 CA verify-full 읽기 전용 gate status=ok를 확인했다. 본인 가구 정상 로그인/조회 200·무인증/무효 세션 401·불일치 가구 요청 403, DB의 무범위/본인 외 행 차단과 transaction-local 범위 제거·재적용도 확인했다. 다른 실제 계정 로그인·쓰기·HTTPS·Android 검수로 확대해 보고하지 않는다. current=404469e와 서비스 inactive를 유지했다. 최신 소스 운영 설치와 공개 경로 검수는 다음 단계다.
