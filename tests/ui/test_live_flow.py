@@ -402,6 +402,30 @@ def test_transcript_survives_audio_error_in_shared_screen(live, browser_page):
     assert 'voice_test=1' in page.url
 
 
+def test_featured_draft_survives_text_refinement_and_explicit_request(live,browser_page,monkeypatch):
+    import app.main as main
+    monkeypatch.delitem(main.app.config,'B_REFINEMENT_PARSER',raising=False)
+    base,_=live;page=browser_page
+    open_recommend(page,base,from_home=True)
+    page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+    page.get_by_label('바꾸고 싶은 점').fill('조리 시간은20분으로 해줘')
+    page.get_by_role('button',name='KINI와 조건 조정',exact=True).click()
+    page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).wait_for()
+    page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+    page.get_by_label('바꾸고 싶은 점').fill('브로콜리가 주재료인 요리로 추천해줘')
+    page.get_by_role('button',name='KINI와 조건 조정',exact=True).click()
+    page.get_by_text('주재료 중심: 브로콜리',exact=True).wait_for()
+    with page.expect_response(lambda r:r.url.endswith('/api/recommendations') and r.request.method=='POST') as changed:
+        page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).click()
+    assert changed.value.request.post_data_json['featured_ingredients']==['브로콜리']
+    assert changed.value.request.post_data_json['required_ingredients']==['브로콜리']
+    assert changed.value.request.post_data_json['cook_time_limit_minutes']==20
+    # Synthetic seed has no broccoli evidence; a confirmed request must not
+    # silently relax the main-ingredient condition to return another dish.
+    assert changed.value.json()['status']=='no_safe_recommendation'
+    assert page.get_by_label('주재료로 원하는 재료 (쉼표로 구분)').input_value()=='브로콜리'
+
+
 def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,browser_page,monkeypatch):
     import app.main as main
     utterance={'text':'두부는 꼭 넣고 20분 안에 식이섬유 많은 메뉴로'}
@@ -809,7 +833,8 @@ def test_terminal_states_never_show_previous_candidates(live, browser_page):
     purchase = controls.get_by_role('checkbox', name='부족한 재료 구매 가능', exact=True)
     assert limit.is_visible() and purchase.is_visible()
     assert controls.get_by_label('반드시 포함할 재료 (쉼표로 구분)').is_visible()
-    assert controls.locator('input, select, textarea').count() == 3
+    assert controls.get_by_label('주재료로 원하는 재료 (쉼표로 구분)').is_visible()
+    assert controls.locator('input, select, textarea').count() == 4
     limit.fill('241')
     request_recommend(page)
     assert page.get_by_role('alert').inner_text() == '조리 제한 시간은 1~240분으로 입력해 주세요.'

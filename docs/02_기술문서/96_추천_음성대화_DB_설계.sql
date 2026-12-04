@@ -116,9 +116,9 @@ RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = pg_cat
         SELECT 1 FROM jsonb_object_keys(value) AS k(key)
         WHERE NOT (key = ANY (
             CASE WHEN patch THEN ARRAY['clarification','cook_time_limit_minutes','purchase_allowed',
-                'required_ingredients','excluded_ingredients','nutrition_focus']
+                'required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus']
             ELSE ARRAY['household_id','participant_ids','meal_type','cook_time_limit_minutes','purchase_allowed',
-                'desired_menu','required_ingredients','excluded_ingredients','nutrition_focus',
+                'desired_menu','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus',
                 'excluded_recipe_ids','excluded_catalog_recipe_ids','inventory_recipe_external_id'] END
         ))
     );
@@ -164,7 +164,7 @@ BEGIN
             OR NOT kini_private.voice_condition_keys_valid(NEW.conditions_after,false)
             OR EXISTS (SELECT 1 FROM jsonb_array_elements(NEW.changed_fields) AS f(value)
                 WHERE jsonb_typeof(value) <> 'string' OR value #>> '{}' NOT IN
-                ('cook_time_limit_minutes','purchase_allowed','required_ingredients','excluded_ingredients',
+                ('cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients',
                  'nutrition_focus','excluded_recipe_ids','excluded_catalog_recipe_ids')) THEN
             RAISE EXCEPTION 'voice_condition_field_not_allowed' USING ERRCODE = '23514';
         END IF;

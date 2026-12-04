@@ -352,6 +352,7 @@
         purchase_allowed: !!c.purchase_allowed,
         excluded_ingredients: [...(c.excluded_ingredients || [])],
         required_ingredients: [...(c.required_ingredients || [])],
+        featured_ingredients: [...(c.featured_ingredients || [])],
         nutrition_focus: [...(c.nutrition_focus || [])],
       };
     }
@@ -437,7 +438,7 @@
       if (recognized.source_request_id !== requestId || typeof recognized.transcript !== 'string' ||
           !recognized.transcript.trim() || recognized.transcript.length > 1000)
         throw new APIError("인식한 음성 요청을 확인해 주세요.");
-      const text = recognized.transcript.trim(), command = text.replace(/[\s.!?。]/g, '');
+      const text = recognized.transcript.trim(), command = text.replace(/[\s.!?。,，]/g, '');
       onTranscript?.(text);
       const context = voiceState?.source_request_id === requestId ? voiceState :
         { source_request_id: requestId, mode: 'active', prior_turns: [], pending_conditions: null };
@@ -457,10 +458,17 @@
       };
       if (['그만','종료','대화종료','끝내줘'].includes(command))
         return reply('음성 조건 조정을 마쳤어요.', {mode:'ended'});
+      if (/^(?:아니(?:요)?)?(?:아직)?(?:다시)?추천(?:하지마(?:요)?|하지말아줘(?:요)?|하지말아주세요)$/.test(command)) {
+        const answer='알겠어요. 지금은 다시 추천하지 않고 기존 메뉴와 변경안을 유지할게요.';
+        return reply(answer,context,{status:context.pending_conditions ? 'conditions_proposed':'clarification_required',
+          conditions:context.pending_conditions || conditions,changed_fields:[],question:answer});
+      }
       if (context.pending_conditions && ['아니','아니요','취소','적용하지마'].includes(command))
         return reply('변경안을 취소했어요. 어떤 조건을 바꿀까요?', {...context,pending_conditions:null,prior_turns:[]},
           {status:'clarification_required',question:'어떤 조건을 바꿀까요?',conditions,changed_fields:[]});
-      if (context.pending_conditions && context.awaiting_clarification!==true && ['네','예','응','그래','좋아','좋아요','맞아','맞아요','확인','추천해줘','그조건으로추천해줘','그렇게해줘','그대로추천해줘'].includes(command)) {
+      const confirmed=['네','예','응','그래','좋아','좋아요','맞아','맞아요','확인','추천해줘','그조건으로추천해줘','그렇게해줘','그대로추천해줘'].includes(command)
+        || /^(?:좋아(?:요)?|응|네|그래)?(?:그|이)조건으로(?:다시)?추천해(?:줘(?:요)?|주세요)$/.test(command);
+      if (context.pending_conditions && context.awaiting_clarification!==true && confirmed) {
         // Do not replace the visible result until the whole request succeeds.
         // Confirmation is a new recommendation, never an automatic retry.
         const nextConditions = context.pending_conditions;
@@ -483,6 +491,7 @@
       const details = [c.cook_time_limit_minutes ? `${c.cook_time_limit_minutes}분 이내` : '시간 제한 없음',
         c.purchase_allowed ? '부족한 재료 구매 허용' : '보유 재료 사용',
         c.required_ingredients?.length ? `${c.required_ingredients.join(', ')} 필수 포함` : '',
+        c.featured_ingredients?.length ? `${c.featured_ingredients.join(', ')} 중심 요리` : '',
         c.excluded_ingredients?.length ? `${c.excluded_ingredients.join(', ')} 제외` : '',
         ...(c.nutrition_focus || []).map(key => focus[key])].filter(Boolean);
       return reply(`${details.join(', ')}로 이해했어요. 수정한 조건으로 다시 추천해드릴까요?`, next, refinement);

@@ -7,7 +7,7 @@ import unicodedata
 
 from .lg_kini_repository import weekly_memory, recipe_key, number, obj, nutrients
 from .meal_reporting import kst_today
-from .recommendation_context import missing_required, storage_priority, candidate_memory, focus_score
+from .recommendation_context import missing_required, storage_priority, candidate_memory, focus_score, featured_ingredient_evidence
 from .recipe_combinations import canonical
 
 
@@ -116,6 +116,9 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
         nutrition['fiber_g']=nutrition.get('fiber_g') if nutrition.get('fiber_g') is not None else fiber_from_ingredients(recipe,ingredients)
         required=missing_required(req.get('required_ingredients',[]),names)
         if required: reasons.append('필수 재료 확인 불가: '+', '.join(required))
+        featured=featured_ingredient_evidence(recipe['name'],recipe.get('role_ingredients',recipe['ingredients']),req.get('featured_ingredients',[]))
+        if req.get('featured_ingredients') and not featured:
+            reasons.append('주재료 근거 확인 불가: '+', '.join(req['featured_ingredients']))
         if not recipe['steps'] or not names: reasons.append('재료 또는 조리 단계 확인 필요')
         core=('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg')
         if any(nutrition[k] is None for k in core): reasons.append('필수 영양값 확인 필요')
@@ -169,6 +172,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
             'ingredients':recipe['ingredients'],'steps':recipe['steps'],'servings':recipe['servings'],
             'stock_status':inventory['status'],'purchase_missing_g':None,'inventory_usage':[],
             'storage_priority':inventory['storage'],'required_ingredients_verified':True,'ranking_facts':facts,
+            'featured_ingredient_evidence':featured,
             'warnings':warnings,'requires_confirmation':bool(warnings),'data_quality':'confirmation_required' if warnings else 'verified',
             'adjustments':[],'scores':{},'personalization_score':0,'source':reference(recipe)})
     goals=set().union(*(profile_goal_codes(p) for p in people))
@@ -197,6 +201,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
         'warnings':sorted({w for c in candidates[:4] for w in c['warnings']}),
         'requires_confirmation':any(c['requires_confirmation'] for c in candidates[:4]),
         'data_quality':'confirmation_required','ranking_source':'pending_langchain'}
+    if not candidates and req.get('featured_ingredients'):
+        result['message']='주재료 근거와 현재 조건을 함께 충족하는 메뉴를 찾지 못했어요. 조건과 재료 정보를 확인해 주세요.'
     if ranker: return ranker(req,result)
     from flask import current_app,has_app_context
     mode=current_app.config.get('B_AI_MODE') if has_app_context() else os.getenv('KINI_B_AI_MODE')

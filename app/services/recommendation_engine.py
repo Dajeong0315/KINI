@@ -14,7 +14,7 @@ from .data_quality import inspect_ingredient
 from .ingredient_normalization import normalize_ingredient
 from .recommendation_provider import RecommendationNutritionProvider, per_serving_nutrition, catalog_context
 from .meal_feedback_personalization import current_facts, recipe_effect, POLICY_VERSION as FEEDBACK_POLICY
-from .recommendation_context import missing_required, weekly_memory, candidate_memory, storage_priority, bind_storage_classes, focus_score
+from .recommendation_context import missing_required, weekly_memory, candidate_memory, storage_priority, bind_storage_classes, focus_score, featured_ingredient_evidence
 
 RULES_VERSION='1.5-weekly-preferences'
 NUTRIENTS=('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg')
@@ -89,6 +89,10 @@ def recommend(db, req, *, persist=True, only_recipe_id=None):
                 'reasons':['조리 시간 확인 필요'],'reason_codes':['unit_confirmation_required']})
             continue
         ingredients=recipe_ingredient_rows(db, recipe['id'])
+        if req.get('featured_ingredients') and not featured_ingredient_evidence(recipe['name'],ingredients,req['featured_ingredients']):
+            excluded.append({'recipe_id':recipe['id'],'name':recipe['name'],
+                'reasons':['주재료 근거 확인 불가'],'reason_codes':['required_ingredient_missing']})
+            continue
         absent = missing_required(req.get('required_ingredients', []), [i['name'] for i in ingredients])
         if absent:
             excluded.append({'recipe_id':recipe['id'], 'name':recipe['name'],

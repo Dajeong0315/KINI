@@ -92,6 +92,32 @@ def rules(req,result):
     return result
 
 
+def test_featured_ingredient_filters_garnish_before_any_ranker_and_never_writes(db):
+    db.execute("UPDATE public.recipes SET name=?,ingredients=? WHERE id='recipe:beans'",('브로콜리 견과류볶음',json.dumps([
+        {'이름':'브로콜리','중량_g':70},{'이름':'호두','중량_g':10}])))
+    db.execute('''INSERT INTO public.recipes SELECT 'recipe:garnish',release_id,'source-garnish',
+        '콩국물소스를 곁들인 게살 냉채',category,nutrition,?,cooking,servings,estimated_cook_time_minutes,
+        cooking_steps,ingredients_text,image_url FROM public.recipes WHERE id='recipe:beans' ''',
+        (json.dumps([{'항목유형':'재료 구분 제목','이름':'주재료'},
+                    {'이름':'브로콜리','중량_g':3},{'이름':'게살','중량_g':70}]),))
+    before=db.connection.total_changes;seen=[]
+    def ranker(req,result):
+        seen.extend(c['catalog_recipe_id'] for c in result['recommendations'])
+        return rules(req,result)
+    result=recommend(Repository(db,ACCOUNT),request_conditions(featured_ingredients=['브로콜리']),ranker=ranker)
+    assert seen==['recipe:beans']
+    assert result['recommendations'][0]['featured_ingredient_evidence'][0]['ingredient']=='브로콜리'
+    assert any(row['catalog_recipe_id']=='recipe:garnish' and any('주재료' in reason for reason in row['reasons'])
+        for row in result['excluded'])
+    assert db.connection.total_changes==before
+
+
+def test_featured_condition_is_never_relaxed_when_no_candidate_is_verified(db):
+    result=recommend(Repository(db,ACCOUNT),request_conditions(featured_ingredients=['브로콜리']),ranker=rules)
+    assert result['status']=='no_safe_recommendation' and result['recommendations']==[]
+    assert '주재료' in result['message']
+
+
 def test_revised_ids_basis_and_fiber_are_preserved(db):
     repo=Repository(db,ACCOUNT); person=repo.members()[0]; r=repo.recipes()[0]
     assert person['id']==PERSON and person['targets']['fiber_g']==25

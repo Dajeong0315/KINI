@@ -38,6 +38,7 @@
     purchase_allowed: true,
     excluded_ingredients: [],
     required_ingredients: [],
+    featured_ingredients: [],
     nutrition_focus: [],
   };
   const recommendationConversation = { requestId: null, turns: [], question: "", draft: null, awaitingClarification:false };
@@ -521,14 +522,21 @@
     const purchase = checkbox("부족한 재료 구매 가능");
     purchase.input.checked = conditions.purchase_allowed;
     const required = field("반드시 포함할 재료 (쉼표로 구분)", { value: conditions.required_ingredients.join(", ") });
+    const featured = field("주재료로 원하는 재료 (쉼표로 구분)", { value: (conditions.featured_ingredients || []).join(", ") });
     const results = node("div", undefined, "recommendation-results");
-    for (const f of [time, purchase, required]) {
+    for (const f of [time, purchase, required, featured]) {
       f.input.disabled = busy || active();
       f.input.oninput = () => {
         stopMenuVoice();
         conditions.cook_time_limit_minutes = Number(time.input.value);
         conditions.purchase_allowed = purchase.input.checked;
         conditions.required_ingredients = required.input.value.split(",").map(value => value.trim()).filter(Boolean);
+        conditions.featured_ingredients = featured.input.value.split(",").map(value => value.trim()).filter(Boolean);
+        if (f === required)
+          conditions.featured_ingredients = conditions.featured_ingredients.filter(value => conditions.required_ingredients.includes(value));
+        conditions.required_ingredients = [...new Set([...conditions.required_ingredients, ...conditions.featured_ingredients])];
+        required.input.value = conditions.required_ingredients.join(", ");
+        featured.input.value = conditions.featured_ingredients.join(", ");
         if (!s.result) return;
         api.invalidate();
         submit.textContent = "맞춤 메뉴 추천받기";
@@ -833,6 +841,8 @@
             conditions.excluded_ingredients = [...next.excluded_ingredients];
           if (Array.isArray(next?.required_ingredients) && next.required_ingredients.every(value => typeof value === "string"))
             conditions.required_ingredients = [...next.required_ingredients];
+          if (Array.isArray(next?.featured_ingredients) && next.featured_ingredients.every(value => typeof value === "string"))
+            conditions.featured_ingredients = [...next.featured_ingredients];
           if (Array.isArray(next?.nutrition_focus)) conditions.nutrition_focus = [...next.nutrition_focus];
           const restoreFocus = document.activeElement?.id === "menu-voice-toggle";
           render();
@@ -1005,12 +1015,14 @@
     if (conversation.draft) {
       const draft = conversation.draft;
       box.append(note(`변경안 · ${draft.cook_time_limit_minutes || "제한 없음"}분 · 구매 ${draft.purchase_allowed ? "허용" : "안 함"} · 필수 재료: ${draft.required_ingredients.join(", ") || "없음"} · 제외: ${draft.excluded_ingredients.join(", ") || "없음"}`));
+      if (draft.featured_ingredients?.length) box.append(note(`주재료 중심: ${draft.featured_ingredients.join(", ")}`));
       const focusLabels = {higher_protein:"단백질 늘리기",higher_fiber:"식이섬유 늘리기",lower_sodium:"나트륨 줄이기",lower_carbohydrate:"탄수화물 줄이기"};
       box.append(note(`이번 추천의 영양 비교: ${draft.nutrition_focus.map(k => focusLabels[k]).join(", ") || "기존 프로필 기준"}. 프로필은 변경하지 않아요.`));
       const apply = button("이 조건으로 다시 추천", () => {
         stopMenuVoice();
         for (const key of ["cook_time_limit_minutes", "purchase_allowed", "required_ingredients", "excluded_ingredients", "nutrition_focus"])
           conditions[key] = draft[key];
+        conditions.featured_ingredients = [...(draft.featured_ingredients || [])];
         conversation.turns = [];
         conversation.draft = null;
         return requestRecommendation(false);

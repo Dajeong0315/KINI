@@ -547,6 +547,39 @@ test("default voice asks needs, proposes a draft, and recommends only after spok
   assert.equal(audio.body,undefined); // helper's JSON logger does not retain blobs
 });
 
+test('natural hold and explicit confirmation preserve drafts and execute only after confirmation',async()=>{
+  let text='아니, 아직 다시 추천하지 마.',recommendCalls=0;
+  const draft={cook_time_limit_minutes:20,purchase_allowed:true,required_ingredients:['브로콜리'],
+    featured_ingredients:['브로콜리'],excluded_ingredients:[],nutrition_focus:['higher_fiber']};
+  const {api,calls}=await signedInClient(path=>{
+    if(path.startsWith('/api/recommendations/transcribe?'))return response({source_request_id:1,transcript:text});
+    if(path==='/api/recommendations/speech')return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    if(path==='/api/recommendations/refine')return response({source_request_id:1,status:'clarification_required',question:'조건을 확인해 주세요.'});
+    recommendCalls++;return response({...success,request_id:recommendCalls,participant_ids:[3,4]});
+  });
+  await api.recommend({});const previous=api.state.result;
+  const turn={recording:new Blob(['synthetic audio'],{type:'audio/webm'}),signal:new AbortController().signal,
+    state:{source_request_id:1,pending_conditions:draft,prior_turns:[],awaiting_clarification:false}};
+  const held=await api.recommendByVoice(undefined,{},turn);
+  assert.match(held.answer,/지금은 다시 추천하지/);
+  assert.equal(held.state.pending_conditions,draft);assert.equal(api.state.result,previous);
+  assert.equal(recommendCalls,1);assert.equal(calls.filter(c=>c.path==='/api/recommendations/refine').length,0);
+  for(text of ['좋아, 하지만 아직 추천하지 마.','그 조건으로 추천하지 마.',
+      '좋아, 그 조건으로 추천해줘. 아니 추천하지 마.']) {
+    await api.recommendByVoice(undefined,{},turn);
+    assert.equal(recommendCalls,1);
+  }
+  text='좋아, 그 조건으로 추천해줘.';
+  await api.recommendByVoice(undefined,{}, {...turn,state:{...held.state,awaiting_clarification:true}});
+  assert.equal(recommendCalls,1); // a clarification cannot be confirmed accidentally
+  await api.recommendByVoice(undefined,{}, {...turn,state:held.state});
+  assert.equal(recommendCalls,2);
+  const saved=calls.filter(c=>c.path==='/api/recommendations').at(-1).body;
+  assert.deepEqual(Array.from(saved.required_ingredients),['브로콜리']);
+  assert.deepEqual(Array.from(saved.featured_ingredients),['브로콜리']);
+  assert.deepEqual(Array.from(saved.nutrition_focus),['higher_fiber']);
+});
+
 test('revised contract keeps UUID sessions and opaque recipe IDs through spoken confirmation and more',async()=>{
   const household='10000000-0000-4000-8000-000000000001',member='10000000-0000-4000-8000-000000000002';
   const first='10000000-0000-4000-8000-000000000003',second='10000000-0000-4000-8000-000000000004';
