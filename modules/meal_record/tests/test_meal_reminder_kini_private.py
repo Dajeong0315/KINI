@@ -18,10 +18,10 @@ psycopg = pytest.importorskip('psycopg')
 from psycopg import sql  # noqa: E402
 from psycopg.types.json import Jsonb  # noqa: E402
 
-from app.services import meal_reminder_kini_private as kp  # noqa: E402
-from app.services.meal_reminders import KST, MealKey, ReminderStoreError, evaluate_household, respond  # noqa: E402
+from modules.meal_record import meal_reminder_kini_private as kp  # noqa: E402
+from modules.meal_record.meal_reminders import KST, MealKey, ReminderStoreError, evaluate_household, respond  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]          # 저장소 루트 (modules/meal_record/tests → 루트)
 SCHEMA_FILES = [ROOT / 'app/db/private_v2/schema.sql', ROOT / 'app/db/private_v2/validation.sql']
 DAY = date(2026, 12, 3)
 ACCOUNT = UUID('00000000-0000-4000-8000-0000000a0001')
