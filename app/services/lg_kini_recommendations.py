@@ -207,4 +207,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
             message='새 DB의 AI 실행 모드를 확인해 주세요. 기존 메뉴는 유지됩니다.')
         return result
     from .ai.recommendation_chain import _rank_with_langchain
-    return _rank_with_langchain(req,result)
+    # The catalog selector is consumed locally above, just as in the legacy
+    # inventory route. Never send it to the privacy gate or external ranker.
+    ranking_request={k:v for k,v in req.items() if k!='inventory_recipe_external_id'}
+    return _rank_with_langchain(ranking_request,result)

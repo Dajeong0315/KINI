@@ -147,6 +147,30 @@ def test_legacy_synthetic_mode_cannot_start_real_external_ranking(db,monkeypatch
     assert result['recommendations']==[]
 
 
+@pytest.mark.parametrize('selector',[None,'recipe:beans'])
+def test_real_ranking_removes_consumed_catalog_selector_before_privacy_check(db,monkeypatch,selector):
+    from app.services.ai import recommendation_chain
+    from app.services.ai.private_ranking import prepare_payload
+    frames=[]
+    class Inspector:
+        def inspect(self,payload):
+            frames.append(json.dumps(payload))
+            return True
+    def checked(request,result):
+        assert 'inventory_recipe_external_id' not in request
+        payload=prepare_payload(request,result,Inspector())
+        assert len(payload['candidates'])==1
+        return result
+    monkeypatch.setattr(recommendation_chain,'_rank_with_langchain',checked)
+    app=Flask('real_catalog_selector'); app.config['B_AI_MODE']='real'
+    request=request_conditions(inventory_recipe_external_id=selector)
+    with app.app_context():
+        result=recommend(Repository(db,ACCOUNT),request,only_recipe_id=selector)
+    assert result['status']=='recommendations_available'
+    assert request['inventory_recipe_external_id']==selector
+    assert all('inventory_recipe_external_id' not in frame and 'recipe:beans' not in frame for frame in frames)
+
+
 def test_grams_and_storage_group_are_independent_of_storage_location(db):
     repo=Repository(db,ACCOUNT); item_id=str(uuid4())
     db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,weight_info,received_at,expires_on) VALUES (?,?,?,?,?,?,?,?,?)',
