@@ -23,3 +23,25 @@
 ## 로컬 미리보기 접속 권한
 
 [20261203120000_kini_app_access.sql](20261203120000_kini_app_access.sql)은 이미 생성된 `kini_app` 역할의 로그인 조회, 가구별 가족·재고 접근, 카탈로그와 기록 조회 권한을 정의한다. 새 LG_KINI에 등록한 이력 `20261203120000`을 확인한다. 실행 설정은 [로컬 미리보기 인수인계](../../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#scr-lg-kini-01--로컬-미리보기-이원준-2026-12-03)에 있다.
+
+## API-LG-KINI-02 · 운영 어댑터 최소 권한 (2026-12-04)
+
+상위: API-LG-KINI-01, 50번 TBL-REC-01(PR #105). DB 담당 김재웅의 변경 범위는
+[운영 권한 SQL](20261204005957_kini_app_runtime_permissions.sql)과 기존 `kini_app` 역할이다.
+대상 `rgmtyjsmojsfqzdzawvu`에 `20261204005957 kini_app_runtime_permissions`로 적용했다.
+CLI로 생성한 SQL의 파일명은 실제 서버가 기록한 버전으로 맞췄다. 기존 적용 SQL은 다시 실행하지 않는다.
+
+설정·세션 버전, 추천·조리·식사, 입출고 확정의 누락 컬럼 권한과 가구 정책을 추가한다.
+INSERT는 어댑터가 명시하는 컬럼만 허용한다. 기존 검증 트리거가 호출하는
+`member_belongs(uuid,uuid)`·`valid_recipe_ref(jsonb)` 실행 권한도 필요하며 두 함수는 SECURITY INVOKER를 유지한다.
+출처는 approved registry → published 활성 릴리스 → 원본 → 근거 순으로 조회를 제한한다.
+로그인 SELECT 예외는 유지하고 UPDATE는 계정 범위만 허용한다. 가구 UPDATE에는 USING과 WITH CHECK를 모두 둔다.
+
+검증 범위: 격리 PostgreSQL 17의 실제 트리거·DML·가구 격리·컬럼 거부·출처 상태 차단은 통과했다.
+재현은 빈 일회용 `kini_permissions_test` DB에 초기 구축 SQL을 한 트랜잭션으로 적용하고,
+미리보기 권한 SQL → 운영 권한 SQL → [합성 SQL 검사](../../tests/sql/lg_kini_runtime_permissions.sql)를
+`psql -v ON_ERROR_STOP=1`로 실행한다. 테스트는 합성 행을 만든 뒤 전부 ROLLBACK하며 운영 DB에서는 실행하지 않는다.
+
+실제 DB는 적용 이력·권한·정책·보안 advisor를 확인했다. 연결된 관리자 `postgres`가 `kini_app`으로
+SET ROLE할 권한은 없어 실제 제한 역할 gate를 대신 통과했다고 보고하지 않는다.
+준비·실행·성공 확인·실패 대응은 [배포 기준](../README.md#api-deploy-lg-002--권한-반영-후-읽기-전용-gate)을 따른다.

@@ -53,3 +53,22 @@ sudo systemctl stop kini-b
 **KPI-DEPLOY-GUIDE-001 · 기록:** 배포/복구 release, 환경 변경 항목명, DB 이력, 점검 결과·실제/합성 범위를 남긴다. 비밀값은 기록하지 않는다.
 
 **DEC-DEPLOY-GUIDE-001 · 사람이 결정해야 할 것:** 대상 서버·릴리스·DB 변경·권한·외부 AI 활성화는 배포 시 확인한다. 이번 문서 정리는 실제 설치·서버 재시작을 실행하지 않는다.
+
+## API-DEPLOY-LG-002 · 권한 반영 후 읽기 전용 gate
+
+상위: TBL-LG-KINI-02, API-REC-07(PR #105). 대상은 새 LG_KINI 운영 어댑터,
+관리 역할은 DB 김재웅·앱 전환 담당자다. 2026-12-04 DB 권한·정책과 격리 SQL을 검증했다.
+운영 앱 실행·쓰기 검증 날짜를 의미하지 않는다.
+
+준비: [권한 적용 기록](../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#tbl-lg-kini-02--운영-권한rls-보완-김재웅-2026-12-04)의
+20261204005957 이력을 확인한다. 로그인명/계정 범위 전달과 accounts 7컬럼만 검사하는
+PR #105 코드를 사용한다. 최신 main의 예전 SELECT * gate는 불필요한 계정 컬럼 권한을 요구하므로
+DB 전체 SELECT 권한으로 맞추지 않는다.
+
+실행: 보호된 기존 kini_app 연결·verify-full TLS와 KINI_DB_CONTRACT=lg_kini_v2 설정으로
+`python scripts/check_server_db.py`를 실행한다. 성공은 status=ok와 contract=lg_kini_v2다.
+다음으로 계정 로그인과 다른 가구 조회 차단을 확인한다. 별도 합성 PostgreSQL DML 검증과 실제 앱 쓰기는 구분한다.
+
+실패 대응: 42501이면 해당 컬럼·호출 함수 권한을 확인하고, 0행이면 트랜잭션의 kini.login_name/
+kini.account_id 설정과 RLS 조건을 확인한다. 쓰기 시 23514/23503이면 트리거·참조 계약 문제로 분리한다.
+GRANT ALL, RLS 우회, 관리자 앱 연결로 gate를 통과시키지 않는다. 통과 전 운영 전환은 보류한다.
