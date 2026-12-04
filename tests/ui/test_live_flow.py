@@ -85,6 +85,64 @@ def request_recommend(page):
     page.locator('body[aria-busy=false]').wait_for()
 
 
+@pytest.mark.parametrize('mode', ['lg_kini_v2', 'lg_kini_preview'])
+def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mode):
+    base, _ = live
+    page = browser_page
+    account = '10000000-0000-4000-8000-000000000001'
+    lot = '10000000-0000-4000-8000-000000000002'
+    event = '10000000-0000-4000-8000-000000000003'
+    confirmations = []
+    if mode == 'lg_kini_v2':
+        page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    else:
+        def preview_screen(route):
+            response = route.fetch()
+            route.fulfill(response=response, body=response.text().replace(
+                'data-db-layout="legacy"', 'data-db-layout="lg_kini"'))
+        page.route('**/mobile', preview_screen)
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        status = 200
+        if path == 'auth/session':
+            status, body = 401, {'error': 'synthetic signed out'}
+        elif path == 'auth/login':
+            body = {'access_token': 'synthetic-token', 'household_id': account,
+                    'role': 'owner', 'expires_at': 4102444800}
+        elif path == f'households/{account}':
+            body = {'id': account, 'name': '합성 가구', 'members': []}
+        elif path == 'data/inventory':
+            body = {'items': [{'id': lot, 'ingredient_id': 'ingredient:beans',
+                    'name': '합성 콩', 'quantity_g': 100, 'quantity': 100, 'unit': 'g',
+                    'received_at': '2026-12-01'}], 'pending_vision_count': 1,
+                    'pending_events': [{'event_id': event, 'source': 'yolo',
+                    'action': 'stock_out', 'detected_label': '합성 콩'}]}
+        elif path == 'inventory/normalize':
+            body = {'ingredient': {'ingredient_id': 'ingredient:beans',
+                    'name': '합성 콩', 'match_status': 'matched'}}
+        elif path == f'data/inventory/events/{event}/confirm':
+            confirmations.append(route.request.post_data_json)
+            body = {'status': 'confirmed'}
+        else:
+            body = {}
+        route.fulfill(status=status, json=body)
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(base + '/mobile#inventory')
+    sign_in(page)
+    page.get_by_role('button', name='재료·중량 확인', exact=True).click()
+    page.get_by_label('확인한 표준 재료명').fill('합성 콩')
+    page.get_by_role('button', name='표준 재료 확인', exact=True).click()
+    page.get_by_label('실제 측정 중량 (g)').fill('25')
+    page.get_by_label('출고할 실제 재고').select_option(lot)
+    page.get_by_label('표준 재료·실제 중량과 입출고 방향을 확인했습니다').check()
+    page.get_by_role('button', name='재고 확정', exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert confirmations == [{'ingredient_id': 'ingredient:beans',
+                              'quantity_g': 25, 'inventory_item_id': lot}]
+
+
 def test_reports_failure_retry_and_expired_session_do_not_show_old_totals(live,browser_page):
     base,_=live;page=browser_page
     page.goto(base+'/mobile');sign_in(page)
@@ -489,9 +547,11 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     select_all = page.get_by_role('checkbox', name='전체 선택', exact=True)
     assert select_all.evaluate('(input) => input.indeterminate')
     select_all.press('Space')
+    page.locator('body[aria-busy=false]').wait_for()
     assert select_all.is_checked()
     assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 3
     select_all.press('Space')
+    page.locator('body[aria-busy=false]').wait_for()
     assert not select_all.is_checked()
     assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 0
     assert page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).is_disabled()
@@ -683,7 +743,8 @@ def test_terminal_states_never_show_previous_candidates(live, browser_page):
     limit = controls.get_by_label('조리 제한 시간 (분)')
     purchase = controls.get_by_role('checkbox', name='부족한 재료 구매 가능', exact=True)
     assert limit.is_visible() and purchase.is_visible()
-    assert controls.locator('input, select, textarea').count() == 2
+    assert controls.get_by_label('반드시 포함할 재료 (쉼표로 구분)').is_visible()
+    assert controls.locator('input, select, textarea').count() == 3
     limit.fill('241')
     request_recommend(page)
     assert page.get_by_role('alert').inner_text() == '조리 제한 시간은 1~240분으로 입력해 주세요.'
@@ -695,6 +756,7 @@ def test_terminal_states_never_show_previous_candidates(live, browser_page):
     assert payload['participant_ids'] == [3]
     assert payload['cook_time_limit_minutes'] == 1 and payload['purchase_allowed'] is False
     assert payload['meal_type'] == 'dinner' and payload['excluded_ingredients'] == []
+    assert payload['required_ingredients'] == []
     assert page.locator('#recommendation-status').get_attribute('data-state') == 'no_safe_recommendation'
     assert page.locator('.recipe-option').count() == 0
     limit.fill('30')
