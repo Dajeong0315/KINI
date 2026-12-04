@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>먹은 음식 기록 · KINI 시연</title>
+<style>
+  :root { --bg:#f6f7f4; --card:#fff; --ink:#1f2a24; --muted:#66736b; --line:#e1e5df; --accent:#2f7d55;
+          --accent-ink:#fff; --danger:#b3261e; --danger-bg:#fdecea; --warn:#8a5a00; --warn-bg:#fff4dc;
+          --info-bg:#eef3f8; --info:#2d4a66; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,-apple-system,"Malgun Gothic",sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:16px 14px 48px; }
+  h1 { font-size:21px; margin:4px 0 2px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .label { font-size:13px; color:var(--muted); margin:0 0 6px; font-weight:600; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .chip { border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:999px; padding:7px 14px;
+          font-size:15px; cursor:pointer; }
+  .chip[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); }
+  input[type=date] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:8px; }
+  textarea, input.text { width:100%; font:inherit; padding:10px; border:1px solid var(--line); border-radius:10px; }
+  textarea { min-height:76px; resize:vertical; }
+  .btn { font:inherit; border:1px solid var(--line); background:#fff; border-radius:10px; padding:9px 12px; cursor:pointer; }
+  .btn.primary { width:100%; background:var(--accent); color:var(--accent-ink); border-color:var(--accent);
+                 font-size:17px; font-weight:700; padding:13px; margin-top:12px; }
+  .btn:disabled { opacity:.45; cursor:default; }
+  .btn.link { border:none; background:none; color:var(--muted); text-decoration:underline; padding:4px; }
+  .preview { position:relative; margin-top:10px; display:none; }
+  .preview img { max-width:100%; max-height:220px; border-radius:10px; display:block; }
+  .preview button { position:absolute; top:6px; right:6px; }
+  video { width:100%; border-radius:10px; margin-top:10px; display:none; }
+  .kcal { font-size:34px; font-weight:800; line-height:1.1; }
+  .kcal small { font-size:15px; font-weight:600; color:var(--muted); }
+  .nutr { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:10px; }
+  .nutr div { background:var(--bg); border-radius:8px; padding:6px 8px; font-size:13px; }
+  .nutr b { display:block; font-size:15px; }
+  .warn { border-radius:10px; padding:9px 11px; margin-top:8px; font-size:15px; }
+  .warn.danger { background:var(--danger-bg); color:var(--danger); font-weight:700; }
+  .warn.warning { background:var(--warn-bg); color:var(--warn); }
+  .warn.caution, .warn.info { background:var(--info-bg); color:var(--info); }
+  .member { display:flex; align-items:center; gap:8px; padding:9px 0; border-top:1px solid var(--line); }
+  .member:first-of-type { border-top:none; }
+  .member .name { flex:1; font-weight:600; }
+  .member .name small { display:block; font-weight:400; color:var(--muted); font-size:12px; }
+  .stepper { display:flex; align-items:center; gap:4px; }
+  .stepper button { width:34px; height:34px; border-radius:50%; border:1px solid var(--line); background:#fff; font-size:18px; }
+  .stepper span { min-width:56px; text-align:center; }
+  .member.skip .stepper { opacity:.35; pointer-events:none; }
+  .msg { border-radius:10px; padding:10px 12px; margin-top:10px; font-size:15px; display:none; }
+  .msg.ok { background:#e6f4ea; color:#1d5e36; }
+  .msg.bad { background:var(--danger-bg); color:var(--danger); }
+  .msg.wait { background:var(--warn-bg); color:var(--warn); }
+  .tiny { font-size:12px; color:var(--muted); margin-top:8px; }
+  .hidden { display:none !important; }
+  .spinner { display:inline-block; width:16px; height:16px; border:2px solid rgba(255,255,255,.5); border-top-color:#fff;
+             border-radius:50%; animation:spin .8s linear infinite; vertical-align:-3px; margin-right:6px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .recent-day { font-weight:700; margin:10px 0 4px; font-size:14px; }
+  .recent-item { font-size:14px; padding:3px 0; }
+  .recent-item .meta { color:var(--muted); }
+  nav.links { font-size:13px; color:var(--muted); text-align:center; margin-top:16px; }
+  nav.links a { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>먹은 음식 기록</h1>
+  <div class="sub" id="status">불러오는 중…</div>
+
+  <!-- 1. 언제, 누가 -->
+  <section class="card">
+    <p class="label">언제 드셨나요?</p>
+    <div class="row">
+      <input type="date" id="mealDate" aria-label="식사 날짜">
+      <span id="slots" class="row" role="group" aria-label="끼니"></span>
+    </div>
+    <p class="label" style="margin-top:12px">누가 드셨나요?</p>
+    <div class="row" id="members" role="group" aria-label="구성원"></div>
+  </section>
+
+  <!-- 2. 무엇을 -->
+  <section class="card">
+    <p class="label">무엇을 드셨나요? 글이나 사진 중 하나면 돼요</p>
+    <textarea id="text" maxlength="300" placeholder="예: 짬뽕 한 그릇, 군만두 3개"></textarea>
+    <div class="row" style="margin-top:8px">
+      <button class="btn" type="button" id="cameraBtn">📷 사진 찍기</button>
+      <button class="btn" type="button" id="albumBtn">🖼 앨범에서</button>
+      <button class="btn hidden" type="button" id="webcamBtn">💻 웹캠</button>
+    </div>
+    <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
+    <input type="file" id="albumInput" accept="image/jpeg,image/png" hidden>
+    <video id="video" autoplay playsinline muted></video>
+    <button class="btn hidden" type="button" id="shootBtn" style="margin-top:8px">이 장면 찍기</button>
+    <div class="preview" id="preview"><img id="previewImg" alt="올린 음식 사진"><button class="btn" type="button" id="removePhoto">사진 빼기</button></div>
+    <button class="btn primary" type="button" id="analyzeBtn" disabled>분석하기</button>
+    <div class="msg bad" id="inputMsg"></div>
+  </section>
+
+  <!-- 3. 결과 확인 → 저장 -->
+  <section class="card hidden" id="result">
+    <div id="analysisFail" class="msg bad"></div>
+    <div id="clarify" class="warn info hidden"></div>
+
+    <p class="label">메뉴</p>
+    <input class="text" id="menuName" maxlength="160" placeholder="메뉴 이름을 입력해 주세요">
+
+    <div id="nutritionBox" style="margin-top:12px">
+      <p class="label">1인분 대략적인 영양 (AI 추정)</p>
+      <div class="kcal" id="kcal"></div>
+      <div class="nutr" id="nutr"></div>
+    </div>
+
+    <div id="warnings"></div>
+
+    <p class="label" style="margin-top:14px">얼마나 드셨나요?</p>
+    <div id="memberRows"></div>
+
+    <div class="msg bad" id="saveErrors"></div>
+    <button class="btn primary" type="button" id="saveBtn">저장하기</button>
+    <div class="msg" id="saveMsg"></div>
+    <div class="row" style="justify-content:space-between">
+      <button class="btn link" type="button" id="reanalyzeBtn">다시 분석</button>
+      <button class="btn link" type="button" id="resetBtn">처음부터 다시 입력</button>
+    </div>
+    <p class="tiny" id="disclaimer"></p>
+  </section>
+
+  <!-- 4. 최근 기록 -->
+  <section class="card">
+    <p class="label">최근 7일 기록 (이 화면에서 저장한 것)</p>
+    <div id="recent"><span class="tiny">아직 저장한 기록이 없어요.</span></div>
+  </section>
+
+  <nav class="links"><a href="flow">알림→기록 단계별 화면</a> · <a href="try">분석만 해 보기</a></nav>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const SLOTS = [['breakfast','아침'],['lunch','점심'],['dinner','저녁']];
+const NUTR = [['carbohydrate_g','탄수화물','g'],['protein_g','단백질','g'],['fat_g','지방','g'],
+              ['sugar_g','당류','g'],['sodium_mg','나트륨','mg'],['fiber_g','식이섬유','g']];
+const state = { members: [], selected: new Set(), slot: null, photo: null, draft: null, busy: false, stream: null };
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) {
+    const err = new Error((data && data.error && data.error.message) || `요청이 실패했어요(${res.status}).`);
+    err.field = data && data.error && data.error.field;
+    throw err;
+  }
+  return data;
+}
+const post = (path, body) => api(path, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {}) });
+function show(el, text, cls) { el.textContent = text || ''; el.style.display = text ? 'block' : 'none'; if (cls) el.className = 'msg ' + cls; }
+function fmt(n) { return n == null ? '–' : (Math.abs(n) >= 100 ? Math.round(n).toLocaleString() : (Math.round(n * 10) / 10).toString()); }
+function kstNow() { return new Date(Date.now() + (new Date().getTimezoneOffset() + 540) * 60000); }
+
+// ---------- 1. 언제·누가
+function defaultSlot(d) { const m = d.getHours() * 60 + d.getMinutes(); return m < 630 ? 'breakfast' : m < 960 ? 'lunch' : 'dinner'; }
+function renderSlots() {
+  $('slots').innerHTML = '';
+  for (const [key, label] of SLOTS) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip'; b.textContent = label; b.setAttribute('aria-pressed', state.slot === key);
+    b.onclick = () => { state.slot = key; renderSlots(); };
+    $('slots').appendChild(b);
+  }
+}
+function renderMembers() {
+  $('members').innerHTML = '';
+  for (const m of state.members) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip'; b.textContent = m.name; b.setAttribute('aria-pressed', state.selected.has(m.member_id));
+    b.title = [...m.conditions, ...m.goals, ...(m.allergies.length ? ['알레르기: ' + m.allergies.join(', ')] : [])].join(' · ');
+    b.onclick = () => {
+      state.selected.has(m.member_id) ? state.selected.delete(m.member_id) : state.selected.add(m.member_id);
+      localStorage.setItem('kini_record_members', JSON.stringify([...state.selected]));
+      renderMembers(); updateAnalyzeBtn();
+    };
+    $('members').appendChild(b);
+  }
+}
+
+// ---------- 2. 무엇을
+function updateAnalyzeBtn() {
+  const ready = ($('text').value.trim() || state.photo) && state.selected.size && state.slot && !state.busy;
+  $('analyzeBtn').disabled = !ready;
+}
+async function shrink(blob) {   // 긴 변 1280px JPEG로 줄여 보낸다(전송량·메타데이터 감소)
+  const img = await createImageBitmap(blob).catch(() => null);
+  if (!img) return blob;
+  const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+}
+async function setPhoto(blob) {
+  state.photo = blob ? await shrink(blob) : null;
+  if (state.photo) { $('previewImg').src = URL.createObjectURL(state.photo); $('preview').style.display = 'block'; }
+  else { $('preview').style.display = 'none'; $('previewImg').removeAttribute('src'); }
+  updateAnalyzeBtn();
+}
+function stopWebcam() {
+  if (state.stream) state.stream.getTracks().forEach(t => t.stop());
+  state.stream = null; $('video').style.display = 'none'; $('shootBtn').classList.add('hidden');
+}
+$('cameraBtn').onclick = () => $('cameraInput').click();
+$('albumBtn').onclick = () => $('albumInput').click();
+$('cameraInput').onchange = e => { if (e.target.files[0]) setPhoto(e.target.files[0]); e.target.value = ''; };
+$('albumInput').onchange = e => { if (e.target.files[0]) setPhoto(e.target.files[0]); e.target.value = ''; };
+$('removePhoto').onclick = () => setPhoto(null);
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && !matchMedia('(pointer:coarse)').matches) {
+  $('webcamBtn').classList.remove('hidden');
+}
+$('webcamBtn').onclick = async () => {
+  if (state.stream) return stopWebcam();
+  try {
+    state.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    $('video').srcObject = state.stream; $('video').style.display = 'block'; $('shootBtn').classList.remove('hidden');
+  } catch (_) { show($('inputMsg'), '웹캠을 열 수 없어요. 브라우저 권한을 확인하거나 사진 파일을 올려 주세요.', 'bad'); }
+};
+$('shootBtn').onclick = () => {
+  const v = $('video'), c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);
+  c.toBlob(b => { stopWebcam(); setPhoto(b); }, 'image/jpeg', 0.9);
+};
+$('text').addEventListener('input', updateAnalyzeBtn);
+$('text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('analyzeBtn').disabled) analyze(); });
+
+async function analyze() {
+  if (state.draft && state.draft.save_state !== 'saved') post(`api/intake/${state.draft.draft_id}/discard`).catch(() => {});
+  state.busy = true; updateAnalyzeBtn(); show($('inputMsg'), '');
+  $('analyzeBtn').innerHTML = '<span class="spinner"></span>분석 중… (최대 15초)';
+  const form = new FormData();
+  form.append('text', $('text').value);
+  form.append('member_ids', [...state.selected].join(','));
+  form.append('meal_date', $('mealDate').value);
+  form.append('meal_slot', state.slot);
+  if (state.photo) form.append('photo', state.photo, 'meal.jpg');
+  try {
+    state.draft = await api('api/quick/analyze', { method:'POST', body:form });
+    renderResult();
+    $('result').scrollIntoView({ behavior:'smooth', block:'start' });
+  } catch (err) {
+    show($('inputMsg'), err.message, 'bad');
+  } finally {
+    state.busy = false; $('analyzeBtn').textContent = '분석하기'; updateAnalyzeBtn();
+  }
+}
+$('analyzeBtn').onclick = analyze;
+
+// ---------- 3. 결과 확인 → 저장
+function renderResult() {
+  const d = state.draft, a = d.analysis || {};
+  $('result').classList.remove('hidden');
+  const ok = a.status === 'completed';
+  show($('analysisFail'), ok ? '' : `영양 분석을 하지 못했어요: ${a.error_message || a.clarification || '다시 시도해 주세요.'} `
+       + '메뉴 이름을 적으면 영양정보 없이(반영 대기) 저장할 수 있어요.', 'bad');
+  $('clarify').textContent = ok && a.clarification ? '확인해 주세요: ' + a.clarification : '';
+  $('clarify').classList.toggle('hidden', !(ok && a.clarification));
+  if (document.activeElement !== $('menuName')) $('menuName').value = d.menu_name || '';
+
+  const per = a.nutrients_per_serving || {};
+  $('nutritionBox').classList.toggle('hidden', !ok);
+  $('kcal').innerHTML = per.energy_kcal == null ? '열량 <small>반영 대기</small>' : `약 ${fmt(per.energy_kcal)} <small>kcal</small>`;
+  $('nutr').innerHTML = NUTR.map(([k, label, unit]) =>
+    `<div>${label}<b>${per[k] == null ? '반영 대기' : fmt(per[k]) + unit}</b></div>`).join('');
+
+  const order = { danger:0, warning:1, caution:2, info:3 };
+  $('warnings').innerHTML = '';
+  for (const w of [...(a.warnings || [])].sort((x, y) => order[x.level] - order[y.level])) {
+    const div = document.createElement('div');
+    div.className = 'warn ' + w.level;
+    div.textContent = ({ danger:'⚠ ', warning:'❗ ', caution:'ℹ ', info:'' }[w.level] || '') + w.message;
+    if (w.source === 'ai') {
+      const tag = document.createElement('span');
+      tag.className = 'tiny'; tag.style.marginLeft = '6px'; tag.textContent = '· AI 작성';
+      div.appendChild(tag);
+    }
+    $('warnings').appendChild(div);
+  }
+
+  $('memberRows').innerHTML = '';
+  for (const m of d.members) {
+    const row = document.createElement('div');
+    const skip = m.state === 'not_eaten';
+    row.className = 'member' + (skip ? ' skip' : '');
+    const kcal = m.nutrition && m.nutrition.energy_kcal && m.nutrition.energy_kcal.amount;
+    row.innerHTML = `<div class="name"></div>
+      <div class="stepper"><button type="button" aria-label="줄이기">−</button><span></span><button type="button" aria-label="늘리기">+</button></div>
+      <button type="button" class="chip" aria-pressed="${skip}">안 먹음</button>`;
+    row.querySelector('.name').innerHTML = '';
+    row.querySelector('.name').append(m.member_name || '구성원');
+    const small = document.createElement('small');
+    small.textContent = skip ? '이번 끼니는 먹지 않음' : (kcal != null ? `약 ${fmt(kcal)} kcal` : '영양정보 반영 대기');
+    row.querySelector('.name').appendChild(small);
+    const q = m.quantity || 1;
+    row.querySelector('.stepper span').textContent = skip ? '–' : `${q}인분`;
+    const [minus, plus] = row.querySelectorAll('.stepper button');
+    minus.onclick = () => setQty(m.member_id, Math.max(0.5, q - 0.5));
+    plus.onclick = () => setQty(m.member_id, Math.min(10, q + 0.5));
+    row.querySelector('.chip').onclick = () => skip ? setQty(m.member_id, 1) : notEaten(m.member_id);
+    $('memberRows').appendChild(row);
+  }
+
+  const saved = d.save_state === 'saved', locked = ['saving','checking','saved'].includes(d.save_state);
+  $('menuName').disabled = locked;
+  $('memberRows').querySelectorAll('button').forEach(b => b.disabled = locked);
+  const errs = (d.errors || []).map(e => e.message);
+  show($('saveErrors'), locked ? '' : [...new Set(errs)].join(' '), 'bad');
+  $('saveBtn').textContent = { checking:'저장 결과 다시 확인', unsaved:'다시 저장', saved:'저장 완료' }[d.save_state] || '저장하기';
+  $('saveBtn').disabled = saved;
+  $('reanalyzeBtn').classList.toggle('hidden', locked || ok);
+  $('resetBtn').textContent = saved ? '다른 식사 기록하기' : '처음부터 다시 입력';
+  $('disclaimer').textContent = d.disclaimer || '';
+  if (saved) show($('saveMsg'), `${d.meal_slot_label} 기록을 저장했어요. 아래 최근 기록에서 확인할 수 있어요.`, 'ok');
+  else if (d.save_state === 'checking') show($('saveMsg'), d.save_message, 'wait');
+  else if (d.save_state === 'unsaved') show($('saveMsg'), d.save_message, 'bad');
+  else show($('saveMsg'), '');
+}
+async function draftCall(path, body) {
+  try { state.draft = await post(`api/intake/${state.draft.draft_id}/${path}`, body); renderResult(); return true; }
+  catch (err) { show($('saveErrors'), err.message, 'bad'); return false; }
+}
+const setQty = (id, quantity) => draftCall('member', { member_id:id, quantity });
+const notEaten = id => draftCall('member', { member_id:id, not_eaten:true });
+$('menuName').addEventListener('change', () => { if ($('menuName').value.trim()) draftCall('menu', { name:$('menuName').value }); });
+$('reanalyzeBtn').onclick = () => draftCall('analyze');
+
+$('saveBtn').onclick = async () => {
+  const d = state.draft;
+  $('saveBtn').disabled = true;
+  if (d.save_state === 'checking') { await draftCall('recheck'); }
+  else if (d.save_state === 'unsaved') { await draftCall('retry'); }
+  else {
+    const name = $('menuName').value.trim();
+    if (name && name !== d.menu_name && !(await draftCall('menu', { name }))) { renderResult(); return; }
+    await draftCall('save', { confirmed:true });     // 이 버튼을 누르는 것이 최종 확인(FR-072)
+  }
+  if (state.draft.save_state === 'saved') { loadRecent(); clearInput(); }
+};
+function clearInput() { $('text').value = ''; setPhoto(null); updateAnalyzeBtn(); }
+$('resetBtn').onclick = () => {
+  if (state.draft && state.draft.save_state !== 'saved') post(`api/intake/${state.draft.draft_id}/discard`).catch(() => {});
+  state.draft = null; $('result').classList.add('hidden'); clearInput(); $('text').focus();
+};
+
+// ---------- 4. 최근 기록
+async function loadRecent() {
+  try {
+    const { records } = await api('api/records/recent');
+    if (!records.length) { $('recent').innerHTML = '<span class="tiny">아직 저장한 기록이 없어요.</span>'; return; }
+    const groups = new Map();
+    for (const r of records) {
+      const k = `${r.meal_date} ${r.meal_slot_label}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(r);
+    }
+    $('recent').innerHTML = '';
+    for (const [k, rows] of groups) {
+      const [day, slot] = k.split(' ');
+      const head = document.createElement('div');
+      head.className = 'recent-day';
+      head.textContent = `${Number(day.slice(5, 7))}/${Number(day.slice(8))} ${slot}`;
+      $('recent').appendChild(head);
+      for (const r of rows) {
+        const line = document.createElement('div');
+        line.className = 'recent-item';
+        const who = r.member_name || '구성원';
+        if (r.status === 'skipped') line.textContent = `${who} · 먹지 않음`;
+        else {
+          line.textContent = `${who} · ${r.menu || '-'} ${r.quantity}인분 `;
+          const meta = document.createElement('span');
+          meta.className = 'meta';
+          meta.textContent = r.energy_kcal_estimate != null ? `약 ${fmt(r.energy_kcal_estimate)} kcal (AI 추정)` : '영양 반영 대기';
+          line.appendChild(meta);
+        }
+        $('recent').appendChild(line);
+      }
+    }
+  } catch (_) { /* 목록은 보조 정보라 실패해도 입력은 계속 */ }
+}
+
+// ---------- 시작
+(async () => {
+  const now = kstNow();
+  $('mealDate').value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  $('mealDate').max = $('mealDate').value;
+  state.slot = defaultSlot(now); renderSlots();
+  try {
+    const s = await api('api/state');
+    state.members = s.members;
+    const remembered = JSON.parse(localStorage.getItem('kini_record_members') || '[]').filter(id => s.members.some(m => m.member_id === id));
+    state.selected = new Set(remembered.length ? remembered : s.members.slice(0, 1).map(m => m.member_id));
+    renderMembers();
+    const engine = s.analyzer === 'openai' ? `OpenAI ${s.model || ''}` : '시연용 분석기(네트워크 없음)';
+    $('status').textContent = `분석: ${engine}` + (s.analyzer === 'openai' && !s.openai_key_configured ? ' · ⚠ OPENAI_API_KEY 없음' : '')
+      + ' · 구성원 정보는 조회만 해요';
+  } catch (err) { $('status').textContent = '구성원 정보를 불러오지 못했어요: ' + err.message; }
+  updateAnalyzeBtn(); loadRecent();
+})();
+</script>
+</body>
+</html>

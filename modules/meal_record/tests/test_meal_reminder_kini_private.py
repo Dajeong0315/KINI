@@ -283,3 +283,99 @@ def test_cli_evaluate_respond_and_list(database_url, tmp_path):
                  '--action', 'not_eaten', '--attempt', '1')
     assert answer['accepted'] and answer['skip_request']['status'] == 'skipped'
     assert [i['member_id'] for i in cli('list', '--now', '2026-12-03T13:06')] == [str(DAD)]
+
+
+# ---------------------------------------------------------------- 먹은 음식 기록 저장 (kini_private.meals 쓰기, 격리 DB)
+
+from modules.meal_record.meal_analysis import FakeMealAnalyzer, HealthProfile  # noqa: E402
+from modules.meal_record.meal_intake import (MealSaveRejected, MealSaveUnknown, confirm_and_save,  # noqa: E402
+                                             mark_not_eaten, payload_hash, recheck, run_analysis, save_rows,
+                                             set_food_input, set_member_intake, start_intake)
+
+WRITE_DAY = date(2026, 12, 5)        # 위 감지 시험 데이터(12-03)와 겹치지 않게
+
+
+@pytest.fixture
+def meal_store(database_url):
+    return kp.KiniPrivateMealRecordStore(lambda: psycopg.connect(database_url))
+
+
+def intake(members, slot='lunch', day=WRITE_DAY):
+    ids = [str(m) for m in members]
+    draft = start_intake({'household_id': str(ACCOUNT), 'meal_date': day.isoformat(), 'meal_slot': slot,
+                          'suggested_mode': 'eating_out'}, ids, allowed_member_ids=[str(m) for m in (MOM, SON, DAD)])
+    draft = set_food_input(draft, '짬뽕 한 그릇')
+    profiles = [HealthProfile.from_member({'id': i, 'name': 'x', 'allergy_status': 'none', 'allergies': [],
+                                           'preferences': {'food': [{'kind': 'health_condition', 'value': '고혈압'}]}})
+                for i in ids]
+    return run_analysis(draft, profiles, FakeMealAnalyzer())
+
+
+def meal_rows(database_url, member, day, slot):
+    with psycopg.connect(database_url) as db:
+        return db.execute('''SELECT status, items, revision, save_request_key FROM kini_private.meals
+                             WHERE account_id=%s AND member_id=%s AND meal_date=%s AND meal_slot=%s''',
+                          (ACCOUNT, member, day, slot)).fetchall()
+
+
+def test_confirmed_intake_passes_real_schema_triggers_and_replays(meal_store, source, database_url):
+    draft = set_member_intake(intake([MOM]), str(MOM), 1)
+    saved = confirm_and_save(draft, meal_store, confirmed=True, now=at(13, day=WRITE_DAY))
+    assert saved.save_state == 'saved'
+    [(status, items, revision, key)] = meal_rows(database_url, MOM, WRITE_DAY, 'lunch')
+    assert (status, revision, str(key)) == ('confirmed', 1, saved.request_key)
+    item = items[0]
+    assert item['quantity_type'] == 'servings' and len(item['nutrition']) == 6
+    assert item['nutrition']['sodium_mg'] == {'status': 'pending', 'amount': None, 'unit': 'mg',
+                                              'reason': 'ai_estimate_unverified',
+                                              'estimate': {'amount': 3000.0, 'source': 'demo'}}
+    assert item['extra_nutrition']['fiber_g']['estimate']['amount'] == 5.0
+    assert source.meal_status(MealKey(ACCOUNT, MOM, WRITE_DAY, 'lunch')) == 'recorded'
+    rows = save_rows(saved)                                          # 같은 요청 재전송 → 기존 행
+    assert meal_store.save(str(ACCOUNT), WRITE_DAY, 'lunch', saved.request_key, payload_hash(saved, rows), rows,
+                           at(13, day=WRITE_DAY))[0]['items'] == items
+    with pytest.raises(MealSaveRejected):                            # 같은 키·다른 내용
+        meal_store.save(str(ACCOUNT), WRITE_DAY, 'lunch', saved.request_key, '0' * 64, rows, at(13, day=WRITE_DAY))
+    assert len(meal_rows(database_url, MOM, WRITE_DAY, 'lunch')) == 1
+
+
+def test_whole_dish_ratio_and_not_eaten_are_stored_in_db_format(meal_store, database_url):
+    draft = set_member_intake(intake([SON, DAD], slot='dinner'), str(SON), 0.25, 'ratio', 'whole_dish', 4)
+    draft = mark_not_eaten(draft, str(DAD))
+    assert confirm_and_save(draft, meal_store, confirmed=True, now=at(19, day=WRITE_DAY)).save_state == 'saved'
+    [(status, items, _, _)] = meal_rows(database_url, SON, WRITE_DAY, 'dinner')
+    assert (status, items[0]['quantity_type'], items[0]['quantity']) == ('confirmed', 'whole_recipe_ratio', 0.25)
+    assert items[0]['entry']['total_servings'] == 4.0
+    assert [(r[0], r[1]) for r in meal_rows(database_url, DAD, WRITE_DAY, 'dinner')] == [('skipped', [])]
+
+
+def test_draft_row_is_confirmed_with_new_revision_but_confirmed_row_is_not_overwritten(meal_store, database_url):
+    with psycopg.connect(database_url) as db:
+        add_meal(db, ACCOUNT, DAD, WRITE_DAY, 'breakfast', 'draft')
+    saved = confirm_and_save(set_member_intake(intake([DAD], 'breakfast'), str(DAD), 1), meal_store, confirmed=True,
+                             now=at(9, day=WRITE_DAY))
+    [(status, _, revision, _)] = meal_rows(database_url, DAD, WRITE_DAY, 'breakfast')
+    assert (saved.save_state, status, revision) == ('saved', 'confirmed', 2)
+    again = confirm_and_save(set_member_intake(intake([DAD], 'breakfast'), str(DAD), 2), meal_store, confirmed=True,
+                             now=at(9, day=WRITE_DAY))
+    assert again.save_state == 'unsaved' and '이미 기록된 식사' in again.save_message
+    assert meal_rows(database_url, DAD, WRITE_DAY, 'breakfast')[0][2] == 2
+
+
+def test_other_household_member_is_rejected_by_database(meal_store, database_url):
+    rows = [{'member_id': str(STRANGER), 'status': 'skipped', 'items': []}]
+    with pytest.raises(MealSaveRejected):
+        meal_store.save(str(ACCOUNT), WRITE_DAY, 'lunch', str(uuid4()), '1' * 64, rows, at(13, day=WRITE_DAY))
+    with psycopg.connect(database_url) as db:
+        assert db.execute('SELECT count(*) FROM kini_private.meals WHERE member_id=%s AND meal_date=%s',
+                          (STRANGER, WRITE_DAY)).fetchone()[0] == 0
+
+
+def test_lost_connection_is_unknown_and_recheck_reads_the_database(meal_store, database_url):
+    broken = kp.KiniPrivateMealRecordStore(lambda: psycopg.connect('host=127.0.0.1 port=1 dbname=x connect_timeout=1'))
+    draft = set_member_intake(intake([SON], 'breakfast'), str(SON), 1)
+    checking = confirm_and_save(draft, broken, confirmed=True, now=at(9, day=WRITE_DAY))
+    assert checking.save_state == 'checking'
+    assert recheck(checking, broken).save_state == 'checking'        # 조회도 실패하면 확인 중 유지
+    assert recheck(checking, meal_store).save_state == 'unsaved'     # DB에 없음이 확인되면 미저장
+    assert meal_store.lookup(str(ACCOUNT), str(uuid4())) is None
