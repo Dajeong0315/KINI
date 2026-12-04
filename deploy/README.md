@@ -19,6 +19,10 @@ DB 변경·마이그레이션·실데이터 이전은 별도 검토한 작업으
 
 ## 새 release 설치
 
+**KPI-DEPLOY-GUIDE-003 · 2026-12-04 실제 DB 읽기 전용 확인** — 상위: API-DEPLOY-GUIDE-002. 사용자가 보호 파일의 기존 kini_app 비밀번호를 갱신한 뒤 새 프로젝트 rgmtyjsmojsfqzdzawvu의 Session pooler에서 Supabase CA를 이용한 `verify-full` TLS와 kini_app 인증을 통과했다. 비밀번호는 SSH 표준입력으로 메모리에서만 전달했으며 서버 파일로 저장하지 않았다. `scripts/check_server_db.py`는 `InsufficientPrivilege`(42501)로 실패했다. 추가 메타데이터 조회에서 recommendations·cooking_sessions의 SELECT/INSERT/UPDATE, meals의 INSERT/UPDATE, accounts.settings의 SELECT, sources.registry·releases·evidence·source_records의 SELECT가 없음을 확인했다. accounts에는 일부 로그인 컬럼만 SELECT가 허용되어 gate와 운영 로그인 코드의 SELECT *도 실패한다. 추가 확인 트랜잭션은 `SET TRANSACTION READ ONLY` 후 read_only=on을 확인했고 행 데이터는 조회하지 않았다. 스키마·데이터·역할·권한은 변경하지 않았다. gate 통과·실제 로그인·쓰기 검증·운영 전환 완료를 의미하지 않는다.
+
+동일 날짜의 서버 조회에서 kini-b는 inactive, current는 `/opt/kini-b/releases/quantity-20261202-63d02c2e4286`, 운영 환경은 이전 DB 연결이었다. 서비스는 release 내부 `.venv`와 `deploy/b/gunicorn.conf.py`, runtime.env·cooking-local-ai.env·recommendations.env를 사용한다. 새 계약 값과 32자 이상 KINI_SESSION_SECRET은 준비되지 않았다. 준비 venv의 pip check는 통과했으며 Ollama는 active였다. 운영 파일·서비스·current·실제 앱 연결은 변경하지 않았다. 권한 조정은 현재 작업 범위에서 금지되어 있으며 DB 담당자의 별도 검토가 필요하다.
+
 검토한 release 루트에서 다음을 실행한다. 적용 전 현재 서비스·환경·DB 상태를 확인한다.
 
 ```sh
