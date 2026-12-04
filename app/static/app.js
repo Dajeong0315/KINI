@@ -829,7 +829,9 @@
       onEnd: stopMenuVoice,
       onError(error) {
         stopMenuVoice();
-        menuVoice.message = ["NotAllowedError", "SecurityError", "NotFoundError"].includes(error?.name)
+        menuVoice.message = error?.name === 'AudioPlaybackError'
+          ? "안내 소리를 재생하지 못했어요. 음성 버튼을 다시 눌러 주세요. 화면의 변경안은 유지돼요."
+          : ["NotAllowedError", "SecurityError", "NotFoundError"].includes(error?.name)
           ? "마이크를 사용할 수 없어요. 브라우저 권한을 확인해 주세요."
           : error instanceof KINIAPI.APIError ? error.message : "음성으로 메뉴를 변경하지 못했어요. 다시 시도해 주세요.";
         updateMenuVoice();
