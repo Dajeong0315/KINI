@@ -1,5 +1,11 @@
 # API 서버 배포·점검·복구
 
+**KPI-DEPLOY-GUIDE-019 · 최신 UX/UI 운영 반영 완료(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-018. 현재 운영 current는 `/opt/kini-b/releases/lg-kini-20261204-5b65095`, kini-b는 active다. 최신 main78c6534를 포함한 통합 커밋5b65095를 별도 release로 설치했다. 서버에서도 관련 Python99개와 verify-full 읽기 전용 DB gate가 통과했다. 런타임 venv는 변경하지 않고 검사 도구만 별도 임시 경로에 준비했다. 기존 불변 venv는 b47ef62→05ca48f 링크를 통해 재사용하므로 두 이전 release를 삭제하면 안 된다.
+
+5102 후보의 ready·화면·정적 파일 점검 후 current를 원자 전환했다. 실제 운영 ready와 HTTPS live·모바일·냉장고200, JS/CSS4개와 release 파일의 바이트 일치를 확인했다. 보호 runtime·서비스·drop-in 해시와 MemoryMax2GB를 유지했다. 정상 로그인·쿠키 복원·본인 가구/구성원/재고/자료 상태/식사 조회200, 불일치 가구403, 무인증·무효 bearer401을 확인했다. 실제 DB 데이터 쓰기·유료 추천·로그아웃 요청은 하지 않았고 기존 원장은 검수 전후119회·예약USD0.1454424로 같았다. 이전117회 기록 이후 다른 검수에서 늘어난 수치를 이번 배포 호출로 계산하지 않는다.
+
+이전 active b47ef62와 보호 설정 사본·manifest·rollback.py·activation-result.json은 `/var/backups/kini-b/lg-kini-20261204-5b65095`에 보존한다. rollback.py는 기본 사전 점검이며 `--apply` 때만 이전 current와 active 서비스로 복구한다. DB·예산 원장을 되돌리지 않는다. 서버의 자체 MagicDNS 문제는 HTTPS 검사 프로세스에서만 기존 자기 Tailscale IP로 해석했고 원래 호스트명·TLS/SNI 검증을 유지했다. Android 실기 재검수는 별도 세션에서 이어가며 이번 합성/HTTPS 검증으로 대신하지 않는다. 아래 이전 current·inactive·배포 대기 설명은 각 시점의 이력이다.
+
 **KPI-DEPLOY-GUIDE-018 · 최신 UX/UI 통합(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-017, PR #115·#105. 사용자가 main78c6534와의 충돌 양쪽을 확인하고 기능·검사 모두 보존하는 안을 승인했다. app.js는 인식 문장 보존과 AudioPlaybackError 안내를 함께 유지하며, 음성 검사는 Android 재생 복구 3개와 main의 인식 문장 전달 2개를 모두 보존했다. JS API/음성45개, Python 관련99개 및 기기 경로5개, Chrome 화면26개와 병합 지점 추가 화면1개를 확인했다. 추가 화면 검사는 인식 문장·기존 메뉴가 오디오 오류 뒤에도 남는지 확인한다. 합성 브라우저 검사이며 Android 실기 결과를 대신하지 않는다.
 
 운영은 app.b_runtime:create_app()·lg_kini_v2를 유지하고 로컬 미리보기와 서명 방식을 합치지 않는다. main의 /voice-test는 로컬 app.main 전용이며 운영에 새 업로드 경로를 공개하지 않는다. 운영에서도 /mobile?voice_test=1로 인식 문장을 화면에서 확인할 수 있고 원문을 서버 로그·파일로 저장하지 않는다. 기존 조건 해석 빠른 문법·Android 오디오 재개·예산과 DB 범위를 유지한다. 이 항목 작성 시 통합 소스 배포는 대기 상태이며, 실제 전환 결과는 후속 기록으로 구분한다. 다른 세션이 작성 중인 69번 실기 결과는 이번 통합 커밋에 포함하지 않는다.
@@ -7,7 +13,7 @@
 유형: 운영 절차 · 대상: 서버 배포 담당자 · 관리 역할: 배포 PR 담당 · 확인: 2026-12-04
 검증 범위: 새 DB gate·보호 환경·복구 준비, 후보 검수와 운영 전환, 운영 5101·기존 HTTPS live/ready·화면·비인증 접근. 실제 계정·가구 행 격리·DB 쓰기·유료 AI·Android 검수는 미완료.
 
-**현재 상태(2026-12-04 10:58 KST):** 추가 접근 허용 후 운영 kini_app의 BYPASSRLS=true가 확인되어 DB gate가 restricted_runtime_role_required로 실패했다. 서비스는 inactive로 중지했으며 새 release·환경·current·복구본은 유지한다. 아래 전환·건강성 성공은 이 권한 변경 전의 검증 이력이다. 운영 역할의 NOBYPASSRLS 복구와 gate 재통과 후 서비스를 다시 시작한다.
+**당시 상태(2026-12-04 10:58 KST):** 추가 접근 허용 후 운영 kini_app의 BYPASSRLS=true가 확인되어 DB gate가 restricted_runtime_role_required로 실패했다. 서비스는 inactive로 중지했으며 새 release·환경·current·복구본은 유지했다. 이 시점의 전환·건강성 성공은 권한 변경 전의 검증 이력이다. 이후 복구·재배포와 현재 운영 상태는 위 KPI-DEPLOY-GUIDE-019를 따른다.
 
 **API-DEPLOY-GUIDE-001 · 근거:** 기존 배포 안내·systemd·installer·Gunicorn을 정리한다. 배포 절차는 이 파일, 변수·보호 경로는 [66번](../docs/03_실행가이드/66_environment.md), 당시 전환·측정은 [검증 기록](../docs/04_작업기록/81_배포_통합_검증기록.md)과 [초기 도입 이력](../docs/04_작업기록/92_초기_시연_및_배포계획_이력.md#history-deploy)을 따른다.
 
