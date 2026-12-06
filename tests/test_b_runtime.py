@@ -38,6 +38,40 @@ def payload(**changes):
     return {'household_id': 1, 'participant_ids': [1, 3], 'meal_type': 'dinner', **changes}
 
 
+def test_lg_conversation_delete_dispatch_and_opt_in_screen(monkeypatch):
+    import app.b_runtime as runtime
+    monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
+    monkeypatch.setenv('KINI_VOICE_TEXT_STORAGE','1')
+    monkeypatch.setenv('KINI_VOICE_RETENTION_READY','1')
+    monkeypatch.setattr(runtime,'settings',lambda:('synthetic-fake','synthetic-sqlite',20))
+    calls=[]
+    monkeypatch.setattr(runtime,'bounded',lambda operation,args,budget:(calls.append((operation,args)) or ({'deleted':True},200)))
+    client=runtime.create_app().test_client()
+    assert 'window.KINI_VOICE_TEXT_STORAGE=true' in client.get('/mobile').text
+    sid='10000000-0000-4000-8000-000000000099'
+    assert client.delete('/api/recommendation-conversations/'+sid).json['deleted']
+    assert calls[-1][1][0]=='DELETE'
+    monkeypatch.delenv('KINI_VOICE_RETENTION_READY')
+    assert 'window.KINI_VOICE_TEXT_STORAGE=true' not in client.get('/mobile').text
+
+
+def test_lg_conversation_status_and_end_remain_available_during_inference(monkeypatch):
+    import app.b_runtime as runtime
+    monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
+    monkeypatch.setattr(runtime,'settings',lambda:('synthetic-fake','synthetic-sqlite',20))
+    sid='10000000-0000-4000-8000-000000000099'
+    path='/api/recommendation-conversations/'+sid+'/turns'
+    client=runtime.create_app().test_client()
+    def dispatch(operation,args,budget):
+        if args[0]=='POST' and b'refine' in args[3]:
+            assert client.post(path,json={'action':'refine'}).status_code==503
+            assert client.post(path,json={'action':'end'}).status_code==200
+            assert client.get('/api/recommendation-conversations/'+sid).status_code==200
+        return {'status':'synthetic'},200
+    monkeypatch.setattr(runtime,'bounded',dispatch)
+    assert client.post(path,json={'action':'refine'}).status_code==200
+
+
 def test_voice_body_has_a_separate_limit_and_authenticated_scope(store):
     app=internal_app('synthetic-fake')
     calls=[]

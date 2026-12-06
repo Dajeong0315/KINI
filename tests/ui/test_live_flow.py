@@ -85,6 +85,53 @@ def request_recommend(page):
     page.locator('body[aria-busy=false]').wait_for()
 
 
+def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,browser_page):
+    base,_=live;page=browser_page;writes=[];sid='10000000-0000-4000-8000-000000000099';saved=[]
+    page.add_init_script('window.KINI_VOICE_TEXT_STORAGE=true')
+    def storage(route):
+        req=route.request;body=req.post_data_json if req.method=='POST' else {}
+        path=req.url.split('/api/recommendation-conversations',1)[1]
+        if req.method=='POST': writes.append(body)
+        if req.method=='POST' and not path:
+            nonlocal sid
+            sid=body['session_id'];value={'session_id':sid,'revision':0,'status':'active'}
+        elif req.method=='POST':
+            value={'session_id':sid,'turn_id':body['turn_id'],'revision':body['base_revision']+1,'action':'refine',
+                'status':'conditions_proposed','question':'20분·브로콜리 변경안','conditions':{
+                    'household_id':1,'participant_ids':[3],'meal_type':'dinner','cook_time_limit_minutes':20,
+                    'purchase_allowed':True,'required_ingredients':['브로콜리'],'featured_ingredients':['브로콜리'],
+                    'excluded_ingredients':[],'nutrition_focus':[]}}
+            saved.append(value)
+        elif req.method=='DELETE': value={'deleted':True,'session_id':sid}
+        elif not path: value={'sessions':[{'id':sid,'started_at':'synthetic date','status':'active'}]}
+        else: value={'session_id':sid,'turns':saved,'messages':[{'role':'user','content':'브로콜리 먹고 싶어'}]}
+        route.fulfill(status=200,json=value)
+    page.route('**/api/recommendation-conversations**',storage)
+    open_recommend(page,base);request_recommend(page)
+    assert writes==[]
+    assert page.get_by_text('원본 음성은 저장하지 않아요.',exact=False).is_visible()
+    page.get_by_role('button',name='대화 기록 저장 시작',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert writes[0]['storage_notice_version']=='voice-text-30d-v1'
+    page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+    page.get_by_label('바꾸고 싶은 점').fill('브로콜리 먹고 싶어')
+    page.get_by_role('button',name='KINI와 조건 조정',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert writes[1]['input_mode']=='text' and writes[1]['base_revision']==0
+    assert page.get_by_text('주재료 중심: 브로콜리',exact=True).is_visible()
+    page.get_by_role('button',name='저장한 대화 이력 조회',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    page.get_by_role('button',name='synthetic date · active · 대화 보기',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert page.get_by_text('나: 브로콜리 먹고 싶어',exact=True).is_visible()
+    assert len(writes)==2
+    page.get_by_role('button',name='이 대화 기록 삭제',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert page.get_by_role('button',name='대화 기록 저장 시작',exact=True).is_visible()
+    page.reload();page.locator('body[aria-busy=false]').wait_for()
+    assert len(writes)==2  # No microphone, model, session creation or execution on reload.
+
+
 def test_family_allergy_summary_distinguishes_confirmed_none_from_unknown(live,browser_page):
     base,_=live
     page=browser_page

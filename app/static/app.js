@@ -994,6 +994,48 @@
     if (conversation.requestId !== s.result.request_id)
       Object.assign(conversation, { requestId: s.result.request_id, turns: [], question: "", draft: null,awaitingClarification:false });
     const box = panel(root, "KINI와 이야기하며 메뉴 바꾸기");
+    if (window.KINI_VOICE_TEXT_STORAGE) {
+      box.append(note('대화 저장을 시작하면 입력·인식 문장, KINI 답변과 조건 변경안이 30일 보관됩니다. 원본 음성은 저장하지 않아요. 대화 삭제는 확정 추천을 삭제하지 않으며, 새로고침하면 미확정 변경안은 자동 복구되지 않아요.'));
+      const stored=s.recommendationConversation;
+      if (!stored || stored.status!=='active' || stored.source_request_id!==s.result.request_id) {
+        const start=button('대화 기록 저장 시작',()=>run(async()=>{
+          stopMenuVoice();
+          await api.startRecommendationConversation();
+          Object.assign(conversation,{draft:null,turns:[],question:'새 저장 대화를 시작했어요.',awaitingClarification:false});
+        }));
+        start.disabled=busy||active();box.append(start);
+      } else box.append(note(stored.pending ? '발화 저장·처리 결과 미확인: 자동 재실행하지 않습니다.' : '대화 기록 저장 중'));
+      if (stored?.pending) box.append(button('미확인 발화 상태 조회',()=>run(async()=>{
+        const value=await api.recoverRecommendationConversation();
+        conversation.question=value.action==='confirm' ? `추천 처리 상태: ${value.execution_status}. 이력에서 결과를 확인해 주세요.` : value.answer;
+        if (value.action==='refine' && value.status==='conditions_proposed') conversation.draft=value.conditions;
+        conversation.awaitingClarification=value.status==='clarification_required';
+      })));
+      if (stored?.retryAllowed) box.append(button('조회되지 않은 같은 발화 다시 제출',()=>run(async()=>{
+        const value=await api.retryRecommendationConversation();
+        conversation.question=value.action==='confirm' ? `추천 처리 상태: ${value.execution_status}` : value.answer;
+        if (value.action==='refine' && value.status==='conditions_proposed') conversation.draft=value.conditions;
+        conversation.awaitingClarification=value.status==='clarification_required';
+      })));
+      box.append(button('저장한 대화 이력 조회',()=>run(()=>api.conversationHistory())));
+      const history=s.conversationHistory;
+      if (history?.sessions) {
+        for (const item of history.sessions) box.append(button(`${item.started_at} · ${item.status} · 대화 보기`,
+          ()=>run(()=>api.conversationHistory(item.id))));
+      } else if (history?.session_id) {
+        const old=panel(box,'저장한 대화 — 조회로 재추천하지 않아요');
+        for (const message of history.messages || []) old.append(note(`${message.role==='user' ? '나':'KINI'}: ${message.content}`));
+        for (const turn of history.turns || []) if (turn.action==='confirm') {
+          old.append(note(`추천 처리 상태: ${turn.execution_status}${turn.result_request_id ? ' · 추천 결과 저장됨':''}`));
+          if (turn.result_request_id) old.append(button('이 대화의 저장 추천 조회',()=>run(()=>api.conversationRecommendation(turn.result_request_id))));
+        }
+        if (history.result) {
+          for (const item of history.result.recommendations || []) old.append(note(`저장 추천: ${item.name}`));
+          if (!history.result.recommendations?.length) old.append(note('저장된 추천 후보가 없거나 현재 자료 기준으로 유효하지 않아요.'));
+        }
+        old.append(button('이 대화 기록 삭제',()=>run(()=>api.deleteRecommendationConversation(history.session_id))));
+      }
+    }
     box.append(note(conversation.question || "위의 마이크를 누르고 말씀해 주세요. 제가 이해한 조건을 읽어드릴게요. 안내 중에도 말을 끊고 고칠 수 있어요."));
     const fallback = node('details');
     fallback.append(node('summary','직접 입력해서 바꾸기'));
@@ -1020,6 +1062,12 @@
       box.append(note(`이번 추천의 영양 비교: ${draft.nutrition_focus.map(k => focusLabels[k]).join(", ") || "기존 프로필 기준"}. 프로필은 변경하지 않아요.`));
       const apply = button("이 조건으로 다시 추천", () => {
         stopMenuVoice();
+        if (s.recommendationConversation) return run(async()=>{
+          const reply=await api.confirmRecommendationConversation();
+          for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus'])
+            conditions[key]=reply.conditions[key];
+          Object.assign(conversation,{draft:null,turns:[],question:'확인한 조건으로 메뉴를 다시 추천했어요.'});
+        });
         for (const key of ["cook_time_limit_minutes", "purchase_allowed", "required_ingredients", "excluded_ingredients", "nutrition_focus"])
           conditions[key] = draft[key];
         conditions.featured_ingredients = [...(draft.featured_ingredients || [])];

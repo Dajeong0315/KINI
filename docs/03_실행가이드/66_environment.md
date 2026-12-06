@@ -113,3 +113,12 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 **2026-12-04 병합 리허설:** 재웅님의 계정 접근·운영 권한 변경과 다정님의 알레르기 검수 기록 및 회귀 검사를 함께 유지했다. 추천 엔진과 미리보기 API가 알레르기 미확인 사유를 공유하도록 맞춰, 문구가 바뀌어도 확인 안내가 일반 추천 없음으로 내려가지 않게 했다. 격리 PostgreSQL에서 계약·가구 간 접근 차단·운영 최소 권한 SQL·미리보기 통합 검사를 통과했다. 합성 계정만 사용했으며 운영 DB, 운영 역할, 배포 상태는 변경하지 않았다.
 
 **API-ENV-009 · 운영 프로세스의 보호 설정 일치 확인** — 상위: API-ENV-008, API-ENV-004, deploy KPI-DEPLOY-GUIDE-013. 2026-12-04 current를 검토 소스 05ca48f release로 바꾸고 kini-b active를 확인했다. 새 venv의 잠금 의존성 63개와 pip check·읽기 전용 DB gate가 통과했다. 실행 프로세스의 DB 연결·계약·schema·seed0·세션 키·real·LangChain·limited 예산·같은 원장 값이 보호 runtime과 일치함을 값 출력 없이 확인했다. runtime·unit·drop-in 파일은 변경 전 해시 그대로다. HTTPS 정상 로그인·쿠키 복원과 대표 인증 조회가 통과했으며 Android/브라우저 폼 조작은 별도다. 실제 자격 증명·환경 값은 Git에 넣지 않는다.
+
+
+## API-ENV-VOICE-001 · 추천 대화 저장의 명시적 활성화
+
+상위: 96번 API-VOICE-04·DEC-VOICE-03. 공통 .env.example에 `KINI_VOICE_TEXT_STORAGE=0`, `KINI_VOICE_RETENTION_READY=0`을 추가했다. LG_KINI 계약에서 두 값이 모두1일 때만 대화 저장 API·화면 시작 버튼을 활성화한다. 일반 앱/구형 계약은 활성화하지 않는다. runtime.env·DB 접속·세션 키·운영 플래그는 이번 구현에서 변경하지 않았다.
+
+준비: 검토한 대화 DB migration·제한 역할/RLS·기존 기능 회귀, 정리 작업 담당/주기·예약/실패 감시·백업 삭제 기준을 별도로 확정한다. 두 번째 플래그는 운영자가 실제 정리 준비를 확인했다는 배포 조건이며, 코드가 스케줄러 존재를 자동 검증한다는 뜻이 아니다. 준비 전 둘 다0을 유지한다. 실제 설정은 기존 보호 파일에만 두며 값 출력·Git 추가 금지.
+
+정리는 별도 승인된 스케줄러 신원으로 가구 UUID마다 `python scripts/purge_recommendation_conversations.py --account-id <가구_UUID>`를 실행하면 dry-run이다. --apply 때만 물리 삭제한다. 스케줄러 역할 연결은 관리 담당자의 별도 작업이며 앱 프로세스에서 관리자·BYPASSRLS로 우회하지 않는다.

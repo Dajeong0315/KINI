@@ -804,3 +804,111 @@ test('nutrition IDs support preview and production opaque IDs while rejecting em
     }
   }
 });
+
+
+async function storedDialogueClient({lose=false}={}) {
+  const household='10000000-0000-4000-8000-000000000001',member='10000000-0000-4000-8000-000000000002';
+  const first='10000000-0000-4000-8000-000000000003',second='10000000-0000-4000-8000-000000000004';
+  const conditions={household_id:household,participant_ids:[member],meal_type:'dinner',cook_time_limit_minutes:20,
+    purchase_allowed:true,required_ingredients:[],featured_ingredients:[],excluded_ingredients:[],nutrition_focus:[]};
+  const turns=new Map();let sid,text='20분으로 해줘',lost=false;
+  const {api,calls}=client((path,options)=>{
+    const body=typeof options.body==='string' ? JSON.parse(options.body):{};
+    if(path==='/api/auth/login')return response({access_token:'synthetic-token',household_id:household,role:'owner',expires_at:Date.now()/1000+3600});
+    if(path===`/api/households/${household}`)return response({id:household,members:[{id:member}]});
+    if(path==='/api/recommendations')return response({request_id:first,participant_ids:[member],status:'recommendations_available',recommendations:[{catalog_recipe_id:'recipe:old',name:'old'}]});
+    if(path===`/api/recommendations/${second}`)return response({request_id:second,participant_ids:[member],status:'recommendations_available',recommendations:[{catalog_recipe_id:'recipe:new',name:'new'}]});
+    if(path.startsWith('/api/recommendations/transcribe'))return response({source_request_id:first,transcript:text});
+    if(path==='/api/recommendations/speech')return response({source_request_id:first,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    if(path==='/api/recommendation-conversations' && options.method==='POST') {
+      sid=body.session_id;return response({session_id:sid,source_request_id:first,revision:0,status:'active'});
+    }
+    if(path.endsWith('/turns') && options.method==='POST') {
+      const value={session_id:sid,turn_id:body.turn_id,revision:body.base_revision+1,action:body.action,
+        status:'conditions_proposed',conditions,answer:'20분으로 이해했어요.',execution_status:body.action==='confirm' ? 'succeeded':'not_requested',
+        ...(body.action==='confirm' ? {result_request_id:second}:{})};
+      turns.set(body.turn_id,value);
+      if(lose && !lost){lost=true;throw Error('synthetic lost response');}
+      return response(value);
+    }
+    if(path.includes('/turns/'))return turns.has(path.split('/').at(-1)) ? response(turns.get(path.split('/').at(-1))) : response({error:'not found'},404);
+    if(options.method==='DELETE')return response({deleted:true,session_id:sid});
+    if(path==='/api/recommendation-conversations')return response({sessions:[{id:sid}]});
+    if(path===`/api/recommendation-conversations/${sid}`)return response({session_id:sid,turns:[...turns.values()],messages:[]});
+    throw Error(path);
+  },{KINI_DB_CONTRACT:'lg_kini_v2',KINI_VOICE_TEXT_STORAGE:true});
+  await api.login('synthetic','synthetic-password');api.selectMembers([member]);await api.recommend(conditions);
+  return {api,calls,conditions,turns,setText:value=>text=value,second};
+}
+
+test('stored text and voice share a server revision only after explicit notice start',async()=>{
+  const {api,calls,conditions}=await storedDialogueClient();
+  assert.equal(calls.some(call=>call.path.startsWith('/api/recommendation-conversations')),false);
+  await api.startRecommendationConversation();
+  assert.equal(calls.at(-1).body.storage_notice_version,'voice-text-30d-v1');
+  await api.refineRecommendation('20분으로 해줘');
+  assert.equal(calls.at(-1).body.base_revision,0);
+  const previous=api.state.result;
+  await api.recommendByVoice(undefined,conditions,{recording:new Blob(['synthetic']),signal:new AbortController().signal});
+  const writes=calls.filter(call=>call.path.endsWith('/turns'));
+  assert.equal(writes[1].body.base_revision,1);
+  assert.equal(writes[1].body.input_mode,'voice');
+  assert.match(writes[1].body.turn_id,/^[0-9a-f-]{36}$/);
+  assert.equal(api.state.result,previous);
+  assert.equal(calls.some(call=>call.path==='/api/recommendations/refine'),false);
+});
+
+test('a lost stored turn blocks new writes and manual status recovery never repeats inference',async()=>{
+  const {api,calls}=await storedDialogueClient({lose:true});
+  await api.startRecommendationConversation();
+  await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+  const pending=api.state.recommendationConversation.pending;
+  await assert.rejects(api.refineRecommendation('30분으로 해줘'));
+  assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,1);
+  const recovered=await api.recoverRecommendationConversation();
+  assert.equal(recovered.turn_id,pending.turn_id);
+  assert.equal(calls.at(-1).method,'GET');
+  assert.equal(api.state.recommendationConversation.pending,null);
+  assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,1);
+});
+
+test('stored voice confirmation uses one durable turn and history has no recommendation execution',async()=>{
+  const {api,calls,conditions,setText,second}=await storedDialogueClient();
+  await api.startRecommendationConversation();await api.refineRecommendation('20분으로 해줘');
+  setText('좋아');
+  await api.recommendByVoice(undefined,conditions,{recording:new Blob(['synthetic']),signal:new AbortController().signal});
+  assert.equal(api.state.result.request_id,second);
+  assert.equal(calls.filter(call=>call.path==='/api/recommendations').length,1);
+  const writes=calls.filter(call=>call.path.endsWith('/turns'));
+  assert.equal(writes[1].body.action,'confirm');
+  assert.equal(writes[1].body.confirmed_turn_id,writes[0].body.turn_id);
+  const sid=api.state.recommendationConversation.session_id;
+  await api.conversationHistory(sid);await api.conversationRecommendation(second);
+  assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,2);
+  assert.equal(calls.at(-1).method,'GET');
+});
+
+test('deleting stored history keeps the recommendation and account clear drops all dialogue memory',async()=>{
+  const {api,calls}=await storedDialogueClient();
+  await api.startRecommendationConversation();const previous=api.state.result;
+  const sid=api.state.recommendationConversation.session_id;
+  await api.conversationHistory(sid);await api.deleteRecommendationConversation(sid);
+  assert.equal(calls.at(-1).method,'DELETE');assert.equal(api.state.result,previous);
+  assert.equal(api.state.recommendationConversation,null);
+  await api.startRecommendationConversation();await api.conversationHistory(api.state.recommendationConversation.session_id);
+  api.clearSession();assert.equal(api.state.recommendationConversation,null);assert.equal(api.state.conversationHistory,null);
+});
+
+
+test('manual stored turn retry requires a 404 lookup and preserves the exact turn payload',async()=>{
+  const {api,calls,turns}=await storedDialogueClient({lose:true});
+  await api.startRecommendationConversation();await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+  const original=calls.find(call=>call.path.endsWith('/turns')).body;
+  await assert.rejects(api.retryRecommendationConversation());
+  turns.delete(original.turn_id);
+  await assert.rejects(api.recoverRecommendationConversation(),error=>error.status===404);
+  assert.equal(api.state.recommendationConversation.retryAllowed,true);
+  await api.retryRecommendationConversation();
+  assert.deepEqual(calls.filter(call=>call.path.endsWith('/turns')).at(-1).body,original);
+  assert.equal(api.state.recommendationConversation.pending,null);
+});
