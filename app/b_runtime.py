@@ -383,7 +383,8 @@ def create_app():
                 for method, pattern in RESOURCE_ROUTES + (FEEDBACK_ROUTES if feedback_enabled() else ())):
             return jsonify({'error': '이 B 텍스트 배포에서 제공하지 않는 경로입니다.'}), 404
         body = request.get_data()
-        if request.path != VOICE_TRANSCRIBE_PATH and len(body)>16384:
+        external_analysis = revised and request.path in {'/api/external-meals/analyze','/api/external-meals/identify'}
+        if request.path != VOICE_TRANSCRIBE_PATH and len(body)>(VOICE_MAX_BYTES if external_analysis else 16384):
             return jsonify(error='요청 데이터가 너무 큽니다.'),413
         try:
             query = request.query_string.decode('utf-8')
@@ -392,7 +393,8 @@ def create_app():
         # Model-bearing dialogue shares inference capacity with recommendations.
         # Explicit local controls remain available while inference is busy.
         needs_gate = request.method == 'POST' and (request.path in {
-            VOICE_TRANSCRIBE_PATH, VOICE_SPEECH_PATH, '/api/recommendations','/api/recommendations/refine','/api/meal-plans/adjustments','/api/meal-plans/substitutions'} or
+            VOICE_TRANSCRIBE_PATH, VOICE_SPEECH_PATH, '/api/recommendations','/api/recommendations/refine','/api/meal-plans/adjustments','/api/meal-plans/substitutions',
+            '/api/external-meals/analyze','/api/external-meals/identify'} or
             bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/substitutions(?:/evidence)?',request.path)))
         if revised and request.method=='POST' and re.fullmatch(r'/api/recommendation-conversations/[^/]+/turns',request.path):
             data=request.get_json(silent=True)
