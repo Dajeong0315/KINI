@@ -824,3 +824,7 @@ def substitution_evidence(repo,account,session_id):
     inspect_payload({'public_food_name':choice['name']},inspector)
     search=current_app.config.get('B_PUBLIC_FOOD_SEARCH') or TavilyPublicFoodSearch()
     return jsonify(search.search(choice['name']))
+
+
+# Register authenticated operational adapters before the blueprint is mounted.
+from . import lg_kini_external_meals, lg_kini_readiness  # noqa: E402,F401

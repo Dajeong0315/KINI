@@ -1,5 +1,13 @@
 # API 서버 배포·점검·복구
 
+**KPI-DEPLOY-GUIDE-021 · 음성·주재료 수정 최신 main 운영 배포(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-020, 50번 API-REC-16, 69번 KPI-QA-USER-016~017. 사용자 승인으로 PR #122를 셀프 리뷰하고 최신 main0baf4bd 포함·충돌 없음·기존 검사 결과를 확인한 뒤 병합했다. 병합 main `c4d6b07f5b8bbc3edbf54c043a931abf68f8aec7`의 app·deploy/api·scripts·tests·modules·requirements를 git archive로 준비했다. 실제 .env·원본 자료·사용자 음성은 포함하지 않았다. SHA256은 `7ae8e02a4bad51f7462d760fd43dfd042c1c3694806f3fa9300ef7206031d77e`다.
+
+별도 release `/opt/kini-b/releases/lg-kini-20261204-c4d6b07`에서 Linux 관련 Python191개·실제 verify-full 읽기 전용 DB gate가 통과했다. 기존0869ad6과 잠금 의존성 일치를 확인하고 불변 venv 링크를 재사용했다. 별도5102 후보의 ready·live·모바일·냉장고·JS/CSS·재료 이름 스크립트·브로콜리 이미지200와 바이트 일치, 비인증401·로컬 전용 /voice-test 운영404를 확인하고 후보를 종료했다. 보호 파일 해시와 이전 active current를 재대조한 뒤 원자 전환·서비스 재시작을 수행했다. kini-b active·운영 ready·MemoryMax2GB 및 보호 설정 유지 확인. 운영 HTTPS 화면·정적 파일200와 release 바이트 일치, 정상 로그인·쿠키 복원·본인 가구/구성원/재고/자료 상태/식사 조회200, 다른 가구403·무인증/무효 bearer401을 확인했다. PC HTTPS 모바일200도 인증서 검증을 유지해 확인했다.
+
+실제 LG_KINI·lg_kini_v2·kini_private·seed0·real/LangChain/Ollama와 기존 세션 키·제한 예산을 유지했다. 기존 원장은 배포 전후125회·예약USD0.1563261로 동일하다(limited150회·총USD0.25, 잔여25회·USD0.0936739). 지난123회 이후 증가분은 이번 배포 호출로 계산하지 않는다. 업무 데이터 쓰기·실제 추천·유료 AI·로그아웃·마이그레이션·GRANT·대화 DB 설계 적용은 하지 않았다. 96번 대화 DB는 참조 설계이며 운영 저장 API 연결 완료로 표시하지 않는다.
+
+이전 active0869ad6과 보호 설정 사본·manifest·activation-result.json·기본 dry-run rollback.py는 `/var/backups/kini-b/lg-kini-20261204-c4d6b07`에 보존했다. `rollback.py --apply` 때만 이전 active release로 복구하며 DB·예산은 되돌리지 않는다. venv 체인 c4d6b07→0869ad6→5b65095→b47ef62→05ca48f의 이전 release를 삭제하지 않는다. Android 실제 발화·주재료 추천 품질·음성 안내 재검수는 **미실행**이며, 이전18개 녹음 보정 검사는 독립 정확도나 운영 Android 전체 통과를 뜻하지 않는다.
+
 **KPI-DEPLOY-GUIDE-020 · 재료·영양 조건 누적 수정 운영 반영(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-019, 50번 API-REC-12, 69번 KPI-QA-USER-005~006. 사용자 순차 진행 지시로 PR #116을 셀프 리뷰·최신 main 충돌 없음·로컬 Python98개/JS45개 통과 확인 후 병합했다. 병합 소스0869ad6을 git archive로 준비하고 실제 .env·원본 자료 미포함과 SHA256을 확인했다. 현재 current는 `/opt/kini-b/releases/lg-kini-20261204-0869ad6`, kini-b active/running·MemoryMax2GB다. 원래 real/LangChain/Ollama·lg_kini_v2·기존 보호 설정과 세션 키를 유지했다.
 
 기존 의존성 잠금 일치를 확인하고 이전5b65095의 불변 venv를 링크로 재사용했다. Linux 관련 Python118개와 verify-full 읽기 전용 DB gate가 통과했다. 로컬98개와 Linux118개는 범위가 겹치므로 합산하지 않는다. 별도5102 후보에서 ready·live·모바일·냉장고·정적 파일200, 정적 파일 바이트 일치·비인증401·로컬 전용 /voice-test의 운영404를 확인하고 후보를 종료했다. 보호 설정 해시·기존 active current를 재대조한 뒤 원자 전환·서비스 재시작과 운영 ready를 확인했다. HTTPS의 live·모바일·냉장고·정적 파일200 및 파일 일치, 정상 로그인·쿠키 복원·본인 가구/구성원/재고/자료 상태/식사 조회200, 불일치 가구403·무인증/무효 bearer401을 확인했다. PC에서도 /mobile?voice_test=1을 TLS 검증 유지 상태로200 확인했다. ready는 배포 점검에서만 호출했으며 사용자 Android 검수 중 반복 호출하지 않는다.

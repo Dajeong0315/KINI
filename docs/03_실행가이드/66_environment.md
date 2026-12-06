@@ -113,3 +113,12 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 **2026-12-04 병합 리허설:** 재웅님의 계정 접근·운영 권한 변경과 다정님의 알레르기 검수 기록 및 회귀 검사를 함께 유지했다. 추천 엔진과 미리보기 API가 알레르기 미확인 사유를 공유하도록 맞춰, 문구가 바뀌어도 확인 안내가 일반 추천 없음으로 내려가지 않게 했다. 격리 PostgreSQL에서 계약·가구 간 접근 차단·운영 최소 권한 SQL·미리보기 통합 검사를 통과했다. 합성 계정만 사용했으며 운영 DB, 운영 역할, 배포 상태는 변경하지 않았다.
 
 **API-ENV-009 · 운영 프로세스의 보호 설정 일치 확인** — 상위: API-ENV-008, API-ENV-004, deploy KPI-DEPLOY-GUIDE-013. 2026-12-04 current를 검토 소스 05ca48f release로 바꾸고 kini-b active를 확인했다. 새 venv의 잠금 의존성 63개와 pip check·읽기 전용 DB gate가 통과했다. 실행 프로세스의 DB 연결·계약·schema·seed0·세션 키·real·LangChain·limited 예산·같은 원장 값이 보호 runtime과 일치함을 값 출력 없이 확인했다. runtime·unit·drop-in 파일은 변경 전 해시 그대로다. HTTPS 정상 로그인·쿠키 복원과 대표 인증 조회가 통과했으며 Android/브라우저 폼 조작은 별도다. 실제 자격 증명·환경 값은 Git에 넣지 않는다.
+
+2026-12-04 검증: 계약·배포 전 검사 40개와 임시 Docker PostgreSQL 17의 RLS 통합 검사 2개 통과. 테스트 DB에는 합성 계정만 만들고 종료 후 컨테이너를 제거했다. 실제 LG_KINI에는 읽기 조회만 수행했다. 수정은 다정님의 미병합 `fix/dajeong/lg-kini-production-followup-20261204`에 있는 인증 범위·컬럼 수정과 동일하게 맞췄으며, 실제 PostgreSQL 재발 검사를 추가했다. main 반영·운영 배포·기존 계정 비밀번호 검증은 별도 확인이 필요하다.
+
+
+## API-ENV-EXT-001 · 운영 외식 분석 설정
+
+상위: API-ENV-002, API-EXT-001~003(requirements 23). 외식 저장은 기존 lg_kini_v2 인증과 DB 역할을 사용한다. 분석은 기본 비활성이며 보호된 서버 설정의 `KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED=1`과 기존 real 모드·외부 호출 승인·모델·누적 예산이 모두 준비된 경우만 사용한다. 예시 파일은 0으로 둔다. OPENAI_MEAL_ANALYSIS_MODEL은 선택이며 미지정 시 OPENAI_RECOMMENDATION_MODEL을 사용한다. 기존 예산 모듈이 승인한 모델 가격만 허용하며 다른 모델로 자동 대체하지 않는다. 사진 전송은 사용자 analysis_consent 확인 후 수행한다. 검수 중 유료 API·운영 데이터 쓰기·서버 환경 변경은 실행하지 않았다.
+
+B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상한을 적용하고 공유 추론 동시 실행 제한을 사용한다. 나머지 JSON의 16KiB 상한과 서버의 전체 요청 제한을 유지한다. 연결·저장·프론트 요청 예시는 [API 계약](../02_기술문서/50_실제_DB_가족맞춤추천_연결_2026-12-01.md#api-ext-001--운영-외식-분석확인-저장-2026-12-04)을 따른다. 운영 활성화 전 대상 가구·검수 범위·보호된 계정 입력·모델/예산·사진 전송 동의를 확인한다.
