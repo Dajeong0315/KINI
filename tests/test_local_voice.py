@@ -83,6 +83,8 @@ def test_stt_accepts_memory_audio_and_closes_it_on_success_and_failure(monkeypat
         def transcribe(self,audio,**kwargs):
             streams.append(audio)
             assert isinstance(audio,BytesIO) and audio.read()==b'synthetic audio'
+            assert kwargs['hotwords']==local_stt.COOKING_HOTWORDS
+            assert kwargs['temperature']==0 and kwargs['condition_on_previous_text'] is False
             return iter([SimpleNamespace(text='두부 넣어줘')]),None
     monkeypatch.setattr(local_stt,'_load_model',lambda:Model())
     assert local_stt.transcribe_audio_bytes(b'synthetic audio')=='두부 넣어줘'
@@ -94,6 +96,33 @@ def test_stt_accepts_memory_audio_and_closes_it_on_success_and_failure(monkeypat
     monkeypatch.setattr(local_stt,'_load_model',lambda:Broken())
     with pytest.raises(ServiceError):local_stt.transcribe_audio_bytes(b'synthetic audio')
     assert streams[-1].closed
+
+
+@pytest.mark.parametrize('no_speech,logprob',[(0.37,-0.67),(0.35,-0.6),(float('nan'),-0.2),(0.1,float('inf'))])
+def test_uncertain_speech_never_applies_a_partial_transcript(monkeypatch,no_speech,logprob):
+    from types import SimpleNamespace
+    streams=[]
+    class Model:
+        def transcribe(self,audio,**kwargs):
+            streams.append(audio)
+            return iter([SimpleNamespace(text='식이섬유 많은 메뉴',no_speech_prob=0.01,avg_logprob=-0.2),
+                SimpleNamespace(text='늘리지 마',no_speech_prob=no_speech,avg_logprob=logprob)]),None
+    monkeypatch.setattr(local_stt,'_load_model',lambda:Model())
+    with pytest.raises(ServiceError,match='확실한 발화'):
+        local_stt.transcribe_audio_bytes(b'synthetic audio')
+    assert streams[0].closed
+
+
+def test_short_clear_command_and_empty_vad_result(monkeypatch):
+    from types import SimpleNamespace
+    class Model:
+        def transcribe(self,audio,**kwargs):
+            return iter([SimpleNamespace(text='그만',no_speech_prob=0.22,avg_logprob=-0.62)]),None
+    monkeypatch.setattr(local_stt,'_load_model',lambda:Model())
+    assert local_stt.transcribe_audio_bytes(b'synthetic audio')=='그만'
+    monkeypatch.setattr(Model,'transcribe',lambda *_args,**_kwargs:(iter([]),None))
+    with pytest.raises(ServiceError,match='전사할 내용'):
+        local_stt.transcribe_audio_bytes(b'synthetic audio')
 
 
 def test_stt_deadline_terminates_worker_and_closes_pipes(monkeypatch):

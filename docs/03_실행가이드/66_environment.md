@@ -70,11 +70,22 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 ## API-ENV-002 · LG_KINI 계약과 로컬 음성 운영 설정
 
-상위: API-ENV-001, AI-ENV-001, 사용자의 2026-12-03 실제 앱 연결 지시 및 다음 날 비밀번호 확인 결정. `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, `KINI_SEED_DEMO=0`을 새 프로젝트에만 함께 적용한다. `KINI_DATABASE_URL`은 rgmtyjsmojsfqzdzawvu 프로젝트의 기존 kini_app 연결과 `sslmode=verify-full`·올바른 `sslrootcert`를 포함해야 한다. 실제 값은 /etc/kini-b/runtime.env에만 저장하며 저장소·프론트 변수에 넣지 않는다. Supabase API 키나 기본 postgres 비밀번호를 앱 역할 비밀번호로 대체하지 않는다. `KINI_SESSION_SECRET`은 32자 이상의 보호된 무작위 값이며 변경 시 기존 세션은 재로그인해야 한다. 기본 .env.example은 새 계약을 자동 활성화하지 않는다.
+상위: API-ENV-001, AI-ENV-001, 사용자의 2026-12-03 실제 앱 연결 지시 및 다음 날 비밀번호 확인 결정. `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, `KINI_SEED_DEMO=0`을 새 프로젝트에만 함께 적용한다. `KINI_DATABASE_URL`은 rgmtyjsmojsfqzdzawvu 프로젝트의 기존 kini_app 연결과 `sslmode=verify-full`·올바른 `sslrootcert`를 포함해야 한다. 운영 값은 /etc/kini-b/runtime.env에 저장하며 전환 준비 후보는 /etc/kini-b/candidates/<release>/runtime.env에 root:kini-b 0640(부모 0750)으로 보관한다. 실제 값은 서버 밖·저장소·프론트 변수로 가져오지 않는다. Supabase API 키나 기본 postgres 비밀번호를 앱 역할 비밀번호로 대체하지 않는다. `KINI_SESSION_SECRET`은 32자 이상의 보호된 무작위 값이며 변경 시 기존 세션은 재로그인해야 한다. 기본 .env.example은 새 계약을 자동 활성화하지 않는다.
 
-`KINI_PERSISTENT_SPEECH=1`은 로컬 음성 모델을 별도 프로세스에서 재사용한다. `LOCAL_STT_MODEL_DIR`·`LOCAL_TTS_MODEL_DIR`는 사전 준비된 모델의 위치이며 원문 음성 저장 경로가 아니다. 운영 의존성은 deploy/api/requirements.lock.txt를 사용한다. 실제 추천의 `KINI_B_AI_MODE=real`·`KINI_B_STORAGE=postgres`·`KINI_RECOMMENDATION_PIPELINE=langchain`, Ollama·외부 AI 승인·예산은 [서버 배포 절차](../../deploy/README.md)를 함께 따른다. 관련 Linux 합성 검사 328개와 JS 39개가 통과했지만 새 DB 비밀번호 인증과 실제 앱 전환은 보류 상태다.
+`KINI_PERSISTENT_SPEECH=1`은 로컬 음성 모델을 별도 프로세스에서 재사용한다. `LOCAL_STT_MODEL_DIR`·`LOCAL_TTS_MODEL_DIR`는 사전 준비된 모델의 위치이며 원문 음성 저장 경로가 아니다. 운영 의존성은 deploy/api/requirements.lock.txt를 사용한다. 실제 추천의 `KINI_B_AI_MODE=real`·`KINI_B_STORAGE=postgres`·`KINI_RECOMMENDATION_PIPELINE=langchain`, Ollama·외부 AI 승인·예산은 [서버 배포 절차](../../deploy/README.md)를 함께 따른다. 관련 Linux 합성 검사 328개와 JS 39개는 12월 3일 검증 결과다. 12월 4일 비밀번호 갱신 후 인증·TLS는 통과했고 최초 gate는 권한 부족(42501)으로 실패했다. 이후 DB 담당자 반영 완료 안내를 받고 읽기 전용 gate와 운영 코드의 INSERT/UPDATE 83개 컬럼 권한 대조가 통과했다. 실제 계정 인증·행 격리·쓰기·운영 앱 전환은 아직 검증하지 않았다. 최신 확인 범위는 배포 절차의 KPI-DEPLOY-GUIDE-004를 따른다. 비밀번호·서버 환경·DB 권한을 저장소에 반영하지 않는다.
 
-## API-ENV-003 · 가구 계정 확인과 RLS 로그인 진단
+
+**API-ENV-003 · 2026-12-04 운영 후보 준비** — 상위: API-ENV-002. 404469e 소스의 별도 release와 보호 설정 후보를 준비했다. 기존 runtime.env·cooking-local-ai.env·recommendations.env의 effective 값을 보존하고 새 DB 계약·32자 이상 새 세션 키·서비스 계정용 음성 모델 경로·persistent speech를 후보에만 반영했다. 기존 OpenAI 원장을 유지하며 사용자가 승인한 누적 150회·총 $0.25를 후보 한도로 설정했다. 확인 당시 누적 112회·예약 비용 $0.1305870이었고 이 준비에서 유료 호출은 하지 않았다. 기존 운영 환경·drop-in·current·서비스 상태는 변경하지 않았다. 후보 검수·복구 경로와 실제 전환 전 확인 항목은 deploy/README.md의 KPI-DEPLOY-GUIDE-005를 따른다.
+
+
+**API-ENV-004 · 2026-12-04 운영 설정 반영** — 상위: API-ENV-003, API-ENV-002. 사용자의 운영 전환 지시에 따라 준비한 보호 설정을 runtime.env에 반영하고 current를 lg-kini-20261204-404469e0b994 release로 전환했다. 90-lg-kini-release.conf에서 이전 EnvironmentFile 목록을 초기화하고 단일 runtime.env와 current/.venv·deploy/api 실행 경로를 적용했다. 실행 중인 프로세스의 환경을 대조해 새 프로젝트의 kini_app·verify-full TLS, lg_kini_v2·real·LangChain·persistent speech, 32자 이상 세션 키와 승인한 누적 150회·총 $0.25를 확인했다. 운영·기존 HTTPS 건강성 검수는 통과했지만 실제 계정 정보 확인 전이므로 앱 로그인·가구 접근·DB 쓰기·외부 AI 실호출·기기 검수는 미완료다. 비밀값은 출력하거나 Git에 추가하지 않았다. 복구 경로와 운영 상태는 deploy/README.md의 KPI-DEPLOY-GUIDE-006을 따른다.
+
+**API-ENV-005 · 기존 검수 자격 증명의 보호 위치** — 상위: API-ENV-004, API-ENV-002. scripts/prepare_step2_demo.py는 생성 당시의 비밀번호를 `/etc/kini-b/step2-demo.json`에 보호 저장한다. 2026-12-04 기존 파일의 계정 일치·비밀번호 존재·0600을 확인하고 원래 비밀번호를 서버 메모리에서만 사용해 분리 API 정상 로그인을 확인했다. 비밀번호 값은 Git 문서에 저장하지 않는다. 경로 확인을 위해 계정 생성 스크립트를 재실행하거나 파일을 덮어쓰지 않는다. 같은 이름이라도 다른 DB에 적용되는지는 정상 비밀번호 인증 결과로 확인하며, 이 기록은 DB 비밀번호와 앱 비밀번호를 동일하게 취급하지 않는다. 검수 범위와 현재 서비스 중지 상태는 deploy KPI-DEPLOY-GUIDE-009·008과 50번 KPI-REC-16을 따른다.
+
+**API-ENV-006 · 승인된 호출 한도와 코드 검증 일치** — 상위: API-ENV-003, API-ENV-004. 사용자가 승인한 누적 150회·총 $0.25 설정과 달리 call_budget.reserve는 기존 코드에서 100회 이하만 유효한 설정으로 처리했다. 실제 호출 준비 중 이를 확인해 제한 모드의 설정 검증 상한을 150회로 맞췄다. 원장 초기화·대체·횟수 환불·비용 한도 변경은 하지 않는다. 150회 도달 시 차단, $0.25 초과 예약 차단, 151회 설정 거부를 합성 원장으로 검증한다. 운영 소스의 기존 100회 상한을 우회하기 위해 unlimited 모드를 사용하지 않는다.
+
+## API-ENV-007 · 가구 계정 확인과 RLS 로그인 진단
+
 
 상위: API-ENV-002, [계정 정의](../02_기술문서/56_테이블정의서.md), FR-001~FR-007. 대상은 새 LG_KINI이며 담당은 DB 관리자와 앱 연결 담당이다. 2026-12-04 관리자 읽기 조회로 기존 계정과 활성 상태, 앱 역할의 컬럼 권한 및 RLS 정책을 확인했다. 실제 계정의 비밀번호 로그인·운영 배포 성공을 검증한 기록은 아니다.
 
@@ -88,12 +99,20 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
    ROLLBACK;
    ```
 
-2. **앱 역할의 빈 결과 해석:** `kini_app`은 RLS 우회 권한이 없으므로 범위를 설정하지 않은 계정 목록이 비어도 계정 부재로 판단하지 않는다. 전체 목록 확인은 관리자 경로에서 수행한다. 목록을 보기 위해 RLS를 끄거나 앱 역할에 전체 계정 접근을 부여하지 않는다.
+2. **앱 역할의 빈 결과 해석:** `kini_app`은 운영 기준상 RLS 우회 권한이 없어야 하므로 범위를 설정하지 않은 계정 목록이 비어도 계정 부재로 판단하지 않는다. 전체 목록 확인은 관리자 경로에서 수행한다. 목록을 보기 위해 RLS를 끄거나 앱 역할에 전체 계정 접근을 부여하지 않는다.
 3. **로그인 경로:** 운영 `lg_kini_v2` API는 입력 이름을 공백 제거·소문자로 정리하고 계정 SELECT 전에 `set_lg_scope(login_name=...)`를 호출한다. 서명을 검증한 세션은 계정 SELECT 전에 `set_lg_scope(account_id=...)`를 호출한다. 이때 반대쪽 범위를 비우고 `set_config(..., true)`로 현재 트랜잭션에만 적용한다. commit/rollback 뒤에는 다음 조회 전에 범위를 재적용한다. 미리보기 `app.lg_kini`와 운영 `app.main`은 서로 다른 인증 어댑터이므로 각 경로를 검증한다.
 4. **컬럼 권한:** 계정 SELECT는 필요한 컬럼을 명시한다. `SELECT *`는 `consents`, 생성·수정 일시 등 허용되지 않은 컬럼까지 요청하므로 RLS와 별개로 권한 오류가 난다. 배포 전 검사도 앱에 필요한 컬럼만 검사한다. 가구 로그인 이름·비밀번호, PostgreSQL `kini_app` 접속 비밀번호, Supabase 대시보드 로그인은 서로 다른 인증 정보다.
 5. **실패 대응:** 관리자 확인에서도 계정이 없거나 비활성이면 계정 담당자에게 확인한다. 진단 과정에서 자동 생성·재활성화·비밀번호 초기화를 실행하지 않는다. 로그인 실패 응답은 계정 존재 여부를 노출하지 않는 동일한 401을 유지한다.
 
-**KPI-ENV-003 · 재발 검사:** `tests/test_lg_kini_contract.py`는 범위 설정 순서·허용 컬럼·트랜잭션 재적용을 검사한다. `tests/test_lg_kini_account_rls_postgres.py`는 실제 PostgreSQL의 기존 구축/권한 SQL을 사용해 무범위 목록 차단, 이름별 조회, 가구 격리, 비활성·잘못된 비밀번호 거부, 세션 복원을 검사한다. 후자는 `KINI_ACCOUNT_RLS_TEST_ADMIN_URL`이 loopback의 전용 빈 DB `kini_account_rls_test`를 가리킬 때만 실행한다. 운영 DB를 테스트 대상으로 쓰지 않는다. 환경 변수가 없으면 건너뛰므로 skipped를 검증 완료로 세지 않는다.
+**KPI-ENV-006 · 재발 검사:** `tests/test_lg_kini_contract.py`는 범위 설정 순서·허용 컬럼·트랜잭션 재적용을 검사한다. `tests/test_lg_kini_account_rls_postgres.py`는 실제 PostgreSQL의 기존 구축/권한 SQL을 사용해 무범위 목록 차단, 이름별 조회, 가구 격리, 비활성·잘못된 비밀번호 거부, 세션 복원을 검사한다. 후자는 `KINI_ACCOUNT_RLS_TEST_ADMIN_URL`이 loopback의 전용 빈 DB `kini_account_rls_test`를 가리킬 때만 실행한다. 운영 DB를 테스트 대상으로 쓰지 않는다. 환경 변수가 없으면 건너뛰므로 skipped를 검증 완료로 세지 않는다.
+
+2026-12-04 검증: 계약·배포 전 검사 40개와 임시 Docker PostgreSQL 17의 RLS 통합 검사 2개 통과. 테스트 DB에는 합성 계정만 만들고 종료 후 컨테이너를 제거했다. 실제 LG_KINI에는 읽기 조회만 수행했다. 수정은 다정님의 미병합 `fix/dajeong/lg-kini-production-followup-20261204`에 있는 인증 범위·컬럼 수정과 동일하게 맞췄으며, 실제 PostgreSQL 재발 검사를 추가했다. 이 절차는 PR #111 작성 당시의 검증 기록이다. 현재 운영·계정 검증 상태는 위 API-ENV-004~006과 배포 기록을 따른다.
+
+**API-ENV-008 · 승인 예산의 실제 강제** — 상위: API-ENV-006, 50번 KPI-REC-19. 2026-12-04 기존 서버 runtime의 KINI_OPENAI_BUDGET_MODE=unlimited를 발견해 변경 전 보호 사본을 보존하고 limited로 수정했다. KINI_OPENAI_TEST_MAX_CALLS=150·KINI_OPENAI_TEST_MAX_USD=0.25와 기존 원장을 유지했다. 별도 real 검수에서도 같은 제한을 강제했다. 누적115회·예약 USD0.1367535이고 원장 초기화·교체는 하지 않았다. 공개 서비스는 중지 상태이며 설정 변경이 운영 재개를 뜻하지 않는다.
+
+**2026-12-04 병합 리허설:** 재웅님의 계정 접근·운영 권한 변경과 다정님의 알레르기 검수 기록 및 회귀 검사를 함께 유지했다. 추천 엔진과 미리보기 API가 알레르기 미확인 사유를 공유하도록 맞춰, 문구가 바뀌어도 확인 안내가 일반 추천 없음으로 내려가지 않게 했다. 격리 PostgreSQL에서 계약·가구 간 접근 차단·운영 최소 권한 SQL·미리보기 통합 검사를 통과했다. 합성 계정만 사용했으며 운영 DB, 운영 역할, 배포 상태는 변경하지 않았다.
+
+**API-ENV-009 · 운영 프로세스의 보호 설정 일치 확인** — 상위: API-ENV-008, API-ENV-004, deploy KPI-DEPLOY-GUIDE-013. 2026-12-04 current를 검토 소스 05ca48f release로 바꾸고 kini-b active를 확인했다. 새 venv의 잠금 의존성 63개와 pip check·읽기 전용 DB gate가 통과했다. 실행 프로세스의 DB 연결·계약·schema·seed0·세션 키·real·LangChain·limited 예산·같은 원장 값이 보호 runtime과 일치함을 값 출력 없이 확인했다. runtime·unit·drop-in 파일은 변경 전 해시 그대로다. HTTPS 정상 로그인·쿠키 복원과 대표 인증 조회가 통과했으며 Android/브라우저 폼 조작은 별도다. 실제 자격 증명·환경 값은 Git에 넣지 않는다.
 
 2026-12-04 검증: 계약·배포 전 검사 40개와 임시 Docker PostgreSQL 17의 RLS 통합 검사 2개 통과. 테스트 DB에는 합성 계정만 만들고 종료 후 컨테이너를 제거했다. 실제 LG_KINI에는 읽기 조회만 수행했다. 수정은 다정님의 미병합 `fix/dajeong/lg-kini-production-followup-20261204`에 있는 인증 범위·컬럼 수정과 동일하게 맞췄으며, 실제 PostgreSQL 재발 검사를 추가했다. main 반영·운영 배포·기존 계정 비밀번호 검증은 별도 확인이 필요하다.
 

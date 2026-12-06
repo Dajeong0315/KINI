@@ -1,5 +1,7 @@
 # LG_KINI 초기 구축 SQL
 
+**TBL-VOICE-REF-02 · 추천 음성 대화 후속 설계(2026-12-04)** — 상위 USER-85, FR-166·FR-191. [96 설계·SQL·검증](../../docs/02_기술문서/96_추천_음성대화_DB_설계.md)은 3개 대화 테이블·가구 RLS·30일 보관을 정의한 미적용 참조다. 아래 적용 이력과 구분한다. 운영 적용자는 새 migration을 생성·검토하고 정리 작업을 준비한 뒤 별도 적용하며, 기존 앱 실행기나 installer가 자동 실행하지 않는다.
+
 이 디렉터리는 새 Supabase 프로젝트 `LG_KINI`에 적용된 SQL의 보관본이다. 기존 팀 앱은 `scripts/run_migrations.py`에서 `app/db/migrations/*.sql`을 읽는다. 새 프로젝트용 파일은 그 경로와 Supabase CLI 기본 마이그레이션 경로 밖에 둔다.
 
 | 적용 순서 | 파일 | 내용 |
@@ -25,6 +27,14 @@
 [20261204120000_kini_external_meals.sql](20261204120000_kini_external_meals.sql)은 날짜 기준 외식 기록과 참여자 테이블을 생성하고 `kini_app`에 가구별 조회·등록 권한을 부여한다. LG_KINI의 Supabase 마이그레이션 이력에는 `20261204120000`으로 등록했다. [외식 기록 API](../../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#api-lg-kini-02--앱-외식-기록)
 
 [20261203120000_kini_app_access.sql](20261203120000_kini_app_access.sql)은 이미 생성된 `kini_app` 역할의 로그인 조회, 가구별 가족·재고 접근, 카탈로그와 기록 조회 권한을 정의한다. 새 LG_KINI에 등록한 이력 `20261203120000`을 확인한다. 실행 설정은 [로컬 미리보기 인수인계](../../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#scr-lg-kini-01--로컬-미리보기-이원준-2026-12-03)에 있다.
+
+## TBL-LGK-INGREDIENT-IMAGE-01 · 식재료 사진 URL
+
+상위 근거는 [재고 사진 API](../../docs/02_기술문서/38_food-data-lookups.md)의 API-LGK-INGREDIENT-IMAGE-01이다. [사진 URL 마이그레이션](20261204080908_kini_ingredient_images.sql)은 `public.ingredients`에 비워 둘 수 있는 `image_url`을 추가한다. 사진은 앱의 `/static/images/ingredients/` 아래 WebP로 제공한다. 초도 등록은 사진의 실제 품목과 사용 조건을 확인하고 기존 식재료 이름을 정확히 대조한 51개 항목에만 적용했다.
+
+2026-12-04 LG_KINI 적용 이력 `20261204080908`에서 초도 등록과 기존 `kini_app`의 조회 전용 권한을 확인했다. [보유 재고 사진 보완](20261204081120_kini_stock_ingredient_images.sql)으로 버섯·치즈에 사진을 추가했다. 최종 등록은 사진 50장·식재료 53개이며, 확인 시점에 보유 수량이 양수인 카탈로그 식재료 14종 모두 URL이 있었다.
+
+운영 화면 배포 상태는 [확인 필요]다. DB가 이미 적용된 환경은 기존 SQL을 다시 실행할 필요가 없으며, 새 환경은 카탈로그를 적재한 뒤 두 마이그레이션을 순서대로 적용한다. 앱 릴리스에는 [사진 파일과 출처](../../app/static/images/ingredients/)를 함께 포함한다. 성공 확인은 보유 식재료 응답의 URL과 화면의 이미지 로드다. 사진이 없거나 오류가 나면 재고 이름만 표시하고 파일과 URL이 같은 릴리스에 있는지 확인한다.
 
 ## API-LG-KINI-02 · 운영 어댑터 최소 권한 (2026-12-04)
 

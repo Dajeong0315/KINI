@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .recommendation_models import RecommendationRequest
+from .recipe_combinations import canonical
 
 FOCUS = Literal['higher_protein', 'higher_fiber', 'lower_sodium', 'lower_carbohydrate']
 
@@ -24,6 +25,7 @@ class RefinementIntent(BaseModel):
     cook_time_limit_minutes: int | None = Field(default=None, ge=1, le=240)
     purchase_allowed: bool | None = None
     required_ingredients: list[str] | None = Field(default=None, max_length=20)
+    featured_ingredients: list[str] | None = Field(default=None, max_length=20)
     excluded_ingredients: list[str] | None = Field(default=None, max_length=20)
     nutrition_focus: list[FOCUS] | None = Field(default=None, max_length=4)
 
@@ -52,6 +54,8 @@ def local_intent(text, conditions, prior_turns):
         '예시: "구매하지 않을래"는 {"clarification":"none","purchase_allowed":false}다. '
         'Extract only explicitly requested changes to this recommendation. '
         'All unmentioned fields must be null; a non-null list replaces the old list in full. '
+        'An explicitly featured/main ingredient or an ingredient the user wants to eat belongs in featured_ingredients '
+        'as well as required_ingredients. A mere must-include request need not make it featured. '
         'Preserve unmentioned ingredients when editing lists. Do not infer a nutrition focus '
         'from illness, age or weight. A vague dislike such as "not these menus" requires '
         'clarification=needs with no changes. Unsupported taste/cuisine requests require '
@@ -83,53 +87,125 @@ def pending_base(stored, pending, *, model=RecommendationRequest):
     base=model.model_validate(stored).model_dump(mode='json')
     if pending is None: return base
     proposed=model.model_validate(pending).model_dump(mode='json')
-    editable={'cook_time_limit_minutes','purchase_allowed','required_ingredients','excluded_ingredients','nutrition_focus',
+    editable={'cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus',
         'excluded_recipe_ids','excluded_catalog_recipe_ids'}
     if any(proposed[k]!=base[k] for k in base if k not in editable):
         raise ValueError('조건 대화로 가구·참여자·식사 대상을 바꿀 수 없습니다.')
     return proposed
 
 
+def minute_number(value):
+    if value.isascii() and value.isdigit(): return int(value)
+    match=re.fullmatch(r'(?:(?P<h>[일이])?백)?(?:(?P<t>[일이삼사오육칠팔구])?십)?(?P<u>[일이삼사오육칠팔구])?',value)
+    if not match or not value: return None
+    digits={word:index for index,word in enumerate('일이삼사오육칠팔구',1)}
+    return ((digits.get(match['h'],1)*100 if '백' in value else 0)
+        +(digits.get(match['t'],1)*10 if '십' in value else 0)+digits.get(match['u'],0))
+
+
 def fast_intent(text, base):
     """Only complete, unambiguous control phrases bypass local inference."""
+    # A punctuation cleanup must never turn 1.5 minutes into 15 minutes.
+    if re.search(r'\d[.,]\d',text): return None
+    # Keep word boundaries here: compacting "브로콜리 안 먹고 싶어" must
+    # not turn the negation into part of an ingredient name.
+    preference=re.fullmatch(r'\s*([가-힣]{1,20}?)(?:을|를|도|은|는)?\s+먹고\s*싶(?:어|어요|습니다)[.!?。]*\s*',text)
+    if not preference:
+        preference=re.fullmatch(r'\s*([가-힣]{1,20}?)(?:이|가|을|를)?\s*(?:주\s*재료|메인)'
+            r'(?:인|(?:이|가)\s*되는|(?:로|으로)\s*하는)\s*(?:요리|메뉴)(?:로|으로|을|를)?\s*'
+            r'(?:추천해\s*줘요?|추천해\s*주세요|해\s*줘요?|해\s*주세요)[.!?。]*\s*',text)
+    if preference:
+        food=preference[1]
+        if (food in {'그거','이거','저거','그것','다른거','아무거나','뭐든지','메뉴','음식'}
+                or food.endswith(('안','못','말고'))):
+            return None
+        return {'clarification':'none',
+            'required_ingredients':list(dict.fromkeys([*base.get('required_ingredients',[]),food])),
+            'featured_ingredients':list(dict.fromkeys([*base.get('featured_ingredients',[]),food]))}
     compact=re.sub(r'[\s.!?。]','',text)
     if compact in {'별로야','다별로야','메뉴가마음에안들어','메뉴가맘에안들어','마음에안들어','맘에안들어'}:
         return {'clarification':'needs'}
-    correction=re.fullmatch(r'(?:싫어[,，]?)?([가-힣]{1,20}?)(?:말고다른걸로|(?:는|은)?빼줘|제외해줘)',compact)
+    if re.fullmatch(r'(?:식이섬유|단백질|나트륨|탄수화물)(?:을|를|은|는)?'
+            r'(?:늘리지|높이지|줄이지|낮추지)말고(?:지금|현재|기존)조건(?:은|을)?그대로'
+            r'(?:해줘요?|해주세요|유지해줘요?)',compact):
+        return {'clarification':'none','nutrition_focus':list(base.get('nutrition_focus',[]))}
+    time_correction=re.fullmatch(r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분말고'
+        r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분(?:으로|로)?(?:바꿔줘요?|바꿔주세요|해줘요?|해주세요)',compact)
+    if time_correction:
+        previous,minutes=map(minute_number,time_correction.groups())
+        if previous and minutes and 1<=previous<=240 and 1<=minutes<=240:
+            return {'clarification':'none','cook_time_limit_minutes':minutes}
+        return None
+    correction=re.fullmatch(r'\s*(?:싫어\s*[,，]?\s*)?([가-힣]{1,20}?)'
+        r'(?:\s*말고\s*다른\s*걸로|(?:는|은)?\s*(?:빼줘|제외해줘))[.!?。]*\s*',text)
     if correction:
         food=correction[1]
-        if food in {'그거','이거','저거','그것','다른거'}: return None
-        return {'clarification':'none','required_ingredients':[n for n in base.get('required_ingredients',[]) if n!=food],
+        if (food in {'그거','이거','저거','그것','다른거'}
+                or any(word in food for word in ('넣고','넣어','포함','빼고','제외','먹고','그리고'))): return None
+        return {'clarification':'none','required_ingredients':[n for n in base.get('required_ingredients',[]) if canonical(n)!=canonical(food)],
+            'featured_ingredients':[n for n in base.get('featured_ingredients',[]) if canonical(n)!=canonical(food)],
             'excluded_ingredients':list(dict.fromkeys([*base.get('excluded_ingredients',[]),food]))}
-    duration=re.fullmatch(r'(\d{1,3})분(?:안에|이내로|이내|으로)(?:바꿔줘|해줘)?',compact)
-    if duration and 1<=int(duration[1])<=240:
-        return {'clarification':'none','cook_time_limit_minutes':int(duration[1])}
     # Parse a complete narrow grammar, never drop an unknown phrase. For
     # example a cuisine/taste request left over below must reach Ollama.
-    rest=compact; patch={}
-    durations=list(re.finditer(r'(\d{1,3})분(?:안에|이내로|이내)',rest))
+    rest=text; patch={}; spans=[]; added=set(); removed=set()
+    required=list(base.get('required_ingredients',[])); excluded=list(base.get('excluded_ingredients',[]))
+    for pattern,remove in (
+        (r'(?<![가-힣A-Za-z0-9])([가-힣]{1,20}?)(?:는|은|을|를|도)?\s*(?:꼭|반드시)\s*(?:넣고|넣어줘요?|포함하고|포함해줘요?)',False),
+        (r'(?<![가-힣A-Za-z0-9])([가-힣]{1,20}?)(?:는|은|을|를)?\s*(?:빼고|빼줘요?|제외하고|제외해줘요?)',True)):
+        for match in re.finditer(pattern,text):
+            food=match[1]
+            if food in {'그거','이거','저거','그것','다른거','메뉴','음식'}: return None
+            spans.append(match.span())
+            if remove:
+                removed.add(canonical(food))
+                required=[n for n in required if canonical(n)!=canonical(food)];excluded=list(dict.fromkeys([*excluded,food]))
+            else:
+                added.add(canonical(food));required=list(dict.fromkeys([*required,food]))
+    if added & removed: return {'clarification':'ingredient'}
+    featured=[n for n in base.get('featured_ingredients',[]) if canonical(n) not in removed]
+    replaced_featured=len(featured)!=len(base.get('featured_ingredients',[]))
+    # A replacement target is explicit only when this request also removed a food.
+    if excluded!=base.get('excluded_ingredients',[]):
+        for match in re.finditer(r'(?<![가-힣A-Za-z0-9])([가-힣]{1,20}?)(?:으로|로)\s*(?:바꿔줘요?|바꿔주세요)',text):
+            if match[1] in {'그거','이거','저거','다른거','메뉴','음식'}: return None
+            required=list(dict.fromkeys([*required,match[1]]));spans.append(match.span())
+            if replaced_featured: featured=list(dict.fromkeys([*featured,match[1]]))
+    if spans:
+        patch['required_ingredients']=required
+        if featured!=base.get('featured_ingredients',[]): patch['featured_ingredients']=featured
+        if excluded!=base.get('excluded_ingredients',[]): patch['excluded_ingredients']=excluded
+        for start,end in sorted(spans,reverse=True): rest=rest[:start]+rest[end:]
+    rest=re.sub(r'[\s.!?。]','',rest)
+    durations=list(re.finditer(r'(?<!\d)(?:(?:조리)?(?:제한)?시간(?:은|을|는)?)?'
+        r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분(?:안에|이내로|이내|으로|로)?',rest))
     if len(durations)>1: return None
     if durations:
-        minutes=int(durations[0][1])
-        if not 1<=minutes<=240: return None
+        minutes=minute_number(durations[0][1])
+        if minutes is None or not 1<=minutes<=240: return None
         patch['cook_time_limit_minutes']=minutes
         rest=rest.replace(durations[0][0],'',1)
     inclusion=re.search(r'([가-힣]{1,20}?)(?:는|은|을|를)?(?:꼭|반드시)(?:넣고|넣어줘|포함하고|포함해줘)',rest)
     if inclusion:
         food=inclusion[1]
         if food in {'그거','이거','저거','그것','다른거'}: return None
-        patch['required_ingredients']=list(dict.fromkeys([*base.get('required_ingredients',[]),food]))
+        patch['required_ingredients']=list(dict.fromkeys([*patch.get('required_ingredients',base.get('required_ingredients',[])),food]))
         rest=rest.replace(inclusion[0],'',1)
     focus=[]
-    for pattern,code in ((r'단백질(?:이)?(?:많은|높은|늘리고|늘려줘)','higher_protein'),
-        (r'식이섬유(?:가)?(?:많은|높은|늘리고|늘려줘)','higher_fiber'),
-        (r'나트륨(?:이)?(?:적은|낮은|줄이고|줄여줘)','lower_sodium'),
-        (r'탄수화물(?:이)?(?:적은|낮은|줄이고|줄여줘)','lower_carbohydrate')):
+    for nutrient,direction,code in (
+        ('단백질',r'많은|높은|풍부한|늘리고|늘려줘요?|높이고|높여줘요?','higher_protein'),
+        ('식이섬유',r'많은|높은|풍부한|늘리고|늘려줘요?|높이고|높여줘요?','higher_fiber'),
+        ('나트륨',r'적은|낮은|줄이고|줄여줘요?|낮추고|낮춰줘요?','lower_sodium'),
+        ('탄수화물',r'적은|낮은|줄이고|줄여줘요?|낮추고|낮춰줘요?','lower_carbohydrate')):
+        pattern=nutrient+r'(?:이|가|은|는|을|를|도)?(?:또)?(?:좀더|조금더|더|좀|조금)?(?:'+direction+r')'
         match=re.search(pattern,rest)
         if match: focus.append(code); rest=rest.replace(match[0],'',1)
     if focus: patch['nutrition_focus']=list(dict.fromkeys([*base.get('nutrition_focus',[]),*focus]))
-    rest=re.sub(r'(?:메뉴로|메뉴|바꿔줘|해줘|해주세요|그리고|로|으로|[,，])','',rest)
-    if patch and not rest: return {'clarification':'none',**patch}
+    # Accept only complete request endings. Never erase an unknown clause or
+    # a negation just because a supported nutrient appeared earlier.
+    ending=(r'(?:(?:추천)?(?:해줘요?|해주세요|해주실래요|해줄래요?|해주시겠어요)'
+        r'|바꿔(?:줘요?|주세요|주실래요)|부탁해요?'
+        r'|(?:메뉴|요리)(?:으로|로|을|를|도)?|그리고|으로|로|[,，])*')
+    if patch and re.fullmatch(ending,rest): return {'clarification':'none',**patch}
     return None
 
 
@@ -137,6 +213,10 @@ def refine(conditions, text, *, prior_turns=(), parser=None, model=Recommendatio
     if not isinstance(text,str) or not 0<len(text)<=1000 or len(prior_turns)>4 or any(not isinstance(t,str) or not 0<len(t)<=1000 for t in prior_turns):
         raise ValueError('대화 길이를 확인해 주세요.')
     base = model.model_validate(conditions).model_dump(mode='json')
+    compact=re.sub(r'[\s.!?。]','',text)
+    if '맵지않' in compact:
+        return {'status':'clarification_required','conditions':base,'changed_fields':[],
+            'question':'매운맛 조건은 아직 직접 반영할 수 없어요. 기존 조건은 유지할게요. 시간·재료·영양 조건을 바꿀까요?'}
     parsed=parser(text,deepcopy(base),list(prior_turns)) if parser else fast_intent(text,base)
     intent = RefinementIntent.model_validate(parsed if parsed is not None else local_intent(text,deepcopy(base),list(prior_turns)))
     patch = intent.model_dump(exclude={'clarification'}, exclude_none=True)
@@ -152,7 +232,7 @@ def refine(conditions, text, *, prior_turns=(), parser=None, model=Recommendatio
             'conditions':base, 'changed_fields':[]}
     changed = [key for key in patch if draft[key] != base[key]]
     if not changed:
-        return {'status':'clarification_required', 'question':QUESTIONS['needs'],
-                'conditions':base, 'changed_fields':[]}
+        return {'status':'conditions_proposed', 'conditions':base, 'changed_fields':[],
+            'message':'이미 반영된 조건입니다. 현재 변경안을 유지합니다. 확인 후 다시 추천할 수 있어요.'}
     return {'status':'conditions_proposed', 'conditions':draft, 'changed_fields':changed,
         'message':'이번 추천의 조건 변경안입니다. 확인 후 다시 추천하면 이전 더 보기 제외 목록을 초기화합니다.'}

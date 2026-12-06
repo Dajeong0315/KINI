@@ -46,6 +46,34 @@ def test_parser_failure_and_oversized_history_preserve_old_request(scenario,monk
         json=dict(request_id=own,text='다시',prior_turns=['x'*1001])).status_code==400
 
 
+def test_followup_ingredient_and_fiber_preserve_time_without_saving(scenario,monkeypatch):
+    from app.services import recommendation_refinement as module
+    app,client,headers,own,_=scenario
+    monkeypatch.delitem(app.config,'B_REFINEMENT_PARSER')
+    monkeypatch.setattr(module,'local_intent',lambda *_:pytest.fail('Unnecessary model request'))
+    with closing(open_db()) as db: before=list(db.iterdump())
+    pending=None
+    turns=[]
+    for text in ['조리 시간은 20분으로 해줘','브로콜리 먹고 싶어','식이섬유가 더 많은 메뉴를 추천해줘요']:
+        body=dict(request_id=own,text=text,prior_turns=turns)
+        if pending is not None: body['pending_conditions']=pending
+        response=client.post('/api/recommendations/refine',headers=headers,json=body)
+        assert response.status_code==200
+        assert response.json['status']=='conditions_proposed'
+        pending=response.json['conditions']
+        assert pending['cook_time_limit_minutes']==20
+        assert pending['household_id']==1 and pending['participant_ids']==[1]
+        turns.append(text)
+    assert pending['required_ingredients']==['브로콜리']
+    assert pending['nutrition_focus']==['higher_fiber']
+    repeated=client.post('/api/recommendations/refine',headers=headers,json=dict(
+        request_id=own,text='식이섬유도 많은 메뉴를 추천해줘',prior_turns=turns,pending_conditions=pending))
+    assert repeated.status_code==200 and repeated.json['status']=='conditions_proposed'
+    assert repeated.json['conditions']==pending and repeated.json['changed_fields']==[]
+    assert '이미 반영' in repeated.json['message']
+    with closing(open_db()) as db: assert list(db.iterdump())==before
+
+
 def test_voice_transcription_scopes_before_model_and_never_writes_audio_or_db(scenario,monkeypatch):
     app,client,headers,own,foreign=scenario
     calls=[]

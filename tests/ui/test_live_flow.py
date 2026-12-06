@@ -85,6 +85,106 @@ def request_recommend(page):
     page.locator('body[aria-busy=false]').wait_for()
 
 
+def test_family_allergy_summary_distinguishes_confirmed_none_from_unknown(live,browser_page):
+    base,_=live
+    page=browser_page
+    def allergy_states(route):
+        response=route.fetch()
+        body=response.json()
+        assert len(body['members'])>=2
+        body['members'][0].update(allergies=[],allergy_status='none')
+        body['members'][1].update(allergies=[],allergy_status='unknown')
+        route.fulfill(response=response,json=body)
+    page.route('**/api/households/1',allergy_states)
+    page.goto(base+'/mobile#profile')
+    sign_in(page)
+    page.get_by_text('없다고 확인했어요',exact=True).wait_for()
+    assert page.get_by_text('아직 확인하지 않았어요',exact=True).is_visible()
+
+
+@pytest.mark.parametrize('mode', ['lg_kini_v2', 'lg_kini_preview'])
+def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mode):
+    base, _ = live
+    page = browser_page
+    account = '10000000-0000-4000-8000-000000000001'
+    lot = '10000000-0000-4000-8000-000000000002'
+    event = '10000000-0000-4000-8000-000000000003'
+    raw_name = '닭고기, 가슴(껍질 제거), 생것'
+    cooked_name = '닭고기, 가슴(껍질 제거), 삶은것'
+    confirmations = []
+    if mode == 'lg_kini_v2':
+        page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    else:
+        def preview_screen(route):
+            response = route.fetch()
+            route.fulfill(response=response, body=response.text().replace(
+                'data-db-layout="legacy"', 'data-db-layout="lg_kini"'))
+        page.route('**/mobile', preview_screen)
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        status = 200
+        if path == 'auth/session':
+            status, body = 401, {'error': 'synthetic signed out'}
+        elif path == 'auth/login':
+            body = {'access_token': 'synthetic-token', 'household_id': account,
+                    'role': 'owner', 'expires_at': 4102444800}
+        elif path == f'households/{account}':
+            body = {'id': account, 'name': '합성 가구', 'members': []}
+        elif path == 'data/inventory':
+            body = {'items': [
+                    {'id': lot, 'ingredient_id': 'ingredient:chicken-raw',
+                     'name': raw_name, 'quantity_g': 100, 'quantity': 100, 'unit': 'g',
+                     'received_at': '2026-12-01', 'image_url': '/static/images/ingredients/chicken-breast.webp'},
+                    {'id': '10000000-0000-4000-8000-000000000004', 'ingredient_id': 'ingredient:chicken-cooked',
+                     'name': cooked_name, 'quantity_g': 50, 'quantity': 50, 'unit': 'g',
+                     'received_at': '2026-12-01', 'image_url': '/static/images/ingredients/missing.webp'}], 'pending_vision_count': 1,
+                    'pending_events': [{'event_id': event, 'source': 'yolo',
+                    'action': 'stock_out', 'detected_label': '닭가슴살'}]}
+        elif path == 'nutrition':
+            assert 'ingredient_id=ingredient%3Achicken-raw' in route.request.url
+            body = {'food_name': raw_name, 'protein_g': 23}
+        elif path == 'inventory/normalize':
+            body = {'ingredient': {'ingredient_id': 'ingredient:chicken-raw',
+                    'name': raw_name, 'match_status': 'matched'}}
+        elif path == f'data/inventory/events/{event}/confirm':
+            confirmations.append(route.request.post_data_json)
+            body = {'status': 'confirmed'}
+        else:
+            body = {}
+        route.fulfill(status=status, json=body)
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(base + '/mobile#inventory')
+    sign_in(page)
+    names = page.locator('.inventory-table tbody .item-name')
+    assert names.all_text_contents() == ['닭가슴살 (껍질 제거)', '삶은 닭가슴살 (껍질 제거)']
+    photo = names.first.locator('img')
+    photo.scroll_into_view_if_needed()
+    page.wait_for_function("document.querySelector('.inventory-item-photo')?.naturalWidth > 0")
+    assert photo.get_attribute('alt') == ''
+    names.nth(1).locator('img').wait_for(state='detached')
+    assert page.get_by_role('link', name='식재료 사진 출처').is_visible()
+    search = page.get_by_label('식재료 검색')
+    search.fill('닭가슴살')
+    assert names.count() == 2
+    search.fill(raw_name)
+    assert names.all_text_contents() == ['닭가슴살 (껍질 제거)']
+    page.get_by_role('button', name='영양 조회', exact=True).click()
+    page.get_by_role('dialog').get_by_role('heading', name='닭가슴살 (껍질 제거)').wait_for()
+    page.keyboard.press('Escape')
+    page.get_by_role('button', name='재료·중량 확인', exact=True).click()
+    page.get_by_label('확인한 표준 재료명').fill('닭가슴살')
+    page.get_by_role('button', name='표준 재료 확인', exact=True).click()
+    page.get_by_label('실제 측정 중량 (g)').fill('25')
+    page.get_by_label('출고할 실제 재고').select_option(lot)
+    page.get_by_label('표준 재료·실제 중량과 입출고 방향을 확인했습니다').check()
+    page.get_by_role('button', name='재고 확정', exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert confirmations == [{'ingredient_id': 'ingredient:chicken-raw',
+                              'quantity_g': 25, 'inventory_item_id': lot}]
+
+
 def test_reports_failure_retry_and_expired_session_do_not_show_old_totals(live,browser_page):
     base,_=live;page=browser_page
     page.goto(base+'/mobile');sign_in(page)
@@ -276,6 +376,54 @@ def test_injected_menu_voice_adapter_remains_supported(live, browser_page):
     assert voice_request['conditions']['participant_ids'] == [3]
     assert voice_request['requestId'] > 0
     assert page.get_by_label('조리 제한 시간 (분)').input_value() == '20'
+
+
+def test_transcript_survives_audio_error_in_shared_screen(live, browser_page):
+    base, _ = live
+    page = browser_page
+    install_test_voice_capture(page)
+    page.add_init_script("""
+      history.replaceState(null, '', location.pathname + '?voice_test=1');
+      window.KiniMenuVoiceApi = async ({ onTranscript }) => {
+        onTranscript('20분으로 바꿔줘');
+        const error = new Error('synthetic blocked playback');
+        error.name = 'AudioPlaybackError';
+        throw error;
+      };
+    """)
+    open_recommend(page, base, from_home=True)
+    page.get_by_role('button', name='음성으로 메뉴 변경', exact=True).click()
+    page.get_by_role('button', name='듣는 중 · 중지', exact=True).wait_for()
+    page.evaluate("""() => { window.testCookingVoice.speaking = true;
+      setTimeout(() => { window.testCookingVoice.speaking = false; }, 180); }""")
+    page.get_by_text('안내 소리를 재생하지 못했어요. 음성 버튼을 다시 눌러 주세요. 화면의 변경안은 유지돼요.', exact=True).wait_for()
+    assert page.locator('#menu-voice-transcript').inner_text().replace('\n\n', '\n') == '음성 인식 결과\n20분으로 바꿔줘'
+    assert page.locator('.recipe-option').count() > 0
+    assert 'voice_test=1' in page.url
+
+
+def test_featured_draft_survives_text_refinement_and_explicit_request(live,browser_page,monkeypatch):
+    import app.main as main
+    monkeypatch.delitem(main.app.config,'B_REFINEMENT_PARSER',raising=False)
+    base,_=live;page=browser_page
+    open_recommend(page,base,from_home=True)
+    page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+    page.get_by_label('바꾸고 싶은 점').fill('조리 시간은20분으로 해줘')
+    page.get_by_role('button',name='KINI와 조건 조정',exact=True).click()
+    page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).wait_for()
+    page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+    page.get_by_label('바꾸고 싶은 점').fill('브로콜리가 주재료인 요리로 추천해줘')
+    page.get_by_role('button',name='KINI와 조건 조정',exact=True).click()
+    page.get_by_text('주재료 중심: 브로콜리',exact=True).wait_for()
+    with page.expect_response(lambda r:r.url.endswith('/api/recommendations') and r.request.method=='POST') as changed:
+        page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).click()
+    assert changed.value.request.post_data_json['featured_ingredients']==['브로콜리']
+    assert changed.value.request.post_data_json['required_ingredients']==['브로콜리']
+    assert changed.value.request.post_data_json['cook_time_limit_minutes']==20
+    # Synthetic seed has no broccoli evidence; a confirmed request must not
+    # silently relax the main-ingredient condition to return another dish.
+    assert changed.value.json()['status']=='no_safe_recommendation'
+    assert page.get_by_label('주재료로 원하는 재료 (쉼표로 구분)').input_value()=='브로콜리'
 
 
 def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,browser_page,monkeypatch):
@@ -490,9 +638,11 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     select_all = page.get_by_role('checkbox', name='전체 선택', exact=True)
     assert select_all.evaluate('(input) => input.indeterminate')
     select_all.press('Space')
+    page.locator('body[aria-busy=false]').wait_for()
     assert select_all.is_checked()
     assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 3
     select_all.press('Space')
+    page.locator('body[aria-busy=false]').wait_for()
     assert not select_all.is_checked()
     assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 0
     assert page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).is_disabled()
@@ -682,7 +832,9 @@ def test_terminal_states_never_show_previous_candidates(live, browser_page):
     limit = controls.get_by_label('조리 제한 시간 (분)')
     purchase = controls.get_by_role('checkbox', name='부족한 재료 구매 가능', exact=True)
     assert limit.is_visible() and purchase.is_visible()
-    assert controls.locator('input, select, textarea').count() == 2
+    assert controls.get_by_label('반드시 포함할 재료 (쉼표로 구분)').is_visible()
+    assert controls.get_by_label('주재료로 원하는 재료 (쉼표로 구분)').is_visible()
+    assert controls.locator('input, select, textarea').count() == 4
     limit.fill('241')
     request_recommend(page)
     assert page.get_by_role('alert').inner_text() == '조리 제한 시간은 1~240분으로 입력해 주세요.'
@@ -694,6 +846,7 @@ def test_terminal_states_never_show_previous_candidates(live, browser_page):
     assert payload['participant_ids'] == [3]
     assert payload['cook_time_limit_minutes'] == 1 and payload['purchase_allowed'] is False
     assert payload['meal_type'] == 'dinner' and payload['excluded_ingredients'] == []
+    assert payload['required_ingredients'] == []
     assert page.locator('#recommendation-status').get_attribute('data-state') == 'no_safe_recommendation'
     assert page.locator('.recipe-option').count() == 0
     limit.fill('30')

@@ -4,6 +4,7 @@ from datetime import timedelta
 from decimal import Decimal
 import json
 import math
+import re
 
 from .meal_reporting import eaten_time, kst_today
 from .recipe_combinations import canonical
@@ -24,6 +25,43 @@ def missing_required(required, ingredient_names):
     """
     names = {canonical(name) for name in ingredient_names}
     return [name for name in required if canonical(name) not in names]
+
+
+def featured_ingredient_evidence(recipe_name, ingredients, requested):
+    """Conservative v1: title plus an explicit main section or largest food weight.
+
+    Missing weights never become zero; main-section labels alone never promote
+    a garnish in a dish whose title features something else.
+    """
+    if not isinstance(recipe_name,str) or any(not isinstance(line,dict) or not isinstance(line.get('name'),str) for line in ingredients):
+        return []
+    title=canonical(recipe_name)
+    def secondary(line):
+        return line.get('source_role') in {'garnish','auxiliary'} or any(
+            word in str(line.get('original_text') or '') for word in ('장식','고명','곁들임','가니시','가니쉬'))
+    evidence=[]
+    for food in requested:
+        key=canonical(food)
+        matching=[line for line in ingredients if canonical(line.get('name') or '')==key and not secondary(line)]
+        if (not key or key not in title or re.search(re.escape(key)+r'(?:을|를)?(?:곁들인|장식|고명|가니시|가니쉬|소스|가루|분말|즙|추출물)',title)
+                or not matching): return []
+        positive=[line for line in matching if line.get('quantity_g') is None or
+                  (valid_number(line['quantity_g']) and line['quantity_g']>0)]
+        if not positive: return []
+        if any(line.get('source_role')=='main' for line in positive):
+            evidence.append({'ingredient':food,'basis':'recipe_title_and_main_section'})
+            continue
+        core=[line for line in ingredients if not secondary(line) and
+              canonical(line.get('name') or '') not in {'물','생수','정제수'}]
+        if (not core or any(not valid_number(line.get('quantity_g')) or
+                any(word in str(line.get('quantity_status','')) for word in ('추정','미확인','확인 필요','estimated','unverified')) for line in core)):
+            return []
+        totals=defaultdict(float)
+        for line in core: totals[canonical(line.get('name') or '')]+=float(line['quantity_g'])
+        grams=totals.get(key,0.)
+        if grams<=0 or not math.isclose(grams,max(totals.values()),rel_tol=1e-9): return []
+        evidence.append({'ingredient':food,'basis':'recipe_title_and_largest_weight','quantity_g':grams})
+    return evidence
 
 
 def storage_priority(item, today=None):

@@ -89,18 +89,25 @@ def recipe(row, version):
     if estimate is None: estimate = cooking.get('조리시간_분')
     minutes = explicit if explicit is not None else estimate
     if type(minutes) is not int or not 0 < minutes <= 600: minutes = None
-    ingredients = []
+    ingredients = [];role_ingredients=[];source_role=None
     for line in lines:
-        if not isinstance(line,dict) or '항목유형' in line: continue
+        if not isinstance(line,dict): continue
+        if '항목유형' in line:
+            label=str(line.get('이름') or line.get('원문') or '')
+            source_role=('garnish' if any(word in label for word in ('장식','고명','곁들임','가니시')) else
+                'auxiliary' if any(word in label for word in ('소스','양념','부재료')) else
+                'main' if '주재료' in label else None)
+            continue
         ingredients.append({'ingredient_id':line.get('식자재ID'), 'name':line.get('이름'),
             'quantity_g':number(line.get('중량_g')), 'quantity':number(line.get('수량')),
             'unit':line.get('단위'), 'mapping_status':line.get('연결상태'), 'original_text':line.get('원문')})
+        role_ingredients.append({**ingredients[-1],'source_role':source_role,'quantity_status':line.get('계량상태')})
     return {'id':row['id'], 'external_id':row.get('external_id'), 'name':row['name'],
         'release_id':str(row['release_id']) if row.get('release_id') else None,
         'version':version, 'category':row.get('category'), 'servings':number(row.get('servings')),
         'nutrition':nutrition, 'nutrition_basis':{'amount':basis,'unit':unit},
         'cook_time_minutes':minutes, 'cook_time_status':'published' if explicit is not None else 'estimated',
-        'ingredients':ingredients, 'ingredients_text':row.get('ingredients_text') or cooking.get('재료원문',''),
+        'ingredients':ingredients,'role_ingredients':role_ingredients, 'ingredients_text':row.get('ingredients_text') or cooking.get('재료원문',''),
         'steps':[s for s in steps if s], 'image_url':row.get('image_url') or cooking.get('이미지')}
 
 
@@ -171,6 +178,7 @@ class Repository:
             item['storage_type'] = ingredient.get('storage_type','unknown')
             item['canonical_name'] = ingredient.get('name') or item['name']
             item['category']=ingredient.get('category')
+            item['image_url'] = ingredient.get('image_url')
             stock.append(item)
         return stock
 

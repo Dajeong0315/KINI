@@ -250,7 +250,7 @@ def recommendations(repo,account):
     # Recheck public release immediately before publishing; never persist a
     # raw profile, history, weekly memory or a model prompt in conditions JSON.
     current=repo.release()
-    if not current or any(c['recipe_ref']['release_id']!=current['release_id'] or c['recipe_ref']['version']!=current['version']
+    if not current or any(c['recipe_ref']['release_id']!=current['release_id'] or c['recipe_ref']['version']!=str(current['version'])
         for c in result.get('recommendations',[])):
         result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
     result.pop('profile_snapshot',None); result.pop('weekly_memory',None)
@@ -264,7 +264,7 @@ def recommendation_get(repo,account,request_id):
     row=repo.recommendation(request_id); release=repo.release()
     candidates=row['candidates']
     stale=not release or any(c.get('recipe_ref',{}).get('release_id')!=release['release_id'] or
-        c.get('recipe_ref',{}).get('version')!=release['version'] for c in candidates)
+        c.get('recipe_ref',{}).get('version')!=str(release['version']) for c in candidates)
     result={**row['conditions'].get('_outcome',{}),'request_id':row['id'],'participant_ids':row['participant_ids'],
         'recommendations':[] if stale else candidates}
     if stale: result['status']='stale_unvalidated'
@@ -703,7 +703,8 @@ def cooking_dialogue(repo,account,session_id):
 def ingredient_search(repo,account):
     query=request.args.get('q','').strip()
     if not 0<len(query)<=150: raise ValueError()
-    rows=[{'id':r['id'],'ingredient_id':r['id'],'canonical_name':r['name'],'category':r['category']}
+    rows=[{'id':r['id'],'ingredient_id':r['id'],'canonical_name':r['name'],'category':r['category'],
+           'image_url':r.get('image_url')}
         for r in repo.ingredients().values() if query.casefold() in r['name'].casefold()]
     return jsonify(ingredients=rows[:30])
 

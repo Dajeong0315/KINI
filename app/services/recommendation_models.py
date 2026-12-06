@@ -3,6 +3,8 @@ from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Literal
 from .quantity_models import QuantityInput
 
+IngredientName = Annotated[str, Field(strict=True, min_length=1, max_length=60, pattern=r'^[가-힣A-Za-z][가-힣A-Za-z ·()\-]*$')]
+
 class RecommendationRequest(BaseModel):
     household_id: int = Field(gt=0)
     participant_ids: List[int] = Field(min_length=1)
@@ -11,7 +13,8 @@ class RecommendationRequest(BaseModel):
     purchase_allowed: bool = False
     desired_menu: Optional[str] = None
     excluded_ingredients: List[str] = Field(default_factory=list)
-    required_ingredients: list[Annotated[str, Field(strict=True, min_length=1, max_length=60, pattern=r'^[가-힣A-Za-z][가-힣A-Za-z ·()\-]*$')]] = Field(default_factory=list, max_length=20)
+    required_ingredients: list[IngredientName] = Field(default_factory=list, max_length=20)
+    featured_ingredients: list[IngredientName] = Field(default_factory=list, max_length=20)
     nutrition_focus: list[Literal['higher_protein','higher_fiber','lower_sodium','lower_carbohydrate']] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode='after')
@@ -20,6 +23,13 @@ class RecommendationRequest(BaseModel):
         names = [canonical(name) for name in self.required_ingredients]
         if any(not name for name in names) or len(names) != len(set(names)):
             raise ValueError('필수 재료는 중복 없이 입력해 주세요.')
+        featured=[canonical(name) for name in self.featured_ingredients]
+        if any(not name for name in featured) or len(featured)!=len(set(featured)):
+            raise ValueError('주재료는 중복 없이 입력해 주세요.')
+        self.required_ingredients=[*self.required_ingredients,
+            *(label for label,name in zip(self.featured_ingredients,featured) if name not in names)]
+        names=[canonical(name) for name in self.required_ingredients]
+        if len(names)>20: raise ValueError('필수 재료는20개 이내로 입력해 주세요.')
         if set(names) & {canonical(name) for name in self.excluded_ingredients}:
             raise ValueError('같은 재료를 필수 포함과 제외로 함께 지정할 수 없습니다.')
         return self

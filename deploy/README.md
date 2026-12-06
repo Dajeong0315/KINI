@@ -1,7 +1,33 @@
 # API 서버 배포·점검·복구
 
-유형: 운영 절차 · 대상: 서버 배포 담당자 · 관리 역할: 배포 PR 담당 · 정리: 2026-12-03
-검증 범위: deploy/api 소스 대조. 실제 서버 릴리스·DB·모델은 이번에 재검증하지 않음.
+**KPI-DEPLOY-GUIDE-021 · 음성·주재료 수정 최신 main 운영 배포(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-020, 50번 API-REC-16, 69번 KPI-QA-USER-016~017. 사용자 승인으로 PR #122를 셀프 리뷰하고 최신 main0baf4bd 포함·충돌 없음·기존 검사 결과를 확인한 뒤 병합했다. 병합 main `c4d6b07f5b8bbc3edbf54c043a931abf68f8aec7`의 app·deploy/api·scripts·tests·modules·requirements를 git archive로 준비했다. 실제 .env·원본 자료·사용자 음성은 포함하지 않았다. SHA256은 `7ae8e02a4bad51f7462d760fd43dfd042c1c3694806f3fa9300ef7206031d77e`다.
+
+별도 release `/opt/kini-b/releases/lg-kini-20261204-c4d6b07`에서 Linux 관련 Python191개·실제 verify-full 읽기 전용 DB gate가 통과했다. 기존0869ad6과 잠금 의존성 일치를 확인하고 불변 venv 링크를 재사용했다. 별도5102 후보의 ready·live·모바일·냉장고·JS/CSS·재료 이름 스크립트·브로콜리 이미지200와 바이트 일치, 비인증401·로컬 전용 /voice-test 운영404를 확인하고 후보를 종료했다. 보호 파일 해시와 이전 active current를 재대조한 뒤 원자 전환·서비스 재시작을 수행했다. kini-b active·운영 ready·MemoryMax2GB 및 보호 설정 유지 확인. 운영 HTTPS 화면·정적 파일200와 release 바이트 일치, 정상 로그인·쿠키 복원·본인 가구/구성원/재고/자료 상태/식사 조회200, 다른 가구403·무인증/무효 bearer401을 확인했다. PC HTTPS 모바일200도 인증서 검증을 유지해 확인했다.
+
+실제 LG_KINI·lg_kini_v2·kini_private·seed0·real/LangChain/Ollama와 기존 세션 키·제한 예산을 유지했다. 기존 원장은 배포 전후125회·예약USD0.1563261로 동일하다(limited150회·총USD0.25, 잔여25회·USD0.0936739). 지난123회 이후 증가분은 이번 배포 호출로 계산하지 않는다. 업무 데이터 쓰기·실제 추천·유료 AI·로그아웃·마이그레이션·GRANT·대화 DB 설계 적용은 하지 않았다. 96번 대화 DB는 참조 설계이며 운영 저장 API 연결 완료로 표시하지 않는다.
+
+이전 active0869ad6과 보호 설정 사본·manifest·activation-result.json·기본 dry-run rollback.py는 `/var/backups/kini-b/lg-kini-20261204-c4d6b07`에 보존했다. `rollback.py --apply` 때만 이전 active release로 복구하며 DB·예산은 되돌리지 않는다. venv 체인 c4d6b07→0869ad6→5b65095→b47ef62→05ca48f의 이전 release를 삭제하지 않는다. Android 실제 발화·주재료 추천 품질·음성 안내 재검수는 **미실행**이며, 이전18개 녹음 보정 검사는 독립 정확도나 운영 Android 전체 통과를 뜻하지 않는다.
+
+**KPI-DEPLOY-GUIDE-020 · 재료·영양 조건 누적 수정 운영 반영(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-019, 50번 API-REC-12, 69번 KPI-QA-USER-005~006. 사용자 순차 진행 지시로 PR #116을 셀프 리뷰·최신 main 충돌 없음·로컬 Python98개/JS45개 통과 확인 후 병합했다. 병합 소스0869ad6을 git archive로 준비하고 실제 .env·원본 자료 미포함과 SHA256을 확인했다. 현재 current는 `/opt/kini-b/releases/lg-kini-20261204-0869ad6`, kini-b active/running·MemoryMax2GB다. 원래 real/LangChain/Ollama·lg_kini_v2·기존 보호 설정과 세션 키를 유지했다.
+
+기존 의존성 잠금 일치를 확인하고 이전5b65095의 불변 venv를 링크로 재사용했다. Linux 관련 Python118개와 verify-full 읽기 전용 DB gate가 통과했다. 로컬98개와 Linux118개는 범위가 겹치므로 합산하지 않는다. 별도5102 후보에서 ready·live·모바일·냉장고·정적 파일200, 정적 파일 바이트 일치·비인증401·로컬 전용 /voice-test의 운영404를 확인하고 후보를 종료했다. 보호 설정 해시·기존 active current를 재대조한 뒤 원자 전환·서비스 재시작과 운영 ready를 확인했다. HTTPS의 live·모바일·냉장고·정적 파일200 및 파일 일치, 정상 로그인·쿠키 복원·본인 가구/구성원/재고/자료 상태/식사 조회200, 불일치 가구403·무인증/무효 bearer401을 확인했다. PC에서도 /mobile?voice_test=1을 TLS 검증 유지 상태로200 확인했다. ready는 배포 점검에서만 호출했으며 사용자 Android 검수 중 반복 호출하지 않는다.
+
+배포 전후 기존 OpenAI 원장은123회·예약USD0.1518707로 동일했다(limited150회·총USD0.25, 잔여27회·USD0.0981293). 이전119회 기록 이후 증가분을 이번 배포 호출로 계산하지 않는다. DB 업무 데이터 쓰기·추천 실행·로그아웃·유료 AI 호출·마이그레이션·권한 변경은 하지 않았다. 이전 active5b65095·보호 설정 사본·manifest·activation-result.json·rollback.py는 `/var/backups/kini-b/lg-kini-20261204-0869ad6`에 보존했다. rollback.py는 기본 dry-run이며 --apply에서만 이전 current와 active 서비스를 복구한다. DB·사용 원장은 되돌리지 않는다. venv 연결0869ad6→5b65095→b47ef62→05ca48f의 이전 release를 삭제하지 않는다. 수정 후 Android 실기는 미실행이며 기존 반복 질문 실패를 해결 완료로 표시하지 않는다. 아래 이전 current·검수 대기 설명은 각 시점의 이력이다.
+
+**KPI-DEPLOY-GUIDE-019 · 최신 UX/UI 운영 반영 완료(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-018. 현재 운영 current는 `/opt/kini-b/releases/lg-kini-20261204-5b65095`, kini-b는 active다. 최신 main78c6534를 포함한 통합 커밋5b65095를 별도 release로 설치했다. 서버에서도 관련 Python99개와 verify-full 읽기 전용 DB gate가 통과했다. 런타임 venv는 변경하지 않고 검사 도구만 별도 임시 경로에 준비했다. 기존 불변 venv는 b47ef62→05ca48f 링크를 통해 재사용하므로 두 이전 release를 삭제하면 안 된다.
+
+5102 후보의 ready·화면·정적 파일 점검 후 current를 원자 전환했다. 실제 운영 ready와 HTTPS live·모바일·냉장고200, JS/CSS4개와 release 파일의 바이트 일치를 확인했다. 보호 runtime·서비스·drop-in 해시와 MemoryMax2GB를 유지했다. 정상 로그인·쿠키 복원·본인 가구/구성원/재고/자료 상태/식사 조회200, 불일치 가구403, 무인증·무효 bearer401을 확인했다. 실제 DB 데이터 쓰기·유료 추천·로그아웃 요청은 하지 않았고 기존 원장은 검수 전후119회·예약USD0.1454424로 같았다. 이전117회 기록 이후 다른 검수에서 늘어난 수치를 이번 배포 호출로 계산하지 않는다.
+
+이전 active b47ef62와 보호 설정 사본·manifest·rollback.py·activation-result.json은 `/var/backups/kini-b/lg-kini-20261204-5b65095`에 보존한다. rollback.py는 기본 사전 점검이며 `--apply` 때만 이전 current와 active 서비스로 복구한다. DB·예산 원장을 되돌리지 않는다. 서버의 자체 MagicDNS 문제는 HTTPS 검사 프로세스에서만 기존 자기 Tailscale IP로 해석했고 원래 호스트명·TLS/SNI 검증을 유지했다. Android 실기 재검수는 별도 세션에서 이어가며 이번 합성/HTTPS 검증으로 대신하지 않는다. 아래 이전 current·inactive·배포 대기 설명은 각 시점의 이력이다.
+
+**KPI-DEPLOY-GUIDE-018 · 최신 UX/UI 통합(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-017, PR #115·#105. 사용자가 main78c6534와의 충돌 양쪽을 확인하고 기능·검사 모두 보존하는 안을 승인했다. app.js는 인식 문장 보존과 AudioPlaybackError 안내를 함께 유지하며, 음성 검사는 Android 재생 복구 3개와 main의 인식 문장 전달 2개를 모두 보존했다. JS API/음성45개, Python 관련99개 및 기기 경로5개, Chrome 화면26개와 병합 지점 추가 화면1개를 확인했다. 추가 화면 검사는 인식 문장·기존 메뉴가 오디오 오류 뒤에도 남는지 확인한다. 합성 브라우저 검사이며 Android 실기 결과를 대신하지 않는다.
+
+운영은 app.b_runtime:create_app()·lg_kini_v2를 유지하고 로컬 미리보기와 서명 방식을 합치지 않는다. main의 /voice-test는 로컬 app.main 전용이며 운영에 새 업로드 경로를 공개하지 않는다. 운영에서도 /mobile?voice_test=1로 인식 문장을 화면에서 확인할 수 있고 원문을 서버 로그·파일로 저장하지 않는다. 기존 조건 해석 빠른 문법·Android 오디오 재개·예산과 DB 범위를 유지한다. 이 항목 작성 시 통합 소스 배포는 대기 상태이며, 실제 전환 결과는 후속 기록으로 구분한다. 다른 세션이 작성 중인 69번 실기 결과는 이번 통합 커밋에 포함하지 않는다.
+
+유형: 운영 절차 · 대상: 서버 배포 담당자 · 관리 역할: 배포 PR 담당 · 확인: 2026-12-04
+검증 범위: 새 DB gate·보호 환경·복구 준비, 후보 검수와 운영 전환, 운영 5101·기존 HTTPS live/ready·화면·비인증 접근. 실제 계정·가구 행 격리·DB 쓰기·유료 AI·Android 검수는 미완료.
+
+**당시 상태(2026-12-04 10:58 KST):** 추가 접근 허용 후 운영 kini_app의 BYPASSRLS=true가 확인되어 DB gate가 restricted_runtime_role_required로 실패했다. 서비스는 inactive로 중지했으며 새 release·환경·current·복구본은 유지했다. 이 시점의 전환·건강성 성공은 권한 변경 전의 검증 이력이다. 이후 복구·재배포와 현재 운영 상태는 위 KPI-DEPLOY-GUIDE-019를 따른다.
 
 **API-DEPLOY-GUIDE-001 · 근거:** 기존 배포 안내·systemd·installer·Gunicorn을 정리한다. 배포 절차는 이 파일, 변수·보호 경로는 [66번](../docs/03_실행가이드/66_environment.md), 당시 전환·측정은 [검증 기록](../docs/04_작업기록/81_배포_통합_검증기록.md)과 [초기 도입 이력](../docs/04_작업기록/92_초기_시연_및_배포계획_이력.md#history-deploy)을 따른다.
 
@@ -18,6 +44,48 @@ DB 변경·마이그레이션·실데이터 이전은 별도 검토한 작업으
 **KPI-DEPLOY-GUIDE-002 · 2026-12-03 준비 검증** — 상위: API-DEPLOY-GUIDE-002. 운영과 분리한 Linux 환경에서 관련 합성 검사 328개와 의존성 검사, 로컬 음성 모델 로딩·메모리 WAV 생성을 확인했다. 새 DB의 기존 kini_app 역할은 조회했지만 입력된 비밀번호 인증은 거부되어 사용자 확인을 다음 날로 미뤘다. 운영 환경·current 링크·서비스·실제 앱은 전환하지 않았다. DB 스키마·데이터·권한도 변경하지 않았다. 다음 전환에서는 비밀번호 확인→읽기 전용 gate→release·보호 환경 백업/설치→ready·인증 범위 확인→기기 검수 순서를 따른다.
 
 ## 새 release 설치
+
+**KPI-DEPLOY-GUIDE-006 · 2026-12-04 운영 전환과 건강성 검수** — 상위: KPI-DEPLOY-GUIDE-005, KPI-DEPLOY-GUIDE-004. 사용자의 다음 단계 진행 지시에 따라 10:26(KST) 운영 전환을 수행했다. 복구 manifest의 보호 파일 6개 해시·기존 current·inactive 상태, 후보 환경 해시와 archive의 소스 파일 630개를 대조하고, 후보 설정으로 새 DB 읽기 전용 gate를 다시 통과한 뒤 적용했다. `/etc/kini-b/runtime.env`를 후보로 원자 교체하면서 기존 보호 권한을 유지했고, `90-lg-kini-release.conf`를 설치해 기존 drop-in 뒤에서 EnvironmentFile을 단일 runtime.env로 재지정했다. 기존 3개 파일의 effective 값은 준비 단계에서 합쳐 보존했다. ExecStart는 current/.venv의 Gunicorn·deploy/api/gunicorn.conf.py를 사용한다. current는 `/opt/kini-b/releases/lg-kini-20261204-404469e0b994`로 원자 전환하고 kini-b를 시작했다.
+
+운영 loopback 5101에서 live/ready 200, 웹·모바일·냉장고 200과 lg_kini_v2 표식, 비인증 구성원·가구 접근 401을 확인했다. 기존 HTTPS 프록시(8443→5101)는 변경하지 않았으며 사용자 PC에서도 인증서 검증을 유지한 HTTPS로 live/ready·모바일·냉장고 200과 비인증 구성원 401을 확인했다. 실행 중인 main process의 환경을 비밀값 없이 대조해 새 DB의 기존 kini_app·verify-full TLS, lg_kini_v2·real·LangChain, 32자 이상 세션 키, persistent speech와 누적 150회·총 $0.25를 확인했다.
+
+준비 manifest는 prepared_only=false, deployed=true, live_db_reconnected=true로 갱신했고 activation-result.json에 전환 결과를 보관한다. 원래 quantity release·보호 설정 복구본은 `/var/backups/kini-b/lg-kini-20261204-404469e0b994`에 유지한다. 복구는 해당 rollback.py의 `--apply` 절차이며 원래 서비스 상태가 inactive였으므로 복구 시 자동 시작하지 않는다. DB·예산 원장을 되돌리는 절차가 아니다.
+
+**아직 미검증:** 사용자는 기존 LG_KINI 앱 가구 계정 정보를 확인 중이므로 실제 로그인·본인 가구 조회·다른 가구 접근 차단은 수행하지 않았다. 앱 계정과 DB의 kini_app 계정을 혼용하거나 새 계정을 만들지 않았다. 검수에서 DB 쓰기·유료 AI 호출·스키마/데이터/역할/권한 변경은 하지 않았다. 실제 추천·식사 저장·동시성·Android 마이크/반향/말 끊기 검수는 남아 있다. 운영 전환·건강성 성공과 사용자 흐름 검수 완료를 구분한다.
+
+**KPI-DEPLOY-GUIDE-007 · 계정 확인·로그인 거부 경로** — 상위: KPI-DEPLOY-GUIDE-006, 50번 KPI-REC-14. 운영 앱 역할의 로그인 범위 없는 계정 조회는 RLS로 0건이었으며 전체 계정 부재로 해석하지 않는다. 정상 자격 증명 없이 세션을 만들거나 DB 역할을 바꾸지 않았다. 비인증 API 5개·무효 bearer는 401, 로그인 필수 항목 오류 3개는 400, 존재하지 않는 무작위 계정 1회는 401로 거부하고 토큰·세션 cookie를 발급하지 않음을 확인했다. 기존 앱 login_name·정상 자격 증명 확인 전까지 성공 로그인·가구별 데이터 조회 검수는 보류한다. 계정 생성·초기화·DB 쓰기·유료 호출은 하지 않았다.
+
+**KPI-DEPLOY-GUIDE-008 · 운영 역할의 RLS 우회 설정 감지** — 상위: KPI-DEPLOY-GUIDE-007, API-DEPLOY-GUIDE-002. 사용자가 추가 접근 허용을 알린 뒤 READ ONLY 조회에서 활성 기존 앱 계정 2개가 보였고 운영 kini_app의 rolsuper=false·rolbypassrls=true를 확인했다. gate를 재실행해 restricted_runtime_role_required 실패를 확인한 뒤 운영 선행 조건을 유지하기 위해 kini-b를 중지했다. DB 역할·권한은 이 작업에서 바꾸지 않았고 이전 DB로 자동 대체하지 않았다. 별도 관리용 읽기 접근과 기존 계정 자격 증명을 확인하되 운영 앱 역할은 NOBYPASSRLS이어야 한다. 실제 계정명·비밀번호·해시는 저장소에 기록하지 않는다. 상세 이력은 50번 KPI-REC-15를 따른다.
+
+**KPI-DEPLOY-GUIDE-009 · 보호된 기존 자격 증명으로 분리 검수** — 상위: KPI-DEPLOY-GUIDE-008, 50번 KPI-REC-16. 계정 생성 스크립트가 지정한 서버 보호 파일 `/etc/kini-b/step2-demo.json`(0600)에 선택한 기존 검수 계정의 자격 증명이 있음을 확인했다. 생성 스크립트는 실행하지 않았으며 기존 파일의 비밀번호로 정상 로그인에 성공했다. 사용자 요청에 따라 RLS 복구를 제한 검수 기간의 보류 항목으로 두고, 운영 서비스·gate를 변경하지 않은 별도 프로세스의 내부 API 테스트 클라이언트로 검수했다. DB 연결은 READ ONLY와 SELECT/SET 필터를 적용했다.
+
+비밀번호 로그인·세션 복원·가구·구성원·재고·식사·영양·자료 상태 조회가 200이었다. 구성원 4명·재고 17개를 확인했고 실제 다른 가구 ID를 지정한 가구·구성원·query scope 3개 요청은 403, 무효 토큰은 401이었다. 이는 앱 접근 제어 검수이며 현재 BYPASSRLS 역할의 DB 행 격리 검증은 아니다. 운영 HTTPS 서비스를 다시 시작하지 않았고 DB 쓰기·로그아웃·유료 호출·비밀번호 초기화·계정 생성은 하지 않았다. 프로필의 알레르기 미확인 상태를 임의로 변경하지 않았으며 실제 추천·저장 검수는 승인 범위 확인 후 진행한다.
+
+**KPI-DEPLOY-GUIDE-010 · 승인된 프로필 수정과 문구 배포 대기** — 상위: KPI-DEPLOY-GUIDE-009, 50번 API-REC-08·KPI-REC-17. 이후 사용자가 지정한 검수 가구 4명의 알레르기 수정을 명시 승인해 정상 인증된 앱 API로 반영했다. 아이 1명은 지정 알레르기 등록, 나머지 3명은 없음 확인이며 다른 프로필 값은 보존됐다. 추천·식사 저장·재고 수정·유료 호출은 하지 않았다. 안내와 가족 화면의 none/unknown 표시 소스·회귀 검사는 완료했지만 기존 404469e 운영 release는 수정하지 않았다. 서비스 재개 시 이 문구 변경을 포함한 검토 소스를 새 release로 준비해야 한다. RLS 복구·운영 HTTPS·기기 검수는 별도 보류 사항이다.
+
+**KPI-DEPLOY-GUIDE-005 · 2026-12-04 release·환경·복구 준비** — 상위: KPI-DEPLOY-GUIDE-004, API-DEPLOY-GUIDE-003. 검토 소스 404469e0b994314fc8f9bb133d481216ce06fecc를 git archive로 묶고 실제 .env·원본 보고서가 포함되지 않았음을 확인했다. `/opt/kini-b/releases/lg-kini-20261204-404469e0b994`에 별도 venv를 만들고 Linux 잠금 의존성 64개 일치와 pip check를 확인했다. 공개 음성 모델은 서비스 계정이 읽을 수 있는 `/opt/kini-b/models/lg-kini-20261203`에 복사했으며 원본 준비 모델은 유지했다.
+
+| 준비물 | 서버 경로·검증 범위 |
+| --- | --- |
+| 설정 후보 | `/etc/kini-b/candidates/lg-kini-20261204-404469e0b994/runtime.env` — 기존 3개 환경 파일의 effective 값을 보존하고 새 DB·세션 키·음성 경로를 반영. root:kini-b 0640, 부모 0750 |
+| 서비스 override 후보 | 같은 후보 폴더의 `90-lg-kini-release.conf` — 기존 drop-in 뒤에 EnvironmentFile과 ExecStart를 재지정하여 current/.venv와 deploy/api/gunicorn.conf.py 사용. 아직 설치하지 않음 |
+| 복구본 | `/var/backups/kini-b/lg-kini-20261204-404469e0b994` — 기존 환경·unit·drop-in 6개 보호 파일과 해시, 이전 current·서비스 상태 보존 |
+| 복구 점검 | 위 복구 폴더의 `rollback.py` — 인자 없이 입력·경로 사전 점검, `--apply`일 때만 복구. DB·예산 원장은 복구 대상이 아님. 실제 복구는 실행하지 않음 |
+| 준비 상태 | `/var/tmp/kini-lg-prod-20261204-404469e0b994/prepared-release.json` — prepared_only=true, deployed=false, live_db_reconnected=false |
+
+서비스 계정·MemoryMax=1G·TasksMax=64와 기존 보호 설정을 적용한 별도 transient unit에서 후보를 점검했다. loopback 5102의 실제 Gunicorn·deploy/api 실행으로 live/ready 200(ready 단일 검사 약 2.87초), 웹·모바일·냉장고 200과 새 계약 표식, 비인증 구성원·가구 접근 401을 확인하고 검수 unit을 종료했다. unit 문법 검증과 복구 스크립트 사전 점검도 통과했다. 별도 서비스 계정 검사에서 Whisper 로딩 약 1.10초와 Piper 메모리 WAV 생성 약 0.38초를 확인했다. 사용자 발화 종단 성능을 뜻하지 않으며 실제 음성 파일·DB 테스트 행을 만들지 않았다.
+
+기존 외부 AI 원장은 누적 112회·예약 비용 $0.1305870으로 현재 100회 한도를 넘었다. 사용자의 명시 승인으로 **후보 설정만 누적 150회·총 $0.25**로 준비했다(확인 당시 잔여 38회·$0.1194130). 기존 원장·키·모델·real 모드·LangChain·Ollama·외부 승인 설정은 유지했고 유료 호출은 하지 않았다. 환경값은 서버 밖이나 Git으로 가져오지 않았다.
+
+**운영 전환은 하지 않았다.** 기존 환경·서비스·drop-in 6개 파일 해시, current의 quantity-20261202-63d02c2e4286 대상과 kini-b inactive 상태가 유지됨을 확인했다. 전환 직전에 복구 manifest와 현재 파일 해시를 다시 대조하고 override·runtime.env·current를 반영한 뒤 운영 5101의 live/ready·실제 로그인·가구 범위를 검수한다. 후보 검수 성공은 운영 배포·실제 계정 인증·가구 행 격리·쓰기·OpenAI 실호출·Android 검수 완료가 아니다.
+
+**KPI-DEPLOY-GUIDE-004 · 담당자 권한 반영 후 gate 통과** — 상위: API-DEPLOY-GUIDE-003, KPI-DEPLOY-GUIDE-003. 2026-12-04 DB 담당자 처리 완료 안내 후 새 LG_KINI의 기존 kini_app·Supabase CA verify-full TLS로 수정한 읽기 전용 gate가 통과했다. 운영 INSERT/UPDATE에 필요한 83개 컬럼 권한도 카탈로그 조회로 확인했고, 비공개 가구별 정책과 승인·활성 published 출처 정책을 대조했다. 이 작업은 DB 변경이나 실제 저장 요청을 하지 않았다. 상세 범위는 [50번](../docs/02_기술문서/50_실제_DB_가족맞춤추천_연결_2026-12-01.md)의 KPI-REC-11을 따른다. 앞선 권한 부족 기록은 담당자 반영 전 이력이다. 운영 환경·current·서비스·앱은 아직 전환하지 않았으며 실제 인증·행 격리·쓰기·기기 검수는 남아 있다.
+
+**API-DEPLOY-GUIDE-003 · 운영 RLS 사전 조건** — 상위: API-DEPLOY-GUIDE-002, KPI-DEPLOY-GUIDE-003. 2026-12-04 권한·정책 대조에서 운영 어댑터의 트랜잭션별 가구 범위 전달 누락을 확인하고 코드에서 보완했다. 실제 pooler의 읽기 전용 current_setting 검사로 scope 제거·재적용을 확인했지만 실제 계정의 행 격리·쓰기 검증은 하지 않았다. 로그인/가구 범위 전달과 DB 담당자의 최소 권한·RLS 정책 검토를 모두 마친 뒤 gate와 실제 접근 범위를 확인해야 한다. 상세 검토 대상은 [50번 기술 기록](../docs/02_기술문서/50_실제_DB_가족맞춤추천_연결_2026-12-01.md)의 API-REC-07·TBL-REC-01·KPI-REC-10을 따른다. 이 작업에서 GRANT·정책·마이그레이션을 실행하거나 운영 서비스를 전환하지 않는다.
+
+**KPI-DEPLOY-GUIDE-003 · 2026-12-04 실제 DB 읽기 전용 확인** — 상위: API-DEPLOY-GUIDE-002. 사용자가 보호 파일의 기존 kini_app 비밀번호를 갱신한 뒤 새 프로젝트 rgmtyjsmojsfqzdzawvu의 Session pooler에서 Supabase CA를 이용한 `verify-full` TLS와 kini_app 인증을 통과했다. 비밀번호는 SSH 표준입력으로 메모리에서만 전달했으며 서버 파일로 저장하지 않았다. `scripts/check_server_db.py`는 `InsufficientPrivilege`(42501)로 실패했다. 추가 메타데이터 조회에서 recommendations·cooking_sessions의 SELECT/INSERT/UPDATE, meals의 INSERT/UPDATE, accounts.settings의 SELECT, sources.registry·releases·evidence·source_records의 SELECT가 없음을 확인했다. 당시 accounts에는 일부 로그인 컬럼만 SELECT가 허용되어 gate와 운영 로그인 코드의 SELECT *도 실패했다. 이후 API-DEPLOY-GUIDE-003에서 필요한 컬럼만 조회하도록 보완했으나 settings 등 부족 권한은 남아 있다. 추가 확인 트랜잭션은 `SET TRANSACTION READ ONLY` 후 read_only=on을 확인했고 행 데이터는 조회하지 않았다. 스키마·데이터·역할·권한은 변경하지 않았다. gate 통과·실제 로그인·쓰기 검증·운영 전환 완료를 의미하지 않는다.
+
+동일 날짜의 서버 조회에서 kini-b는 inactive, current는 `/opt/kini-b/releases/quantity-20261202-63d02c2e4286`, 운영 환경은 이전 DB 연결이었다. 서비스는 release 내부 `.venv`와 `deploy/b/gunicorn.conf.py`, runtime.env·cooking-local-ai.env·recommendations.env를 사용한다. 새 계약 값과 32자 이상 KINI_SESSION_SECRET은 준비되지 않았다. 준비 venv의 pip check는 통과했으며 Ollama는 active였다. 운영 파일·서비스·current·실제 앱 연결은 변경하지 않았다. 권한 조정은 현재 작업 범위에서 금지되어 있으며 DB 담당자의 별도 검토가 필요하다.
 
 검토한 release 루트에서 다음을 실행한다. 적용 전 현재 서비스·환경·DB 상태를 확인한다.
 
@@ -54,6 +122,8 @@ sudo systemctl stop kini-b
 
 **DEC-DEPLOY-GUIDE-001 · 사람이 결정해야 할 것:** 대상 서버·릴리스·DB 변경·권한·외부 AI 활성화는 배포 시 확인한다. 이번 문서 정리는 실제 설치·서버 재시작을 실행하지 않는다.
 
+**KPI-DEPLOY-GUIDE-011 · 지정 계정 추천·조리 저장 검수** — 상위: KPI-DEPLOY-GUIDE-010, 50번 API-REC-09/10·KPI-REC-19. 2026-12-04 별도 서버 소스 851b7e8의 real 내부 API에서 Ollama·LangChain/OpenAI 추천 저장과 조리 생성·중복 방지·중량 수정·잘못된 수정 후 보존을 확인했다. 사용자 허용 범위는 지정 계정의 추천·조리 초안이며 재고·식사·평가·기존 기록은 보존했다. Linux 회귀 67개·JS 40개 통과, 별도 RLS DB 검사 2개 skipped. 기존 보호 runtime에서 OpenAI 예산 모드만 unlimited→limited로 맞추고 같은 원장·누적 150회·총 USD0.25를 보존했다. 변경 전 설정은 서버 root 전용으로 보존했다. 누적115회·예약 USD0.1367535이며 진단 실패 호출도 포함한다. current는 404469e, 서비스 inactive로 유지했다. 새 소스의 운영 설치·RLS/gate 재통과·HTTPS 정상 로그인·Android 검수는 미완료이며 준비/내부 검사 성공을 공개 운영 완료로 보고하지 않는다.
+
 ## API-DEPLOY-LG-002 · 권한 반영 후 읽기 전용 gate
 
 상위: TBL-LG-KINI-02, API-REC-07(PR #105). 대상은 새 LG_KINI 운영 어댑터,
@@ -62,7 +132,7 @@ sudo systemctl stop kini-b
 
 준비: [권한 적용 기록](../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#tbl-lg-kini-02--운영-권한rls-보완-김재웅-2026-12-04)의
 20261204005957 이력을 확인한다. 로그인명/계정 범위 전달과 accounts 7컬럼만 검사하는
-PR #105 코드를 사용한다. 최신 main의 예전 SELECT * gate는 불필요한 계정 컬럼 권한을 요구하므로
+PR #105 코드를 사용한다. 보완 전 main의 예전 SELECT * gate는 불필요한 계정 컬럼 권한을 요구하므로
 DB 전체 SELECT 권한으로 맞추지 않는다.
 
 실행: 보호된 기존 kini_app 연결·verify-full TLS와 KINI_DB_CONTRACT=lg_kini_v2 설정으로
@@ -72,3 +142,21 @@ DB 전체 SELECT 권한으로 맞추지 않는다.
 실패 대응: 42501이면 해당 컬럼·호출 함수 권한을 확인하고, 0행이면 트랜잭션의 kini.login_name/
 kini.account_id 설정과 RLS 조건을 확인한다. 쓰기 시 23514/23503이면 트리거·참조 계약 문제로 분리한다.
 GRANT ALL, RLS 우회, 관리자 앱 연결로 gate를 통과시키지 않는다. 통과 전 운영 전환은 보류한다.
+
+**KPI-DEPLOY-GUIDE-012 · RLS 우회 해제 후 gate 재통과** — 상위: KPI-DEPLOY-GUIDE-011, 50번 KPI-REC-20. 2026-12-04 사용자의 관리자 해결 지시로 LG_KINI SQL Editor에서 기존 kini_app에 NOBYPASSRLS만 적용했다. 서버 실제 역할 false와 CA verify-full 읽기 전용 gate status=ok를 확인했다. 본인 가구 정상 로그인/조회 200·무인증/무효 세션 401·불일치 가구 요청 403, DB의 무범위/본인 외 행 차단과 transaction-local 범위 제거·재적용도 확인했다. 다른 실제 계정 로그인·쓰기·HTTPS·Android 검수로 확대해 보고하지 않는다. current=404469e와 서비스 inactive를 유지했다. 최신 소스 운영 설치와 공개 경로 검수는 다음 단계다.
+
+**KPI-DEPLOY-GUIDE-013 · 최신 운영 release 전환과 HTTPS 로그인 검수(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-012, 50번 KPI-REC-20, 사용자 운영 배포·로그인 검수 지시. 최신 main 7117dd7을 포함한 검토 커밋 05ca48f를 git archive로 배포했다. 실제 .env·원본 자료가 없는 것을 확인하고 `/opt/kini-b/releases/lg-kini-20261204-05ca48f`에 별도 venv를 만들었다. 잠금 의존성 63개 일치·pip check·CA verify-full 읽기 전용 DB gate 통과, 서비스 계정·운영 보호 조건을 적용한 별도 5102 preflight에서 live/ready와 웹·모바일·냉장고 화면 200·비인증 401을 확인한 뒤 종료했다.
+
+전환 직전 current·inactive 상태와 보호 파일 해시를 재대조했다. `/var/backups/kini-b/lg-kini-20261204-05ca48f`에 기존 runtime·unit·drop-in·current 대상·원래 inactive 상태를 보호 보존했다. rollback.py는 기본 사전 점검만 하며 --apply 때만 기존 release·파일·중지 상태로 복구한다. DB·역할·사용 원장은 복구하지 않는다. 사전 점검 통과 후 current를 새 release로 원자 전환하고 kini-b를 시작했다. 기존 단일 runtime.env와 current/.venv·deploy/api override, CA·DB 연결·세션 키·real·LangChain·Ollama·limited 150회/총 USD0.25·음성 모델 설정은 유지했다. 실행 프로세스의 보호 값 일치와 기존 설정/서비스 파일 해시 보존을 확인했다.
+
+**실제 운영 반영 완료:** kini-b active, current=lg-kini-20261204-05ca48f. 운영 5101과 기존 tailnet HTTPS에서 live/ready 200, 웹·모바일·냉장고 200을 확인했다. 정상 비밀번호 로그인 200, Secure·HttpOnly·SameSite=Strict 쿠키 및 세션 복원 200, 본인 가구·구성원·재고·식사·자료 상태 GET 200, 잘못된 비밀번호·무인증·무효 bearer 401, 임의 불일치 가구 및 query 범위 요청 403을 확인했다. Windows PC에서도 같은 HTTPS 이름으로 live 200을 확인했다. 서버는 자신의 MagicDNS 이름을 해석하지 못해 검수 프로세스에서만 해당 이름을 기존 자기 Tailscale IP로 해석했고 원래 이름의 TLS/SNI·인증서 검증을 유지했다. 시스템 DNS·Serve·포트 공개 설정은 변경하지 않았다.
+
+검수 전후 지정 계정의 모든 조회 가능한 행 해시가 동일했고 추천/조리/재고/식사/평가 쓰기 요청·로그아웃·유료 AI 호출은 하지 않았다. 원장은 누적115회·예약 USD0.1367535로 동일했다. 운영 소스는 최종 병합 코드 2a0b1e0과 동일한 코드이며 해당 Linux 회귀 81개 통과·전용 RLS 2개 skipped, 선행 JS 40개 통과 결과를 유지한다. Android 마이크·반향·안내 중 끊기·음성 확인 재추천 및 운영 HTTPS에서의 추천/조리 저장 재검수는 이번 로그인 검사에 포함되지 않는다. 활성 상태·검수 결과는 서버 `/var/tmp/kini-deploy-05ca48f/activation-result.json`·https-verification.json(보호 파일)에 보존했다.
+
+**KPI-DEPLOY-GUIDE-014 · 운영 브라우저 로그인 폼 검수** — 상위: KPI-DEPLOY-GUIDE-013, 69번 KPI-QA-BROWSER-001. 2026-12-04 실제 Windows Chrome의 운영 /mobile 로그인 폼으로 빈 입력 차단·잘못된 비밀번호 안내·정상 로그인 후 홈 진입·새로고침 세션 복원을 확인했다. 현재 사용자 전용 ACL의 일회성 비밀번호 입력 파일은 삭제했고, Android용 기존 비밀번호는 저장소 밖 개인 전용 보호 입력 파일에 준비했다. 값은 출력·명령 인자·Git에 넣지 않았다. 로그아웃·계정 변경·추천/조리/재고/식사/평가 쓰기·유료 AI 호출은 하지 않았다. 기존 검수 계정의 추천6·조리1·입출고0·식사0과 호출115회/예약 USD0.1367535가 유지됐다. current=05ca48f·운영 active를 유지하며 Android 실기 검수는 미완료다. 절차·화면 문구 보완 사항은 기존 69번 문서에 기록했다.
+
+**KPI-DEPLOY-GUIDE-015 · Android 음성 실패 진단과 자원 여유 확보** — 상위: KPI-DEPLOY-GUIDE-014, 69번 KPI-QA-VOICE-002. 2026-12-04 Android 실기에서 음성 입력 응답 실패가 보고됐다. 서비스·Ollama는 active, service 재시작0이며 cgroup 메모리 1GB 상한 도달(max173) 이력은 있으나 oom/oom_kill은0이었다. 합성 WAV/WebM 및 긴 음성 요청은 200이므로 메모리를 확정 원인으로 기록하지 않는다. 시스템 여유를 확인한 뒤 기존 서비스의 95-speech-memory.conf와 runtime property로 MemoryMax만2GB로 높여 재시작 없이 적용했다. 이전값과 기본 dry-run인 rollback-memory.py를 /var/backups/kini-b/android-voice-20261204에 보호 보존했다. DB·키·예산·current는 바꾸지 않았다. 사용자 재검수가 남았으며 해결 완료로 표시하지 않는다.
+
+**KPI-DEPLOY-GUIDE-016 · Android 음성 재생 보완 운영 반영** — 상위: KPI-DEPLOY-GUIDE-015, 69번 KPI-QA-VOICE-003. 2026-12-04 수정 소스 ff341a5를 별도 release로 준비했다. 잠금 의존성이 05ca48f와 동일함을 확인하고 변경 없는 이전 release의 보호된 .venv를 심볼릭 링크로 재사용했다. 이전 release/의존성 경로는 삭제하면 안 된다. 2GB 및 기존 보호 조건의 5102 preflight ready·새 스크립트 제공을 확인하고 종료했다. 이전 active current와 복구 스크립트를 /var/backups/kini-b/lg-kini-20261204-ff341a5에 보존하고 사전 점검을 통과했다. current를 lg-kini-20261204-ff341a5로 전환해 서비스를 재시작했고 active·ready200·새 스크립트 제공을 확인했다. 기존 runtime/DB/세션 키/예산·2GB 상한은 유지했다. JS43개 통과와 별도로 사용자 Android의 실제 소리 재검수가 남아 있으며 완료로 표시하지 않는다.
+
+**KPI-DEPLOY-GUIDE-017 · 조건 해석 지연 보완 운영 반영** — 상위: KPI-DEPLOY-GUIDE-016, 50번 API-REC-11, 69번 KPI-QA-VOICE-004. 코드74aea1c·요청 초안 포함 소스b47ef62를 별도 release로 준비했다. 의존성 잠금 일치를 확인하고 기존05ca48f의 불변 .venv를 재사용하며 이전 release/venv를 보존한다. 로컬·서버 관련 Python79개와 JS43개가 통과했다. 5102 preflight ready와 복구 사전 점검 뒤 current를 lg-kini-20261204-b47ef62로 원자 전환하고 서비스 재시작·active·ready200을 확인했다. runtime·unit/drop-in 해시는 모두 유지했고 2GB·세션 키·새DB·real/LangChain·제한 예산도 유지했다. 이전 active ff341a5와 기본 dry-run 복구 스크립트는 /var/backups/kini-b/lg-kini-20261204-b47ef62에 보존했다.

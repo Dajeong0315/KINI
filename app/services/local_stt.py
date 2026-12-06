@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import math
 from pathlib import Path
 from threading import Lock
 
@@ -12,6 +13,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _model = None
 _model_key: tuple[str, str, str] | None = None
 _model_lock = Lock()
+
+# Vocabulary only, not a suggested answer or an expected test sentence.
+COOKING_HOTWORDS = '식이섬유, 단백질, 나트륨, 탄수화물, 브로콜리, 조리 시간'
 
 
 def _path_from_env(name: str, default: str) -> Path:
@@ -84,8 +88,23 @@ def _transcribe(audio_source) -> str:
             language="ko",
             beam_size=5,
             vad_filter=True,
+            hotwords=COOKING_HOTWORDS,
+            temperature=0,
+            condition_on_previous_text=False,
         )
-        transcript = " ".join(segment.text.strip() for segment in segments if segment.text.strip()).strip()
+        parts=[]
+        for segment in segments:
+            text=segment.text.strip()
+            if not text: continue
+            no_speech=getattr(segment,'no_speech_prob',0.)
+            logprob=getattr(segment,'avg_logprob',0.)
+            # Reject the whole utterance, never omit an uncertain segment that
+            # could contain a negation and apply the remaining words instead.
+            if (not math.isfinite(no_speech) or not math.isfinite(logprob)
+                    or (no_speech >= 0.35 and logprob <= -0.6)):
+                raise ServiceError('음성에서 확실한 발화를 확인하지 못했습니다. 기존 조건을 유지하고 다시 말씀해 주세요.')
+            parts.append(text)
+        transcript = " ".join(parts).strip()
     except ServiceError:
         raise
     except Exception as exc:
