@@ -2,6 +2,21 @@
 
 KINI 서버는 `kini_app` 역할로 세 조회 뷰를 읽습니다. 식약처 조회에는 이용 승인된 활성 릴리스를 사용합니다.
 
+**API-LGK-PORTION-01 · 레시피 표시용 인분·예상 중량(2026-12-07)** — 상위: TBL-LGK-011-WEIGHT-01 / SCR-RECOMMEND-01, SCR-COOK-01.
+LG_KINI의 인증된 레시피 목록·상세와 추천 후보는 기존 필드에 아래 선택적 필드를 추가한다. 운영 어댑터와 로컬 미리보기는 동일한 표시 계약을 사용한다.
+
+| 필드 | 의미 |
+|---|---|
+| `servings` | 레시피 전체 인분; 확정 또는 추정 |
+| `servings_status` | `published`, `source_confirmed`, `estimated`, `needs_review` |
+| `estimated_weight_per_serving_g` | 양수인 1인분 예상 완성 중량(g); 없거나 잘못된 저장값이면 NULL |
+| `weight_estimate_status` | `estimated` 또는 `unavailable` |
+| `weight_estimate_confidence` | `medium`, `low`, NULL |
+| `weight_estimate_basis` | `ingredients_and_cooking_assumptions`, `menu_type_assumption`, NULL |
+
+예상 중량은 실측·공식 제공 중량이 아니며 식사 영양·재고 차감·공식 영양 기준량 환산에 사용하지 않는다. `needs_review`는 공개 상세에서 표시하되 자동 추천에서는 제외한다. `cooking`의 전체 근거·복구 스냅샷은 응답에 노출하지 않는다.
+예측 가정과 실제 반영·검증 범위는 [작업 기록 LOG-SERVINGS-007](../team-logs/2026-12-07/김재웅.md)을 따른다.
+
 | 용도 | 조회 뷰 | 데이터와 기준 |
 |---|---|---|
 | 식자재의 재고·섭취 영양 계산 | `kini_private.ingredient_nutrition_lookup` | 식약처 원재료 3,602건과 USDA 개당 분량 43건. `portion_kind`, `basis_amount`, `basis_unit`으로 기준을 구분합니다. USDA 행의 `edible_grams`는 가식부 추정 중량입니다. |

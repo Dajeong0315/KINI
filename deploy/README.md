@@ -1,5 +1,7 @@
 # API 서버 배포·점검·복구
 
+**KPI-DEPLOY-PORTION-01 · 인분·예상 중량 표시 코드(2026-12-07)** — 상위: API-LGK-PORTION-01 / SCR-PORTION-01. DB에는 표시용 중량 JSON 1,385건이 반영됐고 신규 SQL 마이그레이션은 필요 없다. API 어댑터와 `app/static/app.js`를 함께 배포해야 목록·상세·추천에 표시된다. 실제 서비스 재배포는 이번 변경의 검증 범위 밖이며 배포 후 인증된 레시피 상세의 `estimated_weight_per_serving_g` 응답과 모바일·냉장고 화면의 예상 중량 문구를 확인한다. 영양값은 이 예측 g로 환산하지 않는다. 복구는 [중량 보완 복구 SQL](lg-kini-greenfield/recipe_portion_weight_rollback.sql)을 선택적으로 사용하며 이후 변경된 행은 건너뛴다.
+
 **KPI-DEPLOY-GUIDE-021 · 음성·주재료 수정 최신 main 운영 배포(2026-12-04)** — 상위: KPI-DEPLOY-GUIDE-020, 50번 API-REC-16, 69번 KPI-QA-USER-016~017. 사용자 승인으로 PR #122를 셀프 리뷰하고 최신 main0baf4bd 포함·충돌 없음·기존 검사 결과를 확인한 뒤 병합했다. 병합 main `c4d6b07f5b8bbc3edbf54c043a931abf68f8aec7`의 app·deploy/api·scripts·tests·modules·requirements를 git archive로 준비했다. 실제 .env·원본 자료·사용자 음성은 포함하지 않았다. SHA256은 `7ae8e02a4bad51f7462d760fd43dfd042c1c3694806f3fa9300ef7206031d77e`다.
 
 별도 release `/opt/kini-b/releases/lg-kini-20261204-c4d6b07`에서 Linux 관련 Python191개·실제 verify-full 읽기 전용 DB gate가 통과했다. 기존0869ad6과 잠금 의존성 일치를 확인하고 불변 venv 링크를 재사용했다. 별도5102 후보의 ready·live·모바일·냉장고·JS/CSS·재료 이름 스크립트·브로콜리 이미지200와 바이트 일치, 비인증401·로컬 전용 /voice-test 운영404를 확인하고 후보를 종료했다. 보호 파일 해시와 이전 active current를 재대조한 뒤 원자 전환·서비스 재시작을 수행했다. kini-b active·운영 ready·MemoryMax2GB 및 보호 설정 유지 확인. 운영 HTTPS 화면·정적 파일200와 release 바이트 일치, 정상 로그인·쿠키 복원·본인 가구/구성원/재고/자료 상태/식사 조회200, 다른 가구403·무인증/무효 bearer401을 확인했다. PC HTTPS 모바일200도 인증서 검증을 유지해 확인했다.
