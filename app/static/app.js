@@ -438,7 +438,7 @@
       row.append(summary);
       if (record.meal_type === "external")
         row.append(button("외식 기록 보기", () => showFamilyMeal(record)));
-      else if (!lgKini) row.append(button("식후 평가", () => feedbackDialog(record)));
+      else row.append(button("식후 평가", () => feedbackDialog(record)));
       if (showNutrition) nutrition(row, record.nutrition_totals, reportNutrients);
       list.append(row);
     }
@@ -2482,7 +2482,7 @@
     }
     detail.append(node("h3", "기록된 영양 합계"));
     nutrition(detail, record.nutrition_totals, reportNutrients);
-    if (!lgKini) detail.append(button("식후 평가", () => feedbackDialog(record)));
+    detail.append(button("식후 평가", () => feedbackDialog(record)));
     openDialog(record.recipe_name || "식사", detail);
   }
 

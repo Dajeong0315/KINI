@@ -76,6 +76,8 @@
 
 영양 관리의 저장 기록은 화면 진입, 조회 대상·기간 변경, 외식 저장 시 조회한다. 조회 오류가 발생하면 **조회 재시도**를 제공한다.
 
+**API-LG-KINI-01-03 · 조리 식사 평가** — 상위 ID는 API-LG-KINI-01이다. 홈의 최근 조리 기록과 영양 관리의 조리 식사 상세에서 **식후 평가**를 연다. 로컬과 운영의 `GET/POST /api/meal-records/{record_id}/feedback`은 현재 가구의 확정 조리 식사를 대상으로 맛(`taste`), 간(`salt`), 난이도(`difficulty`)를 조회·저장한다. 평가 수정은 `kini_private.meals.feedback`에 반영한다. 외식 기록에는 평가 버튼이 없으며 평가 요청은 404를 반환한다.
+
 ### API-LG-KINI-02 · 앱 외식 기록
 
 상위 ID는 SCR-LG-KINI-01이다. 앱 버전의 영양 관리 화면에서 카메라 촬영 또는 메뉴 이름 입력을 선택한다. 외식은 날짜·메뉴명·먹은 가족으로 기록한다. `POST /api/external-meals`는 요청 ID와 입력 내용을 대조해 재시도 중복을 막고, [외식 전용 테이블](../../deploy/lg-kini-greenfield/20261204120000_kini_external_meals.sql)에 가구 단위로 저장한다. `GET /api/meal-records`에서 조리 기록과 함께 조회한다. 외식 기록의 이름과 참석자는 이력에 표시되며, 확인된 영양 기록으로 영양 합계를 계산한다.

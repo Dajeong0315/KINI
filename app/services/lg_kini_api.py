@@ -460,33 +460,30 @@ def meal_records(repo,account):
 
 
 @api.get('/api/meal-records/<uuid:record_id>')
-@api.route('/api/meal-records/<uuid:record_id>/feedback',methods=['GET','POST'])
 @scoped
 def meal_detail(repo,account,record_id):
     row=repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND id=?',(repo.account_id,uid(record_id))).fetchone()
     if not row:
-        if request.method == 'GET' and not request.path.endswith('/feedback'):
-            from .lg_kini_catalog_meals import external_records
-            outside=external_records(repo.db,repo.account_id,record_id=record_id)
-            if outside:
-                return jsonify(outside[0])
+        from .lg_kini_catalog_meals import external_records
+        outside=external_records(repo.db,repo.account_id,record_id=record_id)
+        if outside:
+            return jsonify(outside[0])
         raise PermissionError()
-    if request.path.endswith('/feedback') and request.method=='GET':
-        return jsonify(feedback=obj(row['feedback']) or None)
-    if request.method=='POST':
-        data=payload()
-        # Only taste, per-profile attribution is part of this inference contract.
-        if set(data)-{'taste','salt','difficulty','respondent_member_id','household_id'}: raise ValueError()
-        choices={'taste':{'good','okay','bad','skipped',None},'salt':{'bland','balanced','salty',None},'difficulty':{'easy','normal','hard',None}}
-        if not any(data.get(k) is not None for k in choices) or any(data.get(k) not in allowed for k,allowed in choices.items()): raise ValueError()
-        if data.get('respondent_member_id') and uid(data['respondent_member_id'])!=uid(row['member_id']): raise PermissionError()
-        feedback={**obj(row['feedback']),**{k:data[k] for k in choices if k in data}}
-        with repo.db:
-            repo.db.execute('UPDATE kini_private.meals SET feedback=?::jsonb,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?',
-                (json.dumps(feedback),repo.account_id,uid(record_id)))
-        return jsonify(status='saved',feedback=feedback)
     from .lg_kini_reporting import hydrate
     return jsonify(hydrate(repo,row))
+
+
+@api.route('/api/meal-records/<uuid:record_id>/feedback',methods=['GET','POST'])
+@scoped
+def meal_feedback(repo,account,record_id):
+    data = payload() if request.method == 'POST' else None
+    with repo.db:
+        feedback = repo.meal_feedback(record_id, data)
+    if feedback is None:
+        return jsonify(error='평가할 조리 식사 기록을 찾을 수 없어요.'),404
+    if data is None:
+        return jsonify(feedback=feedback or None)
+    return jsonify(status='saved',feedback=feedback)
 
 
 @api.get('/api/reports/nutrition')

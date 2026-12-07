@@ -560,6 +560,54 @@ def test_report_and_per_profile_taste_use_existing_frontend_response_shape(http,
     assert client.get(path,headers=headers).json['feedback']['taste']=='good'
 
 
+@pytest.mark.parametrize('local', [False, True], ids=['operating', 'local'])
+def test_only_confirmed_cooking_records_can_be_rated(http, db, monkeypatch, local):
+    client, headers = http
+    if local:
+        from contextlib import contextmanager
+        from app.services import lg_kini_preview_api as preview, postgres_repository
+
+        @contextmanager
+        def database():
+            with db:
+                yield db
+
+        monkeypatch.setattr(preview, 'database', database)
+        monkeypatch.setattr(preview, 'account_for_token', lambda connection, token: ({'id': ACCOUNT}, None))
+        monkeypatch.setattr(postgres_repository, 'PostgresConnection', lambda connection: connection)
+        app = Flask('test_local_feedback')
+        app.register_blueprint(preview.api)
+
+        @app.errorhandler(preview.ScopeError)
+        def preview_error(error):
+            return {'error': str(error)}, error.status
+
+        client = app.test_client()
+
+    insert_meal(db, date(2026, 12, 7), 'lunch')
+    insert_meal(db, date(2026, 12, 7), 'dinner', status='skipped')
+    insert_meal(db, date(2026, 12, 7), 'breakfast', account=OTHER)
+    db.connection.commit()
+    rows = {row['meal_slot']: row for row in db.execute('SELECT id, meal_slot, items FROM kini_private.meals')}
+    path = f"/api/meal-records/{rows['lunch']['id']}/feedback"
+    rating = {'taste': 'good', 'salt': 'balanced', 'difficulty': 'easy'}
+
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=headers).json['feedback'] is None
+    assert client.post(path, json={'taste': 'invalid'}, headers=headers).status_code == 400
+    for record_id in (rows['dinner']['id'], rows['breakfast']['id'], str(uuid4())):
+        assert client.post(f'/api/meal-records/{record_id}/feedback', json=rating, headers=headers).status_code == 404
+    assert client.post(path, json={**rating, 'respondent_member_id': OTHER}, headers=headers).status_code == 403
+
+    assert client.post(path, json=rating, headers=headers).json['feedback'] == rating
+    assert client.post(path, json=rating, headers=headers).json['feedback'] == rating
+    assert client.post(path, json={'salt': 'salty'}, headers=headers).status_code == 200
+    assert client.get(path, headers=headers).json['feedback'] == {**rating, 'salt': 'salty'}
+    saved = db.execute('SELECT items, revision FROM kini_private.meals WHERE id=?', (rows['lunch']['id'],)).fetchone()
+    assert saved['items'] == rows['lunch']['items']
+    assert saved['revision'] == 3
+
+
 def test_v2_cooking_dialogue_keeps_uuids_and_never_persists_drafts(http,db):
     client,headers=http
     result=client.post('/api/recommendations',json=request_conditions(),headers=headers)

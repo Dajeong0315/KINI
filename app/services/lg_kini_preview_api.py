@@ -401,6 +401,35 @@ def meal_detail(record_id):
     return jsonify({**record, "household_id": str(g.account["id"]), "units": reporting.UNITS})
 
 
+@api.route("/api/meal-records/<uuid:record_id>/feedback", methods=["GET", "POST"])
+@session_required
+def meal_feedback(record_id):
+    from .lg_kini_repository import Repository
+    from .postgres_repository import PostgresConnection
+
+    if request.args.get("household_id"):
+        assert_account(request.args["household_id"])
+    data = None
+    if request.method == "POST":
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise ScopeError("평가 항목을 확인해 주세요.")
+        if "household_id" in data:
+            assert_account(data["household_id"])
+    repo = Repository(PostgresConnection(g.db), g.account["id"])
+    try:
+        feedback = repo.meal_feedback(record_id, data)
+    except (ValueError, TypeError, AttributeError) as error:
+        raise ScopeError("평가 항목과 대상 구성원을 확인해 주세요.") from error
+    except PermissionError as error:
+        raise ScopeError("평가 대상 구성원을 확인해 주세요.", 403) from error
+    if feedback is None:
+        raise ScopeError("평가할 조리 식사 기록을 찾을 수 없어요.", 404)
+    if request.method == "GET":
+        return jsonify(feedback=feedback or None)
+    return jsonify(status="saved", feedback=feedback)
+
+
 @api.get("/api/reports/nutrition")
 @session_required
 def nutrition_report():
