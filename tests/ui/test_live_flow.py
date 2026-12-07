@@ -205,18 +205,28 @@ def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mo
     page.goto(base + '/mobile#inventory')
     sign_in(page)
     names = page.locator('.inventory-table tbody .item-name')
-    assert names.all_text_contents() == ['닭가슴살 (껍질 제거)', '삶은 닭가슴살 (껍질 제거)']
-    photo = names.first.locator('img')
+    compact = page.get_by_role('button', name='간단히 보기', exact=True)
+    detail = page.get_by_role('button', name='상세보기', exact=True)
+    assert compact.get_attribute('aria-pressed') == 'true'
+    cards = page.locator('.inventory-card-grid .inventory-card')
+    photo = cards.first.locator('img')
     photo.scroll_into_view_if_needed()
     page.wait_for_function("document.querySelector('.inventory-item-photo')?.naturalWidth > 0")
     assert photo.get_attribute('alt') == ''
-    names.nth(1).locator('img').wait_for(state='detached')
-    assert page.get_by_role('link', name='식재료 사진 출처').is_visible()
+    cards.nth(1).locator('img').wait_for(state='detached')
+    assert cards.nth(1).locator('.inventory-thumbnail .icon-inventory').is_visible()
+    assert page.get_by_role('button', name='영양 조회', exact=True).count() == 0
+    assert page.get_by_role('link', name='식재료 사진 출처').count() == 0
     search = page.get_by_label('식재료 검색')
     search.fill('닭가슴살')
-    assert names.count() == 2
+    assert cards.count() == 2
     search.fill(raw_name)
+    assert cards.count() == 1
+    detail.click()
+    assert search.input_value() == raw_name
     assert names.all_text_contents() == ['닭가슴살 (껍질 제거)']
+    assert page.locator('.inventory-table img').count() == 0
+    assert not page.get_by_role('link', name='식재료 사진 출처').is_visible()
     page.get_by_role('button', name='영양 조회', exact=True).click()
     page.get_by_role('dialog').get_by_role('heading', name='닭가슴살 (껍질 제거)').wait_for()
     page.keyboard.press('Escape')
@@ -264,6 +274,7 @@ def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, bro
 
     base, _ = live
     photo = 'https://www.foodsafetykorea.go.kr/uploadimg/cook/preview.gif'
+    failed_photo = photo.replace('preview.gif', 'missing.gif')
     recipes = [
         {'kind': 'recipe', 'external_id': f'R{i}', 'name': f'공개 레시피 {i}',
          'ingredients_text': '두부 100g', 'steps': ['두부를 찐다.'],
@@ -281,6 +292,7 @@ def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, bro
     page = browser_page
     image = bytes.fromhex('47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b')
     page.route(photo, lambda route: route.fulfill(body=image, content_type='image/gif'))
+    page.route(failed_photo, lambda route: route.fulfill(status=404))
     estimate_label = '예상 조리시간 약 1시간 5분 · 준비·대기 포함'
 
     def add_recipe_estimate(route):
@@ -294,11 +306,17 @@ def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, bro
 
     def inventory_candidates(route):
         inventory_requests.append(route.request.url)
-        items = {'matched': [], 'missing': [], 'unverified': []}
+        items = {'matched': [], 'missing': [], 'ambient': [], 'unverified': []}
         route.fulfill(json={'catalog_available': True,
-            'ready': [{**items, 'external_id': 'R1', 'name': '재고 충족 메뉴'}],
+            'ready': [{**items, 'external_id': 'R1', 'name': '재고 충족 메뉴', 'image_url': photo}],
             'needs_review': [{**items, 'external_id': 'R2', 'name': '재료 확인 메뉴',
-                              'missing': [{'name': '양배추', 'missing_g': 40}]}]})
+                              'image_url': failed_photo,
+                              'missing': [{'name': '양배추', 'missing_g': 39.666667, 'storage_type': 'refrigerated'},
+                                          {'name': '새우', 'missing_g': 0.25, 'storage_type': 'frozen'}],
+                              'ambient': ['소금'], 'unverified': ['향신료 식자재 정보 확인 필요']},
+                             {**items, 'external_id': 'R3', 'name': '재료가 여러 가지인 메뉴',
+                              'missing': [{'name': name, 'missing_g': 99, 'storage_type': 'refrigerated'}
+                                          for name in ('닭가슴살', '방울토마토', '다진 마늘', '발사믹식초', '굴소스')]}]})
 
     page.on('request', lambda request: browsing_requests.append(request.url)
             if request.url.split('?', 1)[0] == base + '/api/data/catalog/recipes' else None)
@@ -313,9 +331,26 @@ def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, bro
     assert inventory_requests == []
     ready.locator('summary').click()
     ready.get_by_role('heading', name='재고 충족 메뉴').wait_for()
+    page.wait_for_function("document.querySelector('.public-recipe-thumbnail')?.naturalWidth > 0")
     assert not review.get_by_role('heading', name='재료 확인 메뉴').is_visible()
     review.locator('summary').click()
-    assert review.get_by_text('부족한 재료 · 양배추 40g', exact=True).is_visible()
+    details = review.get_by_role('listitem').filter(has_text='재료 확인 메뉴').locator('.recipe-stock-details')
+    assert details.locator('dt').all_text_contents() == ['냉장 재료 부족', '냉동 재료 부족', '상온 재료', '확인 필요 재료']
+    assert details.locator('dd').all_text_contents() == ['양배추 40g', '새우 1g 미만', '소금', '향신료 (식자재 정보)']
+    assert not review.get_by_text('원문 확인 · 인분·식재료 분량 확인 필요', exact=True).is_visible()
+    missing_thumbnail = review.get_by_role('listitem').filter(has_text='재료 확인 메뉴').locator('.public-recipe-thumbnail-frame')
+    missing_thumbnail.locator('img').wait_for(state='detached')
+    assert missing_thumbnail.locator('.icon-menu').is_visible()
+    long_row = review.get_by_role('listitem').filter(has_text='재료가 여러 가지인 메뉴')
+    page.set_viewport_size({'width': 820, 'height': 1080})
+    assert long_row.evaluate('''row => {
+        const preview = row.firstElementChild.getBoundingClientRect();
+        const button = row.lastElementChild.getBoundingClientRect();
+        return button.left >= preview.right && button.top < preview.bottom;
+    }''')
+    assert review.locator('.recipe-stock-details dd:first-of-type').evaluate_all(
+        '(values) => new Set(values.map(value => value.getBoundingClientRect().left)).size === 1'
+    )
     assert ready.get_by_role('heading', name='재료 확인 메뉴').count() == 0
     assert len(inventory_requests) == 1
     ready.locator('summary').click()
@@ -632,8 +667,8 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
     dialog = page.get_by_role('dialog')
     dialog.get_by_text(ingredients, exact=True).wait_for()
     if extra_ingredients:
-        assert dialog.get_by_text('부족한 재료 · 우유 30g', exact=True).is_visible()
-        assert dialog.get_by_text('원문 확인 · 소금 약간', exact=True).is_visible()
+        assert dialog.locator('.recipe-stock-details').locator('dt').all_text_contents() == ['부족한 재료', '원문 확인']
+        assert dialog.locator('.recipe-stock-details').locator('dd').all_text_contents() == ['우유 30g', '소금 약간']
 
     start = dialog.get_by_role('button', name='조리 시작', exact=True)
     assert start.is_disabled()
@@ -653,8 +688,8 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
     assert materials.get_by_text('8 mg', exact=True).is_visible()
     assert materials.get_by_text(ingredients, exact=True).is_visible()
     if extra_ingredients:
-        assert materials.get_by_text('부족한 재료 · 우유 30g', exact=True).is_visible()
-        assert materials.get_by_text('원문 확인 · 소금 약간', exact=True).is_visible()
+        assert materials.locator('.recipe-stock-details').locator('dt').all_text_contents() == ['부족한 재료', '원문 확인']
+        assert materials.locator('.recipe-stock-details').locator('dd').all_text_contents() == ['우유 30g', '소금 약간']
     assert materials.get_by_label('변경할 정확한 재료명').is_disabled()
     assert materials.get_by_role('button', name='변경 및 영양 재검증').is_disabled()
     assert cooking.get_by_role('listitem').all_text_contents() == steps
@@ -1056,6 +1091,7 @@ def test_legacy_queries_data_state_and_stale_start(live,browser_page):
     assert page.get_by_role('button',name='조리 시작',exact=True).count()==0
     page.locator('[data-view-link=inventory]:visible').first.click()
     page.locator('body[aria-busy=false]').wait_for()
+    page.get_by_role('button', name='상세보기', exact=True).click()
     page.get_by_role('button',name='영양 조회',exact=True).first.click()
     page.get_by_role('dialog').wait_for()
     assert '데모 추정치' in page.get_by_role('dialog').inner_text()
@@ -1179,6 +1215,58 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
     add.wait_for()
     page.go_forward()
     add.wait_for(state='hidden')
+
+
+def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live, browser_page):
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    targets = ['10000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000003']
+    stock = [{'id': item_id, 'name': '양배추', 'unit': 'g', 'category': '채소류',
+              'quantity': quantity, 'quantity_g': quantity, 'received_at': '2026-12-06'}
+             for item_id, quantity in zip(targets, (120, 40))]
+    delete_calls = []
+    replies = {
+        'auth/login': {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800},
+        f'households/{account}': {'id': account, 'name': '합성 가구', 'members': []},
+    }
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if route.request.method == 'DELETE':
+            delete_calls.append(path)
+            if len(delete_calls) == 1:
+                route.fulfill(status=503, json={'error': '삭제 요청을 처리하지 못했어요.'})
+                return
+            stock[:] = [item for item in stock if item['id'] != targets[0]]
+            route.fulfill(json={'status': 'removed', 'inventory_item_id': targets[0]})
+        elif path == 'data/inventory':
+            route.fulfill(json={'items': stock})
+        else:
+            route.fulfill(status=401 if path == 'auth/session' else 200, json=replies.get(path, {}))
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(base + '/fridge#inventory')
+    sign_in(page)
+    page.get_by_role('button', name='상세보기', exact=True).click()
+    row = page.get_by_role('row').filter(has_text='120 g')
+    remove = row.get_by_role('button', name='양배추 삭제', exact=True)
+    dialog = page.get_by_role('dialog', name='식재료 삭제 확인')
+    confirm = dialog.get_by_role('button', name='재고에서 삭제', exact=True)
+
+    remove.click()
+    dialog.get_by_role('button', name='취소', exact=True).click()
+    assert not delete_calls
+    remove.click()
+    confirm.click()
+    dialog.get_by_text('삭제 요청을 처리하지 못했어요.').wait_for()
+    assert row.count() == 1
+    confirm.click()
+    row.wait_for(state='hidden')
+    assert delete_calls == [f'data/inventory/items/{targets[0]}'] * 2
+    assert page.get_by_role('row').filter(has_text='40 g').is_visible()
+    page.get_by_text('양배추 재고를 삭제했어요.').wait_for()
 
 
 @pytest.mark.parametrize('device', ['fridge','mobile'])
@@ -1309,6 +1397,14 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
             assert page.get_by_role('heading', name='최근 식사 기록', exact=True).is_visible()
             assert page.get_by_role('heading', name='KINI 맞춤 구매 제안', exact=True).is_visible()
         elif screen == 'inventory':
+            view_switch = page.get_by_role('group', name='식재료 보기 방식')
+            assert view_switch.get_by_role('button').all_text_contents() == ['간단히 보기', '상세보기']
+            assert page.get_by_role('button', name='간단히 보기', exact=True).get_attribute('aria-pressed') == 'true'
+            assert page.locator('.inventory-card-grid').evaluate(
+                '(grid) => new Set(Array.from(grid.children, item => item.getBoundingClientRect().top)).size <= 2'
+            )
+            page.get_by_role('button', name='상세보기', exact=True).click()
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             categories = page.get_by_role('group', name='식재료 분류')
             categories.get_by_role('button', name='채소', exact=True).click()
             assert page.locator('.inventory-table tbody td[data-label="분류"]').all_text_contents() == ['채소'] * 3

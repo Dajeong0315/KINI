@@ -31,11 +31,10 @@ def test_deployed_vision_screen_reload():
             page.locator('body[aria-busy=false]').wait_for()
         page.goto(base + '/mobile')
         sign_in()
-        page.locator('[data-view-link=inventory]:visible').first.click()
-        page.get_by_role('heading', name='인식 확인 대기', exact=True).wait_for()
         with page.expect_response(lambda res: res.url.endswith('/api/data/inventory')) as response:
-            page.get_by_role('button', name='재고 새로고침', exact=True).click()
+            page.locator('[data-view-link=inventory]:visible').first.click()
         assert response.value.status == 200
+        page.get_by_role('heading', name='인식 확인 대기', exact=True).wait_for()
         body = response.value.json()
         assert isinstance(body['pending_events'], list)
         assert isinstance(body['pending_vision_count'], int)

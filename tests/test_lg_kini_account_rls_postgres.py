@@ -1,4 +1,5 @@
 """Real RLS regression checks; only a disposable loopback database is accepted."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -99,3 +100,173 @@ def test_http_login_session_and_household_isolation_under_real_rls(isolated_acco
     assert client.get('/api/households/' + str(ids[1]), headers=headers).status_code == 403
     assert client.get('/api/auth/session').status_code == 200
     assert client.get('/api/members', headers={'Authorization':'Bearer forged'}).status_code == 401
+
+
+@pytest.fixture(scope='module')
+def inventory_accounts(isolated_accounts):
+    import psycopg
+
+    root = Path(__file__).resolve().parents[1]
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL'], autocommit=True) as db:
+        db.execute((root / 'deploy/lg-kini-greenfield/20261204005957_kini_app_runtime_permissions.sql')
+                   .read_text(encoding='utf-8'))
+    return isolated_accounts
+
+
+def test_inventory_removal_updates_only_selected_lot_and_journals_once(inventory_accounts, monkeypatch):
+    import psycopg
+    from app.services import lg_kini_api
+
+    ids, connect = inventory_accounts
+    target, same_name, other_household = (uuid4() for _ in range(3))
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as db:
+        for item_id, account_id in ((target, ids[0]), (same_name, ids[0]), (other_household, ids[1])):
+            db.execute('''INSERT INTO kini_private.inventory_items(id,account_id,name,quantity,unit)
+                          VALUES (%s,%s,'Synthetic stock',2.125,'개')''', (item_id, account_id))
+
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-account-rls-test-secret-at-least-32')
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('inventory_removal')
+    app.register_blueprint(lg_kini_api.api)
+    app.testing = True
+    client = app.test_client()
+    login = client.post('/api/auth/login', json={
+        'login_name': 'rls-family-0', 'password': 'isolated-only-password',
+    })
+    assert login.status_code == 200
+    headers = {'Authorization': 'Bearer ' + login.json['access_token']}
+    path = f'/api/data/inventory/items/{target}'
+    assert app.test_client().delete(path).status_code == 401
+    assert client.delete(f'/api/data/inventory/items/{other_household}', headers=headers).status_code == 403
+
+    def remove(_):
+        return app.test_client().delete(path, headers=headers)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        for reply in workers.map(remove, range(2)):
+            assert reply.status_code == 200
+            assert reply.json == {'status': 'removed', 'inventory_item_id': str(target)}
+
+    items = client.get('/api/data/inventory', headers=headers).json['items']
+    balances = {item['id']: item['quantity'] for item in items}
+    assert str(target) not in balances and balances[str(same_name)] == 2.125
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as db:
+        assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=%s',
+                          (other_household,)).fetchone()[0] == 2.125
+        rows = db.execute('''SELECT event_type,source,status,items FROM kini_private.inventory_events
+                             WHERE account_id=%s AND items->0->>'inventory_item_id'=%s''',
+                          (ids[0], str(target))).fetchall()
+        assert len(rows) == 1
+        event_type, source, status, lines = rows[0]
+        assert (event_type, source, status) == ('adjust', 'manual', 'applied')
+        assert lines[0]['inventory_item_id'] == str(target)
+        assert (lines[0]['before'], lines[0]['after'], lines[0]['delta']) == (2.125, 0, -2.125)
+
+
+def test_inventory_quantity_changes_only_one_received_lot(inventory_accounts, monkeypatch):
+    import psycopg
+    from app.services import lg_kini_api
+
+    ids, connect = inventory_accounts
+    older, newer, other = (uuid4() for _ in range(3))
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as db:
+        for item_id, owner, days in ((older, ids[0], 4), (newer, ids[0], 2), (other, ids[1], 2)):
+            db.execute("""INSERT INTO kini_private.inventory_items(id,account_id,name,quantity,unit,received_at)
+                          VALUES (%s,%s,'Synthetic eggs',240,'g',now()-make_interval(days => %s))""",
+                       (item_id, owner, days))
+
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-account-rls-test-secret-at-least-32')
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('inventory_quantity')
+    app.register_blueprint(lg_kini_api.api)
+    app.testing = True
+    client = app.test_client()
+    login = client.post('/api/auth/login', json={
+        'login_name': 'rls-family-0', 'password': 'isolated-only-password',
+    })
+    assert login.status_code == 200
+    headers = {'Authorization': 'Bearer ' + login.json['access_token']}
+    path = f'/api/data/inventory/items/{older}'
+    assert client.patch(path, headers=headers, json={'quantity': 0}).status_code == 400
+    assert client.patch(path, headers=headers, json={'quantity': 5, 'name': 'changed'}).status_code == 400
+    assert client.patch(f'/api/data/inventory/items/{other}', headers=headers, json={'quantity': 5}).status_code == 403
+    for _ in range(2):
+        reply = client.patch(path, headers=headers, json={'quantity': 200.5})
+        assert reply.status_code == 200
+        assert reply.json == {'status': 'saved', 'inventory_item_id': str(older)}
+
+    listed = {item['id']: item for item in client.get('/api/data/inventory', headers=headers).json['items']}
+    assert listed[str(older)]['quantity_g'] == 200.5 and listed[str(newer)]['quantity_g'] == 240
+    assert listed[str(older)]['received_at'] < listed[str(newer)]['received_at']
+    assert listed[str(older)]['name'] == listed[str(newer)]['name'] == 'Synthetic eggs'
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as db:
+        rows = db.execute('''SELECT items->0 FROM kini_private.inventory_events
+                             WHERE account_id=%s AND items->0->>'inventory_item_id'=%s''',
+                          (ids[0], str(older))).fetchall()
+    assert len(rows) == 1
+    line = rows[0][0]
+    assert (line['before'], line['after'], line['delta']) == (240, 200.5, -39.5)
+
+
+def test_manual_stock_in_creates_lot_and_journal_atomically(inventory_accounts, monkeypatch):
+    import psycopg
+    from app.services import lg_kini_api
+
+    ids, connect = inventory_accounts
+    dsn = os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO public.ingredients (id,name,category) VALUES ('test:eggs','달걀','난류')")
+        fridge_id = db.execute(
+            "INSERT INTO kini_private.fridges (account_id,name) VALUES (%s,'Test fridge') RETURNING id",
+            (ids[0],),
+        ).fetchone()[0]
+        db.execute("""ALTER TABLE kini_private.inventory_events ADD CONSTRAINT test_reject_stock_in
+                      CHECK (event_type <> 'stock_in' OR items->0->>'delta' <> '321')""")
+
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-account-rls-test-secret-at-least-32')
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('inventory_stock_in')
+    app.register_blueprint(lg_kini_api.api)
+    app.testing = True
+    client = app.test_client()
+    login = client.post('/api/auth/login', json={
+        'login_name': 'rls-family-0', 'password': 'isolated-only-password',
+    })
+    headers = {'Authorization': 'Bearer ' + login.json['access_token']}
+    normalized = client.post('/api/inventory/normalize', headers=headers,
+                             json={'name': '계란', 'quantity': 0.24, 'unit': 'kg'})
+    assert normalized.json['ingredient']['ingredient_id'] == 'test:eggs'
+    assert normalized.json['conversion']['quantity_g'] == 240
+    path = '/api/data/inventory/stock-in'
+    data = {'client_event_id': str(uuid4()), 'ingredient_id': 'test:eggs', 'quantity_g': 240}
+
+    def stock_in(_):
+        return app.test_client().post(path, headers=headers, json=data)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first, replay = workers.map(stock_in, range(2))
+    assert first.status_code == replay.status_code == 200
+    assert first.json == replay.json
+    older = first.json['inventory_item_id']
+    assert client.post(path, headers=headers, json={**data, 'quantity_g': 200}).status_code == 409
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE kini_private.inventory_items SET received_at=received_at - interval '2 days' WHERE id=%s",
+                   (older,))
+    second = client.post(path, headers=headers, json={**data, 'client_event_id': str(uuid4()), 'quantity_g': 125})
+    assert second.status_code == 200
+    newer = second.json['inventory_item_id']
+    assert newer != older
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        client.post(path, headers=headers, json={**data, 'client_event_id': str(uuid4()), 'quantity_g': 321})
+    items = {item['id']: item for item in client.get('/api/data/inventory', headers=headers).json['items']
+             if item['ingredient_id'] == 'test:eggs'}
+    assert set(items) == {older, newer}
+    assert items[older]['received_at'] < items[newer]['received_at']
+    assert (items[older]['quantity_g'], items[newer]['quantity_g']) == (240, 125)
+    assert items[older]['fridge_id'] == items[newer]['fridge_id'] == str(fridge_id)
+    with psycopg.connect(dsn) as db:
+        rows = db.execute("""SELECT status, items->0 FROM kini_private.inventory_events
+                             WHERE account_id=%s AND event_type='stock_in'""", (ids[0],)).fetchall()
+        assert db.execute("SELECT count(*) FROM kini_private.inventory_items WHERE ingredient_id='test:eggs'").fetchone()[0] == 2
+    assert sorted((status, line['after']) for status, line in rows) == [('applied', 125), ('applied', 240)]

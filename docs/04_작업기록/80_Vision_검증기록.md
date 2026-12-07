@@ -137,7 +137,7 @@
 1. 별도 Vision checkout의 README대로 공개 모델을 준비한다. 기존 실행 환경·가중치를 덮어쓰지 않는다. `--engine yolo --no-sync`로 실제 비교 후 생성된 `captures/<capture_id>/result.json`을 사용한다. 실패한 실행·mock 결과를 성공 출력으로 바꾸지 않는다.
 2. 로컬 KINI라면 loopback API를 사용한다. 원격 kini-b라면 별도 터미널에서 `ssh -N -L 127.0.0.1:15101:127.0.0.1:5101 -o ExitOnForwardFailure=yes kini-b`를 실행한다. 이 터널은 SSH 인증·암호화 경계를 쓰며 공개 포트나 임의 remote URL 허용을 추가하지 않는다.
 3. PowerShell에서 `$env:KINI_A_API_URL='http://127.0.0.1:15101'`를 설정한다. 토큰을 명령 줄·채팅에 붙이지 않고 `python scripts/vision_kini_bridge.py --login --result <완료된-result.json> --queue "$env:LOCALAPPDATA/KINI/Vision/queue.jsonl"`을 실행한다. 계정과 가구를 터미널에서 확인하고 비밀번호는 숨김 입력한다.
-4. 휴대폰 KINI의 해당 가구 → 식재료 → 재고 새로고침 → 인식 후보 확인. 실제 표준 재료·저울 중량·출고 lot을 확인해 확정하거나 거절한다. 별도 Vision UI에서 ‘확인’을 누른 사실을 g 확인으로 해석하지 않는다.
+4. 휴대폰 KINI에서 해당 가구로 로그인한 뒤 식재료 탭에 들어가 인식 후보를 확인한다. 이미 식재료 탭에 있으면 다른 탭으로 이동한 뒤 다시 들어가 조회한다. 실제 표준 재료·저울 중량·출고 lot을 확인해 확정하거나 거절한다. 별도 Vision UI에서 ‘확인’을 누른 사실을 g 확인으로 해석하지 않는다.
 5. 접수 실패는 같은 결과 파일로 재실행한다. 큐만 재생할 때는 `--result` 대신 `--retry`를 쓴다. 여러 후보 중 전송이 중간에 끊겼다면 큐 재생 후에도 원래 `--result`를 재실행해 아직 미전송인 후보까지 보낸다. 기존 접수는 UUID가 같아 중복되지 않는다. 세션 오류는 다시 로그인하고 원래 결과로 재실행한다.
 6. 재촬영은 새로운 capture ID를 쓰고, 단순 전송 재시도는 기존 capture ID를 유지한다. 서로 다른 촬영에서 같은 물체가 반복 인식되는 것은 UUID 멱등성의 범위가 아니므로 장면 비교와 사람 확인이 필요하다. 로컬 큐·사진·갤러리를 Git에 올리지 않는다.
 

@@ -127,14 +127,62 @@
 .menu-substitution-results > section > button { justify-self: start; }
 .cooking-instructions { padding-inline-start: 1.5em; line-height: 1.6; overflow-wrap: anywhere; }
 [data-view="cook"] .cooking-instructions { display: grid; gap: 10px; font-size: clamp(1rem, 1.8vw, 1.25rem); }
-.public-recipe-preview { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.public-recipe-thumbnail {
-  width: 72px;
-  height: 54px;
-  flex: none;
-  object-fit: cover;
+.public-recipe-list {
+  --recipe-stock-label-width: 6.5rem;
+  container: public-recipe-list / inline-size;
+}
+.public-recipe-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+}
+.public-recipe-list > li > button { justify-self: end; white-space: nowrap; }
+.public-recipe-preview {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+}
+.public-recipe-summary { display: grid; justify-items: start; gap: 5px; min-width: 0; }
+.recipe-stock-details {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, min(44%, var(--recipe-stock-label-width, 7.25rem))) minmax(0, 1fr);
+  align-items: start;
+  gap: 3px 10px;
+  font-size: .875rem;
+}
+.recipe-stock-details dt { font-weight: 700; color: var(--muted); }
+.recipe-stock-details .recipe-stock-attention { color: var(--warning); }
+.recipe-stock-details dd { min-width: 0; overflow-wrap: anywhere; }
+.public-recipe-thumbnail-frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 76px;
+  overflow: hidden;
   border-radius: 8px;
   background: var(--soft);
+  color: var(--muted);
+}
+.public-recipe-thumbnail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--soft);
+}
+@container public-recipe-list (max-width: 380px) {
+  .public-recipe-list > li { grid-template-columns: minmax(0, 1fr); }
+  .public-recipe-thumbnail-frame { width: 76px; height: 64px; }
+}
+@container public-recipe-list (max-width: 300px) {
+  .recipe-stock-details { grid-template-columns: 1fr; gap: 1px; }
+  .recipe-stock-details dd + dt { margin-top: 4px; }
 }
 .public-recipe-photo {
   width: 100%;
@@ -245,28 +293,92 @@
 .section-title + .menu-grid { margin-top: -7px; }
 [data-view="cook"] form, [data-view="record"] form { display: grid; gap: 10px; }
 [data-view="cook"] form button, [data-view="record"] form button { justify-self: start; }
+.inventory-card-heading {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.inventory-view-switch {
+  margin-inline-start: auto;
+  padding: 3px;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--soft);
+}
+.inventory-view-switch .filter {
+  min-height: 34px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: .875rem;
+  white-space: nowrap;
+}
+.inventory-view-switch .filter[aria-pressed="false"]:not(:hover) {
+  border-color: transparent;
+  background: transparent;
+}
 .inventory-toolbar, .inventory-list { width: 100%; }
+.inventory-list { container: inventory-results / inline-size; }
 .inventory-toolbar { display: grid; gap: 12px; }
+.inventory-toolbar .filter {
+  min-height: 38px;
+  padding: 6px 11px;
+  border-radius: 10px;
+}
 .inventory-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
 .inventory-table th, .inventory-table td { padding: 10px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; vertical-align: middle; }
 .inventory-table th { background: var(--soft); color: var(--brown); font-size: .86rem; }
-.inventory-table th:first-child { border-radius: 10px 0 0 10px; width: 23%; }
-.inventory-table th:last-child { border-radius: 0 10px 10px 0; width: 29%; }
-.inventory-table .table-actions { gap: 4px; }
-.inventory-table time { display: block; font-size: .88rem; margin-bottom: 4px; }
-.inventory-table button { min-width: 44px; padding-inline: 8px; }
+.inventory-table th:first-child { border-radius: 10px 0 0 10px; width: 20%; }
+.inventory-table th:nth-child(2) { width: 14%; }
+.inventory-table th:nth-child(3) { width: 11%; }
+.inventory-table th:nth-child(4) { width: 25%; }
+.inventory-table th:first-child, .inventory-table .item-name { padding-inline-start: 24px; }
+.inventory-table th:last-child { border-radius: 0 10px 10px 0; width: 30%; }
+.inventory-table .table-actions { gap: 4px 6px; }
+.inventory-table time { display: block; font-size: .88rem; margin-bottom: 4px; white-space: nowrap; }
+.inventory-table .scenario-field { margin-top: 4px; }
+.inventory-table select { min-height: 36px; max-width: 160px; padding-block: 5px; }
+.inventory-table button { min-width: 44px; min-height: 36px; padding: 5px 8px; font-size: .88rem; white-space: nowrap; }
 .item-name { font-weight: 700; }
-.inventory-item-label { display: flex; align-items: center; gap: 8px; }
-.inventory-item-label > span { min-width: 0; }
-.inventory-item-photo {
-  flex: none;
-  display: block;
-  width: 48px;
-  height: 48px;
-  object-fit: cover;
+.inventory-card-grid {
+  --inventory-card-min-width: 118px;
+  display: grid;
+  grid-template-columns: repeat(var(--inventory-card-columns, 1), minmax(0, 1fr));
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+}
+.inventory-card {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 8px;
   border: 1px solid var(--line);
+  border-radius: 12px;
+  text-align: center;
+}
+.inventory-thumbnail {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(100%, 80px);
+  aspect-ratio: 1;
+  overflow: hidden;
   border-radius: 8px;
   background: var(--soft);
+  color: var(--muted);
+}
+.inventory-item-photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .pagination { display: flex; justify-content: center; align-items: center; gap: 10px; margin: 14px 0 0; }
 .nutrition-comparison { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
@@ -366,6 +478,8 @@
   .grid-two, .menu-grid { grid-template-columns: minmax(0, 1fr); }
   .heading-row { align-items: start; gap: 8px; }
   .heading-row .data-note { font-size: .91rem; }
+}
+@container inventory-results (max-width: 600px) {
   .inventory-table, .inventory-table tbody, .inventory-table td { display: block; }
   .inventory-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .inventory-table tbody { display: grid; gap: 9px; }
@@ -377,6 +491,7 @@
     border: 1px solid var(--line);
   }
   .inventory-table td { border: 0; padding: 6px; }
+  .inventory-table .item-name { padding-inline-start: 12px; }
   .inventory-table td::before { content: attr(data-label); display: block; margin-bottom: 2px; color: var(--muted); font-size: .78rem; }
   .inventory-table td:last-child { grid-column: 1 / -1; }
 }

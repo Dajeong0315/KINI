@@ -88,7 +88,8 @@ def test_real_capture_confirm_loss_retry_reject_reconnect(tmp_path, monkeypatch,
         incoming_result = json.loads((root / 'tests/fixtures/vision/real_incoming_9159259.json').read_text(encoding='utf-8'))
         with closing(open_db()) as db:
             incoming_event = inventory_events.ingest(db, token, events_from_result(incoming_result)[0])
-        page.get_by_role('button', name='재고 새로고침', exact=True).click()
+        page.locator('[data-view-link=home]:visible').first.click()
+        page.locator('[data-view-link=inventory]:visible').first.click()
         page.locator('body[aria-busy=false]').wait_for()
         page.get_by_role('button', name='재료·중량 확인', exact=True).click()
         page.get_by_label('확인한 표준 재료명', exact=True).fill('버터')

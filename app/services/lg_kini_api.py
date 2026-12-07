@@ -3,8 +3,10 @@
 Opt in explicitly with KINI_DB_CONTRACT=lg_kini_v2. This module never changes
 schema, permissions, deployment settings, or a connection URL.
 """
+from collections import defaultdict
 from contextlib import closing
 from datetime import date, timedelta
+from decimal import Decimal
 from functools import wraps
 import json
 import os
@@ -404,6 +406,51 @@ def inventory(repo,account):
     return jsonify(household_id=repo.account_id,items=[{**i,'storage_priority':storage_priority(i)} for i in repo.inventory()])
 
 
+@api.post('/api/data/inventory/stock-in')
+@scoped
+def inventory_stock_in(repo, account):
+    from .lg_kini_cooking import receive_inventory
+
+    data = payload()
+    if set(data) - {'client_event_id', 'ingredient_id', 'quantity_g', 'expiry_date'}:
+        raise ValueError()
+    ingredient_id, quantity = data['ingredient_id'], data['quantity_g']
+    if not isinstance(ingredient_id, str) or not 0 < len(ingredient_id) <= 160 or type(quantity) not in (int, float):
+        raise ValueError()
+    grams = Decimal(str(quantity))
+    if not grams.is_finite() or not 0 < grams <= 1000000:
+        return jsonify(error='입고 중량을 0g보다 크고 1,000,000g 이하로 입력해 주세요.'), 400
+    expiry_date = date.fromisoformat(data['expiry_date']) if data.get('expiry_date') is not None else None
+    result = receive_inventory(repo, uid(data['client_event_id']), ingredient_id, grams, expiry_date)
+    if result is None:
+        return jsonify(error='이미 다른 내용으로 처리된 입고 요청이에요. 재고를 다시 조회해 주세요.'), 409
+    return jsonify(result)
+
+
+@api.delete('/api/data/inventory/items/<uuid:item_id>')
+@scoped
+def inventory_remove(repo, account, item_id):
+    from .lg_kini_cooking import remove_inventory_item
+    remove_inventory_item(repo, item_id)
+    return jsonify(status='removed', inventory_item_id=uid(item_id))
+
+
+@api.patch('/api/data/inventory/items/<uuid:item_id>')
+@scoped
+def inventory_quantity_update(repo, account, item_id):
+    from .lg_kini_cooking import update_inventory_quantity
+
+    data = payload()
+    if set(data) != {'quantity'} or type(data['quantity']) not in (int, float):
+        raise ValueError()
+    quantity = Decimal(str(data['quantity']))
+    if not quantity.is_finite() or not 0 < quantity <= 1000000:
+        return jsonify(error='수량을 0보다 크고 1,000,000 이하로 입력해 주세요.'), 400
+    if not update_inventory_quantity(repo, item_id, quantity):
+        return jsonify(error='이미 출고 또는 삭제된 재고예요. 재고를 다시 조회해 주세요.'), 409
+    return jsonify(status='saved', inventory_item_id=uid(item_id))
+
+
 @api.put('/api/data/inventory/items/<uuid:item_id>/storage-class')
 @scoped
 def storage_class(repo,account,item_id):
@@ -707,16 +754,44 @@ def quality(repo,account):
 @api.get('/api/data/inventory/recipes')
 @scoped
 def inventory_recipes(repo,account):
-    from .lg_kini_recommendations import stock_for
-    ready,review=[],[]; stock=repo.inventory(); recipes=repo.recipes()
-    for r in recipes:
-        check=stock_for(r,stock,1)
-        if not check['matched']: continue
-        names={i['ingredient_id']:i['name'] for i in r['ingredients']}
-        row={**r,'external_id':r['id'],'matched':[],'missing':[{**m,'name':names.get(m['ingredient_id'],'재료')} for m in check['missing']],
-            'unverified':[] if check['status']=='complete' else ['인분·식재료 분량 확인 필요']}
-        (ready if check['status']=='complete' else review).append(row)
-    return jsonify(catalog_available=bool(recipes),ready=ready[:10],needs_review=review[:10])
+    from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, match_catalog_recipe_stock
+    from .lg_kini_recommendations import verified_grams
+
+    catalog = repo.ingredients()
+    available = defaultdict(Decimal)
+    unknown_weight = set()
+    today = kst_today()
+    for lot in repo.inventory():
+        if lot['storage_type'] not in COLD_STORAGE_TYPES or (
+            lot['expires_on'] and date.fromisoformat(str(lot['expires_on'])) < today
+        ):
+            continue
+        grams = verified_grams(lot)
+        if grams is None:
+            unknown_weight.add(lot['ingredient_id'])
+        else:
+            available[lot['ingredient_id']] += Decimal(str(grams))
+    stock_ids = available.keys() | unknown_weight
+
+    ready, review = [], []
+    recipes = repo.recipes()
+    for recipe in recipes:
+        lines = []
+        for line in recipe['ingredients']:
+            ingredient = catalog.get(line['ingredient_id'], {})
+            lines.append({
+                **line,
+                'ingredient_label': ingredient.get('name') or line['name'] or line.get('original_text'),
+                'storage_type': ingredient.get('storage_type'),
+            })
+        if not any(line['ingredient_id'] in stock_ids and line['mapping_status'] not in UNCONFIRMED_LINKS
+                   for line in lines):
+            continue
+        scale = Decimal(1) / Decimal(str(recipe['servings'])) if recipe['servings'] else None
+        match = match_catalog_recipe_stock(lines, available, unknown_weight, scale=scale)
+        target = review if match['missing'] or match['unverified'] else ready
+        target.append({**recipe, 'external_id': recipe['id'], **match})
+    return jsonify(catalog_available=bool(recipes), ready=ready[:10], needs_review=review[:10])
 
 
 @api.post('/api/cooking-sessions')
@@ -812,7 +887,11 @@ def normalize(repo,account):
     from .unit_conversion import convert_quantity
     from .recipe_combinations import canonical
     value=InventoryNormalizeRequest.model_validate(payload())
-    rows=[r for r in repo.ingredients().values() if canonical(value.name)==canonical(r['name'])]
+    ingredients=repo.ingredients().values()
+    name=canonical(value.name)
+    rows=[r for r in ingredients if name==canonical(r['name'])]
+    if not rows and name=='계란':
+        rows=[r for r in ingredients if r['name']=='달걀']
     row=rows[0] if len(rows)==1 else None
     conversion=convert_quantity(repo.db,value.quantity,value.unit,row['id'] if row else None,
         package_capacity=value.package_capacity.model_dump() if value.package_capacity else None,

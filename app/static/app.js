@@ -17,7 +17,7 @@
   const sharedRecipeId = query.get('recipe');
   const showVoiceTranscript = query.get("voice_test") === "1";
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
-  const inventoryDefaults = { query: "", category: "all", storageOrder: "default", page: 1 };
+  const inventoryDefaults = { query: "", category: "all", storageOrder: "default", page: 1, layout: "compact" };
   const inventoryView = { ...inventoryDefaults };
   const inventoryCategoryLabels = new Map([
     ["vegetable", "채소"], ["grain", "곡류"], ["protein", "단백질 식재료"], ["seasoning", "조미료"],
@@ -74,6 +74,19 @@
     return n;
   }
   const note = (t) => node("p", t, "data-note");
+  const ingredientNumber = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
+  const smallerIngredientUnits = { kg: "g", L: "mL", l: "mL" };
+  function ingredientAmount(value, unit = "g", separator = "") {
+    if (!Number.isFinite(value)) return "분량 미확인";
+    if (!Number.isInteger(value) && Object.hasOwn(smallerIngredientUnits, unit)) {
+      value *= 1000;
+      unit = smallerIngredientUnits[unit];
+    }
+    const suffix = unit ? separator + unit : "";
+    if (value > 0 && value < 1) return `1${suffix} 미만`;
+    if (value < 0 && value > -1) return `1${suffix} 미만 감소`;
+    return ingredientNumber.format(value) + suffix;
+  }
   const connectionLabels = {
     pending: "연동 예정", insufficient: "데이터 부족", empty: "데이터 없음",
     loading: "조회 중", error: "조회 실패",
@@ -612,35 +625,51 @@
       : connectionState("empty", inventoryRecipeGroups[group].empty), retry);
   }
 
-  function inventoryRecipeNotes(item, { showMatched = true } = {}) {
-    const grams = (value) => value.toLocaleString("ko-KR", { maximumFractionDigits: 6 }) + "g";
-    const details = [];
+  function appendInventoryRecipeNotes(root, item, { showMatched = true } = {}) {
+    const details = node("dl", undefined, "recipe-stock-details");
+    const add = (label, value, attention = false) => {
+      details.append(node("dt", label, attention ? "recipe-stock-attention" : undefined), node("dd", value));
+    };
+    const grouped = Array.isArray(item.ambient);
+    const unverified = item.unverified.filter(label => label !== "인분·식재료 분량 확인 필요");
     if (showMatched && item.matched.length) {
       const label = item.missing.length || item.unverified.length ? "보유 재료" : "쓸 수 있는 재고";
-      details.push(note(label + " · " + item.matched.map(({ name, needed_g }) =>
-        formatIngredientName(name) + " " + grams(needed_g)).join(", ")));
+      add(label, item.matched.map(({ name, needed_g }) =>
+        formatIngredientName(name) + " " + ingredientAmount(needed_g)).join(", "));
     }
-    if (item.missing.length) {
-      details.push(node("p", "부족한 재료 · " + item.missing.map(({ name, missing_g }) =>
-        formatIngredientName(name) + " " + grams(missing_g)).join(", "), "inline-warning"));
+    const appendMissing = (label, ingredients) => {
+      if (ingredients.length) add(label, ingredients.map(({ name, missing_g }) =>
+        formatIngredientName(name) + " " + ingredientAmount(missing_g)).join(", "), true);
+    };
+    if (grouped) {
+      appendMissing("냉장 재료 부족", item.missing.filter(ingredient => ingredient.storage_type === "refrigerated"));
+      appendMissing("냉동 재료 부족", item.missing.filter(ingredient => ingredient.storage_type === "frozen"));
+      if (item.ambient.length) add("상온 재료", item.ambient.map(formatIngredientName).join(", "));
+    } else {
+      appendMissing("부족한 재료", item.missing);
     }
-    if (item.unverified.length) {
-      details.push(node("p", "원문 확인 · " + item.unverified.join(", "), "inline-warning"));
+    if (unverified.length) {
+      const labels = grouped ? unverified.map(label => label.replace(/ (식자재 정보|필요량|재고 중량) 확인 필요$/, " ($1)"))
+        : unverified;
+      add(grouped ? "확인 필요 재료" : "원문 확인", labels.join(", "), true);
     }
-    return details;
+    if (details.childElementCount) root.append(details);
   }
 
   function publicRecipeList(items, { fromInventory = false, allergyReview = false } = {}) {
-    const list = node("ul", undefined, "receipts");
+    const list = node("ul", undefined, "receipts public-recipe-list");
     for (const item of items) {
       const row = node("li");
       const preview = node("div", undefined, "public-recipe-preview");
-      appendRecipePhoto(preview, item);
-      const content = node("div");
+      const thumbnail = node("div", undefined, "public-recipe-thumbnail-frame");
+      thumbnail.setAttribute("aria-hidden", "true");
+      thumbnail.append(node("span", undefined, "ui-icon icon-menu"));
+      appendRecipePhoto(thumbnail, item);
+      const content = node("div", undefined, "public-recipe-summary");
       content.append(node("h3", item.name));
-      if (fromInventory) content.append(...inventoryRecipeNotes(item));
+      if (fromInventory) appendInventoryRecipeNotes(content, item);
       appendRecipeTimeEstimate(content, item);
-      preview.append(content);
+      preview.append(thumbnail, content);
       const label = allergyReview ? "재료 확인" : "조리법 보기";
       const detail = button(label, () => showPublicRecipe(item.external_id, fromInventory ? item : null, { allergyReview }));
       detail.setAttribute("aria-label", `${item.name} ${label}`);
@@ -666,7 +695,7 @@
     const steps = normalizedRecipeSteps(item.steps);
     content.append(node("h3", "재료"), note(item.ingredients_text));
     if (allergyReview) content.append(node("p", "성분표 확인 필요 · 실제 제품의 성분과 조리 중 교차접촉을 확인해 주세요.", "inline-warning"));
-    if (inventoryMatch) content.append(...inventoryRecipeNotes(inventoryMatch));
+    if (inventoryMatch) appendInventoryRecipeNotes(content, inventoryMatch);
     if (inventoryMatch) {
       if (active() || hasStandaloneGuide()) {
         content.append(button("진행 중인 조리 보기", () => go("cook"), "primary"));
@@ -1091,7 +1120,7 @@
     const p = panel(root, "이번 참여자 기준 필요량");
     for (const i of r.inventory_usage || [])
       p.append(
-        note(`${formatIngredientName(i.ingredient)}: 필요 ${i.needed_g}g / 보유 ${i.available_g}g`),
+        note(`${formatIngredientName(i.ingredient)}: 필요 ${ingredientAmount(i.needed_g)} / 보유 ${ingredientAmount(i.available_g)}`),
       );
     p.append(note("이번 식사에 필요한 재료량입니다. 조리 중 재료를 변경하면 총 조리량을 다시 확인할 수 있어요."));
     nutrition(p, r.nutrition_per_serving);
@@ -1186,11 +1215,11 @@
     if (menuDetail) {
       if (ingredientName && Number.isFinite(action.delta_g)) {
         const instruction = action.delta_g > 0 ? '더 담기' : '덜 사용하기';
-        return `${ingredientName} ${Math.abs(action.delta_g)}g ${instruction}`;
+        return `${ingredientName} ${ingredientAmount(Math.abs(action.delta_g))} ${instruction}`;
       }
       if (Number.isFinite(action.portion_multiplier)) return `${action.portion_multiplier}인분 담기`;
     }
-    const quantity = action.delta_g == null ? '' : ` ${action.delta_g > 0 ? '+' : ''}${action.delta_g}g`;
+    const quantity = action.delta_g == null ? '' : ` ${action.delta_g > 0 ? '+' : ''}${ingredientAmount(action.delta_g)}`;
     const portion = action.portion_multiplier == null ? '' : ` · 기준 1인분의 ${action.portion_multiplier}배`;
     return `${action.label}${ingredientName ? ' · ' + ingredientName : ''}${quantity}${portion}`;
   }
@@ -1260,7 +1289,7 @@
         for (const candidate of state.discovery.candidates || []) {
           const card=node('section');
           card.append(node('h4', `${formatIngredientName(candidate.source_term)} → ${formatIngredientName(candidate.target_term)}`),
-            note(candidate.proposed_quantity_g == null ? '대체 분량은 확인이 필요합니다.' : `AI 제안 분량 ${candidate.proposed_quantity_g}g · 적용 전 확인 필요`));
+            note(candidate.proposed_quantity_g == null ? '대체 분량은 확인이 필요합니다.' : `AI 제안 분량 ${ingredientAmount(candidate.proposed_quantity_g)} · 적용 전 확인 필요`));
           if (candidate.combination_support?.supported) {
             card.append(note(`같은 요리 종류의 다른 레시피 ${candidate.combination_support.other_recipe_count}개에서 핵심 재료 조합 확인 · 인기 순위 아님`));
             for (const ref of candidate.combination_support.references || []) {
@@ -1356,7 +1385,7 @@
     const preview=candidate.preview_result;
     if (preview) {
       resultPanel.append(node('h4','선택한 개인 사용량의 영양 차이'),note(preview.message),
-        note(`${formatIngredientName(preview.source_food.name)} ${preview.source_food.quantity_g}g → ${formatIngredientName(preview.target_food.name)} ${preview.target_food.quantity_g}g`));
+        note(`${formatIngredientName(preview.source_food.name)} ${ingredientAmount(preview.source_food.quantity_g)} → ${formatIngredientName(preview.target_food.name)} ${ingredientAmount(preview.target_food.quantity_g)}`));
       nutrition(resultPanel,preview.nutrition_change,nutrients);
       for (const tag of preview.tags || []) resultPanel.append(badge(assistanceTags[tag] || tag,'warning'));
       resultPanel.append(note(preview.goal_direction_met===true ? '선택한 분량에서 목표 방향의 변화가 확인됐습니다.' : preview.goal_direction_met===false ? '선택한 분량에서는 목표 방향의 변화가 없습니다.' : '목표 방향은 확인 대기입니다.'));
@@ -1518,7 +1547,8 @@
       badge(publicRecipe.servings == null ? "원문 인분 미제공" : `원문 ${publicRecipe.servings}인분`),
       badge("조리 기록 연결 대기", "warning"),
     );
-    root.append(labels, ...inventoryRecipeNotes(inventoryMatch, { showMatched: false }));
+    root.append(labels);
+    appendInventoryRecipeNotes(root, inventoryMatch, { showMatched: false });
     publicRecipeNutrition(root, publicRecipe.nutrition, mainNutrients);
     root.append(
       node("h3", "원문 레시피 재료량"),
@@ -1557,7 +1587,7 @@
     for (const i of c.ingredients)
       p.append(
         note(
-          `${formatIngredientName(s.ingredientNames[i.ingredient_id]) || `재료 ID ${i.ingredient_id}`}: ${i.quantity_g}g`,
+          `${formatIngredientName(s.ingredientNames[i.ingredient_id]) || `재료 ID ${i.ingredient_id}`}: ${ingredientAmount(i.quantity_g)}`,
         ),
       );
     if (active()) {
@@ -1590,7 +1620,7 @@
           choicesPanel.append(note(choices.message));
           for (const candidate of choices.candidates || []) {
             const card = node("section"), delta = candidate.nutrition_change_per_serving;
-            card.append(node("h4", `${formatIngredientName(candidate.name)} · 총 ${candidate.quantity_g}g`),
+            card.append(node("h4", `${formatIngredientName(candidate.name)} · 총 ${ingredientAmount(candidate.quantity_g)}`),
               note(`대체 후 1인분 변화: 단백질 ${delta.protein_g > 0 ? "+" : ""}${delta.protein_g}g, 탄수화물 ${delta.carbohydrate_g > 0 ? "+" : ""}${delta.carbohydrate_g}g, 나트륨 ${delta.sodium_mg > 0 ? "+" : ""}${delta.sodium_mg}mg`),
               note("검토된 조리 용도와 분량의 후보입니다. 제품 성분과 알레르기 표시를 확인하세요. 당류는 영양정보 반영 대기입니다."));
             const detail = node("details");
@@ -1638,7 +1668,7 @@
         draft.append(node("h3", "대화로 변경한 사용량 초안"));
         for (const item of s.cookingDialogue.draft) {
           const name = formatIngredientName(s.ingredientNames[item.ingredient_id]) || `재료 ${item.ingredient_id}`;
-          draft.append(note(item.quantity === 0 ? `${name}: 제외` : `${name}: ${item.quantity}${item.unit}`));
+          draft.append(note(item.quantity === 0 ? `${name}: 제외` : `${name}: ${ingredientAmount(item.quantity, item.unit)}`));
         }
         draft.append(note("아직 저장하거나 재고를 차감하지 않았어요. 변경 후 영양정보는 반영 대기예요."));
         help.append(draft);
@@ -1670,7 +1700,7 @@
     for (const i of s.cooking.ingredients)
       p.append(
         note(
-          `${formatIngredientName(s.ingredientNames[i.ingredient_id]) || `재료 ID ${i.ingredient_id}`}: ${i.quantity_g}g`,
+          `${formatIngredientName(s.ingredientNames[i.ingredient_id]) || `재료 ID ${i.ingredient_id}`}: ${ingredientAmount(i.quantity_g)}`,
         ),
       );
     p.append(note("서버 계산 1인분 영양"));
@@ -1696,7 +1726,7 @@
         list.append(
           node(
             "li",
-            `${formatIngredientName(entry.name)} ${entry.body.quantity_g}g · 재고 #${entry.body.inventory_item_id} · ${storageDateLabel(entry.receivedAt)} · ${entry.applied ? `출고 확정 #${entry.eventId}` : "확정 전"}`,
+            `${formatIngredientName(entry.name)} ${ingredientAmount(entry.body.quantity_g)} · 재고 #${entry.body.inventory_item_id} · ${storageDateLabel(entry.receivedAt)} · ${entry.applied ? `출고 확정 #${entry.eventId}` : "확정 전"}`,
           ),
         );
       }
@@ -1789,29 +1819,62 @@
   }
   function inventoryEdit(item, remove = false) {
     const storage = storageInfo(item.received_at);
-    const action = button(remove ? "재고에서 삭제" : "변경 저장", () => {}, "primary");
-    action.disabled = true;
+    const operating = window.KINI_DB_CONTRACT === "lg_kini_v2";
+    const canWrite = operating && !busy && !active() && s.session.role !== "viewer";
     const footer = node("div", undefined, "dialog-actions");
-    footer.append(button("닫기", closeDialog), action);
-    const details = node("dl", undefined, "readout");
-    details.append(
-      node("dt", "식재료"), node("dd", formatIngredientName(item.name)),
-      node("dt", "보유 수량"), node("dd", item.quantity_g == null ? "중량 미확인" : `${item.quantity_g} g`),
-      node("dt", "보관일"), node("dd", storage?.date || "미확인"),
-    );
-    const editor = node("div", undefined, "scenario-controls");
-    if (!remove) {
-      for (const control of [
-        field("식재료명", { value: formatIngredientName(item.name) }),
-        field("수량 (g)", { type: "number", value: item.quantity_g ?? "" }),
-        field("보관일", { value: storage?.date || "미확인" }),
-      ]) {
-        control.input.readOnly = true;
-        editor.append(control.wrap);
-      }
+    footer.append(button(operating ? "취소" : "닫기", closeDialog));
+    if (remove) {
+      const details = node("dl", undefined, "readout");
+      details.append(
+        node("dt", "식재료"), node("dd", formatIngredientName(item.name)),
+        node("dt", "보유 수량"), node("dd", item.quantity_g != null
+          ? ingredientAmount(item.quantity_g, "g", " ") : ingredientAmount(item.quantity, item.unit, " ")),
+        node("dt", "보관일"), node("dd", storage?.date || "미확인"),
+      );
+      const action = button("재고에서 삭제", () => run(async () => {
+        await api.removeInventoryItem(item.id);
+        closeDialog();
+        inventoryMessage = `${item.displayName} 재고를 삭제했어요.`;
+      }), "primary");
+      action.disabled = !canWrite;
+      footer.append(action);
+      const message = operating ? note("이 입고 항목의 남은 수량을 재고 목록에서 삭제할까요?")
+        : connectionState("pending", "이 식재료를 삭제하는 기능은 연동 예정이에요.");
+      openDialog("식재료 삭제 확인", details, message, footer);
+      return;
     }
-    openDialog(remove ? "식재료 삭제 확인" : "식재료 수정", remove ? details : editor,
-      connectionState("pending", remove ? "이 식재료를 삭제하는 기능은 연동 예정이에요." : "기존 재고의 수량·단위·보관일 수정은 연동 예정이에요."), footer);
+    const form = node("form");
+    const editor = node("div", undefined, "scenario-controls");
+    const name = field("식재료명", { value: formatIngredientName(item.name) });
+    const quantity = field(`수량 (${operating ? item.unit : "g"})`, {
+      type: "number", min: 0, max: 1000000, step: "any",
+      value: (operating ? item.quantity : item.quantity_g) ?? "",
+    });
+    const received = field("보관일", { value: storage?.date || "미확인" });
+    name.input.readOnly = received.input.readOnly = true;
+    quantity.input.readOnly = !canWrite;
+    quantity.input.required = true;
+    const save = button("변경 저장", () => {}, "primary");
+    save.type = "submit";
+    save.disabled = !canWrite;
+    footer.append(save);
+    editor.append(name.wrap, quantity.wrap, received.wrap);
+    form.append(editor);
+    if (!operating) form.append(connectionState("pending", "기존 재고 수정은 연동 예정이에요."));
+    form.append(footer);
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (!canWrite) return;
+      run(async () => {
+        const value = quantity.input.valueAsNumber;
+        if (!(value > 0)) throw new Error("수량은 0보다 크게 입력해 주세요. 재고를 없애려면 삭제를 선택해 주세요.");
+        await api.updateInventoryQuantity(item.id, value);
+        closeDialog();
+        inventoryMessage = `${item.displayName} 재고 수량을 변경했어요.`;
+        await api.inventory();
+      });
+    };
+    openDialog("식재료 수정", form);
   }
   function showQuantityPreview(item) {
     const form=node('form'), output=node('div');
@@ -1860,7 +1923,7 @@
         if (capacity.input.value.trim() && !sameSavedCapacity) body.package_capacity=packageInput();
         const result=await api.previewUsage(item.id,body), c=result.conversion;
         output.replaceChildren(note(`입력한 사용량: ${c.original_quantity}${c.original_unit}`));
-        if (c.quantity!=null) output.append(note(`${c.quantity_status==='EXACT'?'':'약 '}${Number(c.quantity.toFixed(2))}${c.unit} · ${
+        if (c.quantity!=null) output.append(note(`${c.quantity_status==='EXACT'?'':'약 '}${ingredientAmount(c.quantity, c.unit)} · ${
           {EXACT:'확인된 수량',USER_ESTIMATED:'사용자 추정량',SYSTEM_ESTIMATED:'일반 환산표 추정량'}[c.quantity_status]}`));
         if (c.warning) output.append(note(c.warning));
         for (const assumption of c.assumptions || []) output.append(note(assumption));
@@ -1902,8 +1965,9 @@
       e.preventDefault();
       run(async () => {
         const saved = await api.addInventory(name.input.value.trim(), Number(qty.input.value), null, unit.input.value);
-        inventoryMessage = lgKini ? "식재료를 입고했어요." : `재고 항목 ${saved.inventory_item_id}을 등록했습니다.`;
-        Object.assign(inventoryView, inventoryDefaults);
+        inventoryMessage = lgKini || window.KINI_DB_CONTRACT === "lg_kini_v2"
+          ? "식재료를 입고했어요." : `재고 항목 ${saved.inventory_item_id}을 등록했습니다.`;
+        Object.assign(inventoryView, inventoryDefaults, { layout: inventoryView.layout });
         closeDialog();
         await api.inventory();
       });
@@ -1927,7 +1991,7 @@
         await api.inventory();
       });
     };
-    openDialog(`${formatIngredientName(item.name)} 출고`, note(`현재 ${item.quantity_g} g`), form);
+    openDialog(`${formatIngredientName(item.name)} 출고`, note(`현재 ${ingredientAmount(item.quantity_g, "g", " ")}`), form);
   }
   function openVisionConfirmation(event, ingredient) {
     const draft = api.visionConfirmation(event.event_id);
@@ -1935,7 +1999,7 @@
     const form = node('form');
     const qty = field('실제 측정 중량 (g)', { type: 'number', min: 0.001, max: 1000000, step: 'any', value: draft?.quantity_g ?? '' });
     const lots = (s.inventory?.items || []).filter(x => x.ingredient_id === ingredient.ingredient_id && x.quantity_g > 0);
-    const lot = field('출고할 실제 재고', { value: draft?.inventory_item_id || '', options: [['', '재고 선택'], ...lots.map(x => [x.id, `#${x.id} · ${x.quantity_g}g · ${storageDateLabel(x.received_at)}`])] });
+    const lot = field('출고할 실제 재고', { value: draft?.inventory_item_id || '', options: [['', '재고 선택'], ...lots.map(x => [x.id, `#${x.id} · ${ingredientAmount(x.quantity_g)} · ${storageDateLabel(x.received_at)}`])] });
     const check = checkbox('표준 재료·실제 중량과 입출고 방향을 확인했습니다');
     const save = button('재고 확정', () => {}, 'primary');
     save.disabled = false;
@@ -2002,27 +2066,35 @@
   function isIngredientImage(value) {
     return typeof value === "string" && /^\/static\/images\/ingredients\/[a-z0-9]+(?:-[a-z0-9]+)*\.webp$/.test(value);
   }
-  function stockRows(root) {
-    root.replaceChildren();
-    const state = inventoryState();
-    if (state) {
-      root.append(state);
-      return;
+  function inventoryCard(item) {
+    const card = node("li", undefined, "inventory-card");
+    const thumbnail = node("div", undefined, "inventory-thumbnail");
+    thumbnail.setAttribute("aria-hidden", "true");
+    thumbnail.append(node("span", undefined, "ui-icon icon-inventory"));
+    if (isIngredientImage(item.image_url)) {
+      const photo = node("img", undefined, "inventory-item-photo");
+      photo.alt = "";
+      photo.loading = "lazy";
+      photo.width = photo.height = 80;
+      photo.addEventListener("error", () => photo.remove(), { once: true });
+      photo.src = item.image_url;
+      thumbnail.append(photo);
     }
-    const query = inventoryView.query.trim().toLocaleLowerCase("ko-KR");
-    const items = s.inventory.items.map(item => ({ ...item, displayName: formatIngredientName(item.name) })).filter((item) =>
-      item.quantity_g !== 0 &&
-      [item.name, item.displayName].some(name => name.toLocaleLowerCase("ko-KR").includes(query)) &&
-      (inventoryView.category === "all" || inventoryCategory(item.category) === inventoryView.category),
-    ).map(item => ({ ...item, storage: storageInfo(item.received_at) }));
-    if (inventoryView.storageOrder === "oldest") items.sort(oldestStorageFirst);
-    const pages = Math.max(1, Math.ceil(items.length / 5));
-    inventoryView.page = Math.min(inventoryView.page, pages);
-    const start = (inventoryView.page - 1) * 5;
-    if (!items.length) {
-      root.append(connectionState("empty", "검색 조건에 맞는 식재료가 없어요."));
-      return;
-    }
+    card.append(thumbnail, node("strong", item.displayName), badge(item.storage?.label || "보관일 미확인"));
+    return card;
+  }
+  function compactInventoryColumns(grid) {
+    const styles = getComputedStyle(grid);
+    const gap = parseFloat(styles.columnGap);
+    const cardWidth = parseFloat(styles.getPropertyValue("--inventory-card-min-width"));
+    return Math.max(1, Math.floor((parseFloat(styles.width) + gap) / (cardWidth + gap)));
+  }
+  const inventoryResizeObserver = new ResizeObserver(([{ target }]) => {
+    const grid = $(".inventory-card-grid", target);
+    if (grid && compactInventoryColumns(grid) !== Number(grid.style.getPropertyValue("--inventory-card-columns")))
+      stockRows(target);
+  });
+  function inventoryTable(items) {
     const table = node("table", undefined, "inventory-table");
     const thead = node("thead"), labels = node("tr"), tbody = node("tbody");
     const columns = ["식재료명", "분류", "수량", "보관일", "관리"];
@@ -2034,25 +2106,13 @@
     const caption = node("caption", "보유 식재료 목록", "sr-only");
     table.append(caption, thead, tbody);
     thead.append(labels);
-    for (const item of items.slice(start, start + 5)) {
+    for (const item of items) {
       const row = node("tr");
-      const name = node("td", undefined, "item-name");
-      const label = node("span", undefined, "inventory-item-label");
-      if (isIngredientImage(item.image_url)) {
-        const photo = node("img", undefined, "inventory-item-photo");
-        photo.alt = "";
-        photo.loading = "lazy";
-        photo.width = photo.height = 48;
-        photo.addEventListener("error", () => photo.remove(), { once: true });
-        photo.src = item.image_url;
-        label.append(photo);
-      }
-      label.append(node("span", item.displayName));
-      name.append(label);
+      const name = node("td", item.displayName, "item-name");
       const category = node("td", inventoryCategory(item.category) || "미제공");
       const stockAmount = item.quantity_g == null
-        ? (lgKini ? `${item.quantity} ${item.unit} · 중량 미확인` : "중량 미확인")
-        : `${item.quantity_g} g`;
+        ? (lgKini ? `${ingredientAmount(item.quantity, item.unit, " ")} · 중량 미확인` : "중량 미확인")
+        : ingredientAmount(item.quantity_g, "g", " ");
       const quantity = node("td", stockAmount);
       const storage = node("td");
       if (item.storage) {
@@ -2080,6 +2140,8 @@
       for (const [label, action] of lgKini ? [controls[2]] : controls) {
         const control = button(label, action, "text-button");
         if (label !== "영양 조회") control.setAttribute("aria-label", `${item.displayName} ${label}`);
+        if ((label === "수정" || label === "삭제") && window.KINI_DB_CONTRACT === "lg_kini_v2")
+          control.disabled = busy || active() || s.session.role === "viewer";
         manage.append(control);
       }
       if (lgKini && item.unit === "g" && item.ingredient_id && item.quantity_g > 0)
@@ -2090,9 +2152,44 @@
       row.append(...cells);
       tbody.append(row);
     }
-    root.append(table);
+    return table;
+  }
+  function stockRows(root) {
+    root.replaceChildren();
+    const state = inventoryState();
+    if (state) {
+      root.append(state);
+      return;
+    }
+    const query = inventoryView.query.trim().toLocaleLowerCase("ko-KR");
+    const items = s.inventory.items.map(item => ({ ...item, displayName: formatIngredientName(item.name) })).filter((item) =>
+      item.quantity_g !== 0 &&
+      [item.name, item.displayName].some(name => name.toLocaleLowerCase("ko-KR").includes(query)) &&
+      (inventoryView.category === "all" || inventoryCategory(item.category) === inventoryView.category),
+    ).map(item => ({ ...item, storage: storageInfo(item.received_at) }));
+    if (!items.length) {
+      root.append(connectionState("empty", "검색 조건에 맞는 식재료가 없어요."));
+      return;
+    }
+    if (inventoryView.storageOrder === "oldest") items.sort(oldestStorageFirst);
+    let grid = null;
+    if (inventoryView.layout === "compact") {
+      grid = node("ul", undefined, "inventory-card-grid");
+      grid.setAttribute("role", "list");
+      root.append(grid);
+    }
+    const columns = grid ? compactInventoryColumns(grid) : 0;
+    const pageSize = grid ? columns * 2 : 5;
+    const pages = Math.ceil(items.length / pageSize);
+    inventoryView.page = Math.min(inventoryView.page, pages);
+    const start = (inventoryView.page - 1) * pageSize;
+    const visibleItems = items.slice(start, start + pageSize);
+    if (grid) {
+      grid.style.setProperty("--inventory-card-columns", columns);
+      grid.append(...visibleItems.map(inventoryCard));
+    } else root.append(inventoryTable(visibleItems));
     const pagination = node("div", undefined, "pagination");
-    const range = node("span", `${start + 1}–${Math.min(start + 5, items.length)} / ${items.length}개`, "data-note");
+    const range = node("span", `${start + 1}–${start + visibleItems.length} / ${items.length}개`, "data-note");
     const change = (label, step, disabled) => {
       const control = button(label, () => {
         inventoryView.page += step;
@@ -2121,6 +2218,7 @@
     const available = new Set((s.inventory?.items || []).filter(item => item.quantity_g !== 0)
       .map(item => inventoryCategory(item.category)).filter(Boolean));
     const list = node("div", undefined, "inventory-list");
+    list.id = "inventory-results";
     list.setAttribute("aria-live", "polite");
     const filters = (label, key, options) => {
       const group = node("div", undefined, "button-row filters");
@@ -2129,16 +2227,22 @@
       for (const [value, title] of options) {
         const filter = button(title, () => {
           inventoryView[key] = value;
-          inventoryView.page = 1;
+          if (key !== "layout") inventoryView.page = 1;
           for (const choice of group.children) choice.setAttribute("aria-pressed", String(choice === filter));
           stockRows(list);
         }, "filter");
         filter.disabled = busy;
         filter.setAttribute("aria-pressed", String(inventoryView[key] === value));
+        filter.setAttribute("aria-controls", list.id);
         group.append(filter);
       }
       return group;
     };
+    const cardHeading = node("div", undefined, "inventory-card-heading");
+    const viewSwitch = filters("식재료 보기 방식", "layout", [["compact", "간단히 보기"], ["detail", "상세보기"]]);
+    viewSwitch.classList.add("inventory-view-switch");
+    cardHeading.append(card.firstElementChild, viewSwitch);
+    card.prepend(cardHeading);
     const categoryFilters = filters("식재료 분류", "category", [["all", "전체"], ...Array.from(available, category => [category, category])]);
     const storageOrder = filters("보관일 정렬", "storageOrder", [["default", "기본 순서"], ["oldest", "오래 보관한 순"]]);
     search.input.oninput = () => {
@@ -2152,19 +2256,14 @@
       card.append(note("분류가 등록된 식재료가 없어요. 재료 이름으로 검색할 수 있어요."));
     card.append(list);
     stockRows(list);
-    if (s.inventory?.items.some(item => item.quantity_g !== 0 && isIngredientImage(item.image_url))) {
-      const credits = node("a", "식재료 사진 출처", "data-note");
-      credits.href = "/static/images/ingredients/credits.html";
-      credits.target = "_blank";
-      credits.rel = "noopener";
-      card.append(credits);
+    inventoryResizeObserver.observe(list);
+    if (!lgKini) {
+      const actions = node("div", undefined, "button-row");
+      const tools = node("details", undefined, "options");
+      tools.append(node("summary", "기타 식재료 도구"), button("재고에 대해 질문", showStockQuestion));
+      actions.append(tools);
+      card.append(actions);
     }
-    const actions = node("div", undefined, "button-row");
-    actions.append(button("재고 새로고침", () => run(() => api.inventory())));
-    const tools = node("details", undefined, "options");
-    tools.append(node("summary", "기타 식재료 도구"), button("재고에 대해 질문", showStockQuestion));
-    if (!lgKini) actions.append(tools);
-    card.append(actions);
     if (s.inventoryStatus === 'ready') pendingVision(root);
   }
   function showNutrition(item) {
@@ -3280,6 +3379,7 @@
   }
 
   function render() {
+    inventoryResizeObserver.disconnect();
     if (!s.session)
       Object.assign(recommendationConversation, { requestId: null, turns: [], question: "", draft: null });
     profileOptionsOpen = $("#profile-options")?.open ?? profileOptionsOpen;
