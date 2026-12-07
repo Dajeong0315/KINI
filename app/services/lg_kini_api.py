@@ -444,14 +444,18 @@ def period():
 @api.get('/api/meal-records')
 @scoped
 def meal_records(repo,account):
+    from .lg_kini_catalog_meals import external_records
+    from .lg_kini_reporting import hydrate
+
     start,end=period(); mid=request.args.get('member_id')
     if mid: repo.members([mid])
-    rows=repo.meals(str(start),str(end),[mid] if mid else None)
-    from .lg_kini_reporting import hydrate
-    rows=[r for r in reversed(rows) if r['status']=='confirmed']
     limit=min(100,max(1,int(request.args.get('limit',20)))); offset=max(0,int(request.args.get('offset',0)))
     people={p['id']:p for p in repo.members()}
-    return jsonify(household_id=repo.account_id,records=[hydrate(repo,r,people) for r in rows[offset:offset+limit]],
+    rows=[hydrate(repo,r,people) for r in reversed(repo.meals(str(start),str(end),[mid] if mid else None))
+          if r['status']=='confirmed']
+    rows.extend(external_records(repo.db,repo.account_id,start,end,member_id=mid))
+    rows.sort(key=lambda row: (row['meal_date'],row['eaten_at']),reverse=True)
+    return jsonify(household_id=repo.account_id,records=rows[offset:offset+limit],
         total=len(rows),offset=offset,limit=limit,has_more=offset+limit<len(rows))
 
 
@@ -460,7 +464,13 @@ def meal_records(repo,account):
 @scoped
 def meal_detail(repo,account,record_id):
     row=repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND id=?',(repo.account_id,uid(record_id))).fetchone()
-    if not row: raise PermissionError()
+    if not row:
+        if request.method == 'GET' and not request.path.endswith('/feedback'):
+            from .lg_kini_catalog_meals import external_records
+            outside=external_records(repo.db,repo.account_id,record_id=record_id)
+            if outside:
+                return jsonify(outside[0])
+        raise PermissionError()
     if request.path.endswith('/feedback') and request.method=='GET':
         return jsonify(feedback=obj(row['feedback']) or None)
     if request.method=='POST':

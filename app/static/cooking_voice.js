@@ -2,6 +2,13 @@
 (() => {
   const microphoneOptions = { audio: { echoCancellation: true, noiseSuppression: true } };
   const formats = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"];
+  const stageLabels = {
+    connecting: "음성 안내 연결 중…",
+    transcribing: "음성 인식 중",
+    checking_conditions: "조건 확인 중",
+    preparing_audio: "안내 소리 준비 중",
+    playing_audio: "안내 소리 준비 중",
+  };
 
   window.createCookingVoice = function ({
     transport, apiRequest, recipeExternalId, cookingSessionId, onStatus, onEnd, onUnauthorized, onTranscript,
@@ -44,13 +51,13 @@
       chunks = [];
     }
 
-    function fail(error) {
+    function fail(error, stage) {
       if (!isActive()) return;
       stop();
       if (error?.status === 401) {
         onUnauthorized();
       } else if (onError) {
-        onError(error);
+        onError(error, stage);
       } else if (["NotAllowedError", "SecurityError", "NotFoundError"].includes(error?.name)) {
         onStatus("마이크를 사용할 수 없어요. 권한을 확인하거나 화면의 조리 순서를 이용해 주세요.", "", true);
       } else {
@@ -59,8 +66,9 @@
     }
 
     function listen() {
-      if (timer || !isActive()) return;
+      if (!isActive()) return;
       if (!speaking) onStatus(state?.mode === "paused" ? "재개 명령 대기 중" : "듣는 중", answer);
+      if (timer) return;
       let started = 0, lastSpeech = 0, speechSince = 0;
       timer = setInterval(() => {
         analyser.getFloatTimeDomainData(samples);
@@ -116,12 +124,9 @@
       // Android may suspend output while the microphone/network turn runs.
       // Scheduling a source in that state succeeds but produces no sound.
       if (context.state !== 'running') {
-        onStatus('안내 소리 준비 중', answer);
-        const error = new Error('Local audio playback could not resume.');
-        error.name = 'AudioPlaybackError';
-        try { await context.resume(); } catch { throw error; }
+        await context.resume();
         if (!isActive()) return;
-        if (context.state !== 'running') throw error;
+        if (context.state !== 'running') throw new Error('Local audio playback could not resume.');
       }
       player = context.createBufferSource();
       player.buffer = buffer;
@@ -142,28 +147,26 @@
       // Only OS/browser voices explicitly marked local. Never use a remote
       // speech service as an implicit fallback for private condition dialogue.
       const voice = window.speechSynthesis?.getVoices().find(v => v.localService===true && /^ko(?:-|$)/i.test(v.lang));
-      if (!voice || !window.SpeechSynthesisUtterance || !answer) {
-        afterPlayback(shouldListen);
-        return;
-      }
+      if (!voice || !window.SpeechSynthesisUtterance || !answer) return false;
       spoken = new window.SpeechSynthesisUtterance(answer);
       const epoch=++playbackEpoch;
       speaking=true;
       spoken.voice = voice;
       spoken.lang = voice.lang;
-      spoken.onend = spoken.onerror = () => {
+      spoken.onend = () => {
         if (epoch!==playbackEpoch || !isActive()) return;
         spoken = null;
         afterPlayback(shouldListen);
       };
-      try {
-        window.speechSynthesis.speak(spoken);
-        onStatus("음성 안내 중", answer);
-        if (allowInterruption && shouldListen) listen();
-      } catch {
+      spoken.onerror = () => {
+        if (epoch!==playbackEpoch || !isActive()) return;
         spoken = null;
-        afterPlayback(shouldListen);
-      }
+        fail(new DOMException('Local speech playback failed.', 'AudioPlaybackError'), 'playing_audio');
+      };
+      window.speechSynthesis.speak(spoken);
+      onStatus("음성 안내 중", answer);
+      if (allowInterruption && shouldListen) listen();
+      return true;
     }
 
     function handleRecording() {
@@ -175,8 +178,16 @@
     }
 
     async function runTurn(action, recording) {
-      onStatus(action === "start" ? "음성 안내 연결 중…" : "음성을 확인하는 중…", answer);
-      timeout = setTimeout(() => fail(new Error("Voice API timed out.")), Math.min(60000,Math.max(1000,turnTimeoutMs)));
+      let stage;
+      function setStage(next) {
+        if (stage === next || !isActive() || !Object.hasOwn(stageLabels, next)) return;
+        const changed = stageLabels[stage] !== stageLabels[next];
+        stage = next;
+        clearTimeout(timeout);
+        timeout = setTimeout(() => fail(new DOMException('Voice request timed out.', 'TimeoutError'), stage),
+          Math.min(60000, Math.max(1000, turnTimeoutMs)));
+        if (changed) onStatus(stageLabels[stage], answer);
+      }
       let transcriptShown = false;
       let turnPending = true;
       const publishTranscript = onTranscript && action === "utterance" ? value => {
@@ -187,20 +198,25 @@
         onTranscript(text);
       } : undefined;
       try {
+        setStage(action === 'start' ? 'connecting' : 'transcribing');
         const reply = await transport({
           action, recipeExternalId, cookingSessionId, state, recording, signal: request.signal, apiRequest,
+          onStage: next => { if (turnPending) setStage(next); },
           ...(publishTranscript ? { onTranscript: publishTranscript } : {}),
         });
         if (!isActive()) return;
         publishTranscript?.(reply.transcript);
+        turnPending = false;
         state = reply.state;
         answer = reply.answer || "";
         const shouldListen = reply.audio?.listen === true && state?.mode !== 'ended';
+        if (reply.speech || reply.audio?.local_text) setStage('playing_audio');
         if (reply.speech) await play(reply.speech, shouldListen);
-        else if (reply.audio?.local_text) speakLocal(shouldListen);
+        else if (reply.audio?.local_text && speakLocal(shouldListen)) return;
+        else if (reply.speechUnavailable) fail(new Error('Speech synthesis failed.'), 'preparing_audio');
         else afterPlayback(shouldListen);
       } catch (error) {
-        fail(error);
+        fail(stage === 'playing_audio' ? new DOMException('Audio playback failed.', 'AudioPlaybackError') : error, stage);
       } finally {
         turnPending = false;
         clearTimeout(timeout);

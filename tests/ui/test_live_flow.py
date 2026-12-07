@@ -258,7 +258,7 @@ def test_reports_failure_retry_and_expired_session_do_not_show_old_totals(live,b
     assert page.locator('[data-view=report] [data-status=empty]').first.is_visible()
 
 
-def test_published_recipes_are_visible_on_menu_screen(live, browser_page):
+def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, browser_page):
     from app.services.catalog_repository import publish, stage, validate
     from app.services.recommendation_repository import open_db
 
@@ -286,21 +286,42 @@ def test_published_recipes_are_visible_on_menu_screen(live, browser_page):
     def add_recipe_estimate(route):
         response = route.fetch()
         payload = response.json()
-        items = payload['items'] if 'items' in payload else [payload['item']]
-        for item in items:
-            if item['external_id'] == 'R1':
-                item['estimated_cook_time_minutes'] = 65
+        payload['item']['estimated_cook_time_minutes'] = 65
         route.fulfill(response=response, json=payload)
 
-    page.route(lambda url: url in (
-        f'{base}/api/data/catalog/recipes?offset=0', f'{base}/api/data/catalog/recipes/R1',
-    ), add_recipe_estimate)
-    page.goto(base + '/fridge#recommend')
+    inventory_requests = []
+    browsing_requests = []
+
+    def inventory_candidates(route):
+        inventory_requests.append(route.request.url)
+        items = {'matched': [], 'missing': [], 'unverified': []}
+        route.fulfill(json={'catalog_available': True,
+            'ready': [{**items, 'external_id': 'R1', 'name': '재고 충족 메뉴'}],
+            'needs_review': [{**items, 'external_id': 'R2', 'name': '재료 확인 메뉴',
+                              'missing': [{'name': '양배추', 'missing_g': 40}]}]})
+
+    page.on('request', lambda request: browsing_requests.append(request.url)
+            if request.url.split('?', 1)[0] == base + '/api/data/catalog/recipes' else None)
+    page.route('**/api/data/inventory/recipes', inventory_candidates)
+    page.route(f'{base}/api/data/catalog/recipes/R1', add_recipe_estimate)
+    page.goto(base + '/fridge?recipe=R1#recommend')
     sign_in(page)
-    catalog = page.get_by_role('heading', name='식약처 레시피', exact=True).locator('..')
-    assert catalog.locator('img').get_attribute('src') == photo
-    assert catalog.get_by_text(estimate_label, exact=True).is_visible()
-    catalog.get_by_role('button', name='공개 레시피 1 조리법 보기', exact=True).click()
+    assert page.get_by_role('heading', name='식약처 레시피', exact=True).count() == 0
+    ready = page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).locator('..')
+    review = page.get_by_text('재료가 부족하거나 확인이 필요한 메뉴', exact=True).locator('..')
+    assert ready.get_attribute('open') is None and review.get_attribute('open') is None
+    assert inventory_requests == []
+    ready.locator('summary').click()
+    ready.get_by_role('heading', name='재고 충족 메뉴').wait_for()
+    assert not review.get_by_role('heading', name='재료 확인 메뉴').is_visible()
+    review.locator('summary').click()
+    assert review.get_by_text('부족한 재료 · 양배추 40g', exact=True).is_visible()
+    assert ready.get_by_role('heading', name='재료 확인 메뉴').count() == 0
+    assert len(inventory_requests) == 1
+    ready.locator('summary').click()
+    assert ready.get_attribute('open') is None
+
+    page.get_by_role('button', name='공유받은 레시피 보기', exact=True).click()
     dialog = page.get_by_role('dialog')
     dialog.get_by_text('두부 100g', exact=True).wait_for()
     assert dialog.get_by_text(estimate_label, exact=True).is_visible()
@@ -311,9 +332,7 @@ def test_published_recipes_are_visible_on_menu_screen(live, browser_page):
     assert dialog.get_by_role('img', name='공개 레시피 1 완성 사진', exact=True).get_attribute('src') == photo
     assert dialog.get_by_role('button', name='조리 시작', exact=True).count() == 0
     page.keyboard.press('Escape')
-    catalog.get_by_role('button', name='다음 레시피', exact=True).click()
-    catalog.get_by_role('heading', name='공개 레시피 7', exact=True).wait_for()
-    assert catalog.get_by_role('button', name='다음 레시피', exact=True).is_disabled()
+    assert browsing_requests == []
     assert page.locator('.recipe-option').count() == 0
     assert page.request.get(base + '/api/data/catalog/recipes?member_id=3').status == 400
 
@@ -369,9 +388,10 @@ def install_test_voice_capture(page):
             disconnect() { voice.playing = 0; },
             start() {
               voice.playing++;
+              voice.finishPlayback = () => { voice.playing--; this.onended?.(); };
               if (voice.playing === 1 && !voice.welcomeHeard) {
                 voice.welcomeHeard = true;
-                setTimeout(() => { voice.playing--; this.onended(); }, 10);
+                setTimeout(voice.finishPlayback, 10);
               }
             },
           };
@@ -479,17 +499,25 @@ def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,bro
     monkeypatch.setitem(main.app.config,'B_STT_TRANSCRIBER',lambda _:utterance['text'])
     monkeypatch.setitem(main.app.config,'B_REFINEMENT_PARSER',lambda *_:dict(
         clarification='none',cook_time_limit_minutes=20,required_ingredients=['두부'],nutrition_focus=['higher_fiber']))
+    monkeypatch.setitem(main.app.config, 'B_TTS_SYNTHESIZER', lambda _: b'synthetic audio')
     base,_=live;page=browser_page
     install_test_voice_capture(page)
     page.add_init_script("if (window.speechSynthesis) window.speechSynthesis.getVoices=()=>[];")
     posts=[]
     page.on('request',lambda r:posts.append(r.post_data_json) if r.method=='POST' and r.url.endswith('/api/recommendations') else None)
+    def check_stage(route, label):
+        assert page.locator('#menu-voice-toggle').inner_text().strip() == f'{label} · 중지'
+        route.continue_()
+    page.route('**/api/recommendations/transcribe?*', lambda route: check_stage(route, '음성 인식 중'))
+    page.route('**/api/recommendations/refine', lambda route: check_stage(route, '조건 확인 중'))
+    page.route('**/api/recommendations/speech', lambda route: check_stage(route, '안내 소리 준비 중'))
     open_recommend(page,base,from_home=True)
     page.get_by_role('button',name='음성으로 메뉴 변경',exact=True).click()
     page.get_by_role('button',name='듣는 중 · 중지',exact=True).wait_for()
     page.evaluate('''() => {window.testCookingVoice.speaking=true;
       setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
     page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).wait_for()
+    page.get_by_role('button',name='듣는 중 · 중지',exact=True).wait_for()
     assert len(posts)==1
     assert page.get_by_label('조리 제한 시간 (분)').input_value()=='30'
     utterance['text']='네'
@@ -497,11 +525,67 @@ def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,bro
         page.evaluate('''() => {window.testCookingVoice.speaking=true;
           setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
     assert changed.value.status==201
+    page.get_by_role('button',name='음성 안내 중 · 중지',exact=True).wait_for()
+    page.evaluate('window.testCookingVoice.finishPlayback()')
     page.get_by_role('button',name='음성으로 메뉴 변경',exact=True).wait_for()
     assert len(posts)==2 and posts[-1]['required_ingredients']==['두부']
     assert posts[-1]['nutrition_focus']==['higher_fiber'] and posts[-1]['excluded_recipe_ids']==[]
     assert page.get_by_label('조리 제한 시간 (분)').input_value()=='20'
     assert page.evaluate('window.testCookingVoice.stopped')==1
+
+
+def test_menu_voice_failures_keep_visible_recommendations_and_draft(live, browser_page):
+    base, _ = live
+    page = browser_page
+    install_test_voice_capture(page)
+    page.add_init_script('window.speechSynthesis.getVoices = () => [];')
+    open_recommend(page, base, from_home=True)
+    results = page.locator('.recommendation-results .recipe-option h3')
+    initial = results.all_text_contents()
+    assert initial
+
+    def speak():
+        page.get_by_role('button', name='음성으로 메뉴 변경', exact=True).click()
+        page.get_by_role('button', name='듣는 중 · 중지', exact=True).wait_for()
+        page.evaluate('''() => { window.testCookingVoice.speaking = true;
+          setTimeout(() => { window.testCookingVoice.speaking = false; }, 180); }''')
+
+    transcripts = '**/api/recommendations/transcribe?*'
+    page.route(transcripts, lambda route: route.fulfill(status=503, json={'error': 'unavailable'}))
+    speak()
+    page.get_by_text('음성을 인식하지 못했어요. 다시 말씀해 주세요.', exact=True).wait_for()
+    assert results.all_text_contents() == initial
+    page.unroute(transcripts)
+
+    def transcribe(route):
+        request_id = int(route.request.url.rsplit('=', 1)[-1])
+        route.fulfill(json={'source_request_id': request_id, 'transcript': '두부 넣고 20분으로'})
+
+    draft = {'cook_time_limit_minutes': 20, 'purchase_allowed': True,
+             'required_ingredients': ['두부'], 'excluded_ingredients': [], 'nutrition_focus': []}
+    refinements = '**/api/recommendations/refine'
+    page.route(transcripts, transcribe)
+    page.route(refinements, lambda route: route.fulfill(json={
+        'source_request_id': route.request.post_data_json['request_id'],
+        'status': 'conditions_proposed', 'conditions': draft,
+    }))
+    page.route('**/api/recommendations/speech', lambda route: route.fulfill(status=503, json={'error': 'unavailable'}))
+    speak()
+    page.get_by_text('안내 소리를 준비하지 못했어요. 화면에서 변경 조건을 확인해 주세요.', exact=True).wait_for()
+    page.get_by_role('button', name='이 조건으로 다시 추천', exact=True).wait_for()
+    assert results.all_text_contents() == initial
+    page.unroute(refinements)
+
+    def delayed(route):
+        assert route.request.post_data_json['pending_conditions'] == draft
+        route.fulfill(status=504, json={'error': 'timeout'})
+
+    page.route(refinements, delayed)
+    speak()
+    page.get_by_text('조건 확인이 지연됐어요.', exact=False).wait_for()
+    assert page.get_by_role('button', name='이 조건으로 다시 추천', exact=True).is_visible()
+    assert page.get_by_label('조리 제한 시간 (분)').input_value() == '30'
+    assert results.all_text_contents() == initial
 
 
 @pytest.mark.parametrize('device, extra_ingredients', [
@@ -541,7 +625,9 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
             writes.append(request.url)
 
     page.on('request', capture_write)
-    inventory = page.get_by_role('heading', name='냉장고 속 재료로 만들 수 있는 메뉴').locator('..')
+    group = '재료가 부족하거나 확인이 필요한 메뉴' if extra_ingredients else '냉장고 속 재료로 만들 수 있는 메뉴'
+    inventory = page.get_by_text(group, exact=True).locator('..')
+    inventory.locator('summary').click()
     inventory.get_by_role('button', name='두부찜 조리법 보기').click()
     dialog = page.get_by_role('dialog')
     dialog.get_by_text(ingredients, exact=True).wait_for()
@@ -743,7 +829,8 @@ def test_real_api_cooking_and_saved_nutrition(live, browser_page, tmp_path, monk
         links.write_text(json.dumps({'version': 1, 'links': [link]}), encoding='utf-8')
         monkeypatch.setattr(recipe_instructions, 'LINKS', links)
         open_recommend(page, base)
-        stock = page.get_by_role('heading', name='냉장고 속 재료로 만들 수 있는 메뉴').locator('..')
+        stock = page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).locator('..')
+        stock.locator('summary').click()
         stock.get_by_role('button', name=f'{recipe_name} 조리법 보기').click()
         page.get_by_label('사용할 재료·분량과 알레르기 조건을 확인했습니다').check()
     else:
@@ -1020,7 +1107,7 @@ def test_daily_needs_keep_profile_targets_and_inventory_menu(live, browser_page)
     page.get_by_role('button', name='이 구성원 메뉴 추천', exact=True).wait_for()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.locator('[data-view-link=recommend]:visible').first.click()
-    page.get_by_role('heading', name='냉장고 속 재료로 만들 수 있는 메뉴', exact=True).wait_for()
+    page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).wait_for()
 
 
 def test_inventory_registration_uses_normalization_without_replacing_legacy_stock(live,browser_page):
@@ -1188,7 +1275,8 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
             assert page.get_by_role('table').get_by_text('기록 없음', exact=True).count() > 0
             assert page.get_by_role('heading', name='가족 맞춤 영양 보완 메뉴', exact=True).count() == 0
         elif screen == 'recommend':
-            assert page.get_by_role('heading', name='냉장고 속 재료로 만들 수 있는 메뉴', exact=True).is_visible()
+            stock = page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).locator('..')
+            assert stock.locator('summary').is_visible() and stock.get_attribute('open') is None
             assert page.locator('.recipe-option').count() == 0
 
     page.route('**/api/data/inventory', lambda route: route.fulfill(status=500, json={'error': 'test failure'}))

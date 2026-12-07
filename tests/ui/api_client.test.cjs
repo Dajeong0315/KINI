@@ -502,25 +502,32 @@ test("refinement keeps old menus until applying and new conditions reset more ex
 
 test("default voice asks needs, proposes a draft, and recommends only after spoken confirmation", async () => {
   let text='별로야', refineCalls=0, recommendCalls=0;
-  const transcripts = [];
+  const transcripts = [], stages = [];
   const draft={cook_time_limit_minutes:20,purchase_allowed:true,required_ingredients:['두부'],
     excluded_ingredients:['새우'],nutrition_focus:['higher_fiber']};
   const {api,calls}=await signedInClient(path => {
-    if (path==='/api/recommendations/speech') return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
-    if (path.startsWith('/api/recommendations/transcribe?')) return response({source_request_id:1,transcript:text});
+    if (path==='/api/recommendations/speech') {
+      assert.equal(stages.at(-1), 'preparing_audio');
+      return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    }
+    if (path.startsWith('/api/recommendations/transcribe?')) {
+      assert.equal(stages.at(-1), 'transcribing');
+      return response({source_request_id:1,transcript:text});
+    }
     if (path==='/api/recommendations/refine') {
       assert.equal(transcripts.at(-1), text);
+      assert.equal(stages.at(-1), 'checking_conditions');
       return response(++refineCalls===1
         ? {source_request_id:1,status:'clarification_required',question:'어떤 점을 바꿀까요?'}
         : {source_request_id:1,status:'conditions_proposed',conditions:draft});
     }
-    recommendCalls++;
+    if (++recommendCalls > 1) assert.equal(stages.at(-1), 'checking_conditions');
     return response({...success,request_id:recommendCalls,participant_ids:[3,4]});
   });
   await api.recommend({});
   const previous=api.state.result;
   const turn={recording:new Blob(['synthetic audio'],{type:'audio/webm'}),signal:new AbortController().signal,
-    onTranscript: transcript => transcripts.push(transcript)};
+    onTranscript: transcript => transcripts.push(transcript), onStage: stage => stages.push(stage)};
   const first=await api.recommendByVoice(undefined,{},turn);
   assert.equal(first.answer,'어떤 점을 바꿀까요?');
   assert.equal(first.audio.listen,true);
@@ -535,6 +542,7 @@ test("default voice asks needs, proposes a draft, and recommends only after spok
   const third=await api.recommendByVoice(undefined,{}, {...turn,state:second.state});
   assert.equal(third.audio.listen,false);
   assert.deepEqual(transcripts, ['별로야', '20분 안에 두부 넣고 식이섬유 많은 것으로', '좋아']);
+  assert.deepEqual(stages, Array(3).fill(['transcribing', 'checking_conditions', 'preparing_audio']).flat());
   assert.equal(api.state.result.request_id,2);
   assert.equal(refineCalls,2);
   const changed=calls.filter(call => call.path==='/api/recommendations').at(-1);
@@ -611,7 +619,7 @@ test('revised contract keeps UUID sessions and opaque recipe IDs through spoken 
 
 test("cancelled transcription never calls refinement or replaces current menus", async () => {
   let release,refined=0;
-  const transcripts = [];
+  const transcripts = [], stages = [];
   const {api}=await signedInClient(path => {
     if (path.startsWith('/api/recommendations/transcribe?')) return new Promise(resolve => {release=resolve;});
     if (path==='/api/recommendations/refine') refined++;
@@ -620,12 +628,13 @@ test("cancelled transcription never calls refinement or replaces current menus",
   await api.recommend({});
   const before=api.state.result,controller=new AbortController();
   const pending=api.recommendByVoice(undefined,{}, {recording:new Blob(['audio'],{type:'audio/webm'}),signal:controller.signal,
-    onTranscript: transcript => transcripts.push(transcript)});
+    onTranscript: transcript => transcripts.push(transcript), onStage: stage => stages.push(stage)});
   controller.abort();
   release(response({source_request_id:1,transcript:'20분'}));
   await assert.rejects(pending);
   assert.equal(refined,0);
   assert.deepEqual(transcripts, []);
+  assert.deepEqual(stages, ['transcribing']);
   assert.equal(api.state.result,before);
 });
 
@@ -853,7 +862,10 @@ test('stored text and voice share a server revision only after explicit notice s
   await api.refineRecommendation('20분으로 해줘');
   assert.equal(calls.at(-1).body.base_revision,0);
   const previous=api.state.result;
-  await api.recommendByVoice(undefined,conditions,{recording:new Blob(['synthetic']),signal:new AbortController().signal});
+  const stages=[];
+  await api.recommendByVoice(undefined,conditions,{recording:new Blob(['synthetic']),signal:new AbortController().signal,
+    onStage:stage=>stages.push(stage)});
+  assert.deepEqual(stages,['transcribing','checking_conditions','preparing_audio']);
   const writes=calls.filter(call=>call.path.endsWith('/turns'));
   assert.equal(writes[1].body.base_revision,1);
   assert.equal(writes[1].body.input_mode,'voice');
@@ -1010,4 +1022,32 @@ test('a manual retry rejected with 400 releases the original pending payload for
  assert.equal(api.state.recommendationConversation.pending,null);
  await api.refineRecommendation('30분으로 해줘');
  assert.equal(api.state.recommendationConversation.pending,null);
+});
+
+test('external meal nutrition uses the authenticated routes for the active DB contract', async () => {
+  const foodRef = {food_id: 'test-food', release_id: '10000000-0000-4000-8000-000000000001'};
+  for (const operating of [false, true]) {
+    const household = operating ? '10000000-0000-4000-8000-000000000003' : 1;
+    const member = operating ? '10000000-0000-4000-8000-000000000004' : 3;
+    const prefix = operating ? '/api/external-meals/catalog' : '/api/external-meals';
+    const {api, calls} = client(path => {
+      if (path === '/api/auth/login') return response({
+        access_token: 'synthetic-token', expires_at: Date.now() / 1000 + 1200, household_id: household, role: 'owner',
+      });
+      if (path === `/api/households/${household}`) return response({id: household, members: [{id: member}]});
+      return response({});
+    }, operating ? {KINI_DB_CONTRACT: 'lg_kini_v2'} : {}, {lgKini: !operating});
+    await api.login('synthetic', 'synthetic-password', household);
+    await api.identifyExternalMeal(new Blob(['image'], {type: 'image/jpeg'}));
+    assert.equal(calls.at(-1).path, prefix + '/identify');
+    assert.equal(calls.at(-1).headers['Content-Type'], 'image/jpeg');
+    await api.externalMealNutrition('비빔밥', foodRef, new AbortController().signal);
+    assert.deepEqual(calls.at(-1).body, {menu_name: '비빔밥', food_ref: foodRef});
+    assert.equal(calls.at(-1).path, prefix + '/nutrition');
+    const portions = [{member_id: member, amount: 200, unit: 'g', source: 'user_entered'}];
+    await api.saveExternalMeal({menu_name: '비빔밥', participant_ids: [member], portions, food_ref: foodRef});
+    assert.deepEqual(calls.at(-1).body.portions, portions);
+    assert.equal(calls.at(-1).path, prefix + (operating ? '/records' : ''));
+    assert.equal(calls.at(-1).headers.Authorization, 'Bearer synthetic-token');
+  }
 });

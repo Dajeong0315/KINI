@@ -26,6 +26,8 @@
 
 [20261204120000_kini_external_meals.sql](20261204120000_kini_external_meals.sql)은 날짜 기준 외식 기록과 참여자 테이블을 생성하고 `kini_app`에 가구별 조회·등록 권한을 부여한다. LG_KINI의 Supabase 마이그레이션 이력에는 `20261204120000`으로 등록했다. [외식 기록 API](../../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#api-lg-kini-02--앱-외식-기록)
 
+**TBL-LGK-EXT-01 · 외식 섭취 영양**은 [외식 기록 API](../../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#api-lg-kini-02--앱-외식-기록)의 후속 항목이다. [20261204173000_kini_external_meal_nutrition.sql](20261204173000_kini_external_meal_nutrition.sql)은 부모 기록에 선택한 음식 영양 기준을, 구성원 행에 먹은 양·입력 근거·환산 영양값을 보존할 수 있도록 두 선택 컬럼을 추가한다. 기존 행은 유지되며 같은 가구 범위의 SELECT·INSERT 정책을 사용한다. 2026-12-04 공유 LG_KINI의 SQL Editor에서 두 컬럼을 추가하고 정보 스키마로 확인했다.
+
 [20261203120000_kini_app_access.sql](20261203120000_kini_app_access.sql)은 이미 생성된 `kini_app` 역할의 로그인 조회, 가구별 가족·재고 접근, 카탈로그와 기록 조회 권한을 정의한다. 새 LG_KINI에 등록한 이력 `20261203120000`을 확인한다. 실행 설정은 [로컬 미리보기 인수인계](../../docs/02_기술문서/86_LG_KINI_DB_인수인계.md#scr-lg-kini-01--로컬-미리보기-이원준-2026-12-03)에 있다.
 
 ## TBL-LGK-INGREDIENT-IMAGE-01 · 식재료 사진 URL
