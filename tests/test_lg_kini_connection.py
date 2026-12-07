@@ -318,11 +318,13 @@ def test_lg_kini_tables_and_stock_transactions(monkeypatch):
     assert [entry["external_id"] for entry in matching["ready"]] == [recipe_id]
     assert matching["ready"][0]["matched"] == [{"name": name, "needed_g": 50}]
     assert matching["ready"][0]["missing"] == matching["ready"][0]["unverified"] == []
+    assert matching["ready"][0]["ambient"] == [pantry]
     assert [entry["external_id"] for entry in matching["needs_review"]] == [short_recipe_id]
     assert matching["needs_review"][0]["missing"] == [
-        {"name": name, "missing_g": 10, "available_g": 60},
-        {"name": frozen, "missing_g": 40, "available_g": 0},
+        {"name": name, "storage_type": "refrigerated", "missing_g": 10, "available_g": 60},
+        {"name": frozen, "storage_type": "frozen", "missing_g": 40, "available_g": 0},
     ]
+    assert matching["needs_review"][0]["ambient"] == [pantry]
     assert matching["needs_review"][0]["unverified"] == ["미분류 양념 식자재 정보 확인 필요"]
 
     conditions = {"household_id": str(account_a), "participant_ids": [str(safe_member_id)], "meal_type": "dinner",

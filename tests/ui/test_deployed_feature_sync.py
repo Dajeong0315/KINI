@@ -26,6 +26,10 @@ def test_deployed_nutrition_filters_recipes_and_session(route, width):
         page.get_by_role('button', name='로그인', exact=True).click()
         page.locator('body[aria-busy=false]').wait_for()
         page.locator('[data-view-link=inventory]:visible').first.click()
+        page.locator('body[aria-busy=false]').wait_for()
+        detail = page.get_by_role('button', name='상세보기', exact=True)
+        if detail.is_visible():
+            detail.click()
         # Both reported ingredients must show facts and their measurement basis.
         for name in ('당근', '백미'):
             row = page.locator('[data-view=inventory] tr').filter(has_text=name).first

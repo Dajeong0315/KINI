@@ -172,6 +172,7 @@
       state.receipts = [];
       state.recentMeals = { status: "idle", records: [] };
       state.substitutions = null;
+      incoming = null;
       outgoing = null;
     }
     async function login(login_name, password, household_id) {
@@ -1176,6 +1177,21 @@
       prepareOutflows,
       confirmOutflows,
       inventory,
+      async removeInventoryItem(itemId) {
+        unlocked();
+        await request(`/api/data/inventory/items/${encodeURIComponent(itemId)}`, undefined, true, "DELETE");
+        if (state.inventory) {
+          state.inventory.items = state.inventory.items.filter(item => item.id !== itemId);
+        }
+        invalidate();
+        state.inventoryRecipes = { status: "idle" };
+      },
+      async updateInventoryQuantity(itemId, quantity) {
+        unlocked();
+        await request(`/api/data/inventory/items/${encodeURIComponent(itemId)}`, { quantity }, true, "PATCH");
+        invalidate();
+        state.inventoryRecipes = { status: "idle" };
+      },
       async setStorageClass(itemId, storageClass) {
         unlocked();
         const value=await request(`/api/data/inventory/items/${encodeURIComponent(itemId)}/storage-class`,
@@ -1308,6 +1324,7 @@
       },
       async addInventory(name, quantity, expiry_date, unit = "g") {
         unlocked();
+        const operating = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2';
         const n = await request(
           "/api/inventory/normalize",
           { name, quantity, unit },
@@ -1317,7 +1334,7 @@
           throw new APIError(
             "등록된 재료와 실제 중량을 확인해 주세요. 미매칭 재료 등록 API는 아직 없습니다.",
           );
-        if (globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' && n.conversion.quantity_status!=='EXACT')
+        if (operating && n.conversion.quantity_status !== 'EXACT')
           throw new APIError('일반 환산 중량은 확인이 필요해요. 실제 g 중량으로 입고해 주세요.');
         const body = {
           ingredient_id: n.ingredient.ingredient_id,
@@ -1330,26 +1347,29 @@
             "이전에 요청한 입고의 처리 여부를 먼저 확인해 주세요.",
           );
         incoming ||= { key, clientId: eventKey() };
-        const event = await request(
-          "/api/data/inventory/events",
-          {
+        let saved;
+        if (operating) {
+          try {
+            saved = await request("/api/data/inventory/stock-in", { ...body, client_event_id: incoming.clientId }, true);
+          } catch (error) {
+            if ([400, 401, 403, 404, 409, 422].includes(error.status)) incoming = null;
+            throw error;
+          }
+        } else {
+          const event = await request("/api/data/inventory/events", {
             source: "manual",
             action: "stock_in",
             client_event_id: incoming.clientId,
             detected_label: name,
-          },
-          true,
-        );
-        const v = await request(
-          `/api/data/inventory/events/${event.event_id}/confirm`,
-          body,
-          true,
-        );
+          }, true);
+          saved = await request(`/api/data/inventory/events/${event.event_id}/confirm`, body, true);
+        }
         incoming = null;
         invalidate();
+        state.inventoryRecipes = { status: "idle" };
         state.inventory = null;
         state.inventoryStatus = "idle";
-        return v;
+        return saved;
       },
       async takeStockOut(item, quantity) {
         unlocked();

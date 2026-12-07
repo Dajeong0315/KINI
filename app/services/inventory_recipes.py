@@ -16,6 +16,61 @@ INGREDIENT_WEIGHT = re.compile(
     r'(?P<amount>[0-9]{1,7}(?:\.[0-9]{1,6})?)\s*(?P<unit>kg|g)\s*(?(paren)\))',
     re.IGNORECASE,
 )
+COLD_STORAGE_TYPES = {"refrigerated", "frozen"}
+SECTION_LABELS = {"재료 구분 제목", "인분 안내 제목"}
+UNCONFIRMED_LINKS = ("연결 확인 필요", "기존 연결 확인 필요")
+
+
+def grams_from_unit(quantity, unit):
+    factor = {"g": 1, "kg": 1000}.get(unit)
+    return Decimal(str(quantity)) * factor if quantity is not None and factor is not None else None
+
+
+def match_catalog_recipe_stock(lines, available, unknown_weight, *, scale=Decimal(1)):
+    needed = defaultdict(Decimal)
+    cold = {}
+    ambient = []
+    unknown_amount = set()
+    unverified = []
+    for line in lines:
+        status, storage = line["mapping_status"], line["storage_type"]
+        if status in SECTION_LABELS:
+            continue
+        label = line["ingredient_label"] or "이름 미확인 재료"
+        if status in UNCONFIRMED_LINKS or storage not in COLD_STORAGE_TYPES | {"ambient"}:
+            unverified.append(f"{label} 식자재 정보 확인 필요")
+            continue
+        if storage == "ambient":
+            ambient.append(label)
+            continue
+        ingredient_id = line["ingredient_id"]
+        cold[ingredient_id] = (label, storage)
+        amount = line["quantity_g"]
+        if amount is not None:
+            amount = Decimal(str(amount))
+        else:
+            amount = grams_from_unit(line["quantity"], line["unit"])
+        if amount and scale is not None:
+            needed[ingredient_id] += amount * scale
+        else:
+            unknown_amount.add(ingredient_id)
+
+    matched, missing = [], []
+    for ingredient_id, (label, storage) in cold.items():
+        if ingredient_id in unknown_amount:
+            unverified.append(f"{label} 필요량 확인 필요")
+            continue
+        amount = needed[ingredient_id]
+        stock = available.get(ingredient_id, 0)
+        if stock >= amount:
+            matched.append({"name": label, "needed_g": float(amount)})
+        elif ingredient_id in unknown_weight:
+            unverified.append(f"{label} 재고 중량 확인 필요")
+        else:
+            missing.append({"name": label, "storage_type": storage, "missing_g": float(amount - stock),
+                            "available_g": float(stock)})
+    return {"matched": matched, "missing": missing, "ambient": list(dict.fromkeys(ambient)),
+            "unverified": list(dict.fromkeys(unverified))}
 
 
 def _name_index(db):

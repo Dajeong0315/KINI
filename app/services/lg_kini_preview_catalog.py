@@ -10,6 +10,7 @@ from flask import g, jsonify, request
 
 from .lg_kini_preview_api import ScopeError, api, query_integer, session_required
 from .lg_kini_preview_inventory import inventory_rows, quantity_grams
+from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, grams_from_unit, match_catalog_recipe_stock
 from .meal_reporting import kst_today
 
 
@@ -17,11 +18,6 @@ NAMES = {
     "energy_kcal": "열량_kcal", "protein_g": "단백질_g", "carbohydrate_g": "탄수화물_g",
     "fat_g": "지방_g", "sodium_mg": "나트륨_mg", "sugar_g": "당류_g",
 }
-COLD_STORAGE_TYPES = {"refrigerated", "frozen"}
-SECTION_LABELS = {"재료 구분 제목", "인분 안내 제목"}
-UNCONFIRMED_LINKS = ("연결 확인 필요", "기존 연결 확인 필요")
-
-
 def nutrients(data):
     return {code: data.get(code, data.get(name)) for code, name in NAMES.items()}
 
@@ -97,11 +93,6 @@ def recipe_details(recipe_id):
     return jsonify(item=item, cooking_available=False)
 
 
-def grams_from_unit(quantity, unit):
-    factor = {"g": 1, "kg": 1000}.get(unit or "")
-    return quantity * factor if quantity is not None and factor is not None else None
-
-
 def recipe_stock():
     available = defaultdict(Decimal)
     unknown_weight = set()
@@ -118,47 +109,6 @@ def recipe_stock():
         else:
             available[ingredient_id] += grams
     return available, unknown_weight
-
-
-def match_recipe_stock(lines, available, unknown_weight):
-    needed = defaultdict(Decimal)
-    labels = {}
-    unknown_amount = set()
-    unverified = []
-    for line in lines:
-        status, storage = line["mapping_status"], line["storage_type"]
-        if status in SECTION_LABELS:
-            continue
-        label = line["ingredient_label"] or "이름 미확인 재료"
-        if status in UNCONFIRMED_LINKS or storage not in COLD_STORAGE_TYPES | {"ambient"}:
-            unverified.append(f"{label} 식자재 정보 확인 필요")
-            continue
-        if storage == "ambient":
-            continue
-        ingredient_id = line["ingredient_id"]
-        labels[ingredient_id] = label
-        amount = line["quantity_g"]
-        if amount is None:
-            amount = grams_from_unit(line["quantity"], line["unit"])
-        if amount:
-            needed[ingredient_id] += amount
-        else:
-            unknown_amount.add(ingredient_id)
-
-    matched, missing = [], []
-    for ingredient_id, label in labels.items():
-        if ingredient_id in unknown_amount:
-            unverified.append(f"{label} 필요량 확인 필요")
-            continue
-        amount = needed[ingredient_id]
-        stock = available.get(ingredient_id, 0)
-        if stock >= amount:
-            matched.append({"name": label, "needed_g": float(amount)})
-        elif ingredient_id in unknown_weight:
-            unverified.append(f"{label} 재고 중량 확인 필요")
-        else:
-            missing.append({"name": label, "missing_g": float(amount - stock), "available_g": float(stock)})
-    return {"matched": matched, "missing": missing, "unverified": list(dict.fromkeys(unverified))}
 
 
 @api.get("/api/data/inventory/recipes")
@@ -184,7 +134,7 @@ def inventory_recipes():
     ready, needs_review = [], []
     for _, group in groupby(lines, key=lambda line: line["id"]):
         recipe_lines = list(group)
-        match = match_recipe_stock(recipe_lines, available, unknown_weight)
+        match = match_catalog_recipe_stock(recipe_lines, available, unknown_weight)
         target = needs_review if match["missing"] or match["unverified"] else ready
         target.append({**public_recipe(recipe_lines[0]), **match})
     ready.sort(key=lambda item: -len(item["matched"]))

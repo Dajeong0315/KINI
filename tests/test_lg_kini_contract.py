@@ -294,6 +294,49 @@ def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
     assert (candidate['ingredient_id'], candidate['image_url']) == ('ingredient:bean', url)
 
 
+def test_inventory_recipe_separates_cold_shortages_pantry_and_unknowns(http, db):
+    client, headers = http
+    ingredients = [
+        ('ingredient:carrot', '당근', 'refrigerated'),
+        ('ingredient:milk', '우유', 'refrigerated'),
+        ('ingredient:shrimp', '새우', 'frozen'),
+        ('ingredient:spice', '향신료', 'unknown'),
+    ]
+    for ingredient_id, name, storage_type in ingredients:
+        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+                   (ingredient_id, name, 'fixture', '{}', '{}', storage_type))
+    for ingredient_id, name, quantity, unit in (
+        ('ingredient:carrot', '당근', 20, 'g'),
+        ('ingredient:milk', '우유', 1, '팩'),
+    ):
+        db.execute('''INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,weight_info)
+                      VALUES (?,?,?,?,?,?,?)''', (str(uuid4()), ACCOUNT, ingredient_id, name, quantity, unit, '{}'))
+    lines = [{'식자재ID': ingredient_id, '이름': name, '중량_g': grams}
+             for ingredient_id, name, grams in (
+                 ('ingredient:carrot', '당근', 60), ('ingredient:milk', '우유', 80),
+                 ('ingredient:shrimp', '새우', 40), ('ingredient:spice', '향신료', 4),
+                 ('ingredient:bean', '콩', 200), (None, '미등록 양념', None),
+             )]
+    db.execute("UPDATE public.recipes SET ingredients=? WHERE id='recipe:beans'", (json.dumps(lines),))
+    response = client.get('/api/data/inventory/recipes', headers=headers)
+    assert response.status_code == 200
+    assert response.json['ready'] == []
+    recipe = response.json['needs_review'][0]
+    assert recipe['ambient'] == ['콩']
+    assert [(item['name'], item['storage_type'], item['missing_g']) for item in recipe['missing']] == [
+        ('당근', 'refrigerated', 10), ('새우', 'frozen', 20),
+    ]
+    assert set(recipe['unverified']) == {
+        '우유 재고 중량 확인 필요', '향신료 식자재 정보 확인 필요', '미등록 양념 식자재 정보 확인 필요',
+    }
+    db.execute("UPDATE public.recipes SET ingredients=?,servings=NULL WHERE id='recipe:beans'",
+               (json.dumps(lines[:1] + lines[4:5]),))
+    recipe = client.get('/api/data/inventory/recipes', headers=headers).json['needs_review'][0]
+    assert recipe['ambient'] == ['콩']
+    assert recipe['missing'] == []
+    assert recipe['unverified'] == ['당근 필요량 확인 필요']
+
+
 def test_uuid_recommendation_round_trip_and_cross_account_denial(http,db):
     client,headers=http
     response=client.post('/api/recommendations',json=request_conditions(required_ingredients=['콩']),headers=headers)

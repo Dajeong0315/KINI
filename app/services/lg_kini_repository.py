@@ -199,7 +199,10 @@ class Repository:
         account = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)).fetchone()
         overrides = obj(obj(account['settings']).get('inventory_storage_classes')) if account else {}
         stock = []
-        for row in self.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? ORDER BY id',(self.account_id,)):
+        for row in self.db.execute(
+            'SELECT * FROM kini_private.inventory_items WHERE account_id=? AND quantity>0 ORDER BY id',
+            (self.account_id,),
+        ):
             item = dict(row); item['id'] = uid(item['id'])
             for key in ('received_at','opened_at','updated_at'):
                 if item.get(key) is not None: item[key]=item[key].isoformat() if hasattr(item[key],'isoformat') else str(item[key])
