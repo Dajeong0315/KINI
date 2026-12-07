@@ -1,0 +1,39 @@
+# PROPOSAL ONLY. Not installed. Paths, identities and DBA gates require review.
+# ExecStart has --apply ONLY for the eventual daily job. Dry-run manually first.
+[Unit]
+Description=KINI scoped recommendation conversation retention
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=kini-voice-retention
+Group=kini-voice-retention
+WorkingDirectory=/opt/kini-voice-retention/current
+EnvironmentFile=/etc/kini-b/voice-retention.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/kini-voice-retention/current/.venv/bin/python scripts/run_voice_retention.py --accounts-file /etc/kini-b/voice-retention.accounts --lock-file /run/kini-voice-retention/job.lock --apply
+TimeoutStartSec=21min
+TimeoutStopSec=20s
+KillMode=control-group
+RuntimeDirectory=kini-voice-retention
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/run/kini-voice-retention
+MemoryMax=256M
+CPUQuota=25%
+TasksMax=16
+StandardOutput=journal
+StandardError=journal
+# No Restart or OnFailure handler: retry, owner, channel and log lifetime pending.
