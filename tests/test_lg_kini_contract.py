@@ -19,6 +19,7 @@ class Database:
     """SQLite SQL syntax shim, not a replacement for live PostgreSQL checks."""
     def __init__(self):
         self.connection=sqlite3.connect(':memory:'); self.connection.row_factory=sqlite3.Row
+        self.connection.create_function("to_regclass", 1, lambda table: None)
         for schema in ('kini_private','public','sources'):
             self.connection.execute(f"ATTACH DATABASE ':memory:' AS {schema}")
     def execute(self,sql,params=()):

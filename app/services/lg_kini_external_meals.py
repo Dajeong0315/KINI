@@ -2,6 +2,7 @@
 import base64
 from dataclasses import replace
 from datetime import date, datetime
+from functools import partial
 import json
 import os
 from typing import Literal
@@ -16,11 +17,23 @@ from modules.meal_record import meal_analysis as analysis_domain
 from modules.meal_record import meal_intake as intake
 
 from .lg_kini_api import api, scoped, payload
+from . import lg_kini_catalog_meals as catalog
 from .lg_kini_repository import uid, obj
 from .meal_reporting import kst_today
 
 MAX_PHOTO_BYTES = 900 * 1024
 MAX_ANALYSIS_BYTES = 2 * 1024 * 1024
+
+
+def external_analysis_model():
+    return os.getenv('OPENAI_MEAL_ANALYSIS_MODEL') or os.getenv('OPENAI_RECOMMENDATION_MODEL', '')
+
+
+def external_analysis_enabled():
+    return (os.getenv('KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED') == '1'
+            and os.getenv('KINI_B_EXTERNAL_APPROVED') == '1'
+            and os.getenv('KINI_B_AI_MODE') == 'real'
+            and bool(os.getenv('OPENAI_API_KEY', '').strip()))
 
 
 class Context(BaseModel):
@@ -82,15 +95,12 @@ def ticket_signer():
 class BudgetedMealAnalyzer(analysis_domain.HttpOpenAIMealAnalyzer):
     @property
     def model(self):
-        return os.getenv('OPENAI_MEAL_ANALYSIS_MODEL') or os.getenv('OPENAI_RECOMMENDATION_MODEL','')
+        return external_analysis_model()
 
     def analyze(self, data, meal_input):
         from .ai.call_budget import reserve
         from .ai.openai_client import OpenAIClientError
-        if (os.getenv('KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED') != '1'
-                or os.getenv('KINI_B_EXTERNAL_APPROVED') != '1'
-                or os.getenv('KINI_B_AI_MODE') != 'real'
-                or not os.getenv('OPENAI_API_KEY')):
+        if not external_analysis_enabled():
             raise analysis_domain.MealAnalysisError('config')
         # Count base64 and instruction/schema overhead; unknown model prices fail closed.
         wire_size = len(json.dumps(data,ensure_ascii=False).encode()) + 32000
@@ -242,3 +252,56 @@ def external_meal_result(repo, account, request_id):
     if not rows:
         return jsonify(status='not_found',request_id=str(request_id)),404
     return jsonify(status='saved',request_id=str(request_id),record_ids=[uid(r['id']) for r in rows])
+
+
+def catalog_ai():
+    if not external_analysis_enabled():
+        return None
+    from .ai.call_budget import reserve
+    from .ai.openai_client import OpenAIClientError
+
+    model = external_analysis_model()
+
+    def reserve_request(input_bytes, output_tokens):
+        try:
+            reserve(input_bytes, output_tokens, model)
+        except OpenAIClientError as error:
+            raise catalog.CatalogMealError("외식 AI 분석을 사용할 수 없어요.", 503) from error
+
+    return partial(catalog.ask_openai, os.environ["OPENAI_API_KEY"], model, permit=reserve_request)
+
+
+@api.post("/api/external-meals/catalog/nutrition")
+@scoped
+def catalog_nutrition(repo, account):
+    try:
+        result = catalog.lookup_external_nutrition(
+            repo.db, catalog.NutritionLookup.model_validate(payload()), catalog_ai(),
+        )
+    except catalog.CatalogMealError as error:
+        return jsonify(error=str(error)), error.status
+    return jsonify(result)
+
+
+@api.post("/api/external-meals/catalog/identify")
+@scoped
+def catalog_photo(repo, account):
+    try:
+        result = catalog.identify_external_meal(
+            request.stream.read(catalog.MAX_PHOTO_BYTES + 1), request.mimetype, catalog_ai(),
+        )
+    except catalog.CatalogMealError as error:
+        return jsonify(error=str(error)), error.status
+    return jsonify(result)
+
+
+@api.post("/api/external-meals/catalog/records")
+@scoped
+def save_catalog_meal(repo, account):
+    body = catalog.ExternalMealInput.model_validate(payload())
+    try:
+        with repo.db:
+            result, status = catalog.save_external_meal(repo.db, repo.account_id, body)
+    except catalog.CatalogMealError as error:
+        return jsonify(error=str(error)), error.status
+    return jsonify(result), status

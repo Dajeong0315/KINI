@@ -123,6 +123,8 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상한을 적용하고 공유 추론 동시 실행 제한을 사용한다. 나머지 JSON의 16KiB 상한과 서버의 전체 요청 제한을 유지한다. 연결·저장·프론트 요청 예시는 [API 계약](../02_기술문서/50_실제_DB_가족맞춤추천_연결_2026-12-01.md#api-ext-001--운영-외식-분석확인-저장-2026-12-04)을 따른다. 운영 활성화 전 대상 가구·검수 범위·보호된 계정 입력·모델/예산·사진 전송 동의를 확인한다.
 
+**API-ENV-LG-EXT-01 · 운영 외식 카탈로그** — 상위는 API-LG-KINI-02-02다. 앱 버전의 외식 영양 저장은 `lg_kini_v2`와 TBL-LGK-EXT-01 스키마를 사용한다. 사진 메뉴명과 1인분 양 추정은 기존 `KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED=1`, real 모드, 외부 호출 승인과 모델별 호출 예산이 갖춰져야 동작한다. 설정이나 예산이 없을 때는 메뉴명과 g·mL 양을 직접 입력해 저장할 수 있다. 후보 조회와 영양 환산은 공개 카탈로그와 저장한 양을 사용한다.
+
 ## API-ENV-VOICE-001 · 추천 대화 저장의 명시적 활성화
 
 상위: 96번 API-VOICE-04·DEC-VOICE-03. 공통 .env.example에 `KINI_VOICE_TEXT_STORAGE=0`, `KINI_VOICE_RETENTION_READY=0`을 추가했다. LG_KINI 계약에서 두 값이 모두1일 때만 대화 저장 API·화면 시작 버튼을 활성화한다. 일반 앱/구형 계약은 활성화하지 않는다. runtime.env·DB 접속·세션 키·운영 플래그는 이번 구현에서 변경하지 않았다.

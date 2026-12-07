@@ -60,6 +60,8 @@
 
 확인한 재고로 필요한 양을 모두 충족하는 레시피는 **냉장고 속 재료로 만들 수 있는 메뉴**에 표시한다. 재료가 부족하거나 분량·연결 확인이 필요한 레시피는 별도 **재료가 부족하거나 확인이 필요한 메뉴** 목록에 표시한다.
 
+두 목록은 메뉴 추천 화면에 들어갈 때 접혀 있다. 처음 펼치면 재고 기준 레시피를 조회하고 같은 응답에서 각 목록을 표시한다. 공개 레시피 상세는 맞춤 추천·재고 기준 후보 또는 공유 링크에서 연다. [팀 요구사항 17·18번](42_requirements.csv)
+
 레시피 상세 API는 `recipes.nutrition`의 영양값과 기준량·기준단위를 항목별 `amount`, `basis_amount`, `basis_unit`으로 반환한다. 화면에는 저장된 기준으로 값을 표시하고, 누락된 영양 항목은 미제공으로 표기한다.
 
 로컬 맞춤 메뉴의 `POST /api/recommendations`는 현재 공개된 식약처 레시피, 가구의 가족·재고·확정 식사 기록을 조회해 규칙 모드로 검색한다. 조리 시간, 알레르기 확인 상태와 섭취 제한, 1인분 영양 및 구매 가능 여부를 검사하고 취향과 기록으로 정렬한다. 상온 제외는 보유량 판단에 적용된다. 로컬 실행은 OpenAI 호출과 추천 결과 DB 저장을 사용하지 않는다.
@@ -78,7 +80,13 @@
 
 상위 ID는 SCR-LG-KINI-01이다. 앱 버전의 영양 관리 화면에서 카메라 촬영 또는 메뉴 이름 입력을 선택한다. 외식은 날짜·메뉴명·먹은 가족으로 기록한다. `POST /api/external-meals`는 요청 ID와 입력 내용을 대조해 재시도 중복을 막고, [외식 전용 테이블](../../deploy/lg-kini-greenfield/20261204120000_kini_external_meals.sql)에 가구 단위로 저장한다. `GET /api/meal-records`에서 조리 기록과 함께 조회한다. 외식 기록의 이름과 참석자는 이력에 표시되며, 확인된 영양 기록으로 영양 합계를 계산한다.
 
-`POST /api/external-meals/identify`는 사용자가 선택한 JPEG를 OpenAI Responses API에 보내 메뉴명 후보 하나를 얻는다. 서버의 `OPENAI_API_KEY`와 `OPENAI_MEAL_VISION_MODEL`을 사용하며, 모델 기본값은 `gpt-4o-mini`다. 브라우저는 전송 전 사진을 JPEG로 다시 인코딩하고, 저장 버튼을 누를 때 확인한 메뉴명·날짜·참가자·입력 방식만 기록한다.
+`POST /api/external-meals/identify`는 사용자가 선택한 JPEG를 OpenAI Responses API에 보내 메뉴명 후보 하나를 얻는다. 서버의 `OPENAI_API_KEY`와 `OPENAI_MEAL_VISION_MODEL`을 사용하며, 모델 기본값은 `gpt-4o-mini`다. 브라우저는 전송 전 사진을 JPEG로 다시 인코딩한다.
+
+**API-LG-KINI-02-01 · 외식 영양 조회·저장** — 상위 ID는 API-LG-KINI-02다. 사진 인식 또는 이름 입력 뒤 `POST /api/external-meals/nutrition`에 `menu_name`을 보낸다. 활성 공개 음식 릴리스에서 `foods` 후보와 기준 중량·영양값을 조회한다. 사용자가 후보를 바꾸면 `food_ref`에 `release_id`와 `food_id`를 함께 전달한다. 양 제안에는 공개 카탈로그 이름과 기준 단위만 전송한다. AI 연결이 없거나 양 응답을 검증할 수 없으면 사용자가 직접 먹은 양을 입력할 수 있다.
+
+저장 시 `POST /api/external-meals`에 기존 필드와 선택한 `food_ref`, 구성원별 `portions`의 `member_id`·`amount`·`unit`·`source`를 전달한다. 서버는 같은 단위에서 기준량 대비 먹은 양으로 환산하고, 확인 가능한 영양값과 사용한 기준을 [외식 영양 저장 컬럼](../../deploy/lg-kini-greenfield/20261204173000_kini_external_meal_nutrition.sql)에 보존한다. `GET /api/reports/nutrition`은 저장된 외식 값을 해당 구성원과 조회 기간의 합계에 반영한다. 먹은 양을 비워 둔 구성원은 식사 이력에 남고, 영양값이 없는 항목은 집계에서 미제공 상태로 유지한다.
+
+**API-LG-KINI-02-02 · 운영 앱 외식 기록** — 상위 ID는 API-LG-KINI-02-01과 요구사항 22번이다. `lg_kini_v2`의 앱 화면은 `POST /api/external-meals/catalog/nutrition`으로 카탈로그를 찾고, `POST /api/external-meals/catalog/identify`에 사용자가 ‘사진으로 메뉴 찾기’를 누른 뒤 900KiB 이하 JPEG를 보낸다. `POST /api/external-meals/catalog/records`는 API-LG-KINI-02-01의 날짜·참여자·g 또는 mL 계약을 적용한다. 기존 끼니 단위 분석·저장 요청은 PR #120의 경로로 처리한다. 두 기록은 운영 식사 이력과 영양 리포트에서 함께 읽으며, 외식은 정규 끼니 수 계산에 포함하지 않는다. 운영 분석 설정과 예산은 66번 실행 환경 문서를 따른다.
 
 ### KPI-LG-KINI-01 · 검증
 

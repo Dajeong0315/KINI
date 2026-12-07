@@ -398,30 +398,52 @@ def meal_detail(record_id):
     record = meal_view(row) if row else next(iter(external_records(record_id=record_id)), None)
     if not record:
         raise ScopeError("식사 기록을 찾을 수 없어요.", 404)
-    return jsonify(household_id=str(g.account["id"]), units=reporting.UNITS, **record)
+    return jsonify({**record, "household_id": str(g.account["id"]), "units": reporting.UNITS})
 
 
 @api.get("/api/reports/nutrition")
 @session_required
 def nutrition_report():
+    from .lg_kini_catalog_meals import measured_records
+    from .lg_kini_preview_external_meals import external_records
+
     family, member_id, period, first_day, last_day = report_scope()
     records = [meal_view(row) for row in meal_rows(member_id, first_day, last_day)]
-    summary = reporting._summary(records)
+    outside = external_records(first_day, last_day, member_id=member_id)
+    summary = report_summary(records, measured_records(outside, member_id))
     profiles = []
     for person in family:
         person = member_view(person)
         personal = [row for row in records if row["items"][0]["member_id"] == person["id"]]
-        balance, days = reporting._balance(personal, person["targets"], [])
+        personal_outside = measured_records(outside, person["id"])
+        balance, days = reporting._balance(personal + personal_outside, person["targets"], [])
         profiles.append({
             "member_id": person["id"], "member_name": person["name"],
-            **reporting._summary(personal), "nutrition_balance": balance, "complete_day_count": days,
+            **report_summary(personal, personal_outside),
+            "nutrition_balance": balance, "complete_day_count": days,
         })
     daily = []
     for offset in range((last_day - first_day).days + 1):
         day = (first_day + timedelta(days=offset)).isoformat()
-        daily.append({"date": day, **reporting._summary([row for row in records if row["meal_date"] == day])})
+        daily.append({"date": day, **report_summary(
+            [row for row in records if row["meal_date"] == day],
+            measured_records([row for row in outside if row["meal_date"] == day], member_id),
+        )})
     return jsonify(
         **common_report(member_id, period, first_day, last_day), **summary,
         daily=daily, members=profiles, excluded_invalid_timestamp_count=0,
         recorded_regular_meal_count=sum(reporting._has_servings(row) for row in records),
     )
+
+
+def report_summary(regular, outside):
+    from .lg_kini_catalog_meals import recorded_totals
+
+    summary = reporting._summary(regular + outside)
+    summary["external_nutrition_count"] = len(outside)
+    if outside:
+        totals = recorded_totals([item for record in regular + outside for item in record["items"]])
+        summary["nutrition_totals"] = totals
+        summary["known_nutrition_totals"] = totals
+        summary["total_servings"] = reporting._sum(item["servings"] for record in regular for item in record["items"])
+    return summary

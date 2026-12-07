@@ -18,6 +18,154 @@ APP_DSN = os.getenv("KINI_GREENFIELD_TEST_APP_URL")
 pytestmark = pytest.mark.skipif(not (ADMIN_DSN and APP_DSN), reason="greenfield rehearsal DB required")
 
 
+@pytest.mark.parametrize("operating", [False, True], ids=["preview", "lg_kini_v2"])
+def test_external_meal_nutrition_is_saved_and_reported_by_family_member(monkeypatch, operating):
+    import psycopg
+    from psycopg.types.json import Jsonb
+
+    for url in (ADMIN_DSN, APP_DSN):
+        parsed = urlsplit(url)
+        assert parsed.hostname == "kini-lg-kini-test-db" and parsed.path == "/greenfield_rehearsal"
+    monkeypatch.setenv("KINI_DB_SCHEMA", "kini_private")
+    monkeypatch.setenv("KINI_DB_BACKEND", "postgres")
+    monkeypatch.setenv("KINI_SEED_DEMO", "0")
+    monkeypatch.setenv("KINI_DATABASE_URL", APP_DSN)
+    monkeypatch.setenv("KINI_GREENFIELD_SESSION_SECRET", "synthetic-lg-kini-test-session-secret")
+    monkeypatch.delenv("PGPASSWORD", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    account, other_account, first, second, release = [uuid4() for _ in range(5)]
+    name = f"outside-{account.hex[:8]}"
+    food_id = f"test-food-{release.hex[:8]}"
+    with psycopg.connect(ADMIN_DSN) as db:
+        db.execute(
+            """INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name)
+               VALUES (%s,%s,%s,'Test family'),(%s,%s,%s,'Other test family')""",
+            (account, name, generate_password_hash("isolated-test-only"),
+             other_account, name + "-other", generate_password_hash("isolated-test-only")),
+        )
+        db.execute(
+            """INSERT INTO kini_private.members(id,account_id,name,age,allergy_status)
+               VALUES (%s,%s,'아빠',40,'none'),(%s,%s,'아들',16,'none')""", (first, account, second, account),
+        )
+        db.execute("""INSERT INTO sources.registry(code,name,documentation_url,rights_status)
+                      VALUES ('mfds_food_csv','Test food','https://example.com','approved') ON CONFLICT DO NOTHING""")
+        db.execute(
+            """INSERT INTO sources.releases(id,source_code,source_revision,status,published_at,import_reference)
+               VALUES (%s,'mfds_food_csv',%s,'published',now(),'synthetic-test')""", (release, food_id),
+        )
+        db.execute(
+            """INSERT INTO sources.active_data_releases(source_code,release_id) VALUES ('mfds_food_csv',%s)
+               ON CONFLICT(source_code) DO UPDATE SET release_id=excluded.release_id""", (release,),
+        )
+        db.execute("INSERT INTO sources.source_records(release_id,external_id,kind,payload_json) VALUES (%s,%s,'food','{}')",
+                   (release, food_id))
+        db.execute(
+            """INSERT INTO public.foods(release_id,external_id,name,basis_amount,basis_unit,energy_kcal,protein_g,
+                                      sodium_mg,nutrition)
+               VALUES (%s,%s,'돈가스',100,'g',140,4,300,%s)""",
+            (release, food_id, Jsonb({"식이섬유_g": 1.5, "기준량": 100, "기준단위": "g"})),
+        )
+
+    if operating:
+        from app.b_runtime import internal_app
+        from app.services.lg_kini_api import permitted_route
+
+        monkeypatch.setenv("KINI_DB_CONTRACT", "lg_kini_v2")
+        monkeypatch.setenv("KINI_SESSION_SECRET", "synthetic-lg-kini-operating-secret")
+        app = internal_app("rules-only")
+        path = "/api/external-meals/catalog"
+        save_path = path + "/records"
+        assert all(permitted_route("POST", path + suffix) for suffix in ("/nutrition", "/identify", "/records"))
+    else:
+        app = create_app()
+        path = save_path = "/api/external-meals"
+    app.testing = True
+    client = app.test_client()
+    other = app.test_client()
+    login = client.post("/api/auth/login", json={"login_name": name, "password": "isolated-test-only"})
+    other_login = other.post("/api/auth/login", json={"login_name": name + "-other", "password": "isolated-test-only"})
+    assert login.status_code == other_login.status_code == 200
+    auth = {"Authorization": "Bearer " + login.json["access_token"]}
+    other_auth = {"Authorization": "Bearer " + other_login.json["access_token"]}
+    lookup_path = path + "/nutrition"
+    lookup = client.post(lookup_path, headers=auth, json={"menu_name": "돈까스"})
+    assert lookup.status_code == 200 and lookup.json["nutrition_storage_available"]
+    assert lookup.json["suggested_amount"] is None
+    assert lookup.json["selected"]["food_id"] == food_id
+    assert client.post(lookup_path, headers=auth, json={"menu_name": "연결되지 않는 메뉴"}).json["foods"] == []
+
+    def recognize(request, timeout):
+        wire = json.loads(request.data)
+        assert timeout < 20 and wire["store"] is False
+        assert "household_id" not in wire and "participant_ids" not in wire
+        content = wire["input"][0]["content"][0]
+        if wire["text"]["format"]["name"] == "portion_amount":
+            assert json.loads(content["text"]) == {"food": "돈가스", "unit": "g"}
+            result = {"amount": 200}
+        else:
+            assert content["image_url"].startswith("data:image/jpeg;base64,")
+            result = {"menu_name": "돈가스"}
+        return BytesIO(json.dumps({"status": "completed", "output": [{"type": "message", "content": [{
+            "type": "output_text", "text": json.dumps(result),
+        }]}]}).encode())
+
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-photo-test")
+    monkeypatch.setattr("app.services.lg_kini_catalog_meals.urlopen", recognize)
+    reservations = []
+    image = b"\xff\xd8\xffsynthetic-photo\xff\xd9"
+    if operating:
+        monkeypatch.setenv("KINI_B_AI_MODE", "real")
+        monkeypatch.setenv("KINI_B_EXTERNAL_APPROVED", "1")
+        monkeypatch.setenv("KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED", "0")
+        monkeypatch.setenv("OPENAI_MEAL_ANALYSIS_MODEL", "gpt-6-luna")
+        monkeypatch.setattr("app.services.ai.call_budget.reserve", lambda *args: reservations.append(args))
+        off = client.post(path + "/identify", headers=auth, content_type="image/jpeg", data=image)
+        assert off.status_code == 503 and not reservations
+        monkeypatch.setenv("KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED", "1")
+    identified = client.post(path + "/identify", headers=auth, content_type="image/jpeg", data=image)
+    assert identified.json == {"menu_name": "돈가스"}
+    lookup = client.post(lookup_path, headers=auth, json=identified.json)
+    assert lookup.json["suggested_amount"] == 200
+    if operating:
+        assert len(reservations) == 2 and all(model == "gpt-6-luna" for _, _, model in reservations)
+
+    record = {"request_id": str(uuid4()), "menu_name": identified.json["menu_name"],
+              "meal_date": kst_today().isoformat(), "participant_ids": [str(first), str(second)], "input_method": "photo"}
+    legacy = client.post(save_path, headers=auth, json={**record, "request_id": str(uuid4())})
+    assert legacy.status_code == 201
+    assert client.get("/api/reports/nutrition", headers=auth).json["external_nutrition_count"] == 0
+    record["food_ref"] = {"food_id": food_id, "release_id": str(release)}
+    record["portions"] = [{"member_id": str(first), "amount": 100, "unit": "g", "source": "user_entered"},
+                          {"member_id": str(second), "amount": 200, "unit": "g", "source": "estimated"}]
+    incompatible = [{**portion, "unit": "ml"} for portion in record["portions"]]
+    assert client.post(save_path, headers=auth, json={**record, "portions": incompatible}).status_code == 409
+    saved = client.post(save_path, headers=auth, json=record)
+    assert saved.status_code == 201, saved.json
+    retried = client.post(save_path, headers=auth, json={**record, "portions": record["portions"][::-1]})
+    assert retried.status_code == 200 and retried.json == saved.json
+    assert client.post(save_path, headers=auth, json={**record, "portions": record["portions"][:1]}).status_code == 409
+    assert other.post(save_path, headers=other_auth, json=record).status_code == 403
+
+    url = f"/api/meal-records/{saved.json['record_id']}"
+    detail = client.get(url, headers=auth).json
+    assert detail["nutrition_totals"]["energy_kcal"] == 420
+    assert detail["nutrition_totals"]["fiber_g"] == 4.5
+    assert detail["nutrition_totals"]["fat_g"] is None
+    assert {item["member_id"]: item["portion"]["amount"] for item in detail["items"]} == {str(first): 100, str(second): 200}
+    assert other.get(url, headers=other_auth).status_code == (403 if operating else 404)
+    history = client.get(f"/api/meal-records?member_id={second}", headers=auth).json
+    assert {entry["record_id"] for entry in history["records"]} == {saved.json["record_id"], legacy.json["record_id"]}
+    report = client.get("/api/reports/nutrition", headers=auth).json
+    assert report["external_nutrition_count"] == 1
+    assert report["nutrition_totals"]["energy_kcal"] == 420
+    assert {m["member_id"]: m["nutrition_totals"]["energy_kcal"] for m in report["members"]} == {
+        str(first): 140, str(second): 280,
+    }
+    individual = client.get(f"/api/reports/nutrition?member_id={second}", headers=auth).json
+    assert individual["nutrition_totals"]["energy_kcal"] == 280
+    assert other.get("/api/reports/nutrition", headers=other_auth).json["external_nutrition_count"] == 0
+
+
 def test_lg_kini_tables_and_stock_transactions(monkeypatch):
     import psycopg
     from psycopg.types.json import Jsonb
@@ -270,7 +418,7 @@ def test_lg_kini_tables_and_stock_transactions(monkeypatch):
             "type": "output_text", "text": json.dumps({"menu_name": "김밥"}),
         }]}]}).encode())
 
-    monkeypatch.setattr("app.services.lg_kini_preview_external_meals.urlopen", recognize)
+    monkeypatch.setattr("app.services.lg_kini_catalog_meals.urlopen", recognize)
     identified = client.post(photo_path, headers=auth, data=image, content_type="image/jpeg")
     assert identified.status_code == 200 and identified.json == {"menu_name": "김밥"}
     assert len(client.get("/api/meal-records", headers=auth).json["records"]) == 2

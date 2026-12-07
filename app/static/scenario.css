@@ -217,6 +217,8 @@
 .card .options { box-shadow: none; padding: 7px 12px; }
 .options .scenario-controls { padding-bottom: 7px; }
 .recommendation-results { display: grid; gap: 16px; }
+.inventory-recipe-section { display: block; }
+.inventory-recipe-results { display: grid; gap: 12px; justify-items: start; }
 .recommendation-notice { display: grid; gap: 8px; }
 .recommendation-notice > .quality-labels { margin-top: 2px; }
 .recommendation-notice > .inline-warning { padding-block: 7px; font-size: .91rem; }
@@ -388,3 +390,18 @@
   #dialog-body { padding: 16px; }
   #dialog-error { margin-inline: 16px; }
 }
+.external-meal-nutrition, .external-meal-amounts {
+  display: grid;
+  gap: 8px;
+}
+.external-meal-nutrition { padding-block: 12px; }
+.external-meal-nutrition > button { justify-self: start; }
+.external-meal-amounts { margin-top: 8px; }
+.external-meal-amount {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.external-meal-amount .scenario-field { flex: 1 1 11rem; }
+.external-meal-nutrition [hidden] { display: none; }

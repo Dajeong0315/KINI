@@ -39,7 +39,8 @@ function harness(voices, transport = async () => ({answer:'어떤 재료를 넣�
   vm.createContext(context);
   vm.runInContext(fs.readFileSync('app/static/cooking_voice.js','utf8'),context);
   h.voice=context.createCookingVoice({transport,listenImmediately:true,turnTimeoutMs:60000,
-    ...options,onStatus:(...args)=>h.status.push(args),onEnd(){h.ended=true;},onUnauthorized(){},onError:error=>{h.error=error;}});
+    ...options,onStatus:(...args)=>h.status.push(args),onEnd(){h.ended=true;},onUnauthorized(){},
+    onError(error, stage) { h.error=error; h.failedStage=stage; }});
   h.tick=(milliseconds,speaking)=>{h.clock+=milliseconds;h.speaking=speaking;for(const fn of [...h.intervals.values()])fn();};
   h.record=async()=>{
     h.speaking=true;h.clock=100;for(const fn of [...h.intervals.values()])fn();
@@ -71,15 +72,22 @@ test('remote-only voices fall back to the visible question and keep listening wi
 });
 
 test('a stalled voice turn is bounded and releases microphone resources',async()=>{
-  let signal;
-  const h=harness([],async turn=>{signal=turn.signal;return new Promise(()=>{});});
+  let request;
+  const h=harness([], turn => { request=turn; return new Promise(()=>{}); });
   await h.voice.start();await h.record();
+  assert.equal(h.status.at(-1)[0], '음성 인식 중');
+  request.onStage('checking_conditions');
+  assert.equal(h.status.at(-1)[0], '조건 확인 중');
+  assert.equal(h.timeouts.size, 1);
   const timeout=[...h.timeouts.values()][0];
   assert.equal(timeout.delay,60000);
   timeout.fn();
-  assert.equal(signal.aborted,true);
+  assert.equal(request.signal.aborted,true);
   assert.equal(h.stopped,1);
-  assert.ok(h.error);
+  assert.equal(h.error?.name, 'TimeoutError');
+  assert.equal(h.failedStage, 'checking_conditions');
+  request.onStage('preparing_audio');
+  assert.equal(h.status.at(-1)[0], '조건 확인 중');
 });
 
 test('Android server audio plays without a browser voice and sustained interruption preserves dialogue',async()=>{
@@ -163,6 +171,7 @@ test('blocked audio is reported instead of claiming inaudible speech is playing'
   });
   await h.voice.start();await h.record();
   assert.equal(h.error?.name,'AudioPlaybackError');
+  assert.equal(h.failedStage, 'playing_audio');
   assert.equal(h.stopped,1);
   assert.equal(h.status.some(row=>row[0]==='음성 안내 중'),false);
 });

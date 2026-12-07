@@ -12,6 +12,8 @@
     fetchImpl = globalThis.fetch.bind(globalThis),
     lgKini = false,
   } = {}) {
+    const catalogMeals = !lgKini && globalThis.KINI_DB_CONTRACT === "lg_kini_v2";
+    const externalMealPath = catalogMeals ? "/api/external-meals/catalog" : "/api/external-meals";
     const state = {
       household: null,
       selected: [],
@@ -95,7 +97,8 @@
         let v;
         try {
           v = binary && r.ok ? await r.arrayBuffer() : await r.json();
-        } catch {
+        } catch (error) {
+          if (c.signal.aborted) throw error;
           throw new APIError("서버 응답을 읽을 수 없습니다.", r.status);
         }
         if (authenticated && issuedEpoch !== sessionEpoch)
@@ -110,10 +113,12 @@
         return v;
       } catch (e) {
         if (e instanceof APIError) throw e;
+        const timedOut = c.signal.aborted && !signal?.aborted;
         throw new APIError(
-          e.name === "AbortError"
+          timedOut
             ? "응답 시간이 초과되었습니다. 서버 상태를 확인해 주세요."
             : "로컬 서버에 연결할 수 없습니다. 다시 시도해 주세요.",
+          0, { code: timedOut ? 'request_timeout' : undefined },
         );
       } finally {
         clearTimeout(timer);
@@ -379,7 +384,19 @@
       return result;
     }
 
-    async function recommendByVoice(transport, c, { recording, signal, state: voiceState, onTranscript }) {
+    function validateVoiceRecommendation(result, conditions) {
+      if (result?.status !== "recommendations_available" ||
+          !Array.isArray(result.recommendations) || !result.recommendations.length)
+        throw new APIError(result?.message || "요청하신 조건의 추천 메뉴를 찾지 못했어요.", 0, result || {});
+      const participants = new Set(Array.isArray(result.participant_ids) ? result.participant_ids : []);
+      if (!validPrivateId(result.request_id) ||
+          participants.size !== conditions.participant_ids.length ||
+          !conditions.participant_ids.every(id => participants.has(id))) {
+        throw new APIError("음성 추천 응답의 식사 대상을 확인해 주세요.");
+      }
+    }
+
+    async function recommendByVoice(transport, c, { recording, signal, state: voiceState, onTranscript, onStage }) {
       unlocked();
       const previous = state.result;
       if (!state.session || !validPrivateId(previous?.request_id))
@@ -390,6 +407,7 @@
       const reply = await (transport || menuVoiceTransport)({
         recording, signal, state: voiceState, conditions, requestId: previous.request_id, apiRequest: request,
         ...(onTranscript ? { onTranscript: text => { if (isCurrent()) onTranscript(text); } } : {}),
+        ...(onStage ? { onStage: stage => { if (isCurrent()) onStage(stage); } } : {}),
       });
       if (!isCurrent())
         throw new APIError("추천 화면이나 식사 대상이 변경되었습니다.");
@@ -399,15 +417,7 @@
 
       const result = reply.recommendation;
       if (!result) return reply;
-      if (result.status !== "recommendations_available" ||
-          !Array.isArray(result.recommendations) || !result.recommendations.length)
-        throw new APIError(result.message || "요청하신 조건의 추천 메뉴를 찾지 못했어요.");
-      const participants = new Set(Array.isArray(result.participant_ids) ? result.participant_ids : []);
-      if (!validPrivateId(result.request_id) ||
-          participants.size !== conditions.participant_ids.length ||
-          !conditions.participant_ids.every(id => participants.has(id))) {
-        throw new APIError("음성 추천 응답의 식사 대상을 확인해 주세요.");
-      }
+      validateVoiceRecommendation(result, conditions);
       storeRecommendation(result);
       state.picked = null;
       state.meal = null;
@@ -557,16 +567,17 @@
       return {...reply,recommendation:result};
     }
 
-    async function menuVoiceTransport({ recording, signal, state: voiceState, conditions, requestId, onTranscript }) {
+    async function menuVoiceTransport({ recording, signal, state: voiceState, conditions, requestId, onTranscript, onStage }) {
       const turnId=eventKey(); // Created before STT; never use an audio hash as identity.
       if (!recording || !recording.size || recording.size > 2*1024*1024)
-        throw new APIError("2MB 이하의 음성을 다시 입력해 주세요.");
+        throw new APIError("2MB 이하의 음성을 다시 입력해 주세요.", 413);
       const previous = state.result, epoch = sessionEpoch;
       const ensureCurrent = () => {
         if (signal.aborted || epoch !== sessionEpoch || state.result !== previous)
           throw new APIError("추천 화면이나 식사 대상이 변경되었습니다.", 409);
       };
       ensureCurrent();
+      onStage?.('transcribing');
       const recognized = await request(`/api/recommendations/transcribe?request_id=${requestId}`,
         recording, true, undefined, { signal });
       ensureCurrent();
@@ -579,19 +590,23 @@
         { source_request_id: requestId, mode: 'active', prior_turns: [], pending_conditions: null };
       const reply = async (answer, next = context, refinement, extra = {}) => {
         const result = {answer,state:next,refinement,...extra,audio:{listen:next.mode!=='ended',local_text:true}};
+        onStage?.('preparing_audio');
         try {
           const voice = await request('/api/recommendations/speech', {request_id:requestId,text:answer}, true, undefined, {signal});
           ensureCurrent();
-          if (voice.source_request_id!==requestId || voice.mime_type!=='audio/wav' || typeof voice.audio_base64!=='string' || voice.audio_base64.length>4000000)
+          if (voice.source_request_id!==requestId || voice.mime_type!=='audio/wav' || typeof voice.audio_base64!=='string' ||
+              !voice.audio_base64.length || voice.audio_base64.length>4000000)
             throw new APIError('음성 안내 형식을 확인해 주세요.');
           result.speech=Uint8Array.from(atob(voice.audio_base64),c=>c.charCodeAt(0)).buffer;
         } catch (error) {
+          if (error.status === 401) throw error;
           ensureCurrent();
           result.speechUnavailable=true;
         }
         return result;
       };
       if (state.recommendationConversation) {
+        onStage?.('checking_conditions');
         const saved=await conversationTurn(text,{signal,inputMode:'voice',turnId});
         ensureCurrent();
         if (saved.action==='confirm') {
@@ -619,13 +634,16 @@
         // Do not replace the visible result until the whole request succeeds.
         // Confirmation is a new recommendation, never an automatic retry.
         const nextConditions = context.pending_conditions;
+        onStage?.('checking_conditions');
         const recommendation = await request('/api/recommendations', {
           ...recommendationConditions(nextConditions), excluded_recipe_ids:[], excluded_catalog_recipe_ids:[],
         }, true, undefined, {signal});
         ensureCurrent();
+        validateVoiceRecommendation(recommendation, conditions);
         return reply('변경한 조건으로 메뉴를 다시 추천했어요.',{mode:'ended'},undefined,{recommendation,conditions:nextConditions});
       }
       const turns = Array.isArray(context.prior_turns) ? context.prior_turns.slice(-4) : [];
+      onStage?.('checking_conditions');
       const refinement = await refineRecommendation(text, turns, {signal,pendingConditions:context.pending_conditions});
       ensureCurrent();
       const next = {...context,prior_turns:[...turns,text].slice(-4),
@@ -1354,10 +1372,15 @@
       },
       newExternalMealId: eventKey,
       identifyExternalMeal(photo) {
-        return request("/api/external-meals/identify", photo, true);
+        return request(`${externalMealPath}/identify`, photo, true);
+      },
+      externalMealNutrition(menuName, foodRef, signal) {
+        return request(`${externalMealPath}/nutrition`, {
+          menu_name: menuName, ...(foodRef && { food_ref: foodRef }),
+        }, true, undefined, { signal });
       },
       saveExternalMeal(record) {
-        return request("/api/external-meals", record, true);
+        return request(catalogMeals ? `${externalMealPath}/records` : externalMealPath, record, true);
       },
     };
   }
