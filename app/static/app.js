@@ -656,6 +656,21 @@
     if (details.childElementCount) root.append(details);
   }
 
+  function appendRecipePortionEstimate(root, item) {
+    const servings = item.servings;
+    if (typeof servings === "number" && Number.isFinite(servings) && servings > 0) {
+      const estimated = ["estimated", "needs_review"].includes(item.servings_status);
+      root.append(note(`전체 ${estimated ? "약 " : ""}${servings}인분${item.servings_status === "needs_review" ? " · 분량 확인 필요" : ""}`));
+    }
+    const grams = item.estimated_weight_per_serving_g;
+    if (item.weight_estimate_status === "estimated" && typeof grams === "number" && Number.isFinite(grams) && grams > 0) {
+      root.append(note(`1인분 예상 중량 약 ${grams.toLocaleString("ko-KR")}g`));
+      root.append(note(item.weight_estimate_basis === "menu_type_assumption"
+        ? "메뉴 유형 기준 예측이에요. 실제 재료량과 조리 후 무게는 달라질 수 있어요."
+        : "실측값이 아닌 예측값이에요. 재료와 조리 방법에 따라 달라질 수 있어요."));
+    }
+  }
+
   function publicRecipeList(items, { fromInventory = false, allergyReview = false } = {}) {
     const list = node("ul", undefined, "receipts public-recipe-list");
     for (const item of items) {
@@ -669,6 +684,7 @@
       content.append(node("h3", item.name));
       if (fromInventory) appendInventoryRecipeNotes(content, item);
       appendRecipeTimeEstimate(content, item);
+      appendRecipePortionEstimate(content, item);
       preview.append(thumbnail, content);
       const label = allergyReview ? "재료 확인" : "조리법 보기";
       const detail = button(label, () => showPublicRecipe(item.external_id, fromInventory ? item : null, { allergyReview }));
@@ -690,6 +706,7 @@
     const content = node("div", undefined, "recipe-detail");
     appendRecipePhoto(content, item, true);
     appendRecipeTimeEstimate(content, item);
+    appendRecipePortionEstimate(content, item);
     content.append(node("h3", "영양 정보"));
     publicRecipeNutrition(content, item.nutrition);
     const steps = normalizedRecipeSteps(item.steps);
@@ -975,6 +992,7 @@
       card.append(badge(r.cook_time_minutes == null ? "조리 시간 확인 필요" : `${r.cook_time_status==='estimated'?'약 ':''}${r.cook_time_minutes}분`,
         r.cook_time_minutes == null ? "warning" : "positive"), node("h3", r.name));
       if (reason) card.append(note(reason));
+      appendRecipePortionEstimate(card, r);
       nutrition(card, r.nutrition_per_serving);
       if (r.catalog_recipe_id) {
         card.append(note(`공개 DB 레시피 · 1인분 영양 기준 · ${conditions.purchase_allowed ? '부족한 재료 구매 가능' : '보유 재료만 사용'} 조건`));
@@ -1544,10 +1562,10 @@
     const { publicRecipe, inventoryMatch } = guide;
     const labels = node("div", undefined, "quality-labels");
     labels.append(
-      badge(publicRecipe.servings == null ? "원문 인분 미제공" : `원문 ${publicRecipe.servings}인분`),
       badge("조리 기록 연결 대기", "warning"),
     );
     root.append(labels);
+    appendRecipePortionEstimate(root, publicRecipe);
     appendInventoryRecipeNotes(root, inventoryMatch, { showMatched: false });
     publicRecipeNutrition(root, publicRecipe.nutrition, mainNutrients);
     root.append(

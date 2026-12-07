@@ -30,6 +30,8 @@ class LGPublicCatalog:
                 cook_time_status=r['cook_time_status'],ingredients_text=r['ingredients_text'],steps=r['steps'],
                 nutrition={k:{'amount':v,'basis_amount':basis['amount'],'basis_unit':basis['unit']}
                     for k,v in r['nutrition'].items()},image_url=_recipe_image_url(r['image_url']))
+            for key in ('servings_status','estimated_weight_per_serving_g','weight_estimate_status','weight_estimate_confidence','weight_estimate_basis'):
+                item[key]=r[key]
         else:
             facts,basis,unit=nutrients(raw.get('nutrition'),basis_amount=number(raw['basis_amount']),basis_unit=raw['basis_unit'])
             if basis!=number(raw['basis_amount']) or unit!=raw['basis_unit']:

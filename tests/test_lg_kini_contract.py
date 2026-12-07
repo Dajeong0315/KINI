@@ -276,6 +276,28 @@ def http(db,monkeypatch):
     return client,headers
 
 
+def test_recipe_portion_predictions_reach_api_without_changing_nutrition(http,db):
+    client,headers=http
+    metadata={'인분추정':{'status':'estimated'},'중량추정':{'status':'estimated',
+        'per_serving_g':180,'confidence':'low','basis':'menu_type_assumption'}}
+    db.execute("UPDATE public.recipes SET cooking=? WHERE id='recipe:beans'",(json.dumps(metadata),))
+    item=client.get('/api/data/catalog/recipes/recipe:beans',headers=headers).json['item']
+    assert item['servings_status']=='estimated'
+    assert item['estimated_weight_per_serving_g']==180
+    assert item['weight_estimate_basis']=='menu_type_assumption'
+    assert item['nutrition']['energy_kcal']['amount']==200
+    metadata['중량추정']['per_serving_g']=700
+    db.execute("UPDATE public.recipes SET cooking=? WHERE id='recipe:beans'",(json.dumps(metadata),))
+    second=client.get('/api/data/catalog/recipes/recipe:beans',headers=headers).json['item']
+    assert second['estimated_weight_per_serving_g']==700
+    assert second['nutrition']==item['nutrition']
+    metadata['인분검토필요']=['source_weight_conflict']
+    db.execute("UPDATE public.recipes SET cooking=? WHERE id='recipe:beans'",(json.dumps(metadata),))
+    result=recommend(Repository(db,ACCOUNT),request_conditions(),ranker=rules)
+    assert not result['recommendations']
+    assert any('재검토' in reason for entry in result['excluded'] for reason in entry['reasons'])
+
+
 def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
     client, headers = http
     url = '/static/images/ingredients/bean.webp'

@@ -85,6 +85,7 @@ def profile(row):
 
 
 def recipe(row, version):
+    from .recipe_portions import display_fields
     row = dict(row)
     nutrition, basis, unit = nutrients(row.get('nutrition'))
     cooking, lines = obj(row.get('cooking')), obj(row.get('ingredients'), list)
@@ -107,7 +108,7 @@ def recipe(row, version):
             'quantity_g':number(line.get('중량_g')), 'quantity':number(line.get('수량')),
             'unit':line.get('단위'), 'mapping_status':line.get('연결상태'), 'original_text':line.get('원문')})
         role_ingredients.append({**ingredients[-1],'source_role':source_role,'quantity_status':line.get('계량상태')})
-    return {'id':row['id'], 'external_id':row.get('external_id'), 'name':row['name'],
+    return {**display_fields(row),'id':row['id'], 'external_id':row.get('external_id'), 'name':row['name'],
         'release_id':str(row['release_id']) if row.get('release_id') else None,
         'version':version, 'category':row.get('category'), 'servings':number(row.get('servings')),
         'nutrition':nutrition, 'nutrition_basis':{'amount':basis,'unit':unit},
