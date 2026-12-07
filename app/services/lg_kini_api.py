@@ -688,8 +688,11 @@ def meal_save(repo,account):
     from .lg_kini_recommendations import reference,fiber_from_ingredients
     from .lg_kini_repository import WEEK_NUTRIENTS
     ingredient_rows=repo.ingredients()
+    from uuid import uuid5
+    from .lg_kini_repository import meal_snapshot
+    key=uid(data['request_key'])
     clean=[]
-    for item in items:
+    for index,item in enumerate(items):
         ref=obj(item.get('recipe_ref')); recipe=recipes.get(ref.get('id'))
         facts=dict.fromkeys(WEEK_NUTRIENTS)
         quantity=item['quantity']
@@ -701,11 +704,11 @@ def meal_save(repo,account):
                 fiber=fiber_from_ingredients(recipe,ingredient_rows)
                 if facts['fiber_g'] is None and fiber is not None: facts['fiber_g']=fiber*servings
         else: recipe=None
-        clean.append({'name':recipe['name'] if recipe else item['name'],'quantity':quantity,
-            'quantity_type':item['quantity_type'],'recipe_ref':ref if recipe else {},
-            'ingredients':recipe['ingredients'] if recipe else [],
-            'nutrition':{n:({'status':'calculated','amount':v} if v is not None else
-                {'status':'pending','amount':None,'reason':'verified_recipe_basis_missing'}) for n,v in facts.items()}})
+        snapshot=meal_snapshot(str(uuid5(UUID(key),str(index))),recipe['name'] if recipe else item['name'],
+            quantity,item['quantity_type'],facts,recipe_ref=ref if recipe else None,
+            basis={'source':'published_recipe','recipe_ref':ref,'quantity':quantity,'quantity_type':item['quantity_type']})
+        snapshot['ingredients']=recipe['ingredients'] if recipe else []
+        clean.append(snapshot)
     items=clean
     key=uid(data['request_key']); digest=hashlib.sha256(json.dumps([mid,day,slot,status,items],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     with repo.db:

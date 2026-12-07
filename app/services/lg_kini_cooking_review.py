@@ -6,14 +6,15 @@ compatible with the recommendation FK trigger. No schema/permission changes.
 from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime
+from decimal import Decimal
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .cooking_capture import Capture
-from .lg_kini_repository import number, nutrients, obj, uid, WEEK_NUTRIENTS
+from .lg_kini_repository import number, nutrients, obj, uid, WEEK_NUTRIENTS, meal_snapshot
 from .lg_kini_cooking import digest, session, lock_account, dialogue_context
 
 KEY = '_confirmed_cooking_review'
@@ -169,7 +170,8 @@ def deduct_known_usage(repo, identifier, review, request_id):
             if used > 0:
                 before = float(lot['quantity']); after = before - used
                 changes.append({'id': str(uuid4()), 'inventory_item_id': uid(lot['id']), 'ingredient_id': usage['ingredient_id'],
-                                'unit': 'g', 'before': before, 'after': after, 'delta': -used})
+                                'unit': 'g', 'before': before, 'after': after,
+                                'delta': float(Decimal(str(after)) - Decimal(str(before)))})
                 lot['quantity'] = after
                 amount -= used
     if not changes:
@@ -248,17 +250,13 @@ def eat_review(repo, identifier, data):
             if repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
                                (repo.account_id, mid, day, slot)).fetchone():
                 raise ValueError('이미 기록한 끼니입니다. 기존 기록을 수정해 주세요.')
-            item = {'name': draft['menu_name'], 'quantity': portion['servings'], 'quantity_type': 'servings',
-                    'cooking_session_id': draft['id'], 'recipe_ref': draft['recipe_ref'],
-                    'ingredients': portion['ingredients'], 'estimate': {'policy_version': review['policy_version'],
-                    'weight': portion['weight'], 'ratio': portion['ratio'], 'leftover_ratio': review['leftover_ratio'],
-                    'label': review['estimation_label'], 'missing_segments': review['missing_segments']},
-                    'nutrition': {n: {'status': 'calculated', 'amount': amount,
-                        'unit': 'kcal' if n == 'energy_kcal' else 'mg' if n == 'sodium_mg' else 'g',
-                        'basis': {'source': review['policy_version'], 'cooking_session_id': draft['id']}}
-                        if amount is not None else {'status': 'pending', 'amount': None,
-                        'unit': 'kcal' if n == 'energy_kcal' else 'mg' if n == 'sodium_mg' else 'g',
-                        'reason': 'usage_or_nutrient_basis_missing'} for n, amount in portion['nutrition'].items()}}
+            item = meal_snapshot(str(uuid5(UUID(key), mid)), draft['menu_name'], portion['servings'], 'servings',
+                                 portion['nutrition'], recipe_ref=draft['recipe_ref'],
+                                 basis={'source': review['policy_version'], 'cooking_session_id': draft['id']})
+            item.update(cooking_session_id=draft['id'], ingredients=portion['ingredients'],
+                        estimate={'policy_version': review['policy_version'], 'weight': portion['weight'],
+                                  'ratio': portion['ratio'], 'leftover_ratio': review['leftover_ratio'],
+                                  'label': review['estimation_label'], 'missing_segments': review['missing_segments']})
             record = str(uuid4()); result.append(record)
             repo.db.execute('''INSERT INTO kini_private.meals
                 (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)

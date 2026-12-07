@@ -941,6 +941,7 @@
               ingredient_id: ingredient.ingredient_id,
               inventory_item_id: lot.id,
               quantity_g: quantity,
+              ...(globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' ? { cooking_session_id: state.cooking.id } : {}),
             },
           });
           remaining -= quantity;
@@ -972,6 +973,7 @@
                 action: "stock_out",
                 client_event_id: entry.clientId,
                 detected_label: entry.name,
+                ...(globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' ? entry.body : {}),
               },
               true,
             );
@@ -1514,6 +1516,7 @@
           const event = await request("/api/data/inventory/events", {
             source: "manual", action: "stock_out", client_event_id: outgoing.clientId,
             detected_label: item.name,
+            ...(globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' ? body : {}),
           }, true);
           await request(`/api/data/inventory/events/${event.event_id}/confirm`, body, true);
         } catch (error) {

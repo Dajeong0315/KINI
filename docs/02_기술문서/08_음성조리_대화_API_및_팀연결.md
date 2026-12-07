@@ -55,7 +55,7 @@
 {request_id: crypto.randomUUID(), confirmed:true, eaten_at:new Date().toISOString()}
 ```
 
-조리 요약이 먼저 저장되어야 한다. 확인 당시 가중치·개인 재료·남긴 음식 기준으로 가족별 식사 행을 저장하고 `status:"completed"`로 전환한다. 201 응답은 `{status:"saved",record_ids:[...],replayed:false}`다. 같은 원요청 재전송은 기존 결과이며 재고 함수는 호출하지 않는다. 같은 날짜·끼니의 기존 식사와 충돌하면 새 중복 기록을 만들지 않는다. 수량·영양은 실측이 아닌 **프로필 기준 추정 섭취량**으로 표시한다.
+조리 요약이 먼저 저장되어야 한다. 확인 당시 가중치·개인 재료·남긴 음식 기준으로 가족별 식사 행을 저장하고 `status:"completed"`로 전환한다. 식사 항목 UUID·6종 기본 영양 상태·단위·산출 근거는 기존 운영 `meal_snapshot` 계약을 공유하고, 식이섬유는 `additional_nutrition.fiber_g`에 보존한다. 201 응답은 `{status:"saved",record_ids:[...],replayed:false}`다. 같은 원요청 재전송은 기존 결과이며 재고 함수는 호출하지 않는다. 같은 날짜·끼니의 기존 식사와 충돌하면 새 중복 기록을 만들지 않는다. 수량·영양은 실측이 아닌 **프로필 기준 추정 섭취량**으로 표시한다.
 
 `GET /api/cooking-sessions/{uuid}`는 `cooking_review/effective_ingredients`를 추가 반환한다. 응답 유실 뒤에는 `review.request_key` 또는 `review.meal_request_key/meal_record_ids`로 원요청 결과를 확인한다. 클라이언트는 결과 불명 요청의 본문·키를 고정하고, 사용자가 결과 확인·재시도를 눌렀을 때 GET을 먼저 수행한다. 자동 모델 재호출·쓰기 재전송은 없다. 저장한 요약은 기존 재료 수정·대체 적용·통합 `complete`로 덮어쓸 수 없다.
 

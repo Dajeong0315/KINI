@@ -2,6 +2,7 @@
 import copy
 
 from app.services.recipe_portions import display_fields, estimate, grams, weight_prediction, review_issues
+from app.services.lg_kini_preview_catalog import recipe_details
 
 
 def row(name='합성 채소볶음',lines=None,**extra):
@@ -72,7 +73,6 @@ def test_private_evidence_is_not_exposed_in_public_projection():
 
 def test_preview_detail_reads_and_returns_the_same_portion_contract():
     from flask import Flask,g
-    from app.services.lg_kini_preview_catalog import recipe_details
     value={'id':'synthetic','name':'합성 요리','image_url':None,'estimated_cook_time_minutes':10,
            'servings':2,'cooking':{'인분추정':{'status':'estimated'},
            '중량추정':{'status':'estimated','per_serving_g':150,'confidence':'low','basis':'menu_type_assumption'}},

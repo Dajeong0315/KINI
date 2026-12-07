@@ -1,7 +1,7 @@
 """Interview behavior and isolated SQLite HTTP persistence, no model/network calls."""
 from copy import deepcopy
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -164,6 +164,9 @@ def test_save_review_then_eat_once_unknown_amount_and_other_household(http,db,mo
     assert client.post(path+'/eat',headers=headers,json=eat).json['replayed']
     assert db.execute('SELECT count(*) FROM kini_private.meals').fetchone()[0]==1
     item=json.loads(db.execute('SELECT items FROM kini_private.meals').fetchone()[0])[0]
+    assert str(UUID(item['id']))==item['id']
+    assert 'fiber_g' not in item['nutrition'] and len(item['nutrition'])==6
+    assert item['additional_nutrition']['fiber_g']['amount'] is None
     assert item['nutrition']['energy_kcal']['amount'] is None
     assert item['estimate']['label']=='프로필 기준 추정 섭취량'
     db.execute('UPDATE kini_private.cooking_sessions SET account_id=?',(OTHER,))
@@ -278,3 +281,23 @@ def test_unlinked_A_outflow_is_not_deducted_again(http,db,monkeypatch):
         (str(uuid4()),ACCOUNT,'stock_out','applied',json.dumps([{'ingredient_id':'ingredient:bean','quantity_g':100}])))
     events,pending=deduct_known_usage(Repository(db,ACCOUNT),cooking['id'],{'usage':[{'ingredient_id':'ingredient:bean','quantity_g':100}]},str(uuid4()))
     assert not events and pending[0]['reason']=='unlinked_A_stock_out_requires_reconciliation'
+
+
+def test_decimal_inventory_balance_matches_postgres_json_constraint(http,db,monkeypatch):
+    from decimal import Decimal
+    from app.services.lg_kini_cooking_review import deduct_known_usage
+    client,headers=http;cooking=seed_cooking(db,client,headers)
+    stock=str(uuid4());event=str(uuid4());original=db.execute
+    db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit) VALUES (?,?,?,?,?,?)',
+        (stock,ACCOUNT,'ingredient:bean','콩',.3,'g'))
+    def execute(sql,params=()):
+        if 'pg_advisory_xact_lock' in sql:return original('SELECT 1')
+        if 'apply_inventory_event' in sql:
+            line=json.loads(params[-1])[0]
+            assert Decimal(str(line['after']))==Decimal(str(line['before']))+Decimal(str(line['delta']))
+            return original('SELECT ? AS event_id',(event,))
+        return original(sql,params)
+    monkeypatch.setattr(db,'execute',execute)
+    events,pending=deduct_known_usage(Repository(db,ACCOUNT),cooking['id'],
+        {'usage':[{'ingredient_id':'ingredient:bean','quantity_g':.1}]},str(uuid4()))
+    assert events==[event] and not pending

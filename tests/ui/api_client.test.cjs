@@ -1116,3 +1116,14 @@ test('external meal nutrition uses the authenticated routes for the active DB co
     assert.equal(calls.at(-1).headers.Authorization, 'Bearer synthetic-token');
   }
 });
+
+test('production outflow creation carries the selected lot, grams and cooking owner', async () => {
+  const {api,calls}=client(path => identity(path) || response({event_id:'event',status:'applied'}), {KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  await api.takeStockOut({id:'lot',ingredient_id:'ingredient:bean',name:'Beans'},25);
+  const creation=calls.find(c => c.path==='/api/data/inventory/events');
+  const confirmation=calls.find(c => c.path.endsWith('/confirm'));
+  for (const key of ['inventory_item_id','ingredient_id','quantity_g'])
+    assert.equal(creation.body[key],confirmation.body[key]);
+  assert.equal(creation.body.inventory_item_id,'lot');
+});
