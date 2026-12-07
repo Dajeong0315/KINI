@@ -94,6 +94,19 @@ def macronutrient_ranges(profile):
     return ranges
 
 
+def profile_goals(profile):
+    """Compute current goals while retaining explicitly stored targets."""
+    current = profile.get('targets', {})
+    sources = profile.get('target_sources', {})
+    targets, target_sources = effective_targets(profile, (
+        {'nutrient': key, 'amount': amount, 'source_type': sources.get(key, 'configured')}
+        for key, amount in current.items()
+    ))
+    goals = {'targets': targets, 'target_sources': target_sources}
+    ranges = macronutrient_ranges({**profile, **goals})
+    return {**goals, 'target_ranges': {key: ranges[key] for key in ('carbohydrate_g', 'fat_g') if key in ranges}}
+
+
 def nutrition_profiles(db, household_id, member_ids=None):
     selected = tuple(member_ids) if member_ids is not None else None
     if selected == ():

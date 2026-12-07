@@ -13,8 +13,9 @@ from pydantic import ValidationError
 from werkzeug.security import check_password_hash
 
 from . import meal_reporting as reporting
-from .family_api import Credentials, MemberInput, MemberUpdate
+from .family_api import Credentials, MemberInput, MemberUpdate, NutritionPreview
 from .local_identity import _DUMMY_HASH
+from .nutrition_targets import profile_goals
 
 
 api = Blueprint("lg_kini", __name__)
@@ -176,14 +177,21 @@ def logout():
 
 
 def member_view(row):
-    return {
+    stored = {"fiber_g" if key == "dietary_fiber_g" else key: value
+              for key, value in row["nutrition_targets"].items()}
+    member = {
         "id": str(row["id"]), "name": row["name"], "age": row["age"],
         **{field: row["profile"].get(field) for field in PROFILE_KEYS},
         "allergies": row["allergies"], "allergy_status": row["allergy_status"],
         "preferences": row["preferences"].get("food", []),
         "constraints": row["preferences"].get("health_constraints", []),
-        "targets": {key: value["amount"] for key, value in row["nutrition_targets"].items()},
     }
+    return {**member, **profile_goals({
+        **member,
+        "targets": {key: value["amount"] for key, value in stored.items()},
+        "target_sources": {key: value.get("source_type", value.get("source", "configured"))
+                           for key, value in stored.items()},
+    })}
 
 
 def member_rows():
@@ -203,6 +211,13 @@ def household(account_id):
         activity_level_supported=True, nutrition_profile_supported=True,
         members=[member_view(row) for row in member_rows()],
     )
+
+
+@api.post("/api/households/<account_id>/nutrition-targets/preview")
+@session_required
+def preview_nutrition_targets(account_id):
+    assert_account(account_id)
+    return jsonify(profile_goals(payload(NutritionPreview).model_dump()))
 
 
 def adjust_member(model, original=None):
@@ -401,10 +416,40 @@ def meal_detail(record_id):
     return jsonify({**record, "household_id": str(g.account["id"]), "units": reporting.UNITS})
 
 
+@api.route("/api/meal-records/<uuid:record_id>/feedback", methods=["GET", "POST"])
+@session_required
+def meal_feedback(record_id):
+    from .lg_kini_repository import Repository
+    from .postgres_repository import PostgresConnection
+
+    if request.args.get("household_id"):
+        assert_account(request.args["household_id"])
+    data = None
+    if request.method == "POST":
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise ScopeError("평가 항목을 확인해 주세요.")
+        if "household_id" in data:
+            assert_account(data["household_id"])
+    repo = Repository(PostgresConnection(g.db), g.account["id"])
+    try:
+        feedback = repo.meal_feedback(record_id, data)
+    except (ValueError, TypeError, AttributeError) as error:
+        raise ScopeError("평가 항목과 대상 구성원을 확인해 주세요.") from error
+    except PermissionError as error:
+        raise ScopeError("평가 대상 구성원을 확인해 주세요.", 403) from error
+    if feedback is None:
+        raise ScopeError("평가할 조리 식사 기록을 찾을 수 없어요.", 404)
+    if request.method == "GET":
+        return jsonify(feedback=feedback or None)
+    return jsonify(status="saved", feedback=feedback)
+
+
 @api.get("/api/reports/nutrition")
 @session_required
 def nutrition_report():
     from .lg_kini_catalog_meals import measured_records
+    from .lg_kini_reporting import recorded_comparison
     from .lg_kini_preview_external_meals import external_records
 
     family, member_id, period, first_day, last_day = report_scope()
@@ -414,13 +459,13 @@ def nutrition_report():
     profiles = []
     for person in family:
         person = member_view(person)
-        personal = [row for row in records if row["items"][0]["member_id"] == person["id"]]
+        personal = [row for row in records if row["participants"][0]["id"] == person["id"]]
         personal_outside = measured_records(outside, person["id"])
-        balance, days = reporting._balance(personal + personal_outside, person["targets"], [])
         profiles.append({
             "member_id": person["id"], "member_name": person["name"],
             **report_summary(personal, personal_outside),
-            "nutrition_balance": balance, "complete_day_count": days,
+            **{key: person[key] for key in ("targets", "target_sources", "target_ranges")},
+            **recorded_comparison(personal, outside, person["id"], person),
         })
     daily = []
     for offset in range((last_day - first_day).days + 1):

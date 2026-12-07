@@ -560,6 +560,126 @@ def test_report_and_per_profile_taste_use_existing_frontend_response_shape(http,
     assert client.get(path,headers=headers).json['feedback']['taste']=='good'
 
 
+@pytest.mark.parametrize('local', [False, True], ids=['operating', 'local'])
+def test_only_confirmed_cooking_records_can_be_rated(http, db, monkeypatch, local):
+    client, headers = http
+    if local:
+        from contextlib import contextmanager
+        from app.services import lg_kini_preview_api as preview, postgres_repository
+
+        @contextmanager
+        def database():
+            with db:
+                yield db
+
+        monkeypatch.setattr(preview, 'database', database)
+        monkeypatch.setattr(preview, 'account_for_token', lambda connection, token: ({'id': ACCOUNT}, None))
+        monkeypatch.setattr(postgres_repository, 'PostgresConnection', lambda connection: connection)
+        app = Flask('test_local_feedback')
+        app.register_blueprint(preview.api)
+
+        @app.errorhandler(preview.ScopeError)
+        def preview_error(error):
+            return {'error': str(error)}, error.status
+
+        client = app.test_client()
+
+    insert_meal(db, date(2026, 12, 7), 'lunch')
+    insert_meal(db, date(2026, 12, 7), 'dinner', status='skipped')
+    insert_meal(db, date(2026, 12, 7), 'breakfast', account=OTHER)
+    db.connection.commit()
+    rows = {row['meal_slot']: row for row in db.execute('SELECT id, meal_slot, items FROM kini_private.meals')}
+    path = f"/api/meal-records/{rows['lunch']['id']}/feedback"
+    rating = {'taste': 'good', 'salt': 'balanced', 'difficulty': 'easy'}
+
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=headers).json['feedback'] is None
+    assert client.post(path, json={'taste': 'invalid'}, headers=headers).status_code == 400
+    for record_id in (rows['dinner']['id'], rows['breakfast']['id'], str(uuid4())):
+        assert client.post(f'/api/meal-records/{record_id}/feedback', json=rating, headers=headers).status_code == 404
+    assert client.post(path, json={**rating, 'respondent_member_id': OTHER}, headers=headers).status_code == 403
+
+    assert client.post(path, json=rating, headers=headers).json['feedback'] == rating
+    assert client.post(path, json=rating, headers=headers).json['feedback'] == rating
+    assert client.post(path, json={'salt': 'salty'}, headers=headers).status_code == 200
+    assert client.get(path, headers=headers).json['feedback'] == {**rating, 'salt': 'salty'}
+    saved = db.execute('SELECT items, revision FROM kini_private.meals WHERE id=?', (rows['lunch']['id'],)).fetchone()
+    assert saved['items'] == rows['lunch']['items']
+    assert saved['revision'] == 3
+
+
+def test_profile_draft_and_report_recalculate_nutrition_goals(http, db):
+    client, headers = http
+    household = f'/api/households/{ACCOUNT}'
+    path = f'{household}/nutrition-targets/preview'
+    body = {'age': 40, 'reference_sex': 'male', 'height_cm': 175, 'weight_kg': 70, 'activity_level': 'sedentary'}
+    before = db.connection.total_changes
+    preview = client.post(path, json=body, headers=headers)
+    assert preview.status_code == 200
+    assert preview.json['targets']['energy_kcal'] == pytest.approx(2338.8)
+    assert client.post(path, json={**body, 'height_cm': -1}, headers=headers).status_code == 400
+    assert client.post(path.replace(ACCOUNT, OTHER), json=body, headers=headers).status_code == 403
+    assert db.connection.total_changes == before
+
+    member_path = f'{household}/members/{PERSON}'
+    saved = client.patch(member_path, json=body, headers=headers)
+    assert saved.status_code == 200
+    assert saved.json['targets']['energy_kcal'] == preview.json['targets']['energy_kcal']
+    assert saved.json['stored_targets'] == {'fiber_g': 25}
+    updated = client.patch(member_path, json={'activity_level': 'active'}, headers=headers)
+    assert updated.status_code == 200
+    assert updated.json['targets']['energy_kcal'] == pytest.approx(2853.3)
+    report = client.get('/api/reports/nutrition?period=today', headers=headers).json['members'][0]
+    assert report['targets'] == updated.json['targets']
+    assert report['target_ranges'] == updated.json['target_ranges']
+    stored = db.execute('SELECT nutrition_targets FROM kini_private.members WHERE id=?', (PERSON,)).fetchone()[0]
+    assert json.loads(stored) == {'fiber_g': {'amount': 25, 'source_type': 'configured'}}
+
+
+def test_report_uses_one_third_per_logged_meal_in_both_periods(http, db, monkeypatch):
+    from app.services import lg_kini_reporting
+    from app.services.meal_reporting import kst_today
+
+    client, headers = http
+    today = kst_today()
+    db.execute('UPDATE kini_private.members SET age=10,profile=? WHERE id=?',
+               (json.dumps({'reference_sex': 'male'}), PERSON))
+    insert_meal(db, today - timedelta(days=1), 'dinner', fiber=8)
+    db.connection.commit()
+    meal = {'meal_date': today.isoformat(), 'data_quality': 'estimated', 'items': [
+        {'member_id': PERSON, 'portion': {'amount': 200}, 'nutrition': {'energy_kcal': 560, 'fiber_g': 2}},
+        {'member_id': OTHER, 'portion': {'amount': 100}, 'nutrition': {'energy_kcal': 280, 'fiber_g': 1}},
+    ]}
+    monkeypatch.setattr(lg_kini_reporting, 'external_records', lambda *args, **kwargs: [meal])
+
+    day = client.get(f'/api/reports/nutrition?period=today&member_id={PERSON}', headers=headers).json['members'][0]
+    assert day['meal_comparison']['meal_count'] == 1
+    assert day['meal_comparison']['targets']['energy_kcal'] == 666.67
+    assert day['meal_comparison']['nutrition_totals']['energy_kcal'] == 560
+    assert day['nutrition_balance']['energy_kcal'] == 'below'
+
+    week = client.get(f'/api/reports/nutrition?period=week&member_id={PERSON}', headers=headers).json['members'][0]
+    assert week['meal_comparison']['meal_count'] == 2
+    assert week['meal_comparison']['targets']['energy_kcal'] == 1333.33
+    assert week['meal_comparison']['nutrition_totals']['fiber_g'] == 10
+    assert week['nutrition_balance']['energy_kcal'] == 'unavailable'
+
+    needs = client.get(f'/api/reports/nutrition/needs?period=today&member_id={PERSON}', headers=headers).json['members'][0]
+    assert needs['nutrients']['energy_kcal']['remaining'] == 106.67
+
+
+def test_external_meal_without_nutrition_counts_but_is_not_a_zero_intake():
+    from app.services.lg_kini_reporting import recorded_comparison
+
+    compared = recorded_comparison([], [{'items': [{'member_id': PERSON, 'nutrition': {}}]}], PERSON, {
+        'targets': {'protein_g': 50}, 'target_ranges': {},
+    })
+    assert compared['meal_comparison']['meal_count'] == 1
+    assert compared['meal_comparison']['targets']['protein_g'] == 16.67
+    assert compared['meal_comparison']['nutrition_totals']['protein_g'] is None
+    assert compared['nutrition_balance']['protein_g'] == 'unavailable'
+
+
 def test_v2_cooking_dialogue_keeps_uuids_and_never_persists_drafts(http,db):
     client,headers=http
     result=client.post('/api/recommendations',json=request_conditions(),headers=headers)

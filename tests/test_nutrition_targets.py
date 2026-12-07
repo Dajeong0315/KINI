@@ -1,6 +1,6 @@
 import pytest
 
-from app.services.nutrition_targets import effective_targets, macronutrient_ranges
+from app.services.nutrition_targets import effective_targets, macronutrient_ranges, profile_goals
 
 
 @pytest.mark.parametrize('sex, height, weight, activity, expected', [
@@ -79,3 +79,20 @@ def test_macronutrient_ranges_require_an_applicable_energy_goal(age, sex, target
     assert macronutrient_ranges({
         'age': age, 'reference_sex': sex, 'targets': targets, 'target_sources': sources,
     }) == {}
+
+
+def test_lg_kini_goals_follow_profile_changes_and_preserve_configured_goal():
+    profile = {
+        'reference_sex': 'male', 'age': 40, 'height_cm': 175, 'weight_kg': 70,
+        'activity_level': 'sedentary', 'targets': {'fiber_g': 22},
+        'target_sources': {'fiber_g': 'configured'},
+    }
+    before = profile_goals(profile)
+    after = profile_goals({**profile, 'activity_level': 'active'})
+
+    assert before['targets']['energy_kcal'] == pytest.approx(2338.8)
+    assert after['targets']['energy_kcal'] == pytest.approx(2853.3)
+    assert after['target_ranges']['carbohydrate_g']['max'] > before['target_ranges']['carbohydrate_g']['max']
+    assert after['target_ranges']['fat_g']['max'] > before['target_ranges']['fat_g']['max']
+    assert after['targets']['fiber_g'] == 22
+    assert profile['targets'] == {'fiber_g': 22}

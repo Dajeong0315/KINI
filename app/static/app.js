@@ -438,7 +438,7 @@
       row.append(summary);
       if (record.meal_type === "external")
         row.append(button("외식 기록 보기", () => showFamilyMeal(record)));
-      else if (!lgKini) row.append(button("식후 평가", () => feedbackDialog(record)));
+      else row.append(button("식후 평가", () => feedbackDialog(record)));
       if (showNutrition) nutrition(row, record.nutrition_totals, reportNutrients);
       list.append(row);
     }
@@ -2261,7 +2261,7 @@
     }
     return track;
   }
-  function energyProgress(label, report, target) {
+  function energyProgress(label, report, target, comparable = true) {
     const row = node("div", undefined, "energy-progress");
     const stored = report.meal_record_count > 0;
     const energy = report.nutrition_totals.energy_kcal;
@@ -2275,13 +2275,15 @@
       value = `열량 미제공 · ${goal}`;
     } else if (!hasTarget) {
       value = `${reportNumber.format(energy)} kcal · ${goal}`;
+    } else if (!comparable) {
+      value = `${reportNumber.format(energy)} kcal · 일부 열량 미제공`;
     } else {
       const ratio = energy / target;
       const comparison = energy > target
         ? `${reportNumber.format(energy - target)} kcal 초과` : `${Math.round(ratio * 100)}%`;
       value = `${reportNumber.format(energy)} / ${reportNumber.format(target)} kcal · ${comparison}`;
     }
-    row.append(label, intakeTrack(hasEnergy ? energy : null, target), node("span", value, "energy-value"));
+    row.append(label, intakeTrack(hasEnergy && comparable ? energy : null, target), node("span", value, "energy-value"));
     return row;
   }
   function energyDate(date) {
@@ -2289,23 +2291,24 @@
     label.dateTime = date;
     return label;
   }
-  function reportEnergy(root, summary, dailyTarget, targetShare) {
+  function reportEnergy(root, summary, dailyTarget, targetShare, comparison) {
     const section = node("section", undefined, "energy-report");
     section.append(node("h3", "열량"));
-    const target = Number.isFinite(dailyTarget) && targetShare > 0 ? Math.round(dailyTarget) * targetShare : null;
-    if (summary.period === "today") {
-      section.append(energyProgress(energyDate(summary.start_date), summary, target));
-    } else {
-      section.append(energyProgress(node("strong", "최근 7일 합계"), summary, target),
-        note("최근 7일 중 식사를 기록한 날만 목표에 포함돼요."));
-    }
+    const target = comparison ? comparison.targets.energy_kcal
+      : Number.isFinite(dailyTarget) && targetShare > 0 ? Math.round(dailyTarget) * targetShare : null;
+    const today = summary.period === "today";
+    const label = today ? energyDate(summary.start_date) : node("strong", "최근 7일 합계");
+    const energyReport = comparison ? { ...summary, meal_record_count: comparison.meal_count } : summary;
+    section.append(energyProgress(label, energyReport, target, !comparison || comparison.nutrition_totals.energy_kcal != null));
+    if (comparison) section.append(note("외식을 포함해 기록한 한 끼마다 하루 기준의 1/3을 적용해요."));
+    else if (!today) section.append(note("최근 7일 중 식사를 기록한 날만 목표에 포함돼요."));
     root.append(section);
   }
-  function reportNutritionRows(root, totals, person, targetShare, today) {
+  function reportNutritionRows(root, totals, person, targetShare, today, comparison) {
     const table = node("table", undefined, "nutrition-comparison");
     table.setAttribute("aria-label", "영양소별 섭취량과 기준");
     const header = node("tr");
-    for (const label of ["영양소", "섭취량", today ? "하루 기준" : "기록한 날의 합산 기준"]) {
+    for (const label of ["영양소", "섭취량", comparison ? "기록한 끼니 기준" : today ? "하루 기준" : "기록한 날의 합산 기준"]) {
       const th = node("th", label);
       th.scope = "col";
       header.append(th);
@@ -2322,8 +2325,8 @@
       name.scope = "row";
       const consumed = totals?.[key];
       const intake = node("td", consumed == null ? (totals ? "미제공" : "—") : `${reportNumber.format(consumed)} ${unit}`);
-      const target = person.targets?.[key];
-      const range = person.target_ranges?.[key];
+      const target = (comparison ? comparison.targets : person.targets)?.[key];
+      const range = (comparison ? comparison.target_ranges : person.target_ranges)?.[key];
       const source = person.target_sources?.[key];
       const demo = source === "demo" || (range && person.target_sources?.energy_kcal === "demo");
       const maximum = (range?.max ?? target) * targetShare;
@@ -2341,8 +2344,10 @@
         criterion.append(node("span", `${amount} ${unit}`),
           node("small", demo ? `${kind} · 데모값` : kind));
         const graph = node("tr", undefined, "nutrient-chart-row"), cell = node("td");
-        const track = intakeTrack(consumed, maximum, minimum);
-        if ((range || key === "sodium_mg") && consumed > maximum) {
+        const comparableIntake = comparison ? comparison.nutrition_totals[key] : consumed;
+        const track = intakeTrack(comparableIntake, maximum, minimum);
+        if (comparableIntake == null && consumed != null) intake.append(node("small", "일부 기록 미제공"));
+        if ((range || key === "sodium_mg") && comparableIntake > maximum) {
           track.classList.add("over-reference");
           intake.append(node("small", range ? "범위 초과" : "관리 기준 초과", "over-reference-text"));
         }
@@ -2389,7 +2394,8 @@
   }
 
   function familyBalance(root, summary) {
-    const recorded = summary.members.filter(member => member.meal_record_count > 0).length;
+    const mealCount = member => member.meal_comparison?.meal_count ?? member.meal_record_count;
+    const recorded = summary.members.filter(member => mealCount(member) > 0).length;
     root.append(note(`${summary.start_date} ~ ${summary.end_date} · ${summary.members.length}명 중 ${recorded}명 식사 기록`));
     if (!summary.members.length) {
       root.append(connectionState("empty", "등록된 가족 구성원이 없어요."));
@@ -2407,7 +2413,8 @@
     for (const member of summary.members) {
       const th = node("th");
       th.scope = "col";
-      const recordedMeals = member.meal_record_count ? `기록 ${member.meal_record_count}끼` : "기록 없음";
+      const count = mealCount(member);
+      const recordedMeals = count ? `기록 ${count}끼` : "기록 없음";
       const comparedDays = member.complete_day_count ? ` · 비교 ${member.complete_day_count}일` : "";
       th.append(button(member.member_name, () => selectReportMember(member.member_id), "text-button"),
         note(recordedMeals + comparedDays));
@@ -2420,9 +2427,10 @@
       row.append(th);
       for (const member of summary.members) {
         const cell = node("td");
-        const state = member.nutrition_balance?.[key] || (member.meal_record_count ? "partial" : "no_records");
+        const state = member.nutrition_balance?.[key] || (mealCount(member) ? "partial" : "no_records");
         const energyLabel = key === "energy_kcal" ? energyBalanceLabels[state] : undefined;
-        cell.append(badge(...(energyLabel ?? balanceLabels[state] ?? balanceLabels.partial)));
+        const comparisonLabel = member.meal_comparison && state === "below" ? ["기준 미만", "warning"] : undefined;
+        cell.append(badge(...(energyLabel ?? comparisonLabel ?? balanceLabels[state] ?? balanceLabels.partial)));
         const amount = member.nutrition_totals[key];
         if (member.meal_record_count && amount != null) cell.append(note(`${amount} ${unit}`));
         row.append(cell);
@@ -2433,7 +2441,9 @@
     scroll.append(table);
     if (summary.external_nutrition_count)
       root.append(note("외식에서 환산한 영양값을 포함한 기록 기준 합계예요."));
-    root.append(scroll, note("수치는 조회 기간에 기록한 섭취량 합계예요. 목표와 범위는 아침·점심·저녁을 모두 기록한 날의 하루 평균과 비교해요. 나트륨은 한 끼 또는 하루 기준 초과도 표시해요."));
+    const comparison = summary.members.some(member => member.meal_comparison);
+    root.append(scroll, note(comparison ? "외식을 포함해 기록한 한 끼마다 하루 기준의 1/3을 적용한 합계와 비교해요."
+      : "수치는 조회 기간에 기록한 섭취량 합계예요. 목표와 범위는 아침·점심·저녁을 모두 기록한 날의 하루 평균과 비교해요. 나트륨은 한 끼 또는 하루 기준 초과도 표시해요."));
   }
 
   function familyMenu(root) {
@@ -2482,7 +2492,7 @@
     }
     detail.append(node("h3", "기록된 영양 합계"));
     nutrition(detail, record.nutrition_totals, reportNutrients);
-    if (!lgKini) detail.append(button("식후 평가", () => feedbackDialog(record)));
+    detail.append(button("식후 평가", () => feedbackDialog(record)));
     openDialog(record.recipe_name || "식사", detail);
   }
 
@@ -2913,18 +2923,19 @@
     if (summary) chart.append(note(`${summary.start_date} ~ ${summary.end_date} · 실제 섭취량 기준`));
     const totals = summary?.meal_record_count ? summary.nutrition_totals : null;
     const today = summary.period === "today";
-    const targetShare = today ? 1 : (summary.recorded_regular_meal_count ?? 0) / 3;
-    reportEnergy(chart, summary, person.targets?.energy_kcal, targetShare);
-    reportNutritionRows(chart, totals, person, targetShare, today);
+    const comparison = summary.members.find(member => member.member_id === person.id)?.meal_comparison;
+    const targetShare = comparison ? Number(comparison.meal_count > 0) : today ? 1 : (summary.recorded_regular_meal_count ?? 0) / 3;
+    reportEnergy(chart, summary, person.targets?.energy_kcal, targetShare, comparison);
+    reportNutritionRows(chart, totals, person, targetShare, today, comparison);
     if (status !== "ready") {
       chart.append(connectionState("loading", "저장된 영양 기록을 불러오고 있어요."));
     } else if (!summary) {
       chart.append(connectionState("error", "저장된 영양 기록을 불러오지 못했어요."),
         button("영양 기록 다시 불러오기", refreshNutritionReport));
-    } else if (totals) {
-      chart.append(note(`저장된 식사 ${summary.meal_record_count}건`));
+    } else if (totals || comparison?.meal_count) {
+      chart.append(note(`저장된 식사 ${comparison?.meal_count ?? summary.meal_record_count}건`));
       if (summary.external_nutrition_count) chart.append(note("외식에서 환산한 영양값을 포함한 기록 기준 합계예요."));
-      if (Object.values(totals).includes(null))
+      if (totals && Object.values(totals).includes(null))
         chart.append(note("일부 기록의 영양 정보가 누락되어 해당 합계를 표시할 수 없어요."));
     }
     if (summary?.excluded_invalid_timestamp_count)
@@ -2934,7 +2945,8 @@
     root.append(bottom);
     const supplement = panel(bottom, "보완이 필요한 영양소");
     const needs = s.dailyNeeds?.members.find(member => member.member_id === person.id);
-    supplement.append(note("개인별 적용 목표와 오늘 기록된 섭취량을 비교합니다. 목표의 근거와 계획 범위를 함께 확인해 주세요."));
+    supplement.append(note(comparison ? "오늘 기록한 끼니에 해당하는 영양 기준과 섭취량을 비교해요."
+      : "개인별 적용 목표와 오늘 기록된 섭취량을 비교합니다. 목표의 근거와 계획 범위를 함께 확인해 주세요."));
     if (!lgKini) supplement.append(button("오늘 기록 기준 확인", () => run(() => api.nutritionNeeds(person.id))));
     if (needs) {
       supplement.append(note(`${s.dailyNeeds.date} · ${s.dailyNeeds.notice}`));
@@ -3067,11 +3079,61 @@
         allergies: foodValues(allergies.input),
         dislikes: foodValues(dislikes.input),
         ...(revised?{likes:foodValues(likes.input),nutrition_goals:foodValues(goals.input),
-          nutrition_targets:{...Object.fromEntries(Object.entries(member.targets || {}).filter(([key])=>key!=='fiber_g')),
+          nutrition_targets:{...Object.fromEntries(Object.entries(member.stored_targets ?? member.targets ?? {}).filter(([key])=>key!=='fiber_g')),
             ...(fiber.input.value===''?{}:{fiber_g:fiber.input.valueAsNumber})}}:{}),
         ...physical.values(),
       }),
     };
+  }
+  function nutritionTargetPreview(form, values) {
+    const preview = node("section");
+    const results = node("div");
+    results.setAttribute("aria-live", "polite");
+    preview.append(node("h3", "프로필로 계산한 하루 영양 기준"), results);
+    let pending, previous, timer;
+    const update = () => {
+      const { age, reference_sex, height_cm, weight_kg, activity_level } = values();
+      const draft = { age, reference_sex, height_cm, weight_kg, activity_level };
+      const key = JSON.stringify(draft);
+      if (key === previous) return;
+      previous = key;
+      clearTimeout(timer);
+      pending?.abort();
+      if (!Number.isInteger(age) || age < 3 || age > 130 || !reference_sex) {
+        results.replaceChildren(note("만 3세부터 나이와 영양 기준 성별로 하루 기준을 확인할 수 있어요."));
+        return;
+      }
+      results.replaceChildren(note("영양 기준을 계산하고 있어요."));
+      timer = setTimeout(async () => {
+        if (!preview.isConnected || !$("#scenario-dialog").open) return;
+        const controller = new AbortController();
+        pending = controller;
+        try {
+          const goals = await api.previewNutritionTargets(draft, controller.signal);
+          if (controller.signal.aborted || !preview.isConnected || !$("#scenario-dialog").open) return;
+          const grid = node("dl", undefined, "nutrient-grid");
+          for (const [name, label, unit] of reportNutrients) {
+            const amount = goals.targets[name], bounds = goals.target_ranges[name];
+            if (amount == null && !bounds) continue;
+            const value = bounds ? `${reportNumber.format(bounds.min)}–${reportNumber.format(bounds.max)}` : reportNumber.format(amount);
+            const item = node("div");
+            item.append(node("dt", label), node("dd", `${value} ${unit}`));
+            grid.append(item);
+          }
+          const basis = goals.target_sources.energy_kcal === "kdri_formula" ? "나이·키·몸무게·활동량으로 열량을 계산했어요."
+            : "연령·성별 기준표를 적용했어요. 성인은 키·몸무게·활동량을 입력하면 열량이 달라져요.";
+          results.replaceChildren(grid, note(basis));
+        } catch (error) {
+          if (!controller.signal.aborted && preview.isConnected && $("#scenario-dialog").open) {
+            results.replaceChildren(note(error.status === 400 ? "키와 몸무게 입력값을 확인해 주세요." : "영양 기준을 미리 확인하지 못했어요."));
+            previous = undefined;
+          }
+        }
+      }, 250);
+    };
+    form.addEventListener("input", update);
+    update();
+    return preview;
   }
   function memberProfileForm(submitLabel, member) {
     const form = node("form");
@@ -3082,7 +3144,9 @@
     save.type = "submit";
     editor.append(...profile.fields);
     controls.append(button("닫기", closeDialog), save);
-    form.append(editor, controls);
+    form.append(editor);
+    if (lgKini || window.KINI_DB_CONTRACT === "lg_kini_v2") form.append(nutritionTargetPreview(form, profile.values));
+    form.append(controls);
     return { form, save, values: profile.values };
   }
   function openMemberForm() {
@@ -3093,6 +3157,7 @@
         const member = await api.addMember(values());
         familyMessage = `${member.name} 구성원을 추가했습니다.`;
         closeDialog();
+        if (current === "report") await reloadReports();
       });
     };
     openDialog("가족 구성원 추가", form);
@@ -3112,6 +3177,7 @@
         const updated = await api.updateMember(member.id, updatedFields);
         familyMessage = `${updated.name} 구성원의 정보를 저장했습니다.`;
         closeDialog();
+        if (current === "report") await reloadReports();
       });
     };
     openDialog("가족 정보 수정", form);

@@ -153,6 +153,7 @@ def test_external_meal_nutrition_is_saved_and_reported_by_family_member(monkeypa
     assert detail["nutrition_totals"]["fat_g"] is None
     assert {item["member_id"]: item["portion"]["amount"] for item in detail["items"]} == {str(first): 100, str(second): 200}
     assert other.get(url, headers=other_auth).status_code == (403 if operating else 404)
+    assert client.post(url + "/feedback", json={"taste": "good"}, headers=auth).status_code == 404
     history = client.get(f"/api/meal-records?member_id={second}", headers=auth).json
     assert {entry["record_id"] for entry in history["records"]} == {saved.json["record_id"], legacy.json["record_id"]}
     report = client.get("/api/reports/nutrition", headers=auth).json

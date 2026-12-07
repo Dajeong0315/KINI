@@ -1,9 +1,9 @@
 """Presentation of v2 per-profile meal snapshots; missing is never zero."""
-from collections import defaultdict
 from datetime import timedelta
 from .lg_kini_catalog_meals import external_records, measured_records
 from .lg_kini_repository import obj,number,uid,meal_nutrition,WEEK_NUTRIENTS
 from .meal_reporting import _sum
+from .nutrition_targets import profile_goals
 
 
 def hydrate(repo,row,people=None):
@@ -41,6 +41,39 @@ def summary(records, outside=()):
         'data_quality':'recorded' if rows and all(r['data_quality']=='recorded' for r in rows) else 'incomplete' if rows else 'no_records'}
 
 
+def recorded_comparison(regular, outside, member_id, goals):
+    # Each confirmed household cooking record is already scoped to one member.
+    intakes = [record['nutrition_totals'] for record in regular]
+    intakes.extend(item['nutrition'] for record in outside for item in record['items']
+                   if item['member_id'] == member_id)
+    count = len(intakes)
+    share = count / 3
+    totals = {key: _sum(intake.get(key) for intake in intakes) if count else None for key in WEEK_NUTRIENTS}
+    targets = {key: round(value * share, 2) for key, value in goals['targets'].items()} if count else {}
+    ranges = {key: {limit: round(value * share, 2) for limit, value in bounds.items()}
+              for key, bounds in goals['target_ranges'].items()} if count else {}
+    balance = {}
+    for key, intake in totals.items():
+        target = targets.get(key)
+        bounds = ranges.get(key)
+        if not count:
+            balance[key] = 'no_records'
+        elif not (target or bounds):
+            balance[key] = 'no_target'
+        elif intake is None:
+            balance[key] = 'unavailable'
+        elif bounds:
+            balance[key] = 'below_range' if intake < bounds['min'] else 'above_range' if intake > bounds['max'] else 'within_range'
+        elif key in ('sodium_mg', 'sugar_g'):
+            balance[key] = 'caution' if intake > target else 'met'
+        else:
+            balance[key] = 'below' if intake < target else 'met'
+    return {
+        'meal_comparison': {'meal_count': count, 'targets': targets, 'target_ranges': ranges, 'nutrition_totals': totals},
+        'nutrition_balance': balance,
+    }
+
+
 def report(repo,start,end,member_id=None):
     people=repo.members([member_id] if member_id else None)
     lookup={p['id']:p for p in people}
@@ -49,26 +82,12 @@ def report(repo,start,end,member_id=None):
     scoped_outside=measured_records(outside,member_id)
     members=[]
     for person in people:
+        goals=profile_goals(person)
         own=[r for r in rows if r['participants'][0]['id']==person['id'] and r['status']=='confirmed']
         own_outside=measured_records(outside,person['id'])
-        by_day=defaultdict(list)
-        for row in own: by_day[row['meal_date']].append(row)
-        complete=[day for day in by_day.values() if {r['meal_type'] for r in day}=={'breakfast','lunch','dinner'}]
-        balance={}
-        for n in WEEK_NUTRIENTS:
-            target=person['targets'].get(n)
-            daily=[]
-            for day in complete:
-                vals=[r['nutrition_totals'][n] for r in day]
-                if all(v is not None for v in vals): daily.append(sum(vals))
-            balance[n]=('no_records' if not (own or own_outside) else 'no_target' if not target else
-                'unavailable' if all(r['nutrition_totals'].get(n) is None for r in own + own_outside) else
-                'partial' if len(daily)!=len(complete) or not daily else
-                'caution' if n in {'sodium_mg','sugar_g'} and max(daily)>target else
-                'met' if sum(daily)/len(daily)>=target else 'below')
         members.append({'member_id':person['id'],'member_name':person['name'],**summary(own,own_outside),
-            'targets':person['targets'],'target_sources':person['target_sources'],'nutrition_balance':balance,
-            'complete_day_count':len(complete),'recording_completeness':'unconfirmed'})
+            **goals, **recorded_comparison(own,outside,person['id'],goals),
+            'recording_completeness':'unconfirmed'})
     daily=[]; day=start
     while day<=end:
         daily.append({'date':str(day),**summary(

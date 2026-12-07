@@ -17,6 +17,11 @@ CONTRACT = 'lg_kini_v2'
 NUTRIENT_KEYS = {'energy_kcal':'열량_kcal', 'protein_g':'단백질_g',
     'carbohydrate_g':'탄수화물_g', 'fat_g':'지방_g', 'sodium_mg':'나트륨_mg',
     'sugar_g':'당류_g', 'fiber_g':'식이섬유_g'}
+MEAL_FEEDBACK_CHOICES = {
+    'taste': ('good', 'okay', 'bad', 'skipped'),
+    'salt': ('bland', 'balanced', 'salty'),
+    'difficulty': ('easy', 'normal', 'hard'),
+}
 
 
 def enabled():
@@ -138,6 +143,38 @@ class Repository:
             people = [p for p in people if p['id'] in wanted]
             if len(people) != len(wanted): raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
         return people
+
+    def meal_feedback(self, record_id, data=None):
+        """Read or update one confirmed cooking record in the current transaction."""
+        query = """SELECT member_id, feedback FROM kini_private.meals
+                   WHERE account_id=? AND id=? AND status='confirmed'"""
+        changes = {}
+        if data is not None:
+            if not isinstance(data, dict) or set(data) - (MEAL_FEEDBACK_CHOICES.keys() | {'respondent_member_id', 'household_id'}):
+                raise ValueError('평가 항목을 확인해 주세요.')
+            changes = {key: data[key] for key in MEAL_FEEDBACK_CHOICES if key in data}
+            if not any(value is not None for value in changes.values()) or any(
+                value is not None and value not in MEAL_FEEDBACK_CHOICES[key] for key, value in changes.items()
+            ):
+                raise ValueError('맛, 간, 난이도 중 하나 이상을 선택해 주세요.')
+            query += ' FOR UPDATE'
+        key = (self.account_id, uid(record_id))
+        row = self.db.execute(query, key).fetchone()
+        if row is None:
+            return None
+        feedback = obj(row['feedback'])
+        if data is None:
+            return feedback
+        respondent = data.get('respondent_member_id')
+        if respondent and uid(respondent) != uid(row['member_id']):
+            raise PermissionError('평가 대상 구성원을 확인해 주세요.')
+        updated = {**feedback, **changes}
+        if updated != feedback:
+            self.db.execute('''UPDATE kini_private.meals
+                SET feedback=?::jsonb, revision=revision+1, updated_at=CURRENT_TIMESTAMP
+                WHERE account_id=? AND id=? AND status='confirmed' ''',
+                (json.dumps(updated), *key))
+        return updated
 
     def release(self, source='mfds_recipe'):
         row = self.db.execute('''SELECT a.release_id,a.cache_version,s.rights_status,r.status

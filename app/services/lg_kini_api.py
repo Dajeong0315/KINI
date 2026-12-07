@@ -22,6 +22,7 @@ from .recommendation_models import RecommendationRequest, FamilyMealRequest, Dis
 from .recommendation_repository import open_db
 from .meal_reporting import kst_today
 from .local_identity import AuthenticationError
+from .nutrition_targets import profile_goals
 
 api=Blueprint('lg_kini_v2',__name__)
 COOKIE='kini_household_session'
@@ -208,8 +209,14 @@ def logout():
     return response
 
 
+def member_profile_view(person):
+    return {**person, 'stored_targets': person['targets'], **profile_goals(person)}
+
+
 def household(repo,account):
-    return {'id':repo.account_id,'name':account['household_name'],'members':repo.members()}
+    return {'id':repo.account_id,'name':account['household_name'],
+        'activity_level_supported':True, 'nutrition_profile_supported':True,
+        'members':[member_profile_view(person) for person in repo.members()]}
 
 
 @api.get('/api/households')
@@ -222,6 +229,14 @@ def households(repo,account): return jsonify(households=[household(repo,account)
 def household_get(repo,account,household_id):
     if uid(household_id)!=repo.account_id: raise PermissionError()
     return jsonify(household(repo,account))
+
+
+@api.post('/api/households/<uuid:household_id>/nutrition-targets/preview')
+@scoped
+def preview_nutrition_targets(repo,account,household_id):
+    from .family_api import NutritionPreview
+    if uid(household_id)!=repo.account_id: raise PermissionError()
+    return jsonify(profile_goals(NutritionPreview.model_validate(payload()).model_dump()))
 
 
 @api.get('/api/members')
@@ -460,33 +475,30 @@ def meal_records(repo,account):
 
 
 @api.get('/api/meal-records/<uuid:record_id>')
-@api.route('/api/meal-records/<uuid:record_id>/feedback',methods=['GET','POST'])
 @scoped
 def meal_detail(repo,account,record_id):
     row=repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND id=?',(repo.account_id,uid(record_id))).fetchone()
     if not row:
-        if request.method == 'GET' and not request.path.endswith('/feedback'):
-            from .lg_kini_catalog_meals import external_records
-            outside=external_records(repo.db,repo.account_id,record_id=record_id)
-            if outside:
-                return jsonify(outside[0])
+        from .lg_kini_catalog_meals import external_records
+        outside=external_records(repo.db,repo.account_id,record_id=record_id)
+        if outside:
+            return jsonify(outside[0])
         raise PermissionError()
-    if request.path.endswith('/feedback') and request.method=='GET':
-        return jsonify(feedback=obj(row['feedback']) or None)
-    if request.method=='POST':
-        data=payload()
-        # Only taste, per-profile attribution is part of this inference contract.
-        if set(data)-{'taste','salt','difficulty','respondent_member_id','household_id'}: raise ValueError()
-        choices={'taste':{'good','okay','bad','skipped',None},'salt':{'bland','balanced','salty',None},'difficulty':{'easy','normal','hard',None}}
-        if not any(data.get(k) is not None for k in choices) or any(data.get(k) not in allowed for k,allowed in choices.items()): raise ValueError()
-        if data.get('respondent_member_id') and uid(data['respondent_member_id'])!=uid(row['member_id']): raise PermissionError()
-        feedback={**obj(row['feedback']),**{k:data[k] for k in choices if k in data}}
-        with repo.db:
-            repo.db.execute('UPDATE kini_private.meals SET feedback=?::jsonb,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?',
-                (json.dumps(feedback),repo.account_id,uid(record_id)))
-        return jsonify(status='saved',feedback=feedback)
     from .lg_kini_reporting import hydrate
     return jsonify(hydrate(repo,row))
+
+
+@api.route('/api/meal-records/<uuid:record_id>/feedback',methods=['GET','POST'])
+@scoped
+def meal_feedback(repo,account,record_id):
+    data = payload() if request.method == 'POST' else None
+    with repo.db:
+        feedback = repo.meal_feedback(record_id, data)
+    if feedback is None:
+        return jsonify(error='평가할 조리 식사 기록을 찾을 수 없어요.'),404
+    if data is None:
+        return jsonify(feedback=feedback or None)
+    return jsonify(status='saved',feedback=feedback)
 
 
 @api.get('/api/reports/nutrition')
@@ -497,13 +509,22 @@ def nutrition_report(repo,account):
     start,end=period(); value=report(repo,start,end,request.args.get('member_id'))
     value['period']=request.args.get('period','week')
     if request.path.endswith('/needs'):
-        value.update(date=str(end),notice='오늘 기록한 섭취량만 비교하며, 미기록 식사와 실제 영양 결핍은 판단하지 않습니다.')
+        value.update(date=str(end),notice='오늘 기록한 한 끼마다 하루 영양 기준의 1/3을 적용합니다.')
         for person in value['members']:
-            person['nutrients']={n:{'target':person['targets'].get(n),'recorded_intake':v,
-                'remaining':max(0,person['targets'][n]-v) if v is not None and n in person['targets'] else None,
-                'status':'no_records' if not person['meal_record_count'] else 'no_target' if n not in person['targets'] else 'unavailable' if v is None else 'recorded',
-                'target_range':None,'remaining_range':None,'target_source':person['target_sources'].get(n)}
-                for n,v in person['nutrition_totals'].items()}
+            comparison = person['meal_comparison']
+            nutrients = {}
+            for name, intake in comparison['nutrition_totals'].items():
+                target = comparison['targets'].get(name)
+                bounds = comparison['target_ranges'].get(name)
+                nutrients[name] = {'target':target,'recorded_intake':intake,
+                    'remaining':round(max(0,target-intake),2) if intake is not None and target is not None else None,
+                    'status':'no_records' if not comparison['meal_count'] else 'no_target' if target is None and not bounds
+                             else 'unavailable' if intake is None else 'recorded',
+                    'target_range':bounds,
+                    'remaining_range':{key:round(max(0,value-intake),2) for key,value in bounds.items()}
+                                      if bounds and intake is not None else None,
+                    'target_source':person['target_sources'].get(name) or ('kini_amdr_planning' if bounds else None)}
+            person['nutrients'] = nutrients
     return jsonify(value)
 
 
@@ -588,7 +609,7 @@ def profile_save(repo,account,household_id,member_id=None):
             repo.db.execute('''INSERT INTO kini_private.members
                 (id,account_id,name,age,profile,allergy_status,allergies,preferences,nutrition_targets)
                 VALUES (?,?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb)''',(identifier,repo.account_id,*values))
-    return jsonify(repo.members([identifier])[0]),200 if old else 201
+    return jsonify(member_profile_view(repo.members([identifier])[0])),200 if old else 201
 
 
 @api.post('/api/meal-records')

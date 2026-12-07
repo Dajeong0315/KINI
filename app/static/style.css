@@ -25,6 +25,7 @@
   --radius: 20px;
   --header: 72px;
   --mobile-width: 600px;
+  --nav-safe-area: env(safe-area-inset-bottom, 0px);
   --shadow: 0 2px 3px #39261908, 0 10px 24px #39261906;
   font-family: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
   line-height: 1.55;
@@ -246,7 +247,6 @@ details[open] > summary { margin-bottom: 8px; }
   .content { padding: 23px 15px 30px; }
 }
 :root[data-device="mobile"] {
-  --nav-safe-area: env(safe-area-inset-bottom, 0px);
   --bottom-nav-height: calc(72px + var(--nav-safe-area));
   scroll-padding-bottom: var(--bottom-nav-height);
 }
@@ -262,6 +262,49 @@ details[open] > summary { margin-bottom: 8px; }
 }
 .app-shell[data-device="mobile"] .content {
   padding-bottom: calc(30px + var(--bottom-nav-height));
+}
+@media (min-width: 700px) and (max-width: 1100px) and (orientation: portrait) {
+  :root[data-device="fridge"] {
+    --bottom-nav-height: calc(76px + var(--nav-safe-area));
+    scroll-padding-top: 72px;
+    scroll-padding-bottom: calc(var(--bottom-nav-height) + 12px);
+  }
+  .app-shell[data-device="fridge"] {
+    --header: 72px;
+    --tablet-gutter: clamp(24px, 4vw, 40px);
+  }
+  .app-shell[data-device="fridge"] .topbar {
+    gap: 12px;
+    padding-inline: var(--tablet-gutter);
+  }
+  .app-shell[data-device="fridge"] .wordmark img { width: 104px; }
+  .app-shell[data-device="fridge"] .tagline { display: none; }
+  .app-shell[data-device="fridge"] .app-layout { display: block; }
+  .app-shell[data-device="fridge"] .sidebar {
+    position: fixed;
+    z-index: 2;
+    inset: auto 0 0;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    height: var(--bottom-nav-height);
+    padding: 6px var(--tablet-gutter) calc(6px + var(--nav-safe-area));
+    border: 0;
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -4px 18px #39261912;
+  }
+  .app-shell[data-device="fridge"] .nav-item {
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    min-height: 54px;
+    padding: 5px 8px;
+    font-size: .88rem;
+  }
+  .app-shell[data-device="fridge"] .content {
+    max-width: 1040px;
+    padding: 28px var(--tablet-gutter) calc(28px + var(--bottom-nav-height));
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }

@@ -1147,7 +1147,7 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
     header = page.get_by_role('banner')
     shell = page.locator('#app-shell')
     layout = page.locator('.app-layout')
-    for width,height in [(320,780),(390,844),(870,943),(1280,960)]:
+    for width,height in [(320,780),(390,844),(744,1133),(820,1180),(1032,1376),(1180,820),(1280,960)]:
         page.set_viewport_size({'width':width,'height':height})
         assert shell.get_attribute('data-device')==device
         header_box = header.bounding_box()
@@ -1156,6 +1156,17 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
         assert header_box['x'] == pytest.approx(layout.bounding_box()['x'])
         assert header_box['width'] == pytest.approx(layout.bounding_box()['width'])
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        if device == 'fridge' and 700 <= width <= 1100 and height >= width:
+            assert nav.evaluate('(n)=>getComputedStyle(n).position') == 'fixed'
+            assert nav.bounding_box()['y'] + nav.bounding_box()['height'] == pytest.approx(height)
+            assert page.locator('.home-summary').evaluate('(n)=>getComputedStyle(n).gridTemplateColumns.split(" ").length') == 1
+            page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
+            assert header.bounding_box()['y'] == pytest.approx(0)
+            last_card = page.locator('[data-view=home] > :last-child')
+            assert last_card.bounding_box()['y'] + last_card.bounding_box()['height'] <= nav.bounding_box()['y']
+            page.evaluate('window.scrollTo(0, 0)')
+        elif device == 'fridge' and width > 760:
+            assert nav.evaluate('(n)=>getComputedStyle(n).position') == 'sticky'
     Path('output/ui').mkdir(parents=True,exist_ok=True)
     page.screenshot(path=f'output/ui/separate-{device}-desktop.png',full_page=True)
     page.set_viewport_size({'width':390,'height':844})
@@ -1205,7 +1216,7 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
 
 
 
-@pytest.mark.parametrize('width,height', [(1280, 800), (1024, 768), (390, 844)])
+@pytest.mark.parametrize('width,height', [(1280, 800), (1024, 768), (820, 1180), (390, 844)])
 def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page, width, height):
     base, _ = live
     page = browser_page
@@ -1232,7 +1243,8 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
     assert page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).is_disabled()
     nav = page.get_by_role('navigation', name='주요 메뉴')
     assert nav.get_by_role('button').count() == 4
-    assert nav.evaluate('(nav) => getComputedStyle(nav).position') == ('sticky' if width > 760 else 'static')
+    portrait_tablet = 700 <= width <= 1100 and height >= width
+    assert nav.evaluate('(nav) => getComputedStyle(nav).position') == ('fixed' if portrait_tablet else 'sticky' if width > 760 else 'static')
     for screen in ['home', 'inventory', 'profile', 'report', 'recommend']:
         page.locator(f'button[data-view-link={screen}]').click()
         page.locator('body[aria-busy=false]').wait_for()
@@ -1242,7 +1254,7 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
         assert nav.get_by_role('button').evaluate_all(
             '(buttons) => buttons.every(button => button.getBoundingClientRect().height >= 44)'
         )
-        page.screenshot(path=output / f'tablet-{width}-{screen}.png', full_page=True, animations='disabled')
+        page.screenshot(path=output / f'tablet-{width}-{screen}.png', full_page=not portrait_tablet, animations='disabled')
         if screen == 'home':
             assert page.get_by_role('heading', name='최근 식사 기록', exact=True).is_visible()
             assert page.get_by_role('heading', name='KINI 맞춤 구매 제안', exact=True).is_visible()

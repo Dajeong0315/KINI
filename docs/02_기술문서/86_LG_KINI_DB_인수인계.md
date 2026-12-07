@@ -76,6 +76,12 @@
 
 영양 관리의 저장 기록은 화면 진입, 조회 대상·기간 변경, 외식 저장 시 조회한다. 조회 오류가 발생하면 **조회 재시도**를 제공한다.
 
+**API-LG-KINI-01-01 · 가족 프로필 영양 기준** — 상위 ID는 API-LG-KINI-01이다. 로컬과 운영의 `POST /api/households/{household_id}/nutrition-targets/preview`는 해당 가구 세션으로 입력 중인 `age`, `reference_sex`, `height_cm`, `weight_kg`, `activity_level`을 받고 `targets`, `target_sources`, `target_ranges`를 반환한다. 가족 정보에서 입력을 바꾸면 계산 결과가 갱신된다. 영양 기준 성별과 만 나이로 기준표를 적용하며 만 19세 이상은 키·체중·활동단계가 유효하면 열량을 개인 프로필로 계산한다. 탄수화물과 지방은 열량에 따른 범위로 제공한다. 가구·식사 영양 조회 시 저장된 최신 프로필로 계산하고, 직접 설정한 기준을 우선한다. [영양 목표 적용 기준](13_AI_영양_레시피_추천_기준.md#6-영양-계산-규칙)
+
+**API-LG-KINI-01-02 · 기록한 끼니별 영양 비교** — 상위 ID는 API-LG-KINI-01-01이다. `GET /api/reports/nutrition`의 `members[].meal_comparison`은 조회 기간에 구성원이 기록한 조리·외식 `meal_count`와 하루 기준의 1/3을 끼니 수만큼 적용한 `targets`, `target_ranges`를 반환한다. `nutrition_totals`는 비교에 필요한 각 끼니의 영양값이 모두 있을 때 반환한다. 화면의 **오늘**과 **최근 7일** 모두 한 끼부터 비교할 수 있으며, 일부 기록의 영양값이 빠진 항목은 미제공으로 표시한다.
+
+**API-LG-KINI-01-03 · 조리 식사 평가** — 상위 ID는 API-LG-KINI-01이다. 홈의 최근 조리 기록과 영양 관리의 조리 식사 상세에서 **식후 평가**를 연다. 로컬과 운영의 `GET/POST /api/meal-records/{record_id}/feedback`은 현재 가구의 확정 조리 식사를 대상으로 맛(`taste`), 간(`salt`), 난이도(`difficulty`)를 조회·저장한다. 평가 수정은 `kini_private.meals.feedback`에 반영한다. 외식 기록에는 평가 버튼이 없으며 평가 요청은 404를 반환한다.
+
 ### API-LG-KINI-02 · 앱 외식 기록
 
 상위 ID는 SCR-LG-KINI-01이다. 앱 버전의 영양 관리 화면에서 카메라 촬영 또는 메뉴 이름 입력을 선택한다. 외식은 날짜·메뉴명·먹은 가족으로 기록한다. `POST /api/external-meals`는 요청 ID와 입력 내용을 대조해 재시도 중복을 막고, [외식 전용 테이블](../../deploy/lg-kini-greenfield/20261204120000_kini_external_meals.sql)에 가구 단위로 저장한다. `GET /api/meal-records`에서 조리 기록과 함께 조회한다. 외식 기록의 이름과 참석자는 이력에 표시되며, 확인된 영양 기록으로 영양 합계를 계산한다.

@@ -1103,6 +1103,9 @@
       logout,
       addMember,
       updateMember,
+      previewNutritionTargets(profile, signal) {
+        return request(`/api/households/${state.household.id}/nutrition-targets/preview`, profile, true, "POST", { signal });
+      },
       loadRecentMeals,
       loadInventoryRecipes,
       publicRecipes(offset) {

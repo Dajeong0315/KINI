@@ -385,6 +385,14 @@
   .energy-progress { grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; }
   .energy-progress .nutrition-track { grid-row: 2; grid-column: 1 / -1; }
 }
+@media (min-width: 700px) and (max-width: 1100px) and (orientation: portrait) {
+  .app-shell[data-device="fridge"] :is(.grid-two, .menu-grid) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app-shell[data-device="fridge"] .home-summary .member-buttons {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  }
+}
 @media (max-width: 480px) {
   .dialog-heading { padding-left: 16px; }
   #dialog-body { padding: 16px; }
