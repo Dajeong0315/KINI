@@ -54,11 +54,13 @@ def nutrition():
 
 
 def public_recipe(row):
+    from .recipe_portions import display_fields
+    row = dict(row)
     image = row["image_url"]
     if image and urlsplit(image).scheme != "https":
         image = None
     return {
-        "external_id": row["id"], "name": row["name"], "image_url": image,
+        **display_fields(row), "external_id": row["id"], "name": row["name"], "image_url": image,
         "estimated_cook_time_minutes": row["estimated_cook_time_minutes"],
     }
 
@@ -68,7 +70,7 @@ def public_recipe(row):
 def catalogue():
     offset = query_integer("offset", 0, 0, 100000)
     rows = g.db.execute(
-        """SELECT id,name,image_url,estimated_cook_time_minutes FROM public.recipes
+        """SELECT id,name,image_url,estimated_cook_time_minutes,servings,cooking FROM public.recipes
            ORDER BY name,id LIMIT 21 OFFSET %s""", (offset,),
     ).fetchall()
     return jsonify(items=[public_recipe(row) for row in rows[:20]], limit=20, has_more=len(rows) > 20)
@@ -78,7 +80,7 @@ def catalogue():
 @session_required
 def recipe_details(recipe_id):
     row = g.db.execute(
-        """SELECT id,name,image_url,estimated_cook_time_minutes,nutrition,ingredients_text,cooking_steps
+        """SELECT id,name,image_url,estimated_cook_time_minutes,nutrition,ingredients_text,cooking_steps,servings,cooking
            FROM public.recipes WHERE id=%s""", (recipe_id,),
     ).fetchone()
     if not row:
@@ -119,7 +121,7 @@ def inventory_recipes():
     if not ids:
         return jsonify(catalog_available=True, ready=[], needs_review=[])
     lines = g.db.execute(
-        """SELECT r.id,r.name,r.image_url,r.estimated_cook_time_minutes,i.ingredient_id,
+        """SELECT r.id,r.name,r.image_url,r.estimated_cook_time_minutes,r.servings,r.cooking,i.ingredient_id,
                   coalesce(c.name,i.ingredient_name,i.original_text) AS ingredient_label,
                   c.storage_type,i.mapping_status,i.quantity_g,i.quantity,i.unit
            FROM public.recipes r

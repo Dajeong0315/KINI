@@ -41,7 +41,9 @@ def test_goal_selection_comparison_and_explicit_apply(ui_server, device, width):
       globalThis.__synthetic=state;
       return {state,restoreSession:async()=>false,
         publicRecipes:async()=>({items:[{external_id:'synthetic-public',name:'합성 토마토파스타'}],offset:0,limit:6,has_more:false}),
-        publicRecipe:async()=>({item:{name:'합성 토마토파스타',nutrition:{},ingredients_text:'토마토 50g, 파스타면 100g',steps:[]}}),
+        publicRecipe:async()=>({item:{name:'합성 토마토파스타',servings:3,servings_status:'estimated',
+          estimated_weight_per_serving_g:180,weight_estimate_status:'estimated',weight_estimate_basis:'menu_type_assumption',
+          nutrition:{},ingredients_text:'토마토 50g, 파스타면 100g',steps:[]}}),
         loadInventoryRecipes:async()=>{state.inventoryRecipes={status:'ready',data:{catalog_available:false,ready:[],needs_review:[]}};},
         substitutions:async(source,goal)=>{state.goal=goal;state.substitutions={message:'검토된 대체안입니다.',source_ingredient_id:1,goal,candidates:[CANDIDATE]};},
         applySubstitution:async()=>{state.cooking.ingredients=[{ingredient_id:2,quantity_g:150}];state.ingredientNames[2]='합성 대체면';state.cooking.nutrition_per_serving=FACTS;state.substitutions=null;},
@@ -100,6 +102,9 @@ def test_goal_selection_comparison_and_explicit_apply(ui_server, device, width):
         page.locator('button[data-view-link="recommend"]').first.click()
         page.get_by_role('button',name='공유받은 레시피 보기',exact=True).click()
         modal=page.get_by_role('dialog')
+        modal.get_by_text('전체 약 3인분',exact=True).wait_for()
+        modal.get_by_text('1인분 예상 중량 약 180g',exact=True).wait_for()
+        assert '원문 3인분' not in modal.inner_text()
         family_button = modal.get_by_role('button', name='가족별 조정안 만들기', exact=True)
         search_button = modal.get_by_role('button', name='대체 재료 검색', exact=True)
         assert family_button.is_enabled()
