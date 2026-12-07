@@ -1,0 +1,15 @@
+# Schedule agreed 2026-12-07: Asia/Seoul 03:00 daily (UTC previous day 18:00).
+# No immediate catch-up. Next scheduled run purges all expired records.
+# Deployment and activation remain separate.
+[Unit]
+Description=Daily KINI conversation expiry purge (schedule agreed; deployment pending)
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Asia/Seoul
+AccuracySec=1min
+RandomizedDelaySec=0
+Persistent=false
+Unit=kini-voice-retention.service
+
+[Install]
+WantedBy=timers.target

@@ -132,3 +132,27 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 준비: 검토한 대화 DB migration·제한 역할/RLS·기존 기능 회귀, 정리 작업 담당/주기·예약/실패 감시·백업 삭제 기준을 별도로 확정한다. 두 번째 플래그는 운영자가 실제 정리 준비를 확인했다는 배포 조건이며, 코드가 스케줄러 존재를 자동 검증한다는 뜻이 아니다. 준비 전 둘 다0을 유지한다. 실제 설정은 기존 보호 파일에만 두며 값 출력·Git 추가 금지.
 
 정리는 별도 승인된 스케줄러 신원으로 가구 UUID마다 `python scripts/purge_recommendation_conversations.py --account-id <가구_UUID>`를 실행하면 dry-run이다. --apply 때만 물리 삭제한다. 스케줄러 역할 연결은 관리 담당자의 별도 작업이며 앱 프로세스에서 관리자·BYPASSRLS로 우회하지 않는다.
+
+
+## API-ENV-VOICE-002 · 자동 삭제의 분리 설정안(2026-12-07, 운영 미설치)
+
+상위: API-ENV-VOICE-001, 96번 DEC-VOICE-04·NFR-VOICE-RET-01. 앱의 runtime.env를 정리 프로세스에 통째로 재사용하지 않는다. **제안 경로** `/etc/kini-b/voice-retention.env`는 root 소유, 정리용 OS 그룹만 읽을 수 있는 0640, 부모 디렉터리는 필요한 경로 탐색 권한만 준비한다. 앱 비밀번호·세션 키·OpenAI 키·사용 원장 설정은 복제하지 않는다. 기존 보호 파일의 내용을 출력·명령 인자·Git에 넣지 않는다.
+
+필요한 비밀 아닌 설정은 `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, `KINI_SEED_DEMO=0`, `KINI_DB_CONNECT_TIMEOUT=5`다. `KINI_DATABASE_URL`에는 LG_KINI 프로젝트의 정리 전용 제한 LOGIN·기존 PostgreSQL 엔드포인트·verify-full TLS·읽을 수 있는 CA 경로를 담되 실제 값은 보호 파일에만 둔다. generic DATABASE_URL로 우회하지 않는다. 현재 DB 어댑터의 SQL statement_timeout은 15000ms이며 wrapper의 자식 프로세스 상한은 가구당 60초다. PGOPTIONS로 기존 어댑터의 명시 options를 덮어쓸 수 있다고 가정하지 않는다.
+
+가구 목록 `/etc/kini-b/voice-retention.accounts`도 root 소유 0640의 별도 보호 파일로 제안한다. 정리 OS 계정은 환경/목록을 읽기만 하고 수정하지 않는다. 실행 코드·venv는 root가 관리하는 `/opt/kini-voice-retention/current`의 검토한 전용 release를 제안하며 실제 생성되지 않았다. 앱 current의 교체·롤백과 분리해 이미 저장된 대화 정리가 사라지지 않게 한다. 검토 코드와 기존 정리 스크립트, 최소 의존성을 해당 release에 함께 공급해야 한다. 기존 앱 배포·운영 진입점 `app.b_runtime:create_app()`는 변경하지 않는다.
+
+두 저장 플래그 `KINI_VOICE_TEXT_STORAGE`, `KINI_VOICE_RETENTION_READY`는 DB 적용 완료, 가구 목록 완전성, 실제 예약·실패 감시와 백업/로그 기준이 준비되기 전 비활성을 유지한다. 초기 패치 준비 시점에는 운영 값이 미확인이었으며 후속 관측은 아래 항목을 따른다. 정리 도구는 저장 플래그와 독립적으로 기존 만료 데이터를 정리할 수 있어야 한다. 기존 앱·예산·CA 파일의 권한을 넓혀 준비를 해결하지 않는다.
+
+**API-ENV-VOICE-003 · 후속 읽기 확인 통합(2026-12-07)** — 상위 API-ENV-VOICE-002, deploy KPI-DEPLOY-GUIDE-024. 사용자 승인으로 중복 기록을 통합했다. 인계된 승인 SSH 결과에서 정리 OS 계정·전용 환경·가구 목록·release는 없었다. 두 저장 플래그는 runtime 파일과 MainPID 환경 모두 absent였으며 값을 추가·변경하지 않았다. MainPID 확인을 모든 worker 내부 설정 검증으로 확대하지 않는다. `/etc/kini-b` root:root 0755, runtime.env root:root 0600을 관측했으며 보호 본문·DSN을 출력·복제하지 않았다. 기존 앱 신원으로 명시적 READ ONLY 트랜잭션에서 DB 메타데이터만 조회했고, 해당 앱 연결의 verify-full·CA 접근·libpq 클라이언트 TLS 사용을 확인했다. 풀러 뒤 pg_stat_ssl 값으로 클라이언트 구간 TLS를 판정하지 않으며 연결 options만으로 READ ONLY를 가정하지 않는다. 트랜잭션 안에서 명시·확인한다. 대화 3테이블·정리 역할이 없어 전용 LOGIN·멤버십·GRANT·FORCE RLS·전용 TLS 인수 및 최초 운영 dry-run은 미완료다. 담당자·실패 감시·로그/백업 기준은 deploy DEC-DEPLOY-VOICE-002의 답변 대기 상태를 유지한다. 파일 생성·권한 부여·저장 활성화는 하지 않았다. 이 통합은 인계된 관측 기준이며 운영 재접속 기록이 아니다.
+
+
+## API-ENV-VOICE-004 · 자동 삭제 예약 합의 확정(2026-12-07)
+
+상위: API-ENV-VOICE-003, 96번 DEC-VOICE-05。 근거: 사용자가 이 대화에서 재웅님과 합의했다고 확인한 실행 정책.
+
+매일 한국 표준시 KST(UTC+9) 새벽 3시에 1회 실행한다. 설정은 `OnCalendar=*-*-* 03:00:00 Asia/Seoul`, `Persistent=false`다. 실행을 놓쳐도 서버 복구 직후 보충하지 않는다. 다음 정규 실행 때 각 가구 트랜잭션의 현재 시각을 기준으로 `expires_at <= CURRENT_TIMESTAMP`인 누적 만료 발화를 함께 정리한다. 놓친 날짜별로 별도 실행하지 않는다. 기존 30일(720시간) 만료·조회 차단과 확정 추천·재고·식사 등 업무 기록 보존 정책은 유지한다. 장애 시 물리 삭제는 다음 실행까지 늦어질 수 있다.
+
+이 결정은 앞선 03:00 KST·catch-up 승인 대기 및 `Persistent=true` 제안을 대체한다. 기존 true/false 격리 검증과 실패 이력은 당시 결과로 보존한다. 운영 DB 적용, 전용 신원·권한 인수, 가구 목록·감시 준비, 운영 설치·예약 가동·저장 활성화 완료를 뜻하지 않는다.
+
+**사람이 결정해야 할 것:** 예약 시각·시간대·즉시 보충 여부는 추가 결정 불필요. [먼저 결정] DB·권한 인수, 가구 목록 갱신·실패/누락 감시 담당과 확인 기한. 실행 host, 처리량·자원 상한, 로그·백업 보관 기준은 기존 미확정 사항으로 남긴다.
