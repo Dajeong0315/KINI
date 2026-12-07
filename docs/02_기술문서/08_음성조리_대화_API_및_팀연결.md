@@ -1,6 +1,69 @@
 # 음성 조리 대화 API 및 팀 연결
 
-**API-CINT-STATUS-01 · 최신 기준(2026-12-07)** — 상위 PRD USER-86~USER-94, REQ-04~REQ-06·REQ-09·REQ-20. 제품 동작·조리/식사 확정·보관 경계는 [99번 인터뷰 확정 명세](99_조리음성_인터뷰_확정명세_2026-12-07.md)를 따른다. 아래 기존 endpoint/state 예와 배포·테스트 절은 당시 구현 계약·관측이며 99번 요구사항이 현행 API에 이미 구현됐다는 뜻이 아니다.
+**API-CINT-STATUS-01 · 최신 기준(2026-12-07)** — 상위 PRD USER-86~USER-94, REQ-04~REQ-06·REQ-09·REQ-20. 제품 동작·보관 경계는 [99번 인터뷰 확정 명세](99_조리음성_인터뷰_확정명세_2026-12-07.md)를 따른다. 아래 API-CINT-IMPL-01~04는 이번 코드 구현 계약이다. 기존 AI-COOK-001 이후 절의 기본 `guidance` 계약·당시 시험 결과는 이력과 호환 경로로 보존한다. 운영 배포·PostgreSQL 실제 함수·냉장고 실기 검증 완료를 뜻하지 않는다.
+
+## API-CINT-IMPL-01 · 변경 기록 대화
+
+상위: AI-CINT-01~11, UC-CINT-01, FR-043~FR-065. LG_KINI v2의 `POST /api/cooking-sessions/{uuid}/dialogue`에 `purpose: "change_tracking"`을 보낸다. 기본값 `guidance`는 기존 경로다. 가구 Bearer 인증과 세션 소속 검증을 공유하며 원문은 DB에 저장하지 않는다.
+
+```json
+{"request_id":"cook-start-1","purpose":"change_tracking","action":"start"}
+```
+
+이후에는 바로 앞 응답의 `state` 전체를 보낸다. `action`에는 기존 명령 외에 `confirm_review`, `connection_gap`을 추가했다. `utterance`에만 `text` 1~500자를 받는다. `state.mode`는 `listening/paused/reviewing/ended`, `state.capture`는 아래 구조다. 식별자는 v2의 불투명 ID이며 사용자가 보낸 재료·가족·참여자 ID는 서버가 현재 카탈로그와 추천 참여자로 재검증한다.
+
+```json
+{
+  "phase":"review",
+  "changes":[{
+    "ingredient_id":"ingredient:salt","member_id":null,"operation":"add",
+    "quantity":null,"unit":null,"planned":false,"target_unknown":false,
+    "replacement_source_id":null,"replacement_source_unknown":false
+  }],
+  "participant_ids":["11111111-1111-4111-8111-111111111111"],
+  "leftover_ratio":0,"leftover_declared":false,
+  "missing_segments":0,"unresolved_ingredient":false
+}
+```
+
+`phase`는 `cooking/review/confirmed`, `operation`은 `set/add/exclude`다. 변경은 최대 100개, 가족은 최대 8명, 수량은 0~10000이며 단위 없는 수량·NaN·중복 대상은 거절한다. 수량 미상은 `null`이다. `kg/L` 등 원입력 단위를 보존하고 근거 있는 환산만 사용한다. 사용 예정은 `planned`, 교체할 원래 재료 미상은 `replacement_source_unknown`으로 남겨 요약에서 확인한다.
+
+응답은 기존 `answer/state/audio`와 `review_rows/ingredient_labels/requires_confirmation`을 반환한다. `complete`는 `effect: "review_usage"`, 명시 확인은 `effect: "save_cooking_review"`이며 **둘 다 대화 endpoint 자체의 저장 성공이 아니다**(`persisted:false`). 질문·제안은 상태를 변경하지 않고, 변경에는 짧게 답한다. 알레르기 판단은 `known_food_conflict` 로컬 규칙을 사용한다. 답변 근거가 부족하면 조리법 확인을 안내하며, LLM은 기존 승인 단계 선택 범위만 사용한다.
+
+## API-CINT-IMPL-02 · 조리 요약 저장
+
+상위: UC-CINT-01-C/F/G, AI-CINT-09~10, NFR-032. `POST /api/cooking-sessions/{uuid}/review`:
+
+```javascript
+{
+  request_id: crypto.randomUUID(),
+  context_version: previousResponse.state.context_version,
+  confirmed: true,
+  capture: previousResponse.state.capture
+}
+```
+
+`capture.phase`가 `review/confirmed`일 때만 허용한다. 현재 프로필·레시피·세션 revision으로 문맥 버전을 다시 계산한다. 가족별 사용 재료와 영양값은 서버가 다시 계산한다. 양 미상은 저장할 수 있지만 영향받는 영양과 재고 반영은 대기로 남긴다. 프로필의 평소 식사량 미설정·대상 미상·미해결 재료는 저장 전에 수정해야 한다. 전체 요약 확인은 예정 재료의 실제 사용 확인도 포함한다.
+
+200 응답은 `{status:"cooking_saved",review:{...},replayed:false}`다. `review`에는 참여자·가중치 스냅샷, `portions`, `usage`, `changes`, 잔량·누락 구간, `inventory_event_ids/inventory_pending`, 원요청 `request_key/payload_hash`가 있다. 같은 요청 ID와 본문 재전송은 기존 결과를 반환하며 다른 본문으로 덮어쓰지 않는다. 확인한 정확 질량 사용량만 A의 기존 `kini_private.apply_inventory_event`로 한 번 처리한다. 이미 연결된 A 이벤트나 조리 시작 뒤 관련 미연결 출고가 있으면 재차 차감하지 않고 대조 대기로 표시한다. 식사 행은 아직 생성하지 않는다.
+
+## API-CINT-IMPL-03 · 식사 완료와 결과 조회
+
+상위: AI-CINT-12~14, AI-CINT-CALC-01~03. `POST /api/cooking-sessions/{uuid}/eat`:
+
+```javascript
+{request_id: crypto.randomUUID(), confirmed:true, eaten_at:new Date().toISOString()}
+```
+
+조리 요약이 먼저 저장되어야 한다. 확인 당시 가중치·개인 재료·남긴 음식 기준으로 가족별 식사 행을 저장하고 `status:"completed"`로 전환한다. 201 응답은 `{status:"saved",record_ids:[...],replayed:false}`다. 같은 원요청 재전송은 기존 결과이며 재고 함수는 호출하지 않는다. 같은 날짜·끼니의 기존 식사와 충돌하면 새 중복 기록을 만들지 않는다. 수량·영양은 실측이 아닌 **프로필 기준 추정 섭취량**으로 표시한다.
+
+`GET /api/cooking-sessions/{uuid}`는 `cooking_review/effective_ingredients`를 추가 반환한다. 응답 유실 뒤에는 `review.request_key` 또는 `review.meal_request_key/meal_record_ids`로 원요청 결과를 확인한다. 클라이언트는 결과 불명 요청의 본문·키를 고정하고, 사용자가 결과 확인·재시도를 눌렀을 때 GET을 먼저 수행한다. 자동 모델 재호출·쓰기 재전송은 없다. 저장한 요약은 기존 재료 수정·대체 적용·통합 `complete`로 덮어쓸 수 없다.
+
+## API-CINT-IMPL-04 · 프로필·음성·보관
+
+상위: AI-CINT-CALC-01, RET-CINT-01~06. 기존 가족 PATCH에 `habitual_servings`를 추가한다. `null` 또는 `0 < 값 <= 10`인 숫자를 받으며 기존 `members.profile` JSON에 저장한다. 누락된 가중치를 1로 채우지 않는다. 별도 컬럼·테이블·권한 변경은 없다. 상세 JSON 매핑은 [56번](56_테이블정의서.md#tbl-cint-json-01--기존-json-필드-매핑)을 따른다.
+
+냉장고 v2 화면은 `cooking_review.js`와 기존 `cooking_voice.js`를 연결한다. 연속 청취·요약 읽기·음성/화면 수정·명시 저장·별도 식사 완료를 지원한다. 전사/합성은 기존 인증된 로컬 음성 endpoint를 사용하며 긴 요약은 450자 이하로 분할한다. 외부 제공업체로 자동 전환하지 않는다. 원문·오디오는 일시 처리하고 구조화 capture만 같은 페이지 메모리에 유지한다. 로그아웃·종료는 마이크와 요청을 정리한다. 새로고침 후 미확정 초안 내구 복구는 제공하지 않는다. 추천 대화의 30일 보관·03:00 KST 삭제 예약 정책은 변경하지 않는다. 시험 결과와 실기 미검증 범위는 [69번](../03_실행가이드/69_시연_및_검수.md#kpi-cint-impl-01--2026-12-07-구현-검증)에 구분한다.
 
 ## AI-COOK-001 · 근거와 구현 범위
 

@@ -34,6 +34,15 @@ def session(repo,identifier):
         (repo.account_id,result['id'])).fetchall()
     result['meal_record_id']=uid(meals[0]['id']) if meals else None
     result['nutrition_per_serving']=cooking_nutrition(repo,result)
+    from .lg_kini_cooking_review import stored_review
+    result['cooking_review'] = stored_review(result)
+    if result['cooking_review']:
+        review = result['cooking_review']
+        result['effective_ingredients'] = review['usage']
+        total_servings = sum(p['servings'] for p in review['portions'])
+        result['nutrition_per_serving'] = {n: (sum(p['nutrition'][n] for p in review['portions']) / total_servings
+            if total_servings > 0 and all(p['nutrition'][n] is not None for p in review['portions']) else None)
+            for n in WEEK_NUTRIENTS}
     return result
 
 
@@ -96,7 +105,8 @@ def change(repo,identifier,data):
     if set(data)!={'ingredient','quantity_g'} or number(data['quantity_g']) is None or data['quantity_g']>10000: raise ValueError()
     with repo.db:
         lock_account(repo); draft=session(repo,identifier)
-        if draft['status']!='active': raise ValueError()
+        from .lg_kini_cooking_review import stored_review
+        if draft['status']!='active' or stored_review(draft): raise ValueError()
         matches=[i for i in draft['ingredients'] if i['name']==data['ingredient'] or i['ingredient_id']==data['ingredient']]
         if len(matches)!=1: raise ValueError('조리안에 연결된 재료 하나를 선택해 주세요.')
         matches[0]['quantity_g']=float(data['quantity_g'])
@@ -284,7 +294,8 @@ def complete(repo,identifier,data):
         if draft['status']=='completed':
             if not prior or any(p['payload_hash']!=signature for p in prior): raise ValueError('다른 내용으로 이미 저장한 조리입니다.')
             return {'record_id':uid(prior[0]['id']),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
-        if draft['status']!='active': raise ValueError()
+        from .lg_kini_cooking_review import stored_review
+        if draft['status']!='active' or stored_review(draft): raise ValueError()
         recommendation=repo.recommendation(draft['request_id']); participants=set(recommendation['participant_ids'])
         mids=[uid(i['member_id']) for i in items]
         if len(set(mids))!=len(mids) or not set(mids)<=participants: raise PermissionError()

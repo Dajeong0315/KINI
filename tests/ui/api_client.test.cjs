@@ -31,6 +31,71 @@ const response = (body, status = 200) => ({
   json: async () => body,
 });
 
+test('cooking review and meal completion are separate and lost review recovers by GET', async () => {
+  let saved, reviewWrites=0, mealWrites=0;
+  const {api,calls}=client((path,options)=>{
+    if (identity(path)) return identity(path);
+    const body=options.body ? JSON.parse(options.body) : undefined;
+    if (path.endsWith('/review')) {
+      reviewWrites++;saved={request_key:body.request_id,portions:[]};
+      throw new TypeError('synthetic lost response');
+    }
+    if (path.endsWith('/eat')) { mealWrites++;return response({status:'saved',record_ids:[21]}); }
+    return response({id:7,status:'active',cooking_review:saved});
+  });
+  await api.login('synthetic','synthetic-password',1);
+  api.state.cooking={id:7,status:'active'};
+  api.state.cookingDialogue={context_version:'a'.repeat(64),capture:{phase:'review',changes:[]}};
+  await assert.rejects(api.saveCookingReview());
+  assert.equal(api.state.cookingDialogue.capture.phase,'confirmed');
+  await assert.rejects(api.cookingCommand('utterance','소금 2g 넣었어'));
+  assert.equal(mealWrites,0);
+  await api.saveCookingReview();
+  assert.equal(reviewWrites,1);
+  assert.equal(api.state.cookingDialogue,null);
+  await api.finishCookingMeal();
+  assert.equal(mealWrites,1);
+  assert.equal(api.state.cooking.status,'completed');
+  api.state.cooking={id:8,status:'active'};
+  await api.cookingCommand('start');
+  assert.ok(calls.filter(x=>x.path.endsWith('/review')||x.path.endsWith('/eat')).every(x=>x.headers.Authorization==='Bearer synthetic-token'));
+});
+
+test('lost meal completion recovers only its original request without another write',async()=>{
+  let saved, writes=0;
+  const {api}=client((path,options)=>{
+    if(identity(path))return identity(path);
+    if(path.endsWith('/eat')){
+      writes++;const body=JSON.parse(options.body);
+      saved={id:7,status:'completed',cooking_review:{meal_request_key:body.request_id,meal_record_ids:[21]}};
+      throw new TypeError('synthetic lost meal response');
+    }
+    return response(saved);
+  });
+  await api.login('synthetic','synthetic-password',1);
+  api.state.cooking={id:7,status:'active',cooking_review:{portions:[]}};
+  await assert.rejects(api.finishCookingMeal());
+  await api.finishCookingMeal();
+  assert.equal(writes,1);assert.equal(api.state.cooking.status,'completed');
+});
+
+test('capture command keeps one session and saves neither raw speech nor meals', async () => {
+  const requests=[];
+  const {api}=client((path,options)=>{
+    if (identity(path)) return identity(path);
+    requests.push(JSON.parse(options.body));
+    return response({state:{mode:'reviewing',cooking_session_id:7,context_version:'a'.repeat(64),capture:{phase:'review',changes:[]}},
+      answer:'종료 요약',audio:{listen:true},ingredient_labels:{}});
+  });
+  await api.login('synthetic','synthetic-password',1);api.state.cooking={id:7,status:'active'};
+  await api.cookingCommand('start');await api.cookingCommand('complete');
+  assert.equal(requests[0].purpose,'change_tracking');
+  assert.equal(requests[1].state.cooking_session_id,7);
+  assert.equal(requests[1].action,'complete');
+  assert.equal(api.state.cooking.status,'active');
+  api.clearSession();assert.equal(api.state.cookingDialogue,null);
+});
+
 test('quantity previews retain natural units and capacity saves require the household token', async () => {
   const {api,calls}=client(path => identity(path) || response({nutrition_status:'pending'}));
   await api.login('synthetic','synthetic-password',1);

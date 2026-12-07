@@ -19,7 +19,7 @@ from pydantic import ConfigDict, Field, ValidationError, BeforeValidator, model_
 from typing import Annotated,Literal
 from werkzeug.security import check_password_hash
 
-from .lg_kini_repository import Repository, uid, obj, CONTRACT
+from .lg_kini_repository import Repository, uid, obj, number, CONTRACT
 from .recommendation_models import RecommendationRequest, FamilyMealRequest, DiscoveryRequest, DiscoveryPreviewRequest
 from .recommendation_repository import open_db
 from .meal_reporting import kst_today
@@ -610,6 +610,9 @@ def profile_save(repo,account,household_id,member_id=None):
     from .family_api import MemberInput,MemberUpdate
     if uid(household_id)!=repo.account_id: raise PermissionError()
     data=payload(); targets=data.pop('nutrition_targets',None)
+    usual = data.pop('habitual_servings', ...)
+    if usual is not ... and usual is not None and (number(usual) is None or not 0 < usual <= 10):
+        raise ValueError('평소 식사량은 0 초과 10인분 이하로 입력해 주세요.')
     likes=data.pop('likes',None); goals=data.pop('nutrition_goals',None); constraints=data.pop('health_constraints',None)
     value=(MemberInput if member_id is None else MemberUpdate).model_validate(data)
     changes=value.model_dump(exclude_unset=True)
@@ -617,6 +620,8 @@ def profile_save(repo,account,household_id,member_id=None):
         (repo.account_id,uid(member_id))).fetchone() if member_id else None
     if member_id and not old: raise PermissionError()
     profile=obj(old['profile']) if old else {}; preferences=obj(old['preferences']) if old else {}
+    if usual is not ...:
+        profile['habitual_servings'] = usual
     for k in ('height_cm','weight_kg','activity_level','reference_sex'):
         if k in changes: profile[k]=changes[k]
     if 'dislikes' in changes:
@@ -864,8 +869,20 @@ def cooking_dialogue(repo,account,session_id):
     from .cooking_dialogue_ai import understand,select_step
     draft=session(repo,session_id)
     if draft['status']!='active': return jsonify(error='이미 완료한 조리입니다.',code='cooking_not_active'),409
+    if draft.get('cooking_review'):
+        return jsonify(error='조리 요약을 이미 저장했어요. 식사 완료를 알려 주세요.',code='cooking_review_saved'),409
     value=CookingDialogueInput.model_validate(payload())
-    return jsonify(advance(dialogue_context(repo,draft),value,interpret=understand,select_step=select_step,
+    context = dialogue_context(repo, draft)
+    if value.purpose == 'change_tracking':
+        from .family_meals import known_food_conflict
+        recommendation = repo.recommendation(draft['request_id'])
+        people = repo.members(recommendation['participant_ids'])
+        context['base_ingredients'] = list(context['ingredients'])
+        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in repo.ingredients().values()]
+        context['participants'] = people
+        context['blocked_ids'] = []
+        context['safety_check'] = lambda ingredient: any(known_food_conflict(repo.db, p, [ingredient['name']], ingredient['ingredient_id']) for p in people)
+    return jsonify(advance(context,value,interpret=understand,select_step=select_step,
         state_factory=CookingState,quantity_factory=CookingDraft))
 
 
@@ -969,10 +986,13 @@ def cooking_substitutions(repo,account,session_id):
 @scoped
 def apply_substitution(repo,account,session_id):
     from .lg_kini_cooking import substitution_candidates,lock_account,session
+    from .lg_kini_cooking_review import stored_review
     data=payload()
     if set(data)!={'source_ingredient_id','target_ingredient_id','goal','snapshot','confirmed'} or data['confirmed'] is not True: raise ValueError()
     with repo.db:
         lock_account(repo)
+        if stored_review(session(repo, session_id)):
+            raise ValueError('확정한 조리 요약은 대체안으로 덮어쓸 수 없습니다.')
         result=substitution_candidates(repo,session_id,data['source_ingredient_id'],data['goal'])
         if data['snapshot']!=result['snapshot']: return jsonify(error='조리안 또는 대체 조건이 바뀌었습니다. 다시 조회해 주세요.'),409
         choice=next((c for c in result['candidates'] if c['ingredient_id']==data['target_ingredient_id']),None)
@@ -1003,3 +1023,17 @@ def substitution_evidence(repo,account,session_id):
 
 # Register authenticated operational adapters before the blueprint is mounted.
 from . import lg_kini_external_meals, lg_kini_readiness  # noqa: E402,F401
+
+
+@api.post('/api/cooking-sessions/<uuid:session_id>/review')
+@scoped
+def cooking_review_save(repo, account, session_id):
+    from .lg_kini_cooking_review import save_review
+    return jsonify(save_review(repo, session_id, payload()))
+
+
+@api.post('/api/cooking-sessions/<uuid:session_id>/eat')
+@scoped
+def cooking_review_eat(repo, account, session_id):
+    from .lg_kini_cooking_review import eat_review
+    return jsonify(eat_review(repo, session_id, payload())), 201

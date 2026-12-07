@@ -14,13 +14,13 @@
     transport, apiRequest, recipeExternalId, cookingSessionId, onStatus, onEnd, onUnauthorized, onTranscript,
     listenImmediately = false, onError,
     turnTimeoutMs = 20000,
-    allowInterruption = false,
+    allowInterruption = false, initialState = null,
   }) {
     const request = new AbortController();
     const isActive = () => !request.signal.aborted;
-    let context, microphone, recorder, analyser, samples, timer, timeout, player, state;
+    let context, microphone, recorder, analyser, samples, timer, timeout, player, state = initialState;
     let chunks = [], answer = "";
-    let spoken;
+    let spoken, finishGeneratedPlayback;
     let speaking = false, playbackEpoch = 0, recordingAccepted = true;
 
     function cancelOutput() {
@@ -37,6 +37,8 @@
         window.speechSynthesis.cancel();
         spoken = null;
       }
+      finishGeneratedPlayback?.();
+      finishGeneratedPlayback = null;
     }
 
     function stop() {
@@ -118,7 +120,7 @@
       }
     }
 
-    async function play(audio, shouldListen) {
+    async function play(audio, shouldListen, done) {
       const buffer = await context.decodeAudioData(audio);
       if (!isActive()) return;
       // Android may suspend output while the microphone/network turn runs.
@@ -136,7 +138,8 @@
       player.onended = () => {
         if (epoch!==playbackEpoch || !isActive()) return;
         player = null;
-        afterPlayback(shouldListen);
+        if (done) done();
+        else afterPlayback(shouldListen);
       };
       player.start();
       onStatus("음성 안내 중", answer);
@@ -210,8 +213,34 @@
         state = reply.state;
         answer = reply.answer || "";
         const shouldListen = reply.audio?.listen === true && state?.mode !== 'ended';
-        if (reply.speech || reply.audio?.local_text) setStage('playing_audio');
-        if (reply.speech) await play(reply.speech, shouldListen);
+        if (reply.speech || reply.audio?.local_text || reply.speechTexts) setStage('playing_audio');
+        if (reply.speechTexts?.length && reply.synthesize) {
+          for (const text of reply.speechTexts) {
+            if (!isActive()) return;
+            const preparingEpoch = playbackEpoch;
+            setStage('preparing_audio');
+            let audio;
+            try { audio = await reply.synthesize(text); }
+            catch (error) {
+              if (isActive() && speakLocal(shouldListen)) return;
+              throw error;
+            }
+            if (!isActive()) return;
+            if (preparingEpoch !== playbackEpoch) return;
+            setStage('playing_audio');
+            let pieceEpoch;
+            await new Promise((resolve, reject) => {
+              finishGeneratedPlayback = resolve;
+              play(audio, shouldListen, resolve).then(() => { pieceEpoch=playbackEpoch; }).catch(reject);
+            });
+            finishGeneratedPlayback = null;
+            // A barge-in cancels the rest of the announcement and keeps the
+            // already-running microphone turn, rather than speaking over it.
+            if (pieceEpoch !== playbackEpoch) return;
+          }
+          afterPlayback(shouldListen);
+        }
+        else if (reply.speech) await play(reply.speech, shouldListen);
         else if (reply.audio?.local_text && speakLocal(shouldListen)) return;
         else if (reply.speechUnavailable) fail(new Error('Speech synthesis failed.'), 'preparing_audio');
         else afterPlayback(shouldListen);

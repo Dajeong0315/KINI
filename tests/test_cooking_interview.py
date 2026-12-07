@@ -1,0 +1,280 @@
+"""Interview behavior and isolated SQLite HTTP persistence, no model/network calls."""
+from copy import deepcopy
+import json
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+
+from app.services.cooking_dialogue import advance, DialogueRequest
+from app.services.cooking_capture import Capture, Change
+from app.services.lg_kini_api import CookingDialogueInput, CookingState, CookingDraft
+from app.services.lg_kini_repository import Repository
+from app.services.lg_kini_cooking_review import materialize
+from test_lg_kini_contract import db, http, ACCOUNT, PERSON, OTHER, request_conditions
+
+
+@pytest.fixture
+def context():
+    return {'session_id': 17, 'version': 'a'*64, 'ingredients': [
+        {'ingredient_id': 1, 'name': '소금', 'aliases': ['소금']},
+        {'ingredient_id': 2, 'name': '설탕', 'aliases': ['설탕']},
+        {'ingredient_id': 3, 'name': '땅콩', 'aliases': ['땅콩']}],
+        'blocked_ids': [3], 'participants': [{'id': 9, 'name': '첫째'}],
+        'steps': [], 'source': {}, 'recipe_changed': False}
+
+
+def turn(context, state=None, text='', action='utterance'):
+    return advance(context, DialogueRequest(request_id='interview', purpose='change_tracking',
+        action='start' if state is None else action, text='' if state is None or action!='utterance' else text,
+        state=state))
+
+
+def next_turn(context, response, text='', action='utterance'):
+    return turn(context, DialogueRequest.model_fields['state'].annotation.__args__[0].model_validate(response['state']), text, action)
+
+
+def test_changes_acknowledge_questions_do_not_mutate_and_amount_waits(context):
+    start=turn(context)
+    changed=next_turn(context,start,'소금 좀 더 넣었어')
+    assert changed['answer']=='알았어.' and changed['state']['capture']['changes'][0]['quantity'] is None
+    assert changed['reason_code'] is None
+    question=next_turn(context,changed,'설탕 넣어도 돼?')
+    assert question['answer'] and question['state']==changed['state']
+    silent=next_turn(context,question,action='silence')
+    assert silent['answer']=='' and silent['state']['mode']=='listening'
+
+
+def test_planned_use_summary_correction_and_explicit_confirmation(context):
+    result=next_turn(context,turn(context),'소금 2g 넣을게')
+    assert result['state']['capture']['changes'][0]['planned']
+    result=next_turn(context,result,'아까 소금이 아니라 설탕이었어')
+    change=result['state']['capture']['changes'][0]
+    assert change['ingredient_id']==2 and change['quantity']==2
+    result=next_turn(context,result,'요리 끝났어')
+    assert result['state']['mode']=='reviewing' and result['audio']['listen']
+    assert '레시피대로' in result['answer']
+    result=next_turn(context,result,'맞아, 저장해')
+    assert result['effect']=='save_cooking_review' and not result['persisted']
+    assert not result['state']['capture']['changes'][0]['planned']
+
+
+def test_unknown_ingredient_asks_now_safety_warns_now_and_no_raw_text(context):
+    start=turn(context)
+    missing=next_turn(context,start,'들깨 넣었어')
+    assert missing['reason_code']=='ingredient_required'
+    blocked=next_turn(context,start,'땅콩 넣을게')
+    assert blocked['reason_code']=='safety_confirmation_required'
+    assert blocked['state']['capture']['changes']==[]
+    assert '땅콩 넣을게' not in json.dumps(blocked['state'],ensure_ascii=False)
+
+
+def test_pause_silence_connection_gap_and_review_quantity_reply(context):
+    r=next_turn(context,turn(context),'소금 더 넣었어')
+    r=next_turn(context,r,action='pause')
+    paused=next_turn(context,r,'설탕 넣었어')
+    assert paused['state']==r['state']
+    r=next_turn(context,paused,action='resume')
+    r=next_turn(context,r,action='connection_gap')
+    r=next_turn(context,r,action='complete')
+    assert r['state']['capture']['missing_segments']==1
+    r=next_turn(context,r,'소금 3g')
+    assert r['state']['capture']['changes'][0]['quantity']==3
+    assert r['state']['capture']['changes'][0]['operation']=='add'
+
+
+def test_replacement_excludes_source_only_and_warns_for_unsafe_target(context):
+    result=next_turn(context,turn(context),'소금 빼고 설탕 2g 넣었어')
+    changes=result['state']['capture']['changes']
+    assert [(c['ingredient_id'],c['operation']) for c in changes]==[(1,'exclude'),(2,'set')]
+    assert changes[1]['quantity']==2
+    unsafe=next_turn(context,turn(context),'소금 빼고 땅콩 넣었어')
+    assert unsafe['reason_code']=='safety_confirmation_required'
+    assert unsafe['state']['capture']['changes']==[]
+
+
+def test_correction_preserves_planned_use_until_review_confirmation(context):
+    result=next_turn(context,turn(context),'소금 2g 넣을게')
+    result=next_turn(context,result,'소금이 아니라 설탕이었어')
+    assert result['state']['capture']['changes'][0]['planned']
+
+
+def test_family_target_unknown_is_not_silently_assigned(context):
+    r=next_turn(context,turn(context),'아이 것에는 소금 뺐어')
+    assert r['state']['capture']['changes'][0]['target_unknown']
+    r=next_turn(context,r,action='complete')
+    r=next_turn(context,r,'맞아 저장해')
+    assert r['effect']=='none' and r['reason_code']=='review_incomplete'
+
+
+def test_opaque_ids_work_without_loosening_legacy_quantity_models(context):
+    context=deepcopy(context); context['session_id']=str(uuid4()); context['participants']=[]
+    context['ingredients'][0]['ingredient_id']='ingredient:salt'
+    value=CookingDialogueInput(request_id='opaque',purpose='change_tracking',action='start')
+    r=advance(context,value,state_factory=CookingState,quantity_factory=CookingDraft)
+    value=CookingDialogueInput(request_id='opaque-2',purpose='change_tracking',action='utterance',text='소금 1g 넣었어',state=r['state'])
+    r=advance(context,value,state_factory=CookingState,quantity_factory=CookingDraft)
+    assert r['state']['capture']['changes'][0]['ingredient_id']=='ingredient:salt'
+
+
+def seed_cooking(db, client, headers):
+    response=client.patch(f'/api/households/{ACCOUNT}/members/{PERSON}',headers=headers,json={'habitual_servings':.5})
+    assert response.status_code==200
+    response=client.post('/api/recommendations',headers=headers,json=request_conditions())
+    assert response.status_code==201
+    candidate=response.json['recommendations'][0]
+    cooking=client.post('/api/cooking-sessions',headers=headers,json={'confirmed':True,
+        'recommendation_request_id':response.json['request_id'],'recipe_id':candidate['recipe_id']})
+    assert cooking.status_code==201
+    return cooking.json
+
+
+def test_profile_amount_validation_and_preservation(http,db):
+    client,headers=http
+    before=dict(db.execute('SELECT * FROM kini_private.members WHERE id=?',(PERSON,)).fetchone())
+    path=f'/api/households/{ACCOUNT}/members/{PERSON}'
+    for invalid in [0,-1,11,True,'1']:
+        assert client.patch(path,headers=headers,json={'habitual_servings':invalid}).status_code==400
+    r=client.patch(path,headers=headers,json={'habitual_servings':2})
+    assert r.status_code==200 and r.json['habitual_servings']==2
+    after=dict(db.execute('SELECT * FROM kini_private.members WHERE id=?',(PERSON,)).fetchone())
+    assert {k:v for k,v in before.items() if k not in {'profile','updated_at'}}=={k:v for k,v in after.items() if k not in {'profile','updated_at'}}
+
+
+def test_save_review_then_eat_once_unknown_amount_and_other_household(http,db,monkeypatch):
+    from app.services import lg_kini_cooking_review as service
+    client,headers=http; cooking=seed_cooking(db,client,headers)
+    monkeypatch.setattr(service,'deduct_known_usage',lambda *args:([],[{'reason':'synthetic_quantity_pending'}]))
+    path=f"/api/cooking-sessions/{cooking['id']}"
+    state=client.post(path+'/dialogue',headers=headers,json={'request_id':'start','purpose':'change_tracking','action':'start'}).json['state']
+    response=client.post(path+'/dialogue',headers=headers,json={'request_id':'change','purpose':'change_tracking','action':'utterance','text':'콩 더 넣었어','state':state})
+    state=response.json['state']
+    state=client.post(path+'/dialogue',headers=headers,json={'request_id':'end','purpose':'change_tracking','action':'complete','state':state}).json['state']
+    body={'confirmed':True,'request_id':str(uuid4()),'context_version':state['context_version'],'capture':state['capture']}
+    saved=client.post(path+'/review',headers=headers,json=body)
+    assert saved.status_code==200 and saved.json['status']=='cooking_saved'
+    assert db.execute('SELECT count(*) FROM kini_private.meals').fetchone()[0]==0
+    assert saved.json['review']['portions'][0]['nutrition']['energy_kcal'] is None
+    assert client.post(path+'/review',headers=headers,json=body).json['replayed']
+    assert client.get(path,headers=headers).json['cooking_review']
+    assert client.post(path+'/ingredients',headers=headers,json={'ingredient':'콩','quantity_g':100}).status_code==400
+    eat={'confirmed':True,'request_id':str(uuid4()),'eaten_at':'2026-12-07T12:00:00+09:00'}
+    done=client.post(path+'/eat',headers=headers,json=eat)
+    assert done.status_code==201 and done.json['record_ids']
+    assert client.post(path+'/eat',headers=headers,json=eat).json['replayed']
+    assert db.execute('SELECT count(*) FROM kini_private.meals').fetchone()[0]==1
+    item=json.loads(db.execute('SELECT items FROM kini_private.meals').fetchone()[0])[0]
+    assert item['nutrition']['energy_kcal']['amount'] is None
+    assert item['estimate']['label']=='프로필 기준 추정 섭취량'
+    db.execute('UPDATE kini_private.cooking_sessions SET account_id=?',(OTHER,))
+    assert client.get(path,headers=headers).status_code==403
+
+
+def test_missing_profile_quantity_blocks_estimation_not_default_equal_shares(http,db):
+    client,headers=http;cooking=seed_cooking(db,client,headers)
+    db.execute("UPDATE kini_private.members SET profile='{}' WHERE id=?",(PERSON,))
+    repo=Repository(db,ACCOUNT)
+    with pytest.raises(ValueError,match='평소 식사량'):
+        materialize(repo,cooking,Capture(phase='review',participant_ids=[PERSON]))
+
+
+def test_weighted_portions_leftover_and_personal_exclusion(db):
+    person2=str(uuid4())
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',(json.dumps({'habitual_servings':.5}),PERSON))
+    db.execute('INSERT INTO kini_private.members(id,account_id,name,age,profile) VALUES (?,?,?,?,?)',
+        (person2,ACCOUNT,'다른 가족',30,json.dumps({'habitual_servings':1})))
+    request_id=str(uuid4())
+    db.execute('INSERT INTO kini_private.recommendations(id,account_id,participant_ids,conditions,candidates,status) VALUES (?,?,?,?,?,?)',
+        (request_id,ACCOUNT,json.dumps([PERSON,person2]),json.dumps({'meal_type':'dinner'}),'[]','completed'))
+    draft={'request_id':request_id,'planned_servings':3,'ingredients':[{'ingredient_id':'ingredient:bean','name':'콩','quantity_g':300}]}
+    capture=Capture(phase='review',participant_ids=[PERSON,person2],leftover_ratio=.5,leftover_declared=True)
+    result=materialize(Repository(db,ACCOUNT),draft,capture)
+    assert [p['servings'] for p in result['portions']]==[.5,1]
+    assert [p['nutrition']['energy_kcal'] for p in result['portions']]==[50,100]
+    capture.changes=[Change(ingredient_id='ingredient:bean',member_id=PERSON,operation='exclude')]
+    result=materialize(Repository(db,ACCOUNT),draft,capture)
+    assert result['portions'][0]['nutrition']['energy_kcal']==0
+    assert result['portions'][1]['nutrition']['energy_kcal']==100
+    assert result['usage'][0]['quantity_g']==200
+
+
+@pytest.mark.parametrize('text',['설탕 넣자','설탕 더 넣어','설탕 넣으면 어때?','요리 끝났어?'])
+def test_suggestions_and_question_shaped_completion_do_not_change_state(context,text):
+    start=turn(context)
+    result=next_turn(context,start,text)
+    assert result['state']==start['state'] and result['effect']=='none'
+
+
+def test_question_shaped_save_is_never_confirmation(context):
+    review=next_turn(context,turn(context),action='complete')
+    result=next_turn(context,review,'맞아 저장해?')
+    assert result['effect']=='none' and result['state']['capture']['phase']=='review'
+
+
+def test_substitution_without_source_requires_review_selection(context):
+    result=next_turn(context,turn(context),'설탕으로 바꿔 넣을게')
+    assert result['state']['capture']['changes'][0]['replacement_source_unknown']
+    result=next_turn(context,result,action='complete')
+    assert next_turn(context,result,'맞아 저장해')['reason_code']=='review_incomplete'
+
+
+@pytest.mark.parametrize('text',['소금 안 넣었어','소금 넣지 않았어','소금 뺐어'])
+def test_explicit_non_use_is_exclusion_not_positive_use(context,text):
+    result=next_turn(context,turn(context),text)
+    change=result['state']['capture']['changes'][0]
+    assert change['operation']=='exclude' and change['quantity'] is None
+
+
+def test_original_mass_unit_is_retained_and_ambiguous_range_is_not_a_number(context):
+    result=next_turn(context,turn(context),'소금 1kg 넣었어')
+    c=result['state']['capture']['changes'][0]
+    assert c['quantity']==1 and c['unit']=='kg'
+    result=next_turn(context,turn(context),'소금 1~2g 넣었어')
+    assert result['state']['capture']['changes'][0]['quantity'] is None
+
+
+def test_cooking_uses_existing_A_journal_once_without_meal_writes(http,db,monkeypatch):
+    client,headers=http;cooking=seed_cooking(db,client,headers)
+    stock=str(uuid4()); journal=[];original=db.execute
+    db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit) VALUES (?,?,?,?,?,?)',
+        (stock,ACCOUNT,'ingredient:bean','콩',500,'g'))
+    def execute(sql,params=()):
+        if 'pg_advisory_xact_lock' in sql:return original('SELECT 1')
+        if 'apply_inventory_event' in sql:
+            account,key,fingerprint,cooking_id,lines=params
+            assert account==ACCOUNT and cooking_id==cooking['id']
+            lines=json.loads(lines);journal.append(lines)
+            for line in lines:
+                assert line['delta']<0 and line['after']==line['before']+line['delta']
+                original('UPDATE kini_private.inventory_items SET quantity=? WHERE account_id=? AND id=?',(line['after'],account,line['inventory_item_id']))
+            eid=str(uuid4())
+            original('INSERT INTO kini_private.inventory_events(id,account_id,request_key,payload_hash,event_type,status,items,cooking_session_id,applied_at) VALUES (?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)',
+                (eid,account,key,fingerprint,'cooking','applied',json.dumps(lines),cooking_id))
+            return original('SELECT ? AS event_id',(eid,))
+        return original(sql,params)
+    monkeypatch.setattr(db,'execute',execute)
+    path=f"/api/cooking-sessions/{cooking['id']}"
+    state=client.post(path+'/dialogue',headers=headers,json={'request_id':'start','purpose':'change_tracking','action':'start'}).json['state']
+    state=client.post(path+'/dialogue',headers=headers,json={'request_id':'review','purpose':'change_tracking','action':'complete','state':state}).json['state']
+    body={'confirmed':True,'request_id':str(uuid4()),'context_version':state['context_version'],'capture':state['capture']}
+    response=client.post(path+'/review',headers=headers,json=body)
+    assert response.status_code==200 and len(journal)==1
+    quantity=original('SELECT quantity FROM kini_private.inventory_items WHERE id=?',(stock,)).fetchone()[0]
+    assert quantity<500
+    assert client.post(path+'/review',headers=headers,json=body).json['replayed']
+    assert len(journal)==1 and original('SELECT count(*) FROM kini_private.meals').fetchone()[0]==0
+
+
+def test_unlinked_A_outflow_is_not_deducted_again(http,db,monkeypatch):
+    from app.services.lg_kini_cooking_review import deduct_known_usage
+    client,headers=http;cooking=seed_cooking(db,client,headers)
+    original=db.execute
+    def execute(sql,params=()):
+        if 'pg_advisory_xact_lock' in sql:return original('SELECT 1')
+        if 'apply_inventory_event' in sql:raise AssertionError('must not deduct existing A output')
+        return original(sql,params)
+    monkeypatch.setattr(db,'execute',execute)
+    db.execute('INSERT INTO kini_private.inventory_events(id,account_id,event_type,status,items,applied_at) VALUES (?,?,?,?,?,CURRENT_TIMESTAMP)',
+        (str(uuid4()),ACCOUNT,'stock_out','applied',json.dumps([{'ingredient_id':'ingredient:bean','quantity_g':100}])))
+    events,pending=deduct_known_usage(Repository(db,ACCOUNT),cooking['id'],{'usage':[{'ingredient_id':'ingredient:bean','quantity_g':100}]},str(uuid4()))
+    assert not events and pending[0]['reason']=='unlinked_A_stock_out_requires_reconciliation'
