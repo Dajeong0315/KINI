@@ -62,6 +62,28 @@ test('private condition replies use only an explicitly local Korean voice and ca
   assert.equal(h.spoken[0].onend,null);
 });
 
+test('review speech chunks play in order before listening and stop cancels remaining chunks',async()=>{
+  const spoken=[];
+  const h=harness([],async()=>({answer:'전체 요약',state:{mode:'reviewing'},audio:{listen:true},speechTexts:['첫 부분','다음 부분'],
+    synthesize:async text=>{spoken.push(text);return new ArrayBuffer(12);}}));
+  await h.voice.start();await h.record();
+  assert.deepEqual(spoken,['첫 부분']);
+  h.sources[0].onended();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(spoken,['첫 부분','다음 부분']);
+  h.voice.stop();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.stopped,1);
+  assert.ok(!h.error);
+});
+
+test('a new microphone controller can resume the same structured review',async()=>{
+  let seen;
+  const initial={mode:'reviewing',capture:{phase:'review',changes:[{ingredient_id:1,quantity:null}]}};
+  const h=harness([],async packet=>{seen=packet.state;return {state:initial,audio:{listen:true}};},{initialState:initial});
+  await h.voice.start();await h.record();
+  assert.equal(seen,initial);
+  h.voice.stop();
+});
+
 test('remote-only voices fall back to the visible question and keep listening without external speech',async()=>{
   const h=harness([{lang:'ko-KR',localService:false}]);
   await h.voice.start();await h.record();

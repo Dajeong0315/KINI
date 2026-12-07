@@ -1,4 +1,5 @@
 """Transient cooking dialogue. Never writes stock, meals, or conversation text."""
+from .cooking_capture import Capture
 from typing import Literal
 import re
 
@@ -18,7 +19,8 @@ class DraftQuantity(StrictModel):
 class DialogueState(StrictModel):
     cooking_session_id: int = Field(gt=0)
     context_version: str = Field(min_length=64, max_length=64)
-    mode: Literal['listening', 'paused', 'ended'] = 'listening'
+    capture: Capture | None = None
+    mode: Literal['listening', 'paused', 'reviewing', 'ended'] = 'listening'
     step_index: int = Field(default=0, ge=0, le=1000)
     draft: list[DraftQuantity] = Field(default_factory=list, max_length=100)
     pending_ingredient_id: int | None = Field(default=None, gt=0)
@@ -35,7 +37,8 @@ class DialogueRequest(StrictModel):
     request_id: str = Field(min_length=1, max_length=80, pattern=r'^[A-Za-z0-9_-]+$')
     action: Literal['start', 'utterance', 'next', 'previous', 'repeat', 'details',
                     'pause', 'resume', 'end', 'interrupt', 'silence', 'complete',
-                    'confirm_change', 'reject_change']
+                    'confirm_change', 'reject_change', 'confirm_review', 'connection_gap']
+    purpose: Literal['guidance', 'change_tracking'] = 'guidance'
     text: str = Field(default='', max_length=500)
     state: DialogueState | None = None
 
@@ -116,6 +119,9 @@ def advance(context, request, *, select_step=None, interpret=None, state_factory
     State is an untrusted browser draft, not a confirmed server record. All
     later persistence must revalidate it under its own authenticated contract.
     """
+    if request.purpose == 'change_tracking':
+        from .cooking_capture import advance_capture
+        return advance_capture(context, request, state_factory=state_factory, select_step=select_step)
     state = request.state.model_copy(deep=True) if request.state else state_factory(
         cooking_session_id=context['session_id'], context_version=context['version'])
     if (state.cooking_session_id != context['session_id'] or

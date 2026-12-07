@@ -1438,6 +1438,7 @@
   }
 
   function stopCookingVoice() {
+    window.KiniCookingReviewUI?.stop();
     const guide = cookingGuide;
     if (!guide) return;
     guide.voiceTranscript = "";
@@ -1589,6 +1590,11 @@
       );
       return;
     }
+    if (c && window.KINI_DB_CONTRACT === 'lg_kini_v2' && window.KiniCookingReviewUI) {
+      window.KiniCookingReviewUI.mount(root, {api, state:s, isCurrent:()=>current === 'cook',
+        onProfile:()=>go('profile')});
+      return;
+    }
     const r = selectedRecipe();
     const p = panel(root, guide ? "사용할 재료" : r?.recipe_id === c.recipe_id ? r.name : `조리 세션 ${c.id}`);
     if (!c) {
@@ -1700,6 +1706,10 @@
     } else p.append(button("저장 확인 보기", () => go("report")));
   }
   function record(root) {
+    if (s.cooking?.cooking_review && window.KINI_DB_CONTRACT === 'lg_kini_v2' && window.KiniCookingReviewUI) {
+      window.KiniCookingReviewUI.mount(root, {api,state:s,isCurrent:()=>current === 'record',onProfile:()=>go('profile')});
+      return;
+    }
     heading(root, "실제 섭취량 기록", "변경된 조리 세션을 기준으로 서버에 저장합니다.");
     if (!active()) {
       root.append(
@@ -3181,6 +3191,7 @@
     const dislikes = field("비선호 음식 (쉼표 구분)", { value: savedDislikes.join(", ") });
     const physical = physicalProfileFields(member);
     const revised=window.KINI_DB_CONTRACT === 'lg_kini_v2';
+    const usual = field('평소 식사량 (인분)', {type:'number', min:0.1, max:10, step:'any', value:member.habitual_servings ?? ''});
     const likes=field('좋아하는 음식 (쉼표 구분)',{value:(member.preferences || []).filter(p=>p.kind==='like').map(p=>p.value).join(', ')});
     const goals=field('영양 목표 (쉼표 구분)',{value:(member.preferences || []).filter(p=>p.kind==='nutrition_goal').map(p=>p.value).join(', '),
       placeholder:'예: 식이섬유 섭취 확대, 단백질 관리'});
@@ -3189,13 +3200,13 @@
     familyTitle.input.maxLength = 100;
     const foodValues = input => [...new Set(input.value.split(",").map(value => value.trim()).filter(Boolean))];
     return {
-      fields: [familyTitle.wrap, age.wrap, allergies.wrap, dislikes.wrap, ...(revised?[likes.wrap,goals.wrap,fiber.wrap]:[]), ...physical.fields],
+      fields: [familyTitle.wrap, age.wrap, allergies.wrap, dislikes.wrap, ...(revised?[usual.wrap,likes.wrap,goals.wrap,fiber.wrap]:[]), ...physical.fields],
       values: () => ({
         name: familyTitle.input.value.trim(),
         age: age.input.valueAsNumber,
         allergies: foodValues(allergies.input),
         dislikes: foodValues(dislikes.input),
-        ...(revised?{likes:foodValues(likes.input),nutrition_goals:foodValues(goals.input),
+        ...(revised?{habitual_servings:usual.input.value === '' ? null : usual.input.valueAsNumber,likes:foodValues(likes.input),nutrition_goals:foodValues(goals.input),
           nutrition_targets:{...Object.fromEntries(Object.entries(member.stored_targets ?? member.targets ?? {}).filter(([key])=>key!=='fiber_g')),
             ...(fiber.input.value===''?{}:{fiber_g:fiber.input.valueAsNumber})}}:{}),
         ...physical.values(),

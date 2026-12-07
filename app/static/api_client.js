@@ -150,6 +150,8 @@
       };
     }
     function clearSession() {
+      cookingReviewSubmission = cookingMealSubmission = null;
+      state.cookingIngredientLabels = null;
       conversationHistoryEpoch++;
       conversationListOffset=0;
       state.recommendationConversation = null;
@@ -161,6 +163,7 @@
       token = null;
       state.session = null;
       state.cookingDialogue = null;
+      state.cooking = null;
       state.dailyNeeds = null;
       state.purchases = null;
       state.inventory = null;
@@ -990,6 +993,134 @@
         state.inventoryStatus = "idle";
       }
     }
+    let cookingReviewSubmission = null, cookingMealSubmission = null;
+    async function cookingCommand(action, text = "", {signal} = {}) {
+      if (cookingReviewSubmission) throw new APIError('조리 저장 결과를 먼저 확인해 주세요.',409);
+      if (!state.cooking || state.cooking.status !== 'active') throw new APIError('진행 중인 조리가 없습니다.');
+      if (dialogueBusy) throw new APIError('앞선 대화 응답을 기다려 주세요.', 409);
+      const id = state.cooking.id, epoch = sessionEpoch;
+      dialogueBusy = true;
+      try {
+        const result = await request(`/api/cooking-sessions/${id}/dialogue`, {
+          request_id: eventKey(), action, purpose: 'change_tracking',
+          ...(action === 'utterance' ? {text} : {}),
+          ...(action === 'start' && !state.cookingDialogue ? {} : {state: state.cookingDialogue}),
+        }, true, undefined, {signal});
+        if (epoch !== sessionEpoch || state.cooking?.id !== id) throw new APIError('조리 문맥이 바뀌었습니다.', 409);
+        state.cookingDialogue = result.state;
+        state.cookingIngredientLabels = result.ingredient_labels || {};
+        return result;
+      } finally { dialogueBusy = false; }
+    }
+    async function saveCookingReview() {
+      const id = state.cooking?.id;
+      if (!id || !state.cookingDialogue?.capture) throw new APIError('종료 요약을 먼저 확인해 주세요.');
+      if (saving) throw new APIError('저장 결과를 기다려 주세요.', 409);
+      if (cookingReviewSubmission?.id !== id) cookingReviewSubmission = null;
+      saving = true;
+      try {
+        if (cookingReviewSubmission) {
+          const current = await request(`/api/cooking-sessions/${id}`, undefined, true);
+          if (current.cooking_review?.request_key === cookingReviewSubmission.body.request_id) {
+            state.cooking = current;
+            state.cookingDialogue = null;
+            cookingReviewSubmission = null;
+            state.inventory = null; state.inventoryStatus = 'idle';
+            return {status:'cooking_saved', review:current.cooking_review};
+          }
+        }
+        cookingReviewSubmission ||= {id, body:{request_id:eventKey(), confirmed:true,
+          context_version:state.cookingDialogue.context_version,
+          capture:JSON.parse(JSON.stringify(state.cookingDialogue.capture))}};
+        state.cookingDialogue.capture.phase = 'confirmed';
+        const result = await request(`/api/cooking-sessions/${id}/review`, cookingReviewSubmission.body, true);
+        state.cooking.cooking_review = result.review;
+        state.cookingDialogue = null;
+        state.inventory = null; state.inventoryStatus = 'idle';
+        cookingReviewSubmission = null;
+        return result;
+      } catch (error) {
+        if ([400,403,404,409,422].includes(error.status)) {
+          cookingReviewSubmission = null;
+          if (state.cookingDialogue?.capture) state.cookingDialogue.capture.phase = 'review';
+        }
+        throw error;
+      } finally { saving = false; }
+    }
+    async function finishCookingMeal() {
+      const id = state.cooking?.id;
+      if (!id || !state.cooking.cooking_review) throw new APIError('조리 요약을 먼저 저장해 주세요.');
+      if (saving) throw new APIError('저장 결과를 기다려 주세요.', 409);
+      if (cookingMealSubmission?.id !== id) cookingMealSubmission = null;
+      saving = true;
+      try {
+        if (cookingMealSubmission) {
+          const current = await request(`/api/cooking-sessions/${id}`, undefined, true);
+          if (current.status === 'completed') {
+            if (current.cooking_review?.meal_request_key !== cookingMealSubmission.body.request_id)
+              throw new APIError('다른 식사 완료 요청을 먼저 확인해 주세요.',409);
+            state.cooking = current;
+            cookingMealSubmission = null;
+            state.history = state.nutritionReport = state.recordDetail = null;
+            state.reportsStatus = 'idle'; state.recentMeals = {status:'idle',records:[]};
+            return {status:'saved',record_ids:current.cooking_review.meal_record_ids};
+          }
+        }
+        cookingMealSubmission ||= {id, body:{request_id:eventKey(), confirmed:true,eaten_at:new Date().toISOString()}};
+        const result = await request(`/api/cooking-sessions/${id}/eat`, cookingMealSubmission.body, true);
+        state.cooking.status = 'completed';
+        state.cooking.meal_record_id = result.record_ids[0];
+        state.cooking.cooking_review.meal_record_ids = result.record_ids;
+        state.history = state.nutritionReport = state.recordDetail = null;
+        state.reportsStatus = 'idle'; state.recentMeals = {status:'idle',records:[]};
+        cookingMealSubmission = null;
+        return result;
+      } catch (error) {
+        if ([400,403,404,409,422].includes(error.status)) cookingMealSubmission = null;
+        throw error;
+      } finally { saving = false; }
+    }
+    async function refreshCookingCapture() {
+      if (cookingReviewSubmission || saving || dialogueBusy) throw new APIError('앞선 저장 결과를 먼저 확인해 주세요.',409);
+      const id=state.cooking?.id, previous=state.cookingDialogue?.capture, epoch=sessionEpoch;
+      if (!id || !previous) throw new APIError('조리 요약을 먼저 열어 주세요.');
+      dialogueBusy=true;
+      try {
+      const fresh=await request(`/api/cooking-sessions/${id}/dialogue`,{request_id:eventKey(),action:'start',purpose:'change_tracking'},true);
+      fresh.state.capture={...JSON.parse(JSON.stringify(previous)),phase:'review'};
+      const checked=await request(`/api/cooking-sessions/${id}/dialogue`,{request_id:eventKey(),action:'complete',purpose:'change_tracking',state:fresh.state},true);
+      if (epoch!==sessionEpoch || state.cooking?.id!==id) throw new APIError('조리 문맥이 바뀌었습니다.',409);
+      state.cookingDialogue=checked.state;state.cookingIngredientLabels=checked.ingredient_labels || {};
+      return checked;
+      } finally {dialogueBusy=false;}
+    }
+    async function cookingVoiceTurn({action, recording, signal, onStage}) {
+      if (action === 'start') {
+        if (state.cookingDialogue?.mode === 'ended') state.cookingDialogue = null;
+        if (state.cooking.cooking_review) return {state:{mode:'listening'},answer:'식사가 끝나면 먹었어라고 알려 줘.',audio:{listen:true,local_text:true}};
+        const result = await cookingCommand(state.cookingDialogue?.capture?.phase === 'review' ? 'complete' : state.cookingDialogue ? 'resume' : 'start', '', {signal});
+        return {...result, audio:{...result.audio, local_text:true}};
+      }
+      onStage?.('transcribing');
+      const source = state.cooking.request_id;
+      const transcript = await request(`/api/recommendations/transcribe?request_id=${encodeURIComponent(source)}`,recording,true,undefined,{signal});
+      if (transcript.source_request_id !== source || typeof transcript.transcript !== 'string' || transcript.transcript.length > 500)
+        throw new APIError('음성 응답을 확인할 수 없습니다.');
+      const text = transcript.transcript.trim();
+      if (state.cooking.cooking_review) {
+        if (!/^(먹었어|먹었어요|다먹었어|다먹었어요|식사완료|식사끝났어)[.!。]*$/.test(text.replace(/\s+/g,'')))
+          return {state:{mode:'listening'},answer:'식사가 끝나면 먹었어라고 알려 줘.',audio:{listen:true,local_text:true}};
+        await finishCookingMeal();
+        return {state:{mode:'ended'},answer:'식사 기록에 반영했어.',audio:{listen:false,local_text:true}};
+      }
+      const result = await cookingCommand('utterance', text, {signal});
+      if (result.effect === 'save_cooking_review') {
+        await saveCookingReview();
+        result.state = {mode:'ended'};
+        result.audio.listen = false;
+      }
+      return {...result, audio:{...result.audio, local_text:true}};
+    }
     async function complete(items, confirmed, manual, existingIds = []) {
       if (saving) throw new APIError("식사 기록을 저장 중입니다. 결과를 기다려 주세요.", 409);
       if (!confirmed || state.cooking?.status !== "active")
@@ -1291,6 +1422,7 @@
       chat(question) {
         return request("/api/inventory/questions", { question });
       },
+      cookingCommand, saveCookingReview, finishCookingMeal, cookingVoiceTurn, refreshCookingCapture,
       async question(question) {
         if (state.cooking?.status !== "active") throw new APIError("진행 중인 조리가 없습니다.");
         if (dialogueBusy) throw new APIError("앞선 대화 응답을 기다려 주세요.");

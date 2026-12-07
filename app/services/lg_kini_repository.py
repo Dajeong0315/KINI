@@ -71,6 +71,7 @@ def profile(row):
         'allergies':obj(raw.get('allergies'), list),
         'preferences':obj(preferences.get('food'), list),
         'constraints':obj(preferences.get('health_constraints'), list), 'targets':{}, 'target_sources':{}}
+    result['habitual_servings'] = number(physical.get('habitual_servings'))
     result['dislikes']=[p['value'] for p in result['preferences'] if isinstance(p,dict) and p.get('kind')=='dislike' and isinstance(p.get('value'),str)]
     for key in ('height_cm','weight_kg','activity_level','reference_sex'):
         result[key] = physical.get(key)
