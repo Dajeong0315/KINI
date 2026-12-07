@@ -254,6 +254,33 @@ def test_long_valid_ingredient_lists_store_complete_conditions_and_bounded_spoke
     assert len(response.json['answer'])<=480
 
 
+def test_rejected_confirmation_does_not_advance_revision_or_block_refinement(setup):
+    sid=start(setup)
+    assert post(setup,sid,turn('20분으로 해줘')).status_code==200
+    setup[0].config['B_REFINEMENT_PARSER']=lambda *args:{'clarification':'needs'}
+    assert post(setup,sid,turn('별로야',1)).json['status']=='clarification_required'
+    invalid=post(setup,sid,turn('확인',2,action='confirm',confirmed_turn_id=None))
+    assert invalid.status_code==400
+    setup[0].config.pop('B_REFINEMENT_PARSER')
+    follow=post(setup,sid,turn('30분으로 해줘',2))
+    assert follow.status_code==200 and follow.json['conditions']['cook_time_limit_minutes']==30
+
+
+def test_history_pagination_exposes_31st_session_and_51st_turn(setup):
+    sessions=[start(setup) for _ in range(31)]
+    client=setup[0].test_client();headers=setup[1]
+    first=client.get('/api/recommendation-conversations',headers=headers).json
+    later=client.get('/api/recommendation-conversations?offset=30',headers=headers).json
+    assert len(first['sessions'])==30 and first['has_more'] and len(later['sessions'])==1
+    sid=sessions[-1]
+    for revision in range(51):
+        assert post(setup,sid,turn('20분으로 해줘',revision)).status_code==200
+    history=client.get('/api/recommendation-conversations/'+sid,headers=headers).json
+    assert len(history['turns'])==50 and history['has_more']
+    rest=client.get('/api/recommendation-conversations/'+sid+'?after_revision=50',headers=headers).json
+    assert len(rest['turns'])==1 and rest['turns'][0]['revision']==51
+
+
 def test_expiry_hides_text_and_purge_dry_run_then_cascade(setup,pg):
     import psycopg
     from scripts.purge_recommendation_conversations import purge

@@ -806,7 +806,7 @@ test('nutrition IDs support preview and production opaque IDs while rejecting em
 });
 
 
-async function storedDialogueClient({lose=false}={}) {
+async function storedDialogueClient({lose=false,turnResponse,historyResponse}={}) {
   const household='10000000-0000-4000-8000-000000000001',member='10000000-0000-4000-8000-000000000002';
   const first='10000000-0000-4000-8000-000000000003',second='10000000-0000-4000-8000-000000000004';
   const conditions={household_id:household,participant_ids:[member],meal_type:'dinner',cook_time_limit_minutes:20,
@@ -827,12 +827,16 @@ async function storedDialogueClient({lose=false}={}) {
       const value={session_id:sid,turn_id:body.turn_id,revision:body.base_revision+1,action:body.action,
         status:'conditions_proposed',conditions,answer:'20분으로 이해했어요.',execution_status:body.action==='confirm' ? 'succeeded':'not_requested',
         ...(body.action==='confirm' ? {result_request_id:second}:{})};
+      const custom=turnResponse?.(body,value);
+      if (custom) return custom;
       turns.set(body.turn_id,value);
       if(lose && !lost){lost=true;throw Error('synthetic lost response');}
       return response(value);
     }
     if(path.includes('/turns/'))return turns.has(path.split('/').at(-1)) ? response(turns.get(path.split('/').at(-1))) : response({error:'not found'},404);
     if(options.method==='DELETE')return response({deleted:true,session_id:sid});
+    if(options.method==='GET' && path.startsWith('/api/recommendation-conversations') && historyResponse)
+      return historyResponse(path);
     if(path==='/api/recommendation-conversations')return response({sessions:[{id:sid}]});
     if(path===`/api/recommendation-conversations/${sid}`)return response({session_id:sid,turns:[...turns.values()],messages:[]});
     throw Error(path);
@@ -911,4 +915,99 @@ test('manual stored turn retry requires a 404 lookup and preserves the exact tur
   await api.retryRecommendationConversation();
   assert.deepEqual(calls.filter(call=>call.path.endsWith('/turns')).at(-1).body,original);
   assert.equal(api.state.recommendationConversation.pending,null);
+});
+
+
+test('clarification blocks stored confirmation locally and permits a later valid refinement',async()=>{
+ const {api,calls}=await storedDialogueClient({turnResponse:(body,value)=>body.text==='별로야' ? response({...value,status:'clarification_required'}):null});
+ await api.startRecommendationConversation();const previous=api.state.result;
+ await api.refineRecommendation('20분으로 해줘');await api.refineRecommendation('별로야');
+ const count=calls.length;
+ await assert.rejects(api.confirmRecommendationConversation(),error=>error.status===400);
+ assert.equal(calls.length,count);assert.equal(api.state.recommendationConversation.pending,null);
+ await api.refineRecommendation('30분으로 해줘');
+ assert.equal(calls.at(-1).body.base_revision,2);assert.equal(api.state.result,previous);
+ assert.ok(api.state.recommendationConversation.proposal);
+});
+
+test('definite rejected writes release pending while stale and expired sessions require an explicit new start',async()=>{
+ for (const status of [400,409,410]) {
+  let rejected=false;
+  const {api,calls}=await storedDialogueClient({turnResponse:()=>{
+   if(rejected)return null;rejected=true;return response({error:'synthetic rejection'},status);
+  }});
+  await api.startRecommendationConversation();const previous=api.state.result;
+  await assert.rejects(api.refineRecommendation('20분으로 해줘'),error=>error.status===status);
+  assert.equal(api.state.recommendationConversation.pending,null);
+  assert.equal(api.state.recommendationConversation.retryAllowed,false);
+  if(status!==400) {
+   const count=calls.length;
+   await assert.rejects(api.refineRecommendation('30분으로 해줘'));
+   assert.equal(calls.length,count);
+   await api.startRecommendationConversation();
+  }
+  await api.refineRecommendation('30분으로 해줘');
+  assert.equal(api.state.recommendationConversation.pending,null);assert.equal(api.state.result,previous);
+ }
+});
+
+test('a stored 503 remains unresolved and cannot be automatically replayed',async()=>{
+ const {api,calls}=await storedDialogueClient({turnResponse:()=>response({error:'synthetic unknown outcome'},503)});
+ await api.startRecommendationConversation();
+ await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+ assert.ok(api.state.recommendationConversation.pending);
+ const count=calls.length;await assert.rejects(api.refineRecommendation('30분으로 해줘'));
+ assert.equal(calls.length,count);
+});
+
+test('stored history navigates 31 sessions and 51 turns using read-only cursors and can delete the older session',async()=>{
+ const sessions=Array.from({length:31},(_,i)=>({id:'20000000-0000-4000-8000-'+String(i).padStart(12,'0')}));
+ const second='10000000-0000-4000-8000-000000000004';
+ const {api,calls}=await storedDialogueClient({historyResponse:path=>{
+  const url=new URL(path,'http://synthetic.local');
+  if(url.pathname==='/api/recommendation-conversations') {
+   const offset=Number(url.searchParams.get('offset')||0);
+   return response({sessions:sessions.slice(offset,offset+30),has_more:offset+30<31,offset});
+  }
+  const after=Number(url.searchParams.get('after_revision')||0),sid=url.pathname.split('/').at(-1);
+  return response({session_id:sid,turns:Array.from({length:after===0?50:1},(_,i)=>({revision:after+i+1,
+   ...(after ? {action:'confirm',result_request_id:second}:{action:'refine'})})),messages:[],has_more:after===0});
+ }});
+ await api.conversationHistory();assert.equal(api.state.conversationHistory.sessions.length,30);
+ await api.conversationHistory(undefined,{offset:30});assert.equal(api.state.conversationHistory.sessions[0].id,sessions[30].id);
+ const sid=sessions[30].id,previous=api.state.result;
+ await api.conversationHistory(sid);assert.equal(api.state.conversationHistory.turns.length,50);
+ await api.conversationHistory(sid,{afterRevision:50});
+ assert.equal(api.state.conversationHistory.turns[0].revision,51);
+ assert.deepEqual(Array.from(api.state.conversationHistory.pageCursors),[0]);
+ assert.equal(api.state.conversationHistory.list_offset,30);
+ await api.conversationRecommendation(second);assert.equal(api.state.result,previous);
+ await api.conversationHistory(sid,{afterRevision:0});assert.equal(api.state.conversationHistory.pageCursors.length,0);
+ await api.conversationHistory(sid,{afterRevision:50});
+ assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,0);
+ assert.equal(calls.filter(call=>call.path==='/api/recommendations').length,1);
+ await api.deleteRecommendationConversation(sid);
+ assert.equal(calls.at(-1).method,'DELETE');assert.equal(api.state.result,previous);
+});
+
+test('late history page responses cannot overwrite a newer selected page',async()=>{
+ let release;
+ const {api}=await storedDialogueClient({historyResponse:path=>path.includes('offset=30') ? response({sessions:[{id:'newer'}],has_more:false}):
+  new Promise(resolve=>{release=()=>resolve(response({sessions:[{id:'older'}],has_more:true}));})});
+ const earlier=api.conversationHistory();const rejected=assert.rejects(earlier,error=>error.status===409);
+ await api.conversationHistory(undefined,{offset:30});release();await rejected;
+ assert.equal(api.state.conversationHistory.sessions[0].id,'newer');
+});
+
+
+test('a manual retry rejected with 400 releases the original pending payload for a corrected request',async()=>{
+ let count=0;
+ const {api,turns}=await storedDialogueClient({lose:true,turnResponse:()=>++count===2 ? response({error:'synthetic rejected retry'},400):null});
+ await api.startRecommendationConversation();await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+ const id=api.state.recommendationConversation.pending.turn_id;turns.delete(id);
+ await assert.rejects(api.recoverRecommendationConversation(),error=>error.status===404);
+ await assert.rejects(api.retryRecommendationConversation(),error=>error.status===400);
+ assert.equal(api.state.recommendationConversation.pending,null);
+ await api.refineRecommendation('30분으로 해줘');
+ assert.equal(api.state.recommendationConversation.pending,null);
 });

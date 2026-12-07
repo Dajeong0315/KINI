@@ -1022,6 +1022,8 @@
       if (history?.sessions) {
         for (const item of history.sessions) box.append(button(`${item.started_at} · ${item.status} · 대화 보기`,
           ()=>run(()=>api.conversationHistory(item.id))));
+        if (history.offset>0) box.append(button('이전 대화 목록',()=>run(()=>api.conversationHistory(undefined,{offset:Math.max(0,history.offset-30)}))));
+        if (history.has_more && history.sessions.length) box.append(button('다음 대화 목록',()=>run(()=>api.conversationHistory(undefined,{offset:history.offset+history.sessions.length}))));
       } else if (history?.session_id) {
         const old=panel(box,'저장한 대화 — 조회로 재추천하지 않아요');
         for (const message of history.messages || []) old.append(note(`${message.role==='user' ? '나':'KINI'}: ${message.content}`));
@@ -1033,6 +1035,9 @@
           for (const item of history.result.recommendations || []) old.append(note(`저장 추천: ${item.name}`));
           if (!history.result.recommendations?.length) old.append(note('저장된 추천 후보가 없거나 현재 자료 기준으로 유효하지 않아요.'));
         }
+        if (history.pageCursors?.length) old.append(button('이전 발화',()=>run(()=>api.conversationHistory(history.session_id,{afterRevision:history.pageCursors.at(-1)}))));
+        if (history.has_more && history.turns?.length) old.append(button('다음 발화',()=>run(()=>api.conversationHistory(history.session_id,{afterRevision:history.turns.at(-1).revision}))));
+        old.append(button('대화 목록으로',()=>run(()=>api.conversationHistory(undefined,{offset:history.list_offset || 0}))));
         old.append(button('이 대화 기록 삭제',()=>run(()=>api.deleteRecommendationConversation(history.session_id))));
       }
     }
@@ -1075,7 +1080,8 @@
         conversation.draft = null;
         return requestRecommendation(false);
       });
-      apply.disabled = busy || active();
+      apply.disabled = busy || active() || conversation.awaitingClarification || Boolean(s.recommendationConversation &&
+        (s.recommendationConversation.status!=='active' || s.recommendationConversation.pending || !s.recommendationConversation.proposal));
       box.append(apply);
     }
   }
