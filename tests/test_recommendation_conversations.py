@@ -300,3 +300,170 @@ def test_expiry_hides_text_and_purge_dry_run_then_cascade(setup,pg):
         assert purge(db,setup[2])=={'expired_turns':1,'applied':False}
         assert purge(db,setup[2],apply=True)=={'expired_turns':1,'applied':True}
         assert purge(db,setup[2])=={'expired_turns':0,'applied':False}
+
+
+def voice_snapshot(db):
+    """Owner-only digest: never print conversation bodies or household identifiers."""
+    return {table: db.execute(
+        f"SELECT count(*), md5(coalesce(string_agg(row_to_json(t)::text, '' ORDER BY id),'')) "
+        f"FROM kini_private.{table} t").fetchone()
+        for table in ('conversation_sessions','conversation_turns','conversation_messages')}
+
+
+def test_retention_exact_boundary_tenant_scope_empty_sessions_and_dry_run(pg,setup):
+    import psycopg
+    from scripts.purge_recommendation_conversations import purge
+    account,other=setup[2:4]
+    # Seed valid records through the API; alter time only in the owned disposable DB.
+    live=start(setup); post(setup,live,turn('20분으로 해줘'))
+    expired=start(setup); post(setup,expired,turn('20분으로 해줘'))
+    boundary=start(setup); post(setup,boundary,turn('20분으로 해줘'))
+    foreign=start(setup); post(setup,foreign,turn('20분으로 해줘'))
+    ended=start(setup); recent=start(setup); old=start(setup)
+    with psycopg.connect(pg[0],autocommit=True) as admin:
+        for table in ('conversation_turns','conversation_messages'):
+            admin.execute(f'ALTER TABLE kini_private.{table} DISABLE TRIGGER voice_record_guard')
+        try:
+            for table in ('conversation_turns','conversation_messages'):
+                admin.execute(f"UPDATE kini_private.{table} SET created_at=created_at-interval '31 days', "
+                    "expires_at=expires_at-interval '31 days' WHERE session_id IN (%s,%s)",(expired,foreign))
+            # A separate household with expired data, retaining its own valid FK chain.
+            admin.execute('INSERT INTO kini_private.conversation_sessions '
+                '(id,account_id,storage_notice_version) VALUES (%s,%s,%s)',(str(uuid4()),other,NOTICE))
+            foreign_session=admin.execute('SELECT id FROM kini_private.conversation_sessions '
+                'WHERE account_id=%s',(other,)).fetchone()[0]
+            # Copy the validated graph in dependency order under the other household.
+            foreign_turn=str(uuid4())
+            admin.execute("INSERT INTO kini_private.conversation_turns SELECT "
+                "(jsonb_populate_record(NULL::kini_private.conversation_turns, to_jsonb(t) || "
+                "jsonb_build_object('id',%s::text,'account_id',%s::text,'session_id',%s::text))).* "
+                "FROM kini_private.conversation_turns t WHERE session_id=%s",
+                (foreign_turn,other,str(foreign_session),foreign))
+            admin.execute("INSERT INTO kini_private.conversation_messages SELECT "
+                "(jsonb_populate_record(NULL::kini_private.conversation_messages, to_jsonb(m) || "
+                "jsonb_build_object('id',gen_random_uuid(),'account_id',%s::text,"
+                "'session_id',%s::text,'turn_id',%s::text))).* "
+                "FROM kini_private.conversation_messages m WHERE session_id=%s",
+                (other,str(foreign_session),foreign_turn,foreign))
+            # Only own tenant expired records are needed below; remove the original seed via app API.
+            assert setup[0].test_client().delete(f'/api/recommendation-conversations/{foreign}',headers=setup[1]).status_code==200
+        finally:
+            for table in ('conversation_turns','conversation_messages'):
+                admin.execute(f'ALTER TABLE kini_private.{table} ENABLE TRIGGER voice_record_guard')
+        admin.execute("UPDATE kini_private.conversation_sessions SET status='ended',ended_at=now() WHERE id=%s",(ended,))
+        admin.execute("UPDATE kini_private.conversation_sessions SET started_at=now()-interval '32 days', "
+            "last_activity_at=now()-interval '31 days' WHERE id=%s",(old,))
+        # Pin the exact expiry to the purge transaction's CURRENT_TIMESTAMP.
+        raw=psycopg.connect(pg[0],row_factory=hybrid_row)
+        try:
+            for table in ('conversation_turns','conversation_messages'):
+                raw.execute(f'ALTER TABLE kini_private.{table} DISABLE TRIGGER voice_record_guard')
+                raw.execute(f"UPDATE kini_private.{table} SET created_at=CURRENT_TIMESTAMP-interval '720 hours', "
+                    'expires_at=CURRENT_TIMESTAMP WHERE session_id=%s',(boundary,))
+                raw.execute(f'ALTER TABLE kini_private.{table} ENABLE TRIGGER voice_record_guard')
+            before=voice_snapshot(raw)
+            # Dry-run shares the exact boundary timestamp; it commits without deleting.
+            db=PostgresConnection(raw)
+            assert purge(db,account)=={'expired_turns':2,'applied':False}
+            raw.execute('RESET ROLE')
+            assert voice_snapshot(raw)==before
+            raw.commit()
+            assert purge(db,account,apply=True)=={'expired_turns':2,'applied':True}
+        finally:
+            raw.close()
+        for sid in (expired,boundary):
+            assert admin.execute('SELECT count(*) FROM kini_private.conversation_turns WHERE session_id=%s',(sid,)).fetchone()[0]==0
+            assert admin.execute('SELECT count(*) FROM kini_private.conversation_messages WHERE session_id=%s',(sid,)).fetchone()[0]==0
+        assert admin.execute('SELECT count(*) FROM kini_private.conversation_turns WHERE session_id=%s',(live,)).fetchone()[0]==1
+        assert admin.execute('SELECT count(*) FROM kini_private.conversation_turns WHERE account_id=%s',(other,)).fetchone()[0]==1
+        assert admin.execute('SELECT count(*) FROM kini_private.conversation_messages WHERE account_id=%s',(other,)).fetchone()[0]==2
+        for sid in (ended,old):
+            assert admin.execute('SELECT count(*) FROM kini_private.conversation_sessions WHERE id=%s',(sid,)).fetchone()[0]==0
+        assert admin.execute('SELECT count(*) FROM kini_private.conversation_sessions WHERE id=%s',(recent,)).fetchone()[0]==1
+    with closing(pg[1]('postgres')) as db:
+        assert purge(db,account)=={'expired_turns':0,'applied':False}
+
+
+def test_retention_preserves_nonempty_business_rows_and_explicit_delete(pg,setup):
+    import psycopg
+    from scripts.purge_recommendation_conversations import purge
+    account,rid=setup[2],setup[4]
+    sid=start(setup); post(setup,sid,turn('20분으로 해줘'))
+    with psycopg.connect(pg[0],autocommit=True) as admin:
+        person=admin.execute('SELECT id FROM kini_private.members WHERE account_id=%s',(account,)).fetchone()[0]
+        candidate,stock,cooking,event,meal=map(str,[uuid4() for _ in range(5)])
+        recipe={'source':'test','id':'sample','version':'1'}
+        admin.execute("UPDATE kini_private.recommendations SET status='completed',candidates=%s::jsonb, "
+            'selected_candidate_id=%s WHERE id=%s',
+            (json.dumps([{'id':candidate,'rank':1,'recipe_ref':recipe}]),candidate,rid))
+        admin.execute("INSERT INTO kini_private.cooking_sessions "
+            "(id,account_id,recommendation_id,recipe_ref,menu_name,status,completed_at) "
+            "VALUES (%s,%s,%s,%s::jsonb,'Synthetic','completed',now())",(cooking,account,rid,json.dumps(recipe)))
+        admin.execute("INSERT INTO kini_private.inventory_items(id,account_id,name,quantity,unit) "
+            "VALUES (%s,%s,'Synthetic',10,'g')",(stock,account))
+        admin.execute("INSERT INTO kini_private.inventory_events "
+            "(id,account_id,request_key,payload_hash,event_type,source,items,status,applied_at) "
+            "VALUES (%s,%s,%s,repeat('a',64),'stock_out','manual',%s::jsonb,'applied',now())",
+            (event,account,str(uuid4()),json.dumps([{'id':str(uuid4()),'inventory_item_id':stock,
+                'delta':-1,'unit':'g','before':10,'after':9}])))
+        nutrition={name:{'status':'pending','amount':None,'unit':unit,'reason':'synthetic'}
+            for name,unit in [('energy_kcal','kcal'),('protein_g','g'),('carbohydrate_g','g'),
+                              ('fat_g','g'),('sodium_mg','mg'),('sugar_g','g')]}
+        items=[{'id':str(uuid4()),'name':'Synthetic','quantity':1,'quantity_type':'servings',
+                'nutrition':nutrition,'cooking_session_id':cooking,'recipe_ref':recipe}]
+        admin.execute("INSERT INTO kini_private.meals "
+            "(id,account_id,member_id,meal_date,meal_slot,status,items,feedback,confirmed_at,save_request_key,payload_hash) "
+            "VALUES (%s,%s,%s,CURRENT_DATE,'dinner','confirmed',%s::jsonb,%s::jsonb,now(),%s,repeat('b',64))",
+            (meal,account,person,json.dumps(items),json.dumps({'member_id':str(person),'rating':5}),str(uuid4())))
+        def business():
+            return {table:admin.execute(f"SELECT count(*),md5(string_agg(row_to_json(t)::text,'' ORDER BY id)) "
+                f"FROM kini_private.{table} t WHERE account_id=%s",(account,)).fetchone()
+                for table in ('recommendations','cooking_sessions','inventory_items','inventory_events','meals')}
+        before=business(); assert all(row[0]>0 and row[1] for row in before.values())
+        # Repeated history reads do not extend expiry. No TTS engine is invoked here.
+        voice_before=voice_snapshot(admin)
+        client=setup[0].test_client();headers=setup[1]
+        for _ in range(2):
+            assert client.get(f'/api/recommendation-conversations/{sid}',headers=headers).status_code==200
+        assert voice_snapshot(admin)==voice_before
+        for table in ('conversation_turns','conversation_messages'):
+            admin.execute(f'ALTER TABLE kini_private.{table} DISABLE TRIGGER voice_record_guard')
+            try:
+                admin.execute(f"UPDATE kini_private.{table} SET created_at=created_at-interval '31 days', "
+                    "expires_at=expires_at-interval '31 days' WHERE session_id=%s",(sid,))
+            finally:
+                admin.execute(f'ALTER TABLE kini_private.{table} ENABLE TRIGGER voice_record_guard')
+        with closing(pg[1]('postgres')) as db:
+            assert purge(db,account,apply=True)['expired_turns']==1
+        assert business()==before
+        assert client.delete(f'/api/recommendation-conversations/{sid}',headers=headers).status_code==200
+        assert business()==before
+
+
+def test_retention_statement_timeout_rolls_back_prior_turn_delete(pg,setup):
+    import psycopg
+    from scripts.purge_recommendation_conversations import purge
+    sid=start(setup); post(setup,sid,turn('20분으로 해줘'))
+    with psycopg.connect(pg[0],autocommit=True) as admin:
+        for table in ('conversation_turns','conversation_messages'):
+            admin.execute(f'ALTER TABLE kini_private.{table} DISABLE TRIGGER voice_record_guard')
+            try:
+                admin.execute(f"UPDATE kini_private.{table} SET created_at=created_at-interval '31 days', "
+                    "expires_at=expires_at-interval '31 days' WHERE session_id=%s",(sid,))
+            finally:
+                admin.execute(f'ALTER TABLE kini_private.{table} ENABLE TRIGGER voice_record_guard')
+        admin.execute("UPDATE kini_private.conversation_sessions SET status='ended',ended_at=now() WHERE id=%s",(sid,))
+        before=voice_snapshot(admin)
+        admin.execute("CREATE FUNCTION kini_private.synthetic_retention_delay() RETURNS trigger LANGUAGE plpgsql "
+            "AS $$ BEGIN PERFORM pg_sleep(0.2); RETURN OLD; END $$")
+        admin.execute('CREATE TRIGGER synthetic_retention_delay BEFORE DELETE ON kini_private.conversation_sessions '
+            'FOR EACH ROW EXECUTE FUNCTION kini_private.synthetic_retention_delay()')
+        try:
+            with closing(pg[1]('postgres')) as db:
+                db.execute("SET LOCAL statement_timeout='50ms'")
+                with pytest.raises(psycopg.errors.QueryCanceled):
+                    purge(db,setup[2],apply=True)
+            assert voice_snapshot(admin)==before
+        finally:
+            admin.execute('DROP TRIGGER synthetic_retention_delay ON kini_private.conversation_sessions')
+            admin.execute('DROP FUNCTION kini_private.synthetic_retention_delay()')

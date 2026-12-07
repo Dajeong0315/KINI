@@ -165,3 +165,89 @@ GRANT ALL, RLS 우회, 관리자 앱 연결로 gate를 통과시키지 않는다
 **KPI-DEPLOY-GUIDE-022 · 대화 저장 API 연결 준비(운영 미반영)** — 상위: KPI-DEPLOY-GUIDE-021, 96번 API-VOICE-04·DEC-VOICE-03, 66번 API-ENV-VOICE-001. 로컬 코드에 추천 대화 세션·발화·이력·삭제 API와 화면 저장 시작/조회, request_key를 이용한 명시 확인 실행을 연결했다. 기본 비활성이며 최신 배포 c4d6b07을 바꾸지 않았다. 실제 DB/역할/권한/마이그레이션·운영 환경·예산·업무 기록을 변경하지 않았다. 원본 음성은 DB·release로 보내지 않았다.
 
 후속 적용은 담당자 검토한 DB migration·RLS·최소 권한 적용과 실제 물리 정리 예약/감시 준비가 선행한다. 96번 참조 SQL을 installer·앱 시작에서 실행하지 않는다. 기존 보호 환경의 `KINI_VOICE_TEXT_STORAGE`와 `KINI_VOICE_RETENTION_READY`를 모두1로 두기 전에 준비를 확인해야 하며, 이번 구현 검증 성공이 운영 저장 승인은 아니다. operation_logs의 음성 단계 기록과 백업 삭제 절차는 별도 보류다. 장애 시 두 플래그로 저장을 비활성화하되 이미 저장된 대화 정리는 별도 유지하고 기존 업무 테이블·사용 예산을 되돌리지 않는다. 운영 배포와 Android 실제 대화 저장 검수는 미실행이다.
+
+
+## KPI-DEPLOY-GUIDE-023 · 추천 대화 자동 삭제 예약안(2026-12-07, 미설치)
+
+상위: KPI-DEPLOY-GUIDE-022, 96번 DEC-VOICE-04·API-VOICE-06·NFR-VOICE-RET-01, 66번 API-ENV-VOICE-002, 69번 KPI-QA-USER-021~022. 대상은 기존 AWS B 서버이며 DB 담당은 재웅님, 예약 운영 담당·실패 알림 담당은 아직 미확정이다. 준비 코드가 존재하는 것과 서버에 실제 설치·예약·감시가 동작하는 것을 구분한다. 현재 세션은 SSH 별칭/설정 접근과 Docker, 지정 worktree 쓰기 제한 때문에 운영 상태 재확인 및 DB 재검증을 완료하지 못했다.
+
+### API-DEPLOY-VOICE-001 · 구체적인 제안
+
+| 항목 | 제안 / 미확정 사항 |
+| --- | --- |
+| 주기·시각 | **2026-12-07 다정·재웅 합의 확정:** 매일 한국 시간 03:00, `OnCalendar=*-*-* 03:00:00 Asia/Seoul`. AccuracySec=1min, RandomizedDelaySec=0. 운영 설치·가동은 별도. |
+| 실행 위치 | 기존 B 서버의 systemd oneshot + timer. 새 클라우드/DB 테이블/외부 유료 서비스 없음. 실제 host·기존 scheduler와 충돌 여부는 미확인. |
+| 실행 신원 | 제안 OS 계정 `kini-voice-retention`, 앱 OS 계정과 분리. DB는 전용 제한 LOGIN으로 접속해 기존 `SET LOCAL ROLE kini_voice_retention` 수행. 역할 생성·멤버십·GRANT는 DB 담당 별도 작업. |
+| 실행 코드 | `scripts/run_voice_retention.py` 후보는 기존 purge CLI를 가구 UUID마다 새 프로세스로 순차 호출. 기본 dry-run이며 승인한 서비스 예시의 `--apply`만 물리 삭제. 삭제 SQL 재구현 없음. |
+| 코드 고정 | `/opt/kini-voice-retention/current`의 검토한 전용 release·venv 경로는 제안이며 아직 없다. 앱 current나 보호 runtime은 변경하지 않음. 기존 purge 파일도 함께 공급. |
+| 대상 가구 | root 소유 0640의 UUID 목록. 전체 검증 후 순서대로 실행. 신규·비활성 가구 누락 방지/목록 갱신은 [먼저 결정]. 앱 역할의 accounts 전체 조회·BYPASSRLS 우회 없음. |
+| 중복 방지 | 동일 oneshot은 systemd에서 중첩 시작하지 않으며 모든 예약·수동 실행은 wrapper의 동일 `/run/kini-voice-retention/job.lock` 비차단 flock을 사용. 충돌은 exit75로 실패 기록, 무시·성공 처리하지 않음. 파일을 unlink하지 않음. OS/다중 서버 전역 잠금이 아니므로 예약 실행 host는 1개로 고정. |
+| 실행 상한 | 현재 DB SQL 15초 제한 유지, 가구별 자식 60초, wrapper 전체 20분, systemd TimeoutStartSec=21min·TimeoutStopSec=20s·KillMode=control-group. 대규모 목록은 후반 가구가 기아 상태가 될 수 있으므로 전량 완료 소요시간을 검증해 상한/분할 계획을 결정. |
+| 일부 실패 | 실패한 가구는 자동 재시도하지 않고 나머지 가구를 계속 처리. 전체 종료는 실패(1), 경합75, 전부 성공0. 가구별 commit이므로 앞선 성공을 되돌리거나 전체 원자 완료로 안내하지 않음. |
+| 놓친 예약 | **합의 확정:** `Persistent=false`. 복구 직후 보충하지 않고 다음 정규 새벽 3시 실행에서 그 시점까지 만료된 대화를 함께 정리한다. 놓친 횟수만큼 반복 실행하지 않는다. |
+| 자원 | MemoryMax=256M, CPUQuota=25%, TasksMax=16은 신규 정리 unit의 제안 한도. 기존 kini-b 2GB 설정을 수정하지 않음. 합성 Linux에서 적정성 재검증 필요. |
+
+예시는 `deploy/api/kini-voice-retention.service.example`, `.timer.example`에 준비한다. 기본 installer·앱 시작·배포 자동 실행 경로에는 연결하지 않는다. `.example`을 설치 이름으로 복사하거나 timer enable/start하는 것은 이번 준비 범위가 아니다. 앱 진입점 app.b_runtime:create_app(), lg_kini_v2·PostgreSQL·verify-full·real/LangChain/Ollama·기존 예산 원장은 유지 대상이며 미리보기 app.lg_kini로 전환하지 않는다.
+
+### API-DEPLOY-VOICE-002 · 접근 복구 후 읽기 전용 점검
+
+보호 파일 내용·전체 환경·unit 원문·journal 원문을 출력하지 않는다. SSH 접근 가능 환경에서 다음 메타데이터만 확인한다. ready를 반복 호출하지 않는다.
+
+```sh
+readlink -f /opt/kini-b/current
+systemctl show kini-b -p ActiveState -p User -p Group -p WorkingDirectory -p MemoryMax
+systemctl list-timers --all --no-pager
+systemctl show kini-voice-retention.service -p LoadState -p User -p Group -p Result -p ExecMainStatus
+systemctl show kini-voice-retention.timer -p LoadState -p ActiveState -p NextElapseUSecRealtime -p LastTriggerUSec
+```
+
+기존 cron·system timer·user timer에 같은 정리 명령이 있는지도 관리자 메모리 안에서 검색하고 존재 여부/파일명만 보고한다. cron 전체 본문이나 명령 인자에 있는 비밀값을 복사하지 않는다. 파일의 소유자·모드, 정리 OS 계정/코드/venv/CA 읽기 가능 여부와 전용 설정 존재 여부를 확인한다. 실행 프로세스의 대화 저장 두 플래그는 값 자체가 아닌 비활성/활성/누락 여부만 허용 목록으로 추출한다. runtime 파일과 실행 프로세스 일치는 별도 확인하며 파일만 읽고 effective 설정이라고 하지 않는다.
+
+DB 담당 적용 완료 안내 뒤 전용 연결로 `BEGIN READ ONLY`에서 current_user의 제한 신원 여부, retention 역할 존재·NOBYPASSRLS·NOLOGIN·비소유, LOGIN의 승인 멤버십, kini_app의 비멤버십, 대화 3테이블 FORCE RLS·필요 SELECT/DELETE, schema/함수 권한·업무 테이블 쓰기 없음과 verify-full 적용을 확인한다. 결과는 통과/실패/미확인만 출력하며 비밀번호·연결 문자열·실제 가구 목록을 남기지 않는다. 일반 앱 역할은 만료 행이 RLS로 가려지므로 0행을 물리 정리 완료 증거로 사용하지 않는다.
+
+### API-DEPLOY-VOICE-003 · 준비·실행·성공 확인·실패 대응
+
+1. **준비:** DB 적용 완료·권한 인수, 승인한 전체 가구 목록과 갱신 절차, 정확한 시각/시간대/host, 운영 담당·감시 담당·확인 기한, 백업·운영 로그 보관/삭제 기준을 확인한다. root가 전용 환경·목록·코드/venv를 보호 준비한다. 후보 systemd 문법 및 calendar는 격리 Linux의 `systemd-analyze verify`, `systemd-analyze calendar '*-*-* 03:00:00 Asia/Seoul'`로 검사한다. 아직 이 검사는 미실행이다.
+2. **격리 검증:** 69번 KPI-QA-USER-022를 먼저 수행한다. PostgreSQL 합성 삭제/CASCADE·업무 보존, Linux 실제 잠금과 서비스 deadline 종료를 통과하기 전 설치·활성화하지 않는다.
+3. **최초 운영 dry-run:** 준비된 정리 OS/DB 신원과 보호 환경을 사용하고 wrapper의 `--apply`를 생략한다. `python scripts/run_voice_retention.py --accounts-file /etc/kini-b/voice-retention.accounts --lock-file /run/kini-voice-retention/job.lock`은 코드 release의 venv 및 필요한 보호 환경 안에서만 실행하는 예시다. 환경 값을 명령 인자에 붙이거나 앱/관리자 DB 자격 증명으로 대체하지 않는다. 이 명령은 이번 세션에서 실행하지 않았다.
+4. **성공 확인:** root 관리 목록의 예상 가구 수=시도 수=완료 수, failures=0, exit0, dry_run/apply 모드 일치를 함께 확인한다. wrapper의 `eligible_before_total`은 정리 전 조회 건수의 합이며 실제 DELETE 행수·사후 0건 보증이 아니다. 기존 도구는 빈 세션 삭제 건수도 반환하지 않는다. 최초 적용/표본 검수는 전용 가구 범위 dry-run이나 DBA 읽기로 기존 만료 잔량을 별도로 확인하고, 작업 도중 새 만료 건이 생길 수 있음을 구분한다. 이후 적정 표본/확인 주기도 운영 결정 대상이다.
+5. **관찰:** unit Result=success·ExecMainStatus=0, 새 run_id의 run_completed 성공, 예상/완료 수 일치, 다음 KST 예약 존재를 함께 확인한다. 가구별 성공만으로 전체 성공이라고 하지 않는다. 로그는 실행 ID·가구 순번·모드·통제 코드·건수·소요 시간만 출력하며 전사문·답변·스냅샷·가구 UUID·자식 stdout/stderr/예외 본문·DSN을 출력하지 않는다. 가구 순번을 다시 찾을 수 있도록 해당 실행의 보호 목록 버전 식별 방법도 확정해야 한다.
+6. **실패 대응 후보:** 당일 실행 누락 또는 실패 시 사람이 보호 로그의 통제 코드로 원인과 미처리 범위를 확인하고 권한·TLS·네트워크·목록을 복구한 뒤 동일 wrapper로 dry-run→필요 범위 재실행하는 안을 제안한다. 재실행은 이미 정리된 만료 행을 다시 삭제하지 않지만 매번 새로운 시점에 만료된 행이 추가될 수 있다. 예산 원장·업무 DB를 복원/초기화하지 않는다. `OnFailure`의 지정 알림 서비스, 기존 모니터의 실패/누락 감시, 담당자의 일일 확인 중 선택할 수 있으며 담당자·채널·확인 기한은 답변 대기다. 이번 작업에서 메시지를 보내지 않는다.
+
+실패 로그는 제안된 journal 경로일 뿐 운영 로그 보관기간이나 백업 삭제를 확정한 것이 아니다. journald 전체 보관 설정을 바꾸거나 실패 대응용 DB 테이블을 추가하지 않는다. 아직 감시가 준비되지 않았다면 저장 플래그를 켜지 않는다. 저장 장애 시 새 저장 비활성화와 이미 저장된 대화의 정리 유지 필요성을 나눠 판단한다. 단순 장애를 이유로 정리 역할을 관리자화하거나 앱 역할에 정리 멤버십을 부여하지 않는다.
+
+**DEC-DEPLOY-VOICE-001 · 사람이 결정할 것** — 상위 DEC-VOICE-04. [먼저 결정] DB 완료·정리 LOGIN/권한 인수, 가구 목록 완전성과 갱신 담당, 실패/누락 확인 담당·방법·기한. 다음으로 03:00 KST·기존 B 서버·catch-up 1회 제안 승인, 전량 처리 시간/메모리 적정성, 원문 없는 로그와 백업의 보관/삭제 기준을 확정한다. 이번 초안은 그 답변을 받은 것으로 기록하지 않는다.
+
+## KPI-DEPLOY-GUIDE-024 · 자동 삭제 준비 후속 점검 통합(2026-12-07)
+
+상위: KPI-DEPLOY-GUIDE-023, API-DEPLOY-VOICE-002~003, DEC-DEPLOY-VOICE-001, 69번 KPI-QA-USER-023. 작성: Codex / 다정 작업 범위. 사용자 승인으로 중복 기록을 통합했다. 지정 후속 세션 시작 시 패치 8파일은 이미 반영되어 있었으며 `git apply --reverse --check` exit0으로 확인해 중복 적용하지 않았다. 초기 clean·신규 적용 기록과 후속 세션 관측을 혼동하지 않는다. 이 통합은 인계된 실행 결과·기존 문서 기준이며 운영/컨테이너를 다시 점검한 기록은 아니다.
+
+- **운영 관측:** 승인받은 SSH 읽기에서 kini-b active, OS User/Group=kini-b, WorkingDirectory=/opt/kini-b/current, MemoryMax=2147483648(2GB), current=`/opt/kini-b/releases/lg-kini-20261204-c4d6b07`을 확인했다. 정리 service/timer는 not-found, 정리 OS 계정·전용 환경·가구 목록·release·런타임 디렉터리는 없었다. `/etc/kini-b`는 root:root 0755, runtime.env는 root:root 0600이었다. 두 저장 플래그는 runtime 파일과 MainPID 환경에서 absent였으며 worker 전체 내부 설정 검증으로 확대 해석하지 않는다. 보호 파일·플래그를 변경하지 않았다.
+- **예약 점검 범위:** system timer 및 `/etc/crontab`, cron.d·daily·hourly·weekly·monthly, 사용자 crontab spool, `/etc/systemd/system`, `/etc/systemd/user`, `/usr/lib/systemd/user`, ubuntu/kini-b 사용자 unit 경로에서 파일 187개를 확인했다. 정리 명령 일치 없음, 읽기 오류 0. 다른 사용자 홈·외부 scheduler·다른 명령 이름을 쓰는 예약까지 부재를 보증하지 않는다.
+- **DB 메타데이터:** 기존 앱 신원으로 명시적 READ ONLY 트랜잭션을 확인한 후 메타데이터만 조회했다. 정리 역할 kini_voice_retention과 대화 3테이블은 없었다. 기존 앱 연결의 verify-full·CA 접근·libpq 클라이언트 TLS 사용을 확인했다. 이는 전용 정리 LOGIN·멤버십·GRANT·FORCE RLS 인수 완료가 아니다. 풀러 뒤 pg_stat_ssl로 클라이언트 구간 TLS를 판정하지 않으며 연결 options만으로 READ ONLY를 가정하지 않는다. 트랜잭션 안에서 SET TRANSACTION READ ONLY 및 SHOW transaction_read_only로 확인한다. 보호 값·DSN·업무 행을 출력하지 않았다.
+- **격리 최종 결과:** 소유한 일회용 PostgreSQL **17개**, 네트워크 없는 Linux wrapper **16개** 통과. 운영 파일은 연결하지 않고 worktree를 읽기 전용으로 연결했다. 임시 unit의 Python 경로만 검증 이미지 경로로 치환한 systemd-analyze verify와 03:00 Asia/Seoul → UTC 전날 18:00 해석은 통과했다. 운영 파일·계정·경로 준비 완료를 검증한 것은 아니다. 실패 및 이전 검사 수 이력은 69번 KPI-QA-USER-024에 보존한다.
+- **통합 시점의 남은 검증:** systemd PID 1 종료·Persistent catch-up은 당시 미검증이었으며 후속 결과는 아래 025를 따른다. 자원 한도·전체 가구 처리량과 TTS 실동작의 보관기한 불변은 여전히 미검증이다. wrapper 자식 timeout/reap 검사와 실제 systemd 검사를 구분한다. 전용 운영 dry-run·운영 설치·예약 가동·실제 삭제·저장 활성화·유료 AI 호출·커밋·push는 하지 않았다.
+
+**DEC-DEPLOY-VOICE-002 · 후속 결정** — 상위 DEC-DEPLOY-VOICE-001, 96번 DEC-VOICE-04. [먼저 결정] 재웅님의 검토된 migration·전용 LOGIN/최소 권한 적용 및 인수 시점, 전용 OS/파일 준비 담당, 전체 가구 목록 갱신·실패/누락 감시 담당과 확인 기한. 이어 03:00 KST·단일 host·catch-up 승인, 처리량/자원 상한, 로그·백업 보관 기준을 확정한다. 운영 준비·실행·성공 확인·실패 대응 후보는 API-DEPLOY-VOICE-003을 유지하며 담당자·채널·보관 기준은 임의 확정하지 않는다. 이번 점검은 운영 가동 승인이 아니다.
+
+## KPI-DEPLOY-GUIDE-025 · 격리 systemd PID 1 동작 검증(2026-12-07)
+
+상위: KPI-DEPLOY-GUIDE-024, API-DEPLOY-VOICE-003, 69번 KPI-QA-USER-025, 96번 KPI-VOICE-RET-02. 작성: Codex. 사용자 승인 문서 통합 패치는 현재 변경에 `git apply --check` 후 적용하고 reverse-check exit0을 확인했다. 이번 후속은 운영 서버에 접속하지 않고 소유한 일회용 Docker 컨테이너에서 수행했다.
+
+- **준비·격리:** 기존 검증 이미지에 systemd/systemd-sysv/tzdata만 설치한 `kini-retention-systemd-probe:20261207`을 만들었다. 동일 빌드 정의를 `tests/systemd/Dockerfile`에 보존했으며 재현 빌드는 `docker build -t kini-retention-systemd-probe:20261207 tests/systemd`다. 실행은 승인된 privileged 모드, private cgroup/PID namespace, network none, host bind mount·Docker socket·운영 파일 연결 없음이다. PID 1은 systemd 257.13이었다. 계정·환경·unit·timer 생성은 컨테이너 내부 합성 시험에만 한정했다.
+- **실행:** 재현 probe는 `tests/systemd/voice_retention_probe.py`다. 같은 디렉터리에 service/timer `.example` 두 파일을 복사한 뒤 컨테이너 안에서 `python /opt/kini-probe/voice_retention_probe.py --allow-disposable-container`로 실행했다. probe는 root·PID 1·container 환경·외부 네트워크 인터페이스 부재 등을 확인한다. 실제 purge 코드는 복사하지 않고 같은 실행 경로에 DB/AI 호출·삭제가 없는 합성 workload를 썼다. 예시의 User/Group·KillMode·보호 설정·자원 상한은 유지했다.
+- **성공 확인:** 최종 3개 동작 검사 통과, 전체 exit0. TimeoutStartSec/TimeoutStopSec만 3초/1초로 줄인 service가 4.262초 후 timeout·SIGKILL로 종료됐고 같은 cgroup의 부모/자식/손자 PID 3개가 모두 사라졌다. Persistent=true는 6초 간격 시험에서 2회 이상 놓친 뒤 재활성화 약 0.16초 내 1회만 보충했다. false 대조군은 즉시 실행하지 않았고 양쪽 모두 다음 정규 예약이 실행됐다.
+- **범위·실패 대응:** timer의 OnCalendar만 6초 간격(KST), AccuracySec만 10ms로 줄였다. 일일 시각 해석은 024의 정적 검사와 구분한다. 이번 catch-up은 같은 PID 1에서 timer stop/start를 시험했으며 재부팅·호스트 시계 변경·전량 DB 처리량 검사가 아니다. 이 최소 컨테이너는 systemd-modules-load 실패로 degraded였으나 시험 unit의 timeout 결과와 정규 실행 성공을 각각 확인했다. 시험 실패 시 운영 설정을 고치지 않고 이 컨테이너의 합성 workload와 unit부터 점검한다. 최초 버전 출력 PATH 오류 등 이력은 69번 025에 보존했다.
+
+실험 컨테이너는 소유 label 확인 후 종료·제거했고 이번 검증 이미지 태그도 정리했다. 해당 label의 컨테이너 잔존은 없었다. 운영 설치·예약 시작·삭제·저장 활성화는 수행하지 않았다. [먼저 결정] 항목과 운영 dry-run/권한 인수·감시 준비는 DEC-DEPLOY-VOICE-002 그대로 남아 있다. 이 검증을 운영 가동 승인으로 사용하지 않는다.
+
+
+## DEC-DEPLOY-VOICE-003 · 자동 삭제 예약 합의 확정(2026-12-07)
+
+상위: DEC-DEPLOY-VOICE-002, 96번 DEC-VOICE-04。 근거: 사용자가 이 대화에서 재웅님과 합의했다고 확인한 실행 정책.
+
+매일 한국 표준시 KST(UTC+9) 새벽 3시에 1회 실행한다. 설정은 `OnCalendar=*-*-* 03:00:00 Asia/Seoul`, `Persistent=false`다. 실행을 놓쳐도 서버 복구 직후 보충하지 않는다. 다음 정규 실행 때 각 가구 트랜잭션의 현재 시각을 기준으로 `expires_at <= CURRENT_TIMESTAMP`인 누적 만료 발화를 함께 정리한다. 놓친 날짜별로 별도 실행하지 않는다. 기존 30일(720시간) 만료·조회 차단과 확정 추천·재고·식사 등 업무 기록 보존 정책은 유지한다. 장애 시 물리 삭제는 다음 실행까지 늦어질 수 있다.
+
+이 결정은 앞선 03:00 KST·catch-up 승인 대기 및 `Persistent=true` 제안을 대체한다. 기존 true/false 격리 검증과 실패 이력은 당시 결과로 보존한다. 운영 DB 적용, 전용 신원·권한 인수, 가구 목록·감시 준비, 운영 설치·예약 가동·저장 활성화 완료를 뜻하지 않는다.
+
+**사람이 결정해야 할 것:** 예약 시각·시간대·즉시 보충 여부는 추가 결정 불필요. [먼저 결정] DB·권한 인수, 가구 목록 갱신·실패/누락 감시 담당과 확인 기한. 실행 host, 처리량·자원 상한, 로그·백업 보관 기준은 기존 미확정 사항으로 남긴다.
