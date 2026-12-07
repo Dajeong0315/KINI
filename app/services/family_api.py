@@ -34,14 +34,21 @@ class HouseholdInput(BaseModel):
     name: Name
 
 
-class MemberUpdate(BaseModel):
+class NutritionProfile(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
-    name: Name | None = None
     age: Age | None = None
     height_cm: float | None = Field(default=None, ge=0.1, le=300)
     weight_kg: float | None = Field(default=None, ge=0.1, le=700)
     activity_level: Literal['sedentary', 'low_active', 'active', 'very_active'] | None = None
     reference_sex: Literal['male', 'female'] | None = None
+
+
+class NutritionPreview(NutritionProfile):
+    age: Age = Field()
+
+
+class MemberUpdate(NutritionProfile):
+    name: Name | None = None
     allergies: list[ProfileValue] = Field(default_factory=list, max_length=32)
     dislikes: list[ProfileValue] = Field(default_factory=list, max_length=32)
 
