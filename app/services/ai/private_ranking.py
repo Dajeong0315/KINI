@@ -178,12 +178,12 @@ def prepare_payload(request, result, inspector):
     columns = [k for k in CandidateFacts.model_fields if k != 'nutrition_per_serving']
     nutrient_columns = list(NutrientFacts.model_fields)
     frames = [inspection]
-    for offset in range(0, len(payload['candidates']), 4):
+    for offset in range(0, len(payload['candidates']), 2):
         frames.append({'schema_version': payload['schema_version'],
             'candidate_columns': [*columns, *('nutrition_per_serving.' + k for k in nutrient_columns)],
             'candidate_rows': [[*(candidate[k] for k in columns),
                 *(candidate['nutrition_per_serving'][k] for k in nutrient_columns)]
-                for candidate in payload['candidates'][offset:offset+4]]})
+                for candidate in payload['candidates'][offset:offset+2]]})
     try:
         for frame in frames:
             decision = inspector.inspect(deepcopy(frame))

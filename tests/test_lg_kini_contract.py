@@ -20,6 +20,8 @@ class Database:
     def __init__(self):
         self.connection=sqlite3.connect(':memory:'); self.connection.row_factory=sqlite3.Row
         self.connection.create_function("to_regclass", 1, lambda table: None)
+        self.connection.create_function("hashtextextended", 2, lambda *args: 0)
+        self.connection.create_function("pg_advisory_xact_lock", 1, lambda value: None)
         for schema in ('kini_private','public','sources'):
             self.connection.execute(f"ATTACH DATABASE ':memory:' AS {schema}")
     def execute(self,sql,params=()):
@@ -78,6 +80,10 @@ def db(monkeypatch):
     db.execute('INSERT INTO sources.active_data_releases VALUES (?,?,?,?)',('mfds_recipe',RELEASE,5,'published'))
     db.execute('INSERT INTO sources.registry VALUES (?,?)',('mfds_recipe','approved'))
     db.execute('INSERT INTO sources.releases VALUES (?,?,?)',(RELEASE,'mfds_recipe','published'))
+    db.connection.execute('''CREATE TRIGGER kini_private.apply_test_journal AFTER UPDATE OF status ON inventory_events
+        WHEN NEW.status='applied' AND OLD.status='pending' BEGIN
+        UPDATE inventory_items SET quantity=json_extract(NEW.items,'$[0].after')
+        WHERE id=json_extract(NEW.items,'$[0].inventory_item_id'); END''')
     db.connection.commit()
     yield db
     db.connection.close()
@@ -469,7 +475,7 @@ def test_meal_intake_uses_database_nutrition_not_browser_totals(http,db):
     response=client.post('/api/meal-records',json=body,headers=headers)
     assert response.status_code==201
     items=json.loads(db.execute('SELECT items FROM kini_private.meals').fetchone()[0])
-    assert items[0]['nutrition']['fiber_g']['amount']==10
+    assert items[0]['additional_nutrition']['fiber_g']['amount']==10
     assert items[0]['nutrition']['protein_g']['amount']==40
     replay=client.post('/api/meal-records',json=body,headers=headers)
     assert replay.json['replayed'] is True
@@ -532,12 +538,12 @@ def test_new_schema_cooking_outflow_and_intake_are_replay_safe(http,db):
         json={'source_ingredient_id':'ingredient:bean','target_ingredient_id':'ingredient:invented','goal':'compare',
             'snapshot':choices.json['snapshot'],'confirmed':True})
     assert fake.status_code==400
-    body={'source':'manual','action':'stock_out','client_event_id':str(uuid4()),'detected_label':'콩'}
+    body={'source':'manual','action':'stock_out','client_event_id':str(uuid4()),'detected_label':'콩','ingredient_id':'ingredient:bean','inventory_item_id':stock,'quantity_g':100,'cooking_session_id':sid}
     first=client.post('/api/data/inventory/events',json=body,headers=headers)
     assert first.status_code==201
     assert client.post('/api/data/inventory/events',json=body,headers=headers).json['event_id']==first.json['event_id']
     path='/api/data/inventory/events/'+first.json['event_id']+'/confirm'
-    confirmation={'ingredient_id':'ingredient:bean','inventory_item_id':stock,'quantity_g':100}
+    confirmation={'ingredient_id':'ingredient:bean','inventory_item_id':stock,'quantity_g':100,'cooking_session_id':sid}
     assert client.post(path,json=confirmation,headers=headers).status_code==200
     assert client.post(path,json=confirmation,headers=headers).status_code==200
     assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=?',(stock,)).fetchone()[0]==100
@@ -549,7 +555,7 @@ def test_new_schema_cooking_outflow_and_intake_are_replay_safe(http,db):
     assert replay.status_code==201 and replay.json['record_id']==saved.json['record_id']
     assert db.execute('SELECT count(*) FROM kini_private.meals').fetchone()[0]==1
     snapshot=json.loads(db.execute('SELECT items FROM kini_private.meals').fetchone()[0])[0]
-    assert snapshot['nutrition']['fiber_g']['amount']==5
+    assert snapshot['additional_nutrition']['fiber_g']['amount']==5
     assert snapshot['nutrition']['sugar_g']['status']=='pending'
     changed=client.post(path,json={**confirmation,'quantity_g':50},headers=headers)
     assert changed.status_code==400

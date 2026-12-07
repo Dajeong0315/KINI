@@ -116,6 +116,21 @@ def recipe(row, version):
         'steps':[s for s in steps if s], 'image_url':row.get('image_url') or cooking.get('이미지')}
 
 
+def meal_snapshot(item_id,name,quantity,quantity_type,facts,*,recipe_ref=None,basis):
+    """Six DB nutrient states plus separately preserved optional dietary fiber."""
+    def state(key):
+        value=facts.get(key)
+        return {'unit':'kcal' if key=='energy_kcal' else 'mg' if key=='sodium_mg' else 'g',
+                **({'status':'calculated','amount':value,'basis':basis} if value is not None else
+                   {'status':'pending','amount':None,'reason':'verified_nutrition_basis_missing'})}
+    item={'id':uid(item_id),'name':name,'quantity':quantity,
+          'quantity_type':'whole_recipe_ratio' if quantity_type=='ratio' else quantity_type,
+          'nutrition':{key:state(key) for key in WEEK_NUTRIENTS if key!='fiber_g'},
+          'additional_nutrition':{'fiber_g':state('fiber_g')}}
+    if recipe_ref: item['recipe_ref']=recipe_ref
+    return item
+
+
 def meal_nutrition(items):
     totals = {}
     for nutrient in WEEK_NUTRIENTS:
@@ -123,7 +138,7 @@ def meal_nutrition(items):
         for item in items:
             fact = obj(item.get('nutrition')).get(nutrient)
             if nutrient == 'fiber_g' and fact is None:
-                fact = obj(item.get('nutrition')).get('dietary_fiber_g')
+                fact = obj(item.get('nutrition')).get('dietary_fiber_g') or obj(item.get('additional_nutrition')).get('fiber_g')
             # Stored meal amounts are already consumed totals, not per serving.
             value = number(fact.get('amount')) if isinstance(fact,dict) and fact.get('status') == 'calculated' else None
             values.append(value)
