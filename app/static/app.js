@@ -2880,8 +2880,8 @@
   }
 
   function report(root) {
-    const external = (lgKini || window.KINI_DB_CONTRACT === "lg_kini_v2") && $("#app-shell").dataset.device === "mobile"
-      ? button("외식 기록", openExternalMeal, "primary") : null;
+    const external = lgKini || window.KINI_DB_CONTRACT === "lg_kini_v2"
+      ? button("외식 기록", openExternalMeal, "primary external-meal-add") : null;
     if (external) external.disabled = busy;
     heading(root, "영양 관리", "가족 구성원별 영양과 조리·식사 기록을 확인하세요.", external);
     const filter = node("div", undefined, "button-row report-picker");

@@ -108,6 +108,7 @@ summary { cursor: pointer; font-weight: 700; min-height: 44px; padding-block: 10
 details[open] > summary { margin-bottom: 8px; }
 .external-meal-photo { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: 12px; }
 .external-meal-photo[hidden] { display: none; }
+.app-shell:not([data-device="mobile"]) .external-meal-add { display: none; }
 .external-meal-people { display: flex; flex-wrap: wrap; gap: 8px 14px; min-width: 0; }
 .external-meal-people label { display: flex; align-items: center; gap: 6px; }
 .skip-link, .sr-only {

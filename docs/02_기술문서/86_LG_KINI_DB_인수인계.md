@@ -86,6 +86,8 @@
 
 상위 ID는 SCR-LG-KINI-01이다. 앱 버전의 영양 관리 화면에서 카메라 촬영 또는 메뉴 이름 입력을 선택한다. 외식은 날짜·메뉴명·먹은 가족으로 기록한다. `POST /api/external-meals`는 요청 ID와 입력 내용을 대조해 재시도 중복을 막고, [외식 전용 테이블](../../deploy/lg-kini-greenfield/20261204120000_kini_external_meals.sql)에 가구 단위로 저장한다. `GET /api/meal-records`에서 조리 기록과 함께 조회한다. 외식 기록의 이름과 참석자는 이력에 표시되며, 확인된 영양 기록으로 영양 합계를 계산한다.
 
+외식 추가 버튼은 앱 버전의 영양 관리에 표시되며, 같은 영양 관리 화면에서 냉장고 버전으로 전환하면 즉시 숨겨진다. 두 버전에서 저장된 외식 기록을 조회할 수 있다.
+
 `POST /api/external-meals/identify`는 사용자가 선택한 JPEG를 OpenAI Responses API에 보내 메뉴명 후보 하나를 얻는다. 서버의 `OPENAI_API_KEY`와 `OPENAI_MEAL_VISION_MODEL`을 사용하며, 모델 기본값은 `gpt-4o-mini`다. 브라우저는 전송 전 사진을 JPEG로 다시 인코딩한다.
 
 **API-LG-KINI-02-01 · 외식 영양 조회·저장** — 상위 ID는 API-LG-KINI-02다. 사진 인식 또는 이름 입력 뒤 `POST /api/external-meals/nutrition`에 `menu_name`을 보낸다. 활성 공개 음식 릴리스에서 `foods` 후보와 기준 중량·영양값을 조회한다. 사용자가 후보를 바꾸면 `food_ref`에 `release_id`와 `food_id`를 함께 전달한다. 양 제안에는 공개 카탈로그 이름과 기준 단위만 전송한다. AI 연결이 없거나 양 응답을 검증할 수 없으면 사용자가 직접 먹은 양을 입력할 수 있다.

@@ -1131,6 +1131,56 @@ def test_inventory_registration_uses_normalization_without_replacing_legacy_stoc
         assert row['expiry_date'] is None
     assert page.request.get(base+'/api/inventory').json()['items'][0]['quantity']!=123
 
+@pytest.mark.parametrize('mode', ['lg_kini_preview', 'lg_kini_v2'])
+def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mode):
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': 820, 'height': 1180})
+    if mode == 'lg_kini_v2':
+        page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    else:
+        def preview_screen(route):
+            response = route.fetch()
+            route.fulfill(response=response, body=response.text().replace(
+                'data-db-layout="legacy"', 'data-db-layout="lg_kini"'))
+        page.route('**/mobile', preview_screen)
+
+    account = '10000000-0000-4000-8000-000000000001'
+    history = {'household_id': account, 'records': [
+        {'record_id': '10000000-0000-4000-8000-000000000002', 'recipe_name': '돈가스', 'meal_type': 'external',
+         'meal_date': '2026-12-07', 'items': [{'member_name': '아들', 'servings': None}]}], 'offset': 0, 'has_more': False}
+    summary = {'household_id': account, 'start_date': '2026-12-01', 'end_date': '2026-12-07',
+               'nutrition_totals': {}, 'members': []}
+    replies = {
+        'auth/login': {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800},
+        f'households/{account}': {'id': account, 'name': '합성 가구', 'members': []},
+        'data/inventory': {'items': []},
+        'meal-records': history,
+        'reports/nutrition': summary,
+    }
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        route.fulfill(status=401 if path == 'auth/session' else 200, json=replies.get(path, {}))
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(base + '/mobile#report')
+    sign_in(page)
+    add = page.get_by_role('button', name='외식 기록', exact=True)
+    add.wait_for()
+    page.get_by_role('button', name='냉장고 버전', exact=True).click()
+    add.wait_for(state='hidden')
+    assert page.url.endswith('/fridge#report')
+
+    page.get_by_role('button', name='돈가스', exact=False).click()
+    page.get_by_role('dialog').get_by_role('heading', name='돈가스', exact=True).wait_for()
+    page.get_by_role('dialog').get_by_role('button', name='닫기', exact=True).click()
+    page.go_back()
+    add.wait_for()
+    page.go_forward()
+    add.wait_for(state='hidden')
+
+
 @pytest.mark.parametrize('device', ['fridge','mobile'])
 def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,browser_page,device):
     base,_=live;page=browser_page
