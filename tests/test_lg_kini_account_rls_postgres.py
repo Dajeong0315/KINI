@@ -270,3 +270,71 @@ def test_manual_stock_in_creates_lot_and_journal_atomically(inventory_accounts, 
                              WHERE account_id=%s AND event_type='stock_in'""", (ids[0],)).fetchall()
         assert db.execute("SELECT count(*) FROM kini_private.inventory_items WHERE ingredient_id='test:eggs'").fetchone()[0] == 2
     assert sorted((status, line['after']) for status, line in rows) == [('applied', 125), ('applied', 240)]
+
+def test_production_cooking_journal_and_meal_json_under_real_triggers(inventory_accounts, monkeypatch):
+    """Catch the production failures hidden by the SQLite syntax shim."""
+    import json
+    import psycopg
+    from datetime import date
+    from app.services import lg_kini_api
+    ids, connect = inventory_accounts
+    account, member, release = (uuid4() for _ in range(3))
+    ingredient='test:flow-beans'
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as db:
+        db.execute("INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name) VALUES (%s,'flow-regression',%s,'Synthetic flow')",
+                   (account,generate_password_hash('isolated-only-password')))
+        db.execute("INSERT INTO kini_private.members(id,account_id,name,age,allergy_status) VALUES (%s,%s,'Synthetic member',30,'none')",(member,account))
+        db.execute("INSERT INTO sources.registry(code,name,documentation_url,rights_status) VALUES ('mfds_recipe','Synthetic','https://example.test','approved')")
+        db.execute("INSERT INTO sources.releases(id,source_code,source_revision,status,published_at,import_reference) VALUES (%s,'mfds_recipe','test','published',now(),'isolated')",(release,))
+        db.execute("INSERT INTO sources.source_records(release_id,external_id,kind,payload_json) VALUES (%s,'flow','recipe','{}')",(release,))
+        db.execute("INSERT INTO sources.active_data_releases(source_code,release_id) VALUES ('mfds_recipe',%s)",(release,))
+        facts=json.dumps({'기준량':100,'기준단위':'g','열량_kcal':100,'단백질_g':10,'탄수화물_g':10,'지방_g':2,'나트륨_mg':20,'당류_g':1,'식이섬유_g':5})
+        db.execute("INSERT INTO public.ingredients(id,name,category,nutrition) VALUES (%s,'Flow beans','protein',%s)",(ingredient,facts))
+        nutrition=json.dumps({'기준량':1,'기준단위':'serving','열량_kcal':100,'단백질_g':10,'탄수화물_g':10,'지방_g':2,'나트륨_mg':20,'당류_g':1,'식이섬유_g':5})
+        db.execute("""INSERT INTO public.recipes(id,name,category,release_id,external_id,servings,estimated_cook_time_minutes,nutrition,ingredients,cooking_steps)
+            VALUES ('test:flow-recipe','Synthetic flow recipe','main',%s,'flow',1,20,%s,%s,'["Cook beans"]')""",
+            (release,nutrition,json.dumps([{'식자재ID':ingredient,'이름':'Flow beans','중량_g':100}])))
+    monkeypatch.setenv('KINI_SESSION_SECRET','isolated-flow-regression-secret-at-least-32')
+    monkeypatch.setenv('KINI_B_AI_MODE','rules-only')
+    monkeypatch.setattr(lg_kini_api,'open_db',connect)
+    app=Flask('flow_regression');app.config['B_RULES_ONLY']=True;app.register_blueprint(lg_kini_api.api);app.testing=True
+    client=app.test_client()
+    login=client.post('/api/auth/login',json={'login_name':'flow-regression','password':'isolated-only-password'})
+    assert login.status_code==200
+    headers={'Authorization':'Bearer '+login.json['access_token']}
+    assert client.get('/api/auth/session').json['household_id']==str(account)
+    stocked=client.post('/api/data/inventory/stock-in',headers=headers,json={'client_event_id':str(uuid4()),'ingredient_id':ingredient,'quantity_g':200})
+    assert stocked.status_code==200
+    stock=stocked.json['inventory_item_id']
+    rec=client.post('/api/recommendations',headers=headers,json={'household_id':str(account),'participant_ids':[str(member)],'meal_type':'dinner','purchase_allowed':False})
+    assert rec.status_code==201 and rec.json['recommendations']
+    candidate=rec.json['recommendations'][0]
+    cooking=client.post('/api/cooking-sessions',headers=headers,json={'confirmed':True,'recommendation_request_id':rec.json['request_id'],'recipe_id':candidate['recipe_id']})
+    assert cooking.status_code==201
+    sid=cooking.json['id']
+    body={'source':'manual','action':'stock_out','client_event_id':str(uuid4()),'detected_label':'Flow beans','ingredient_id':ingredient,'inventory_item_id':stock,'quantity_g':100,'cooking_session_id':sid}
+    event=client.post('/api/data/inventory/events',headers=headers,json=body)
+    assert event.status_code==201
+    eid=event.json['event_id'];path=f'/api/data/inventory/events/{eid}/confirm'
+    assert client.post('/api/data/inventory/events',headers=headers,json=body).json['event_id']==eid
+    confirm={k:body[k] for k in ('ingredient_id','inventory_item_id','quantity_g','cooking_session_id')}
+    assert client.post(path,headers=headers,json={**confirm,'quantity_g':99}).status_code==400
+    for _ in range(2):assert client.post(path,headers=headers,json=confirm).status_code==200
+    assert client.get('/api/data/inventory',headers=headers).json['items'][0]['quantity_g']==100
+    done={'confirmed':True,'eaten_at':date.today().isoformat()+'T12:00:00+09:00','items':[{'member_id':str(member),'servings':.5}],'inventory_event_ids':[eid]}
+    saved=client.post(f'/api/cooking-sessions/{sid}/complete',headers=headers,json=done)
+    assert saved.status_code==201
+    assert client.post(f'/api/cooking-sessions/{sid}/complete',headers=headers,json=done).json['record_id']==saved.json['record_id']
+    detail=client.get('/api/meal-records/'+saved.json['record_id'],headers=headers)
+    assert detail.json['nutrition_totals']['energy_kcal']==50 and detail.json['nutrition_totals']['fiber_g']==2.5
+    direct={'member_id':str(member),'meal_date':date.today().isoformat(),'meal_slot':'lunch','status':'confirmed','request_key':str(uuid4()),'items':[{'name':'Synthetic flow recipe','quantity':.5,'quantity_type':'servings','recipe_ref':candidate['recipe_ref']}]}
+    first=client.post('/api/meal-records',headers=headers,json=direct)
+    assert first.status_code==201
+    assert client.post('/api/meal-records',headers=headers,json=direct).json['record_id']==first.json['record_id']
+    direct['items'][0]['quantity']=.75
+    assert client.post('/api/meal-records',headers=headers,json=direct).status_code==409
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as db:
+        assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=%s',(stock,)).fetchone()[0]==100
+        assert db.execute('SELECT count(*) FROM kini_private.meals WHERE account_id=%s',(account,)).fetchone()[0]==2
+        event=db.execute('SELECT cooking_session_id,items FROM kini_private.inventory_events WHERE id=%s',(eid,)).fetchone()
+        assert str(event[0])==sid and event[1][0]['delta']==-100

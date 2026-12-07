@@ -169,3 +169,18 @@ def test_one_required_match_is_returned_without_inventing_three(rules,monkeypatc
     with app.app_context():
         result=enrich_with_ai({**REQUEST,'required_ingredients':['두부']},rules)
     assert result['status']=='recommendations_available' and len(result['recommendations'])==1
+
+def test_inspection_frames_are_small_and_lossless(rules):
+    frames=[]
+    class RecordingInspector:
+        def inspect(self,payload):frames.append(payload);return True
+    rules['recommendations']=[{**deepcopy(rules['recommendations'][0]),'recipe_id':i} for i in range(7)]
+    payload=prepare_payload(REQUEST,rules,RecordingInspector())
+    batches=frames[1:]
+    assert all(1<=len(frame['candidate_rows'])<=2 for frame in batches)
+    assert sum(len(frame['candidate_rows']) for frame in batches)==len(payload['candidates'])
+    columns=batches[0]['candidate_columns']
+    expected=[[*(candidate[k] for k in columns if not k.startswith('nutrition_per_serving.')),
+               *(candidate['nutrition_per_serving'][k.split('.')[1]] for k in columns if k.startswith('nutrition_per_serving.'))]
+              for candidate in payload['candidates']]
+    assert [row for frame in batches for row in frame['candidate_rows']]==expected

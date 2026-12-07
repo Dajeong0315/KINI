@@ -79,7 +79,7 @@ def _rank_with_langchain(request, rule_result):
     try:
         inspector = current_app.config.get('B_RANKING_INSPECTOR') if has_app_context() else None
         ranker = current_app.config.get('B_RANKING_CLIENT') if has_app_context() else None
-        inspector = inspector if inspector is not None else OllamaPrivacyInspector(timeout=10)
+        inspector = inspector if inspector is not None else OllamaPrivacyInspector(timeout=20)
         ranker = ranker if ranker is not None else LangChainRanker()
         payload = prepare_payload(request, rule_result, inspector)
         from copy import deepcopy
