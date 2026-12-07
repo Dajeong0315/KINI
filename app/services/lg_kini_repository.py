@@ -205,7 +205,7 @@ class Repository:
         result['id'] = uid(result['id'])
         return result
 
-    def save_recommendation(self, conditions, result):
+    def save_recommendation(self, conditions, result, *, request_key=None):
         """Called only by an explicit HTTP write, never during schema inspection."""
         identifier = str(uuid4())
         candidates = [{**c,'id':c.get('id') or str(uuid4()),'rank':rank}
@@ -216,7 +216,7 @@ class Repository:
             self.db.execute('''INSERT INTO kini_private.recommendations
                 (id,account_id,request_key,participant_ids,conditions,candidates,status,completed_at)
                 VALUES (?,?,?,?::jsonb,?::jsonb,?::jsonb,?,CURRENT_TIMESTAMP)''',
-                (identifier,self.account_id,str(uuid4()),json.dumps(conditions['participant_ids']),
+                (identifier,self.account_id,uid(request_key) if request_key else str(uuid4()),json.dumps(conditions['participant_ids']),
                  json.dumps(conditions,ensure_ascii=False),json.dumps(candidates,ensure_ascii=False),
                  'completed' if result.get('status') == 'recommendations_available' else 'failed'))
         return {**result,'request_id':identifier,'recommendations':candidates}

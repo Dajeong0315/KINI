@@ -39,6 +39,8 @@
       reportsStatus: "idle",
       reportsError: "",
       recordDetail: null,
+      recommendationConversation: null,
+      conversationHistory: null,
     };
     let seen = [];
     let token = null;
@@ -48,6 +50,7 @@
     const visionConfirmations = new Map(), visionBusy = new Set();
     let sessionEpoch = 0, reportEpoch = 0, mealPlanEpoch = 0, owner = null, saving = false;
     let dialogueBusy = false;
+    let conversationHistoryEpoch = 0, conversationListOffset = 0;
     const validPrivateId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
       ? typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
       : Number.isSafeInteger(value) && value > 0;
@@ -67,7 +70,7 @@
         throw new APIError("다시 로그인해 주세요.", 401);
       }
       const c = new AbortController(),
-        timer = setTimeout(() => c.abort(), path === '/api/recommendations' || path.startsWith('/api/meal-plans/') ? 40000 : 20000);
+        timer = setTimeout(() => c.abort(), path === '/api/recommendations' || path.startsWith('/api/meal-plans/') || path.startsWith('/api/recommendation-conversations/') ? 40000 : 20000);
       const cancel = () => c.abort();
       if (signal?.aborted) cancel();
       else signal?.addEventListener("abort", cancel, { once: true });
@@ -122,6 +125,7 @@
         throw new APIError("진행 중인 조리를 먼저 완료해 주세요.");
     }
     function invalidate() {
+      state.recommendationConversation = null;
       mealPlanEpoch++;
       state.mealAssistance = null;
       state.dailyNeeds = null;
@@ -141,6 +145,10 @@
       };
     }
     function clearSession() {
+      conversationHistoryEpoch++;
+      conversationListOffset=0;
+      state.recommendationConversation = null;
+      state.conversationHistory = null;
       mealPlanEpoch++;
       state.mealAssistance = null;
       sessionEpoch++;
@@ -409,6 +417,7 @@
 
     async function refineRecommendation(text, priorTurns = [], { signal, pendingConditions } = {}) {
       unlocked();
+      if (state.recommendationConversation) return conversationTurn(text, {signal,action:'refine'});
       const previous = state.result, epoch = sessionEpoch;
       if (!previous?.request_id) throw new APIError("먼저 메뉴를 추천받아 주세요.");
       const reply = await request('/api/recommendations/refine', {
@@ -423,7 +432,133 @@
       return reply;
     }
 
+    async function startRecommendationConversation() {
+      unlocked();
+      if (!globalThis.KINI_VOICE_TEXT_STORAGE || !state.result?.request_id)
+        throw new APIError('대화 저장을 시작할 수 없습니다.');
+      const source=state.result, epoch=sessionEpoch;
+      const context={session_id:eventKey(),source_request_id:source.request_id,revision:0,
+        proposal:null,status:'starting',pending:null};
+      state.recommendationConversation=context;
+      try {
+        const response=await request('/api/recommendation-conversations',{
+          session_id:context.session_id,request_id:source.request_id,storage_notice_version:'voice-text-30d-v1'},true);
+        if (state.result!==source || epoch!==sessionEpoch || state.recommendationConversation!==context)
+          throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
+        if (response.session_id!==context.session_id || response.revision!==0 || response.status!=='active')
+          throw new APIError('대화 시작 응답을 확인해 주세요.');
+        context.status='active'; return response;
+      } catch(error) {
+        // A lost start response may have created an empty session. History can
+        // show/delete it; never silently fall through to unsaved conversation.
+        if (state.recommendationConversation===context) context.status='start_unknown';
+        throw error;
+      }
+    }
+
+    function acceptConversationTurn(context,body,value) {
+      if (value.session_id!==context.session_id || value.turn_id!==body.turn_id || value.revision!==body.base_revision+1)
+        throw new APIError('저장된 발화 응답을 확인해 주세요.',409);
+      context.revision=value.revision;
+      context.proposal=value.status==='conditions_proposed' ? value.turn_id:null;
+      context.status=['confirm','end'].includes(value.action) ? 'ended':'active';
+      context.pending=null;
+      context.retryAllowed=false;
+      return {...value,source_request_id:context.source_request_id};
+    }
+
+    async function submitConversationTurn(context,body,signal) {
+      try {
+        return await request(`/api/recommendation-conversations/${context.session_id}/turns`,body,true,undefined,{signal});
+      } catch(error) {
+        // These responses explicitly reject this write. Network/5xx errors
+        // remain pending until a status lookup establishes the outcome.
+        if (state.recommendationConversation===context && context.pending===body && [400,409,410].includes(error.status)) {
+          context.pending=null;
+          context.retryAllowed=false;
+          if (error.status!==400) {
+            context.status=error.status===410 ? 'ended':'stale';
+            context.proposal=null;
+          }
+        }
+        throw error;
+      }
+    }
+
+    async function conversationTurn(text,{signal,inputMode='text',turnId=eventKey(),action}={}) {
+      const context=state.recommendationConversation, source=state.result;
+      if (!context || context.status!=='active' || context.source_request_id!==source?.request_id || context.pending)
+        throw new APIError('미확인 발화 처리 상태를 조회하거나 새 대화를 시작해 주세요.',409);
+      const epoch=sessionEpoch, command=text.replace(/[\s.!?。,，]/g,'');
+      if (!action) {
+        if (['그만','종료','대화종료','끝내줘'].includes(command)) action='end';
+        else if (['아니','아니요','취소','적용하지마'].includes(command)) action='cancel';
+        else if (context.proposal && (['네','예','응','그래','좋아','좋아요','맞아','맞아요','확인','추천해줘','그렇게해줘','그대로추천해줘'].includes(command)
+          || /^(?:좋아(?:요)?|응|네|그래)?(?:그|이)조건으로(?:다시)?추천해(?:줘(?:요)?|주세요)$/.test(command))) action='confirm';
+        else action='refine';
+      }
+      if (action==='confirm' && !context.proposal)
+        throw new APIError('현재 확인할 수 있는 변경안이 없어요. 조건을 먼저 알려 주세요.',400);
+      const body={turn_id:turnId,base_revision:context.revision,action,text,input_mode:inputMode,
+        ...(action==='confirm' ? {confirmed_turn_id:context.proposal}: {})};
+      context.pending=body;
+      const value=await submitConversationTurn(context,body,signal);
+      if (source!==state.result || epoch!==sessionEpoch || state.recommendationConversation!==context || signal?.aborted)
+        throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
+      return acceptConversationTurn(context,body,value);
+    }
+
+    async function recoverRecommendationConversation() {
+      const context=state.recommendationConversation, body=context?.pending;
+      if (!body) throw new APIError('조회할 미확인 발화가 없습니다.');
+      const source=state.result, epoch=sessionEpoch;
+      let value;
+      try { value=await request(`/api/recommendation-conversations/${context.session_id}/turns/${body.turn_id}`,undefined,true); }
+      catch(error) {
+        if (error.status===404 && source===state.result && epoch===sessionEpoch && state.recommendationConversation===context)
+          context.retryAllowed=true;
+        throw error;
+      }
+      if (source!==state.result || epoch!==sessionEpoch || state.recommendationConversation!==context)
+        throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
+      return acceptConversationTurn(context,body,value);
+    }
+
+    async function retryRecommendationConversation() {
+      const context=state.recommendationConversation,body=context?.pending;
+      if (!body || !context.retryAllowed) throw new APIError('먼저 발화 상태를 조회해 주세요.');
+      const source=state.result,epoch=sessionEpoch;
+      context.retryAllowed=false;
+      const value=await submitConversationTurn(context,body);
+      if (source!==state.result || epoch!==sessionEpoch || state.recommendationConversation!==context)
+        throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
+      return acceptConversationTurn(context,body,value);
+    }
+
+    async function confirmRecommendationConversation({signal}={}) {
+      const previous=state.result, epoch=sessionEpoch;
+      const reply=await conversationTurn('확인',{action:'confirm',signal});
+      const completed=await loadConversationResult(reply,previous,epoch,signal);
+      storeRecommendation(completed.recommendation);
+      state.picked=null;state.meal=null;seen=[];
+      return completed;
+    }
+
+    async function loadConversationResult(reply,previous,epoch,signal) {
+      if (!reply.result_request_id) throw new APIError('추천 처리 결과가 미확인입니다. 이력에서 발화 상태를 조회해 주세요.',409);
+      const result=await request(`/api/recommendations/${reply.result_request_id}`,undefined,true,undefined,{signal});
+      if (state.result!==previous || epoch!==sessionEpoch || signal?.aborted)
+        throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
+      if (result.status!=='recommendations_available' || !result.recommendations?.length)
+        throw new APIError('조건을 충족한 추천이 없습니다. 기존 메뉴와 마지막 변경안을 유지합니다.');
+      if (!validPrivateId(result.request_id) || !Array.isArray(result.participant_ids) ||
+          result.participant_ids.length!==state.selected.length || !state.selected.every(id=>result.participant_ids.includes(id)))
+        throw new APIError('저장된 추천의 식사 대상을 확인해 주세요.',409);
+      return {...reply,recommendation:result};
+    }
+
     async function menuVoiceTransport({ recording, signal, state: voiceState, conditions, requestId, onTranscript }) {
+      const turnId=eventKey(); // Created before STT; never use an audio hash as identity.
       if (!recording || !recording.size || recording.size > 2*1024*1024)
         throw new APIError("2MB 이하의 음성을 다시 입력해 주세요.");
       const previous = state.result, epoch = sessionEpoch;
@@ -456,6 +591,18 @@
         }
         return result;
       };
+      if (state.recommendationConversation) {
+        const saved=await conversationTurn(text,{signal,inputMode:'voice',turnId});
+        ensureCurrent();
+        if (saved.action==='confirm') {
+          const completed=await loadConversationResult(saved,previous,epoch,signal);
+          return reply(saved.answer,{mode:'ended'},undefined,
+            {recommendation:completed.recommendation,conditions:saved.conditions});
+        }
+        const next={...context,mode:saved.action==='end' ? 'ended':'active',
+          pending_conditions:saved.conditions,awaiting_clarification:saved.status==='clarification_required'};
+        return reply(saved.answer,next,saved);
+      }
       if (['그만','종료','대화종료','끝내줘'].includes(command))
         return reply('음성 조건 조정을 마쳤어요.', {mode:'ended'});
       if (/^(?:아니(?:요)?)?(?:아직)?(?:다시)?추천(?:하지마(?:요)?|하지말아줘(?:요)?|하지말아주세요)$/.test(command)) {
@@ -954,6 +1101,48 @@
       recommend,
       recommendByVoice,
       refineRecommendation,
+      startRecommendationConversation,
+      recoverRecommendationConversation,
+      retryRecommendationConversation,
+      confirmRecommendationConversation,
+      async conversationHistory(sessionId,{offset=0,afterRevision=0}={}) {
+        if (!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(afterRevision) || afterRevision<0)
+          throw new APIError('대화 이력 페이지를 확인해 주세요.');
+        const epoch=++conversationHistoryEpoch,previous=state.conversationHistory;
+        const path=sessionId ? `/api/recommendation-conversations/${sessionId}${afterRevision ? `?after_revision=${afterRevision}`:''}`
+          : `/api/recommendation-conversations${offset ? `?offset=${offset}`:''}`;
+        const value=await request(path,undefined,true);
+        if (epoch!==conversationHistoryEpoch) throw new APIError('조회 중인 대화 페이지가 변경되었습니다.',409);
+        if (sessionId) {
+          if (value.session_id!==sessionId || !Array.isArray(value.turns) || !Array.isArray(value.messages))
+            throw new APIError('대화 이력 응답을 확인해 주세요.');
+          const cursors=previous?.session_id===sessionId ? [...(previous.pageCursors || []),previous.after_revision || 0]:[0];
+          const index=cursors.indexOf(afterRevision);
+          value.pageCursors=afterRevision===0 ? [] : index>=0 ? cursors.slice(0,index):cursors;
+          value.after_revision=afterRevision;
+          value.list_offset=conversationListOffset;
+        } else {
+          if (!Array.isArray(value.sessions)) throw new APIError('대화 목록 응답을 확인해 주세요.');
+          value.offset=offset;
+          conversationListOffset=offset;
+        }
+        state.conversationHistory=value; return value;
+      },
+      async conversationRecommendation(requestId) {
+        const history=state.conversationHistory;
+        if (!history?.turns?.some(turn=>turn.result_request_id===requestId))
+          throw new APIError('선택한 대화의 추천 결과를 확인해 주세요.');
+        const result=await request(`/api/recommendations/${requestId}`,undefined,true);
+        if (state.conversationHistory!==history) throw new APIError('조회 중인 대화가 변경되었습니다.',409);
+        history.result=result;return result;
+      },
+      async deleteRecommendationConversation(sessionId) {
+        const value=await request(`/api/recommendation-conversations/${sessionId}`,undefined,true,'DELETE');
+        if (state.recommendationConversation?.session_id===sessionId) state.recommendationConversation=null;
+        conversationHistoryEpoch++;
+        state.conversationHistory=null;
+        return value;
+      },
       startCooking,
       changeIngredient,
       familyAdjustments,

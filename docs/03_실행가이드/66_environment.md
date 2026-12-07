@@ -122,3 +122,11 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 상위: API-ENV-002, API-EXT-001~003(requirements 23). 외식 저장은 기존 lg_kini_v2 인증과 DB 역할을 사용한다. 분석은 기본 비활성이며 보호된 서버 설정의 `KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED=1`과 기존 real 모드·외부 호출 승인·모델·누적 예산이 모두 준비된 경우만 사용한다. 예시 파일은 0으로 둔다. OPENAI_MEAL_ANALYSIS_MODEL은 선택이며 미지정 시 OPENAI_RECOMMENDATION_MODEL을 사용한다. 기존 예산 모듈이 승인한 모델 가격만 허용하며 다른 모델로 자동 대체하지 않는다. 사진 전송은 사용자 analysis_consent 확인 후 수행한다. 검수 중 유료 API·운영 데이터 쓰기·서버 환경 변경은 실행하지 않았다.
 
 B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상한을 적용하고 공유 추론 동시 실행 제한을 사용한다. 나머지 JSON의 16KiB 상한과 서버의 전체 요청 제한을 유지한다. 연결·저장·프론트 요청 예시는 [API 계약](../02_기술문서/50_실제_DB_가족맞춤추천_연결_2026-12-01.md#api-ext-001--운영-외식-분석확인-저장-2026-12-04)을 따른다. 운영 활성화 전 대상 가구·검수 범위·보호된 계정 입력·모델/예산·사진 전송 동의를 확인한다.
+
+## API-ENV-VOICE-001 · 추천 대화 저장의 명시적 활성화
+
+상위: 96번 API-VOICE-04·DEC-VOICE-03. 공통 .env.example에 `KINI_VOICE_TEXT_STORAGE=0`, `KINI_VOICE_RETENTION_READY=0`을 추가했다. LG_KINI 계약에서 두 값이 모두1일 때만 대화 저장 API·화면 시작 버튼을 활성화한다. 일반 앱/구형 계약은 활성화하지 않는다. runtime.env·DB 접속·세션 키·운영 플래그는 이번 구현에서 변경하지 않았다.
+
+준비: 검토한 대화 DB migration·제한 역할/RLS·기존 기능 회귀, 정리 작업 담당/주기·예약/실패 감시·백업 삭제 기준을 별도로 확정한다. 두 번째 플래그는 운영자가 실제 정리 준비를 확인했다는 배포 조건이며, 코드가 스케줄러 존재를 자동 검증한다는 뜻이 아니다. 준비 전 둘 다0을 유지한다. 실제 설정은 기존 보호 파일에만 두며 값 출력·Git 추가 금지.
+
+정리는 별도 승인된 스케줄러 신원으로 가구 UUID마다 `python scripts/purge_recommendation_conversations.py --account-id <가구_UUID>`를 실행하면 dry-run이다. --apply 때만 물리 삭제한다. 스케줄러 역할 연결은 관리 담당자의 별도 작업이며 앱 프로세스에서 관리자·BYPASSRLS로 우회하지 않는다.

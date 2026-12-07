@@ -209,17 +209,27 @@ def fast_intent(text, base):
     return None
 
 
-def refine(conditions, text, *, prior_turns=(), parser=None, model=RecommendationRequest):
+def refine(conditions, text, *, prior_turns=(), parser=None, model=RecommendationRequest, audit=None):
     if not isinstance(text,str) or not 0<len(text)<=1000 or len(prior_turns)>4 or any(not isinstance(t,str) or not 0<len(t)<=1000 for t in prior_turns):
         raise ValueError('대화 길이를 확인해 주세요.')
     base = model.model_validate(conditions).model_dump(mode='json')
     compact=re.sub(r'[\s.!?。]','',text)
     if '맵지않' in compact:
+        if audit is not None:
+            audit.update(parser_type='rule',parser_version='refinement-rules-v2',reason_code='unsupported')
         return {'status':'clarification_required','conditions':base,'changed_fields':[],
             'question':'매운맛 조건은 아직 직접 반영할 수 없어요. 기존 조건은 유지할게요. 시간·재료·영양 조건을 바꿀까요?'}
     parsed=parser(text,deepcopy(base),list(prior_turns)) if parser else fast_intent(text,base)
+    if audit is not None:
+        from .ollama import configured_model
+        audit.update(parser_type='rule' if parsed is not None else 'ollama',
+            parser_version=('injected-parser-v1' if parser else 'refinement-rules-v2') if parsed is not None
+                else 'ollama:'+configured_model()+':refinement-v2')
     intent = RefinementIntent.model_validate(parsed if parsed is not None else local_intent(text,deepcopy(base),list(prior_turns)))
     patch = intent.model_dump(exclude={'clarification'}, exclude_none=True)
+    if audit is not None:
+        audit['reason_code']=intent.clarification if intent.clarification!='none' else 'needs'
+        audit['extracted_changes']={'clarification':intent.clarification}
     if intent.clarification != 'none' or not patch:
         return {'status':'clarification_required', 'question':QUESTIONS.get(intent.clarification, QUESTIONS['needs']),
             'conditions':base, 'changed_fields':[]}
@@ -227,9 +237,12 @@ def refine(conditions, text, *, prior_turns=(), parser=None, model=Recommendatio
         draft = model.model_validate({**base, **patch,
             'excluded_recipe_ids':[], 'excluded_catalog_recipe_ids':[]}).model_dump(mode='json')
     except ValidationError:
+        if audit is not None: audit['reason_code']='ingredient'
         return {'status':'clarification_required',
             'question':'재료의 필수 포함·제외가 충돌하거나 조건을 확인할 수 없어요. 이번에 꼭 넣을 재료와 뺄 재료를 구분해 주세요.',
             'conditions':base, 'changed_fields':[]}
+    if audit is not None:
+        audit['extracted_changes']={'clarification':intent.clarification,**patch}
     changed = [key for key in patch if draft[key] != base[key]]
     if not changed:
         return {'status':'conditions_proposed', 'conditions':base, 'changed_fields':[],

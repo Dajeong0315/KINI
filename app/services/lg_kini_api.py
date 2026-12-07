@@ -235,10 +235,14 @@ def members(repo,account,household_id=None):
 @api.post('/api/recommendations')
 @scoped
 def recommendations(repo,account):
-    from .lg_kini_recommendations import recommend
     conditions=Conditions.model_validate(payload()).model_dump(mode='json')
     if conditions['household_id']!=repo.account_id: raise PermissionError()
     if conditions['excluded_recipe_ids']: raise ValueError('공개 레시피 ID를 사용해 주세요.')
+    return jsonify(publish_recommendation(repo,conditions)),201
+
+
+def publish_recommendation(repo,conditions, *, request_key=None):
+    from .lg_kini_recommendations import recommend
     result=recommend(repo,conditions,only_recipe_id=conditions.get('inventory_recipe_external_id'))
     chosen=result.get('recommendations',[])
     if chosen:
@@ -254,8 +258,7 @@ def recommendations(repo,account):
         for c in result.get('recommendations',[])):
         result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
     result.pop('profile_snapshot',None); result.pop('weekly_memory',None)
-    result=repo.save_recommendation(conditions,result)
-    return jsonify(result),201
+    return repo.save_recommendation(conditions,result,request_key=request_key)
 
 
 @api.get('/api/recommendations/<uuid:request_id>')
@@ -286,6 +289,68 @@ def refine_recommendation(repo,account):
     except Exception:
         return jsonify(status='refinement_unavailable',message='조건 해석이 지연되고 있어요. 기존 조건은 유지됩니다. 다시 말씀해 주세요.'),503
     return jsonify(source_request_id=source['id'],**result)
+
+
+def conversation_route(fn):
+    @wraps(fn)
+    def wrapper(*args,**kwargs):
+        from .recommendation_conversations import enabled, ConversationError
+        if not enabled():
+            return jsonify(error='대화 기록 저장은 아직 활성화되지 않았습니다.',code='conversation_storage_disabled'),404
+        try:
+            return fn(*args,**kwargs)
+        except ConversationError as error:
+            return jsonify(error='대화 처리 상태를 확인해 주세요. 기존 메뉴와 조건은 유지됩니다.',code=error.code),error.status
+    return wrapper
+
+
+def conversations(repo):
+    from .recommendation_conversations import Conversations
+    return Conversations(repo,Conditions,parser=current_app.config.get('B_REFINEMENT_PARSER'),
+        execute=lambda conditions,key:publish_recommendation(repo,conditions,request_key=key))
+
+
+@api.route('/api/recommendation-conversations',methods=['GET','POST'])
+@conversation_route
+@scoped
+def conversation_sessions(repo,account):
+    if request.method=='POST':
+        return jsonify(conversations(repo).start(payload())),201
+    limit=30; offset=int(request.args.get('offset',0))
+    if offset<0: raise ValueError()
+    with repo.db:
+        rows=repo.db.execute('SELECT id,source_recommendation_id,status,current_revision,started_at,last_activity_at '
+            'FROM kini_private.conversation_sessions WHERE account_id=? '
+            'ORDER BY started_at DESC,id LIMIT ? OFFSET ?', (repo.account_id,limit+1,offset)).fetchall()
+    return jsonify(sessions=[dict(r) for r in rows[:limit]],has_more=len(rows)>limit,offset=offset)
+
+
+@api.route('/api/recommendation-conversations/<uuid:session_id>',methods=['GET','DELETE'])
+@conversation_route
+@scoped
+def conversation_detail(repo,account,session_id):
+    service=conversations(repo)
+    if request.method=='DELETE': return jsonify(service.delete(session_id))
+    return jsonify(service.history(session_id,after_revision=int(request.args.get('after_revision',0))))
+
+
+@api.post('/api/recommendation-conversations/<uuid:session_id>/turns')
+@conversation_route
+@scoped
+def conversation_turn(repo,account,session_id):
+    return jsonify(conversations(repo).apply(session_id,payload()))
+
+
+@api.get('/api/recommendation-conversations/<uuid:session_id>/turns/<uuid:turn_id>')
+@conversation_route
+@scoped
+def conversation_turn_status(repo,account,session_id,turn_id):
+    service=conversations(repo)
+    with repo.db:
+        service.session(session_id)
+        turn=service.read_turn(session_id,turn_id)
+        if not turn: return jsonify(error='발화가 없거나 보관기간이 만료됐습니다.'),404
+        return jsonify(service.response(turn))
 
 
 @api.post('/api/recommendations/transcribe')

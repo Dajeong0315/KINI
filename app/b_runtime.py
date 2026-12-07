@@ -352,6 +352,9 @@ def create_app():
         from app.services.lg_kini_repository import enabled
         if enabled():
             page=page.replace('<head>','<head><script>window.KINI_DB_CONTRACT="lg_kini_v2";</script>',1)
+            from app.services.recommendation_conversations import enabled as voice_storage_enabled
+            if voice_storage_enabled():
+                page=page.replace('<head>','<head><script>window.KINI_VOICE_TEXT_STORAGE=true;</script>',1)
         return page
 
     @app.get('/health/live')
@@ -368,7 +371,7 @@ def create_app():
         finally:
             gate.release()
 
-    @app.route('/api/<path:rest>', methods=['GET', 'POST', 'PUT', 'PATCH'])
+    @app.route('/api/<path:rest>', methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
     def dispatch(rest):
         from app.services.lg_kini_repository import enabled
         from app.services.lg_kini_api import permitted_route
@@ -393,6 +396,9 @@ def create_app():
             VOICE_TRANSCRIBE_PATH, VOICE_SPEECH_PATH, '/api/recommendations','/api/recommendations/refine','/api/meal-plans/adjustments','/api/meal-plans/substitutions',
             '/api/external-meals/analyze','/api/external-meals/identify'} or
             bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/substitutions(?:/evidence)?',request.path)))
+        if revised and request.method=='POST' and re.fullmatch(r'/api/recommendation-conversations/[^/]+/turns',request.path):
+            data=request.get_json(silent=True)
+            needs_gate=not isinstance(data,dict) or data.get('action') not in {'cancel','end'}
         dialogue_path=(bool(re.fullmatch(r'/api/cooking-sessions/[^/]+/dialogue',request.path)) if revised else
             bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/dialogue',request.path)))
         if (os.getenv('KINI_COOKING_LOCAL_AI', '0') == '1' and request.method == 'POST'

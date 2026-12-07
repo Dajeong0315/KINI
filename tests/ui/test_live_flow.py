@@ -85,6 +85,53 @@ def request_recommend(page):
     page.locator('body[aria-busy=false]').wait_for()
 
 
+def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,browser_page):
+    base,_=live;page=browser_page;writes=[];sid='10000000-0000-4000-8000-000000000099';saved=[]
+    page.add_init_script('window.KINI_VOICE_TEXT_STORAGE=true')
+    def storage(route):
+        req=route.request;body=req.post_data_json if req.method=='POST' else {}
+        path=req.url.split('/api/recommendation-conversations',1)[1]
+        if req.method=='POST': writes.append(body)
+        if req.method=='POST' and not path:
+            nonlocal sid
+            sid=body['session_id'];value={'session_id':sid,'revision':0,'status':'active'}
+        elif req.method=='POST':
+            value={'session_id':sid,'turn_id':body['turn_id'],'revision':body['base_revision']+1,'action':'refine',
+                'status':'conditions_proposed','question':'20분·브로콜리 변경안','conditions':{
+                    'household_id':1,'participant_ids':[3],'meal_type':'dinner','cook_time_limit_minutes':20,
+                    'purchase_allowed':True,'required_ingredients':['브로콜리'],'featured_ingredients':['브로콜리'],
+                    'excluded_ingredients':[],'nutrition_focus':[]}}
+            saved.append(value)
+        elif req.method=='DELETE': value={'deleted':True,'session_id':sid}
+        elif not path: value={'sessions':[{'id':sid,'started_at':'synthetic date','status':'active'}]}
+        else: value={'session_id':sid,'turns':saved,'messages':[{'role':'user','content':'브로콜리 먹고 싶어'}]}
+        route.fulfill(status=200,json=value)
+    page.route('**/api/recommendation-conversations**',storage)
+    open_recommend(page,base);request_recommend(page)
+    assert writes==[]
+    assert page.get_by_text('원본 음성은 저장하지 않아요.',exact=False).is_visible()
+    page.get_by_role('button',name='대화 기록 저장 시작',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert writes[0]['storage_notice_version']=='voice-text-30d-v1'
+    page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+    page.get_by_label('바꾸고 싶은 점').fill('브로콜리 먹고 싶어')
+    page.get_by_role('button',name='KINI와 조건 조정',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert writes[1]['input_mode']=='text' and writes[1]['base_revision']==0
+    assert page.get_by_text('주재료 중심: 브로콜리',exact=True).is_visible()
+    page.get_by_role('button',name='저장한 대화 이력 조회',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    page.get_by_role('button',name='synthetic date · active · 대화 보기',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert page.get_by_text('나: 브로콜리 먹고 싶어',exact=True).is_visible()
+    assert len(writes)==2
+    page.get_by_role('button',name='이 대화 기록 삭제',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert page.get_by_role('button',name='대화 기록 저장 시작',exact=True).is_visible()
+    page.reload();page.locator('body[aria-busy=false]').wait_for()
+    assert len(writes)==2  # No microphone, model, session creation or execution on reload.
+
+
 def test_family_allergy_summary_distinguishes_confirmed_none_from_unknown(live,browser_page):
     base,_=live
     page=browser_page
@@ -560,6 +607,7 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
 
 @pytest.mark.parametrize('viewport_width', [390, 1280])
 def test_new_family_api_registration_then_existing_mobile_login(live, browser_page, viewport_width):
+    from playwright.sync_api import expect
     base, _ = live
     page = browser_page
     page.set_viewport_size({'width': viewport_width, 'height': 844})
@@ -639,12 +687,12 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     assert select_all.evaluate('(input) => input.indeterminate')
     select_all.press('Space')
     page.locator('body[aria-busy=false]').wait_for()
-    assert select_all.is_checked()
-    assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 3
+    expect(select_all).to_be_checked()
+    expect(page.locator('[data-view=recommend] .member[aria-pressed=true]')).to_have_count(3)
     select_all.press('Space')
     page.locator('body[aria-busy=false]').wait_for()
-    assert not select_all.is_checked()
-    assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == 0
+    expect(select_all).not_to_be_checked()
+    expect(page.locator('[data-view=recommend] .member[aria-pressed=true]')).to_have_count(0)
     assert page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).is_disabled()
     assert not page.evaluate('localStorage.length || sessionStorage.length')
     page.context.clear_cookies()
@@ -1218,3 +1266,90 @@ def test_login_failure_and_completion_http_errors(live, browser_page):
     save_with_error(401)
     page.get_by_role('heading', name='로컬 가구 로그인', exact=True).wait_for()
     assert not page.evaluate('localStorage.length || sessionStorage.length')
+
+
+def test_stored_clarification_disables_confirm_then_accepts_next_condition(live,browser_page):
+    base,_=live;page=browser_page;writes=[];sid=None
+    page.add_init_script('window.KINI_VOICE_TEXT_STORAGE=true')
+    conditions={'household_id':1,'participant_ids':[3],'meal_type':'dinner','cook_time_limit_minutes':20,
+        'purchase_allowed':True,'required_ingredients':[],'featured_ingredients':[],
+        'excluded_ingredients':[],'nutrition_focus':[]}
+    def storage(route):
+        nonlocal sid
+        req=route.request;body=req.post_data_json if req.method=='POST' else {};writes.append(body)
+        path=req.url.split('/api/recommendation-conversations',1)[1]
+        if not path:
+            sid=body['session_id'];route.fulfill(json={'session_id':sid,'revision':0,'status':'active'});return
+        assert body['action']=='refine'  # No invalid confirm request after a clarification.
+        clarification=body['text']=='별로야'
+        if '30' in body['text']: conditions['cook_time_limit_minutes']=30
+        route.fulfill(json={'session_id':sid,'turn_id':body['turn_id'],'revision':body['base_revision']+1,
+            'action':'refine','status':'clarification_required' if clarification else 'conditions_proposed',
+            'question':'어떤 점이 아쉬우세요?' if clarification else '변경안을 확인해 주세요.',
+            'answer':'질문','conditions':conditions,'execution_status':'not_requested'})
+    page.route('**/api/recommendation-conversations**',storage)
+    open_recommend(page,base);request_recommend(page)
+    page.get_by_role('button',name='대화 기록 저장 시작',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    def ask(text):
+        page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+        page.get_by_label('바꾸고 싶은 점').fill(text)
+        page.get_by_role('button',name='KINI와 조건 조정',exact=True).click()
+        page.locator('body[aria-busy=false]').wait_for()
+    ask('20분으로 해줘');ask('별로야')
+    assert page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).is_disabled()
+    ask('30분으로 해줘')
+    assert page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).is_enabled()
+    assert writes[-1]['base_revision']==2
+    assert page.get_by_text('변경안 · 30분',exact=False).is_visible()
+    assert page.get_by_role('button',name='미확인 발화 상태 조회',exact=True).count()==0
+
+
+def test_stored_history_pages_reach_older_session_and_last_turn_then_delete(live,browser_page):
+    base,_=live;page=browser_page;reads=[];deleted=[]
+    page.add_init_script('window.KINI_VOICE_TEXT_STORAGE=true')
+    sessions=[{'id':'20000000-0000-4000-8000-'+str(i).zfill(12),'started_at':'synthetic '+str(i),'status':'ended'} for i in range(31)]
+    def storage(route):
+        from urllib.parse import urlparse,parse_qs
+        req=route.request;url=urlparse(req.url);query=parse_qs(url.query)
+        path=url.path.split('/api/recommendation-conversations',1)[1]
+        if req.method=='DELETE':
+            deleted.append(path[1:]);route.fulfill(json={'deleted':True,'session_id':path[1:]});return
+        assert req.method=='GET';reads.append(req.url)
+        if not path:
+            offset=int(query.get('offset',[0])[0])
+            value={'sessions':sessions[offset:offset+30],'offset':offset,'has_more':offset==0}
+        else:
+            after=int(query.get('after_revision',[0])[0]);revisions=range(1,51) if after==0 else [51]
+            value={'session_id':path[1:],'turns':[{'revision':i,'action':'refine'} for i in revisions],
+                'messages':[{'role':'user','content':'합성 발화 '+str(i)} for i in revisions],'has_more':after==0}
+        route.fulfill(json=value)
+    page.route('**/api/recommendation-conversations**',storage)
+    open_recommend(page,base);request_recommend(page)
+    page.get_by_role('button',name='저장한 대화 이력 조회',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    page.get_by_role('button',name='다음 대화 목록',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert page.get_by_role('button',name='synthetic 30 · ended · 대화 보기',exact=True).is_visible()
+    page.get_by_role('button',name='이전 대화 목록',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert page.get_by_role('button',name='synthetic 0 · ended · 대화 보기',exact=True).is_visible()
+    page.get_by_role('button',name='다음 대화 목록',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    page.get_by_role('button',name='synthetic 30 · ended · 대화 보기',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert page.get_by_text('나: 합성 발화 50',exact=True).is_visible()
+    page.get_by_role('button',name='다음 발화',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert page.get_by_text('나: 합성 발화 51',exact=True).is_visible()
+    page.get_by_role('button',name='이전 발화',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert page.get_by_text('나: 합성 발화 1',exact=True).is_visible()
+    page.get_by_role('button',name='대화 목록으로',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    page.get_by_role('button',name='synthetic 30 · ended · 대화 보기',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    page.get_by_role('button',name='이 대화 기록 삭제',exact=True).click()
+    page.locator('body[aria-busy=false]').wait_for()
+    assert deleted==[sessions[30]['id']]
+    assert any('offset=30' in url for url in reads) and any('after_revision=50' in url for url in reads)
