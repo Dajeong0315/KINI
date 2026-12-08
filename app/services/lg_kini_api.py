@@ -406,22 +406,34 @@ def inventory(repo,account):
     return jsonify(household_id=repo.account_id,items=[{**i,'storage_priority':storage_priority(i)} for i in repo.inventory()])
 
 
+INVENTORY_UNITS = {'g', 'kg', 'ml', 'mL', 'L', 'l', '개', '알', '팩', '봉', '통', '병', '모', '장', '줄기', '송이', '쪽'}
+
+
+def inventory_amount(value, unit):
+    if not isinstance(unit, str) or unit not in INVENTORY_UNITS or type(value) not in (int, float):
+        raise ValueError()
+    return Decimal(str(value))
+
+
 @api.post('/api/data/inventory/stock-in')
 @scoped
 def inventory_stock_in(repo, account):
     from .lg_kini_cooking import receive_inventory
 
     data = payload()
-    if set(data) - {'client_event_id', 'ingredient_id', 'quantity_g', 'expiry_date'}:
+    amount_keys = set(data) - {'client_event_id', 'ingredient_id', 'expiry_date'}
+    if amount_keys not in ({'quantity_g'}, {'quantity', 'unit'}):
         raise ValueError()
-    ingredient_id, quantity = data['ingredient_id'], data['quantity_g']
-    if not isinstance(ingredient_id, str) or not 0 < len(ingredient_id) <= 160 or type(quantity) not in (int, float):
+    ingredient_id = data['ingredient_id']
+    if not isinstance(ingredient_id, str) or not 0 < len(ingredient_id) <= 160:
         raise ValueError()
-    grams = Decimal(str(quantity))
-    if not grams.is_finite() or not 0 < grams <= 1000000:
-        return jsonify(error='입고 중량을 0g보다 크고 1,000,000g 이하로 입력해 주세요.'), 400
+    unit = data.get('unit', 'g')
+    quantity = inventory_amount(data.get('quantity', data.get('quantity_g')), unit)
+    limit = 1000 if unit == 'kg' else 1000000
+    if not quantity.is_finite() or not 0 < quantity <= limit:
+        return jsonify(error=f'입고 수량을 0보다 크고 {limit:,}{unit} 이하로 입력해 주세요.'), 400
     expiry_date = date.fromisoformat(data['expiry_date']) if data.get('expiry_date') is not None else None
-    result = receive_inventory(repo, uid(data['client_event_id']), ingredient_id, grams, expiry_date)
+    result = receive_inventory(repo, uid(data['client_event_id']), ingredient_id, quantity, expiry_date, unit=unit)
     if result is None:
         return jsonify(error='이미 다른 내용으로 처리된 입고 요청이에요. 재고를 다시 조회해 주세요.'), 409
     return jsonify(result)
@@ -441,14 +453,16 @@ def inventory_quantity_update(repo, account, item_id):
     from .lg_kini_cooking import update_inventory_quantity
 
     data = payload()
-    if set(data) != {'quantity'} or type(data['quantity']) not in (int, float):
+    if set(data) - {'quantity', 'unit', 'client_event_id'} or ('client_event_id' in data and 'unit' not in data):
         raise ValueError()
-    quantity = Decimal(str(data['quantity']))
+    quantity = inventory_amount(data['quantity'], data.get('unit', 'g'))
     if not quantity.is_finite() or not 0 < quantity <= 1000000:
         return jsonify(error='수량을 0보다 크고 1,000,000 이하로 입력해 주세요.'), 400
-    if not update_inventory_quantity(repo, item_id, quantity):
-        return jsonify(error='이미 출고 또는 삭제된 재고예요. 재고를 다시 조회해 주세요.'), 409
-    return jsonify(status='saved', inventory_item_id=uid(item_id))
+    request_id = uid(data['client_event_id']) if 'client_event_id' in data else None
+    result = update_inventory_quantity(repo, item_id, quantity, unit=data.get('unit'), request_id=request_id)
+    if result is None:
+        return jsonify(error='재고가 이미 변경됐어요. 재고를 다시 조회해 주세요.'), 409
+    return jsonify(status='saved', inventory_item_id=result)
 
 
 @api.put('/api/data/inventory/items/<uuid:item_id>/storage-class')

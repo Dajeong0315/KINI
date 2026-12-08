@@ -49,6 +49,7 @@
     let submittedMeal = null;
     let incoming = null;
     let outgoing = null;
+    const inventoryUnitChanges = new Map();
     const visionConfirmations = new Map(), visionBusy = new Set();
     let sessionEpoch = 0, reportEpoch = 0, mealPlanEpoch = 0, owner = null, saving = false;
     let dialogueBusy = false;
@@ -177,6 +178,7 @@
       state.substitutions = null;
       incoming = null;
       outgoing = null;
+      inventoryUnitChanges.clear();
     }
     async function login(login_name, password, household_id) {
       if (
@@ -232,6 +234,7 @@
         state.outflows = null;
         incoming = null;
         outgoing = null;
+        inventoryUnitChanges.clear();
         visionConfirmations.clear();
         visionBusy.clear();
         submittedMeal = null;
@@ -1324,9 +1327,22 @@
         invalidate();
         state.inventoryRecipes = { status: "idle" };
       },
-      async updateInventoryQuantity(itemId, quantity) {
+      async updateInventoryQuantity(itemId, quantity, unit) {
         unlocked();
-        await request(`/api/data/inventory/items/${encodeURIComponent(itemId)}`, { quantity }, true, "PATCH");
+        const body = unit === undefined ? { quantity } : { quantity, unit };
+        const changeKey = unit === undefined ? null : JSON.stringify([itemId, body]);
+        if (changeKey) {
+          body.client_event_id = inventoryUnitChanges.get(changeKey) || eventKey();
+          inventoryUnitChanges.set(changeKey, body.client_event_id);
+        }
+        try {
+          await request(`/api/data/inventory/items/${encodeURIComponent(itemId)}`, body, true, "PATCH");
+        } catch (error) {
+          if (changeKey && [400, 401, 403, 404, 409, 422].includes(error.status))
+            inventoryUnitChanges.delete(changeKey);
+          throw error;
+        }
+        if (changeKey) inventoryUnitChanges.delete(changeKey);
         invalidate();
         state.inventoryRecipes = { status: "idle" };
       },
@@ -1469,15 +1485,15 @@
           { name, quantity, unit },
           true,
         );
-        if (!n.ingredient.ingredient_id || n.conversion.quantity_g == null)
+        if (!n.ingredient.ingredient_id)
+          throw new APIError("등록된 식재료 이름을 확인해 주세요.");
+        if (!operating && n.conversion.quantity_g == null)
           throw new APIError(
             "등록된 재료와 실제 중량을 확인해 주세요. 미매칭 재료 등록 API는 아직 없습니다.",
           );
-        if (operating && n.conversion.quantity_status !== 'EXACT')
-          throw new APIError('일반 환산 중량은 확인이 필요해요. 실제 g 중량으로 입고해 주세요.');
         const body = {
           ingredient_id: n.ingredient.ingredient_id,
-          quantity_g: n.conversion.quantity_g,
+          ...(operating ? {quantity, unit} : {quantity_g: n.conversion.quantity_g}),
           expiry_date: expiry_date || null,
         };
         const key = JSON.stringify([name, body]);

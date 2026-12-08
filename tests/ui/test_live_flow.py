@@ -1342,6 +1342,77 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
     add.wait_for(state='hidden')
 
 
+def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    stock = [
+        {'id': f'10000000-0000-4000-8000-00000000000{index}', 'name': name, 'unit': unit,
+         'quantity': quantity, 'quantity_g': grams, 'received_at': '2026-12-06'}
+        for index, (name, quantity, unit, grams) in enumerate([
+            ('달걀', 4, '개', 240), ('우유', 500, 'ml', None), ('당근', 500, 'g', 500),
+            ('물', .75, 'L', None),
+        ], 2)
+    ]
+    replies = {
+        'auth/login': {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800},
+        f'households/{account}': {'id': account, 'name': '합성 가구', 'members': []},
+        'inventory/normalize': {'ingredient': {'ingredient_id': 'ingredient:tofu'}, 'conversion': {'quantity_g': None}},
+    }
+    additions, edits = [], []
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path == 'data/inventory':
+            route.fulfill(json={'items': stock})
+        elif path == 'data/inventory/stock-in':
+            body = route.request.post_data_json
+            additions.append(body)
+            stock.append({'id': '10000000-0000-4000-8000-000000000008', 'name': '두부',
+                          'quantity': body['quantity'], 'unit': body['unit'], 'quantity_g': None})
+            route.fulfill(json={'status': 'applied', 'inventory_item_id': stock[-1]['id']})
+        elif route.request.method == 'PATCH':
+            body = route.request.post_data_json
+            edits.append(body)
+            item = next(item for item in stock if path.endswith('/' + item['id']))
+            item.update(quantity=body['quantity'], unit=body['unit'], quantity_g=None)
+            route.fulfill(json={'status': 'saved', 'inventory_item_id': item['id']})
+        else:
+            route.fulfill(status=401 if path == 'auth/session' else 200, json=replies.get(path, {}))
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(base + '/fridge#inventory')
+    sign_in(page)
+    page.get_by_role('button', name='상세보기', exact=True).click()
+    table = page.get_by_role('table', name='보유 식재료 목록')
+    for amount in ('4개', '500ml', '500g', '0.75L'):
+        expect(table.locator('td[data-label="수량"]', has_text=amount)).to_have_text(amount)
+
+    page.get_by_role('button', name='당근 수정', exact=True).click()
+    dialog = page.get_by_role('dialog')
+    assert dialog.locator('.scenario-field > span').all_text_contents() == ['식재료명', '보관일', '단위', '수량']
+    expect(dialog.get_by_label('단위', exact=True)).to_have_value('g')
+    dialog.get_by_label('수량', exact=True).fill('2.5')
+    dialog.get_by_label('단위', exact=True).select_option('개')
+    dialog.get_by_role('button', name='변경 저장').click()
+    expect(table.locator('td[data-label="수량"]', has_text='2.5개')).to_have_text('2.5개')
+    assert len(edits) == 1 and (edits[0]['quantity'], edits[0]['unit']) == (2.5, '개')
+    assert edits[0]['client_event_id']
+
+    page.get_by_role('button', name='+ 식재료 추가', exact=True).click()
+    dialog.get_by_label('등록할 정확한 재료명').fill('두부')
+    dialog.get_by_label('수량', exact=True).fill('2')
+    dialog.get_by_label('단위', exact=True).select_option('모')
+    dialog.get_by_role('checkbox', name='재료명·수량·단위를 확인했습니다').check()
+    dialog.get_by_role('button', name='입고 확정').click()
+    expect(table.locator('td[data-label="수량"]', has_text='2모')).to_have_text('2모')
+    assert len(additions) == 1 and (additions[0]['quantity'], additions[0]['unit']) == (2, '모')
+    assert 'quantity_g' not in additions[0]
+
+
 def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live, browser_page):
     base, _ = live
     page = browser_page
@@ -1375,7 +1446,7 @@ def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live,
     page.goto(base + '/fridge#inventory')
     sign_in(page)
     page.get_by_role('button', name='상세보기', exact=True).click()
-    row = page.get_by_role('row').filter(has_text='120 g')
+    row = page.get_by_role('row').filter(has_text='120g')
     remove = row.get_by_role('button', name='양배추 삭제', exact=True)
     dialog = page.get_by_role('dialog', name='식재료 삭제 확인')
     confirm = dialog.get_by_role('button', name='재고에서 삭제', exact=True)
@@ -1390,7 +1461,7 @@ def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live,
     confirm.click()
     row.wait_for(state='hidden')
     assert delete_calls == [f'data/inventory/items/{targets[0]}'] * 2
-    assert page.get_by_role('row').filter(has_text='40 g').is_visible()
+    assert page.get_by_role('row').filter(has_text='40g').is_visible()
     page.get_by_text('양배추 재고를 삭제했어요.').wait_for()
 
 

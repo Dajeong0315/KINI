@@ -147,6 +147,7 @@ def materialize(repo, draft, capture):
 
 def deduct_known_usage(repo, identifier, review, request_id):
     """Reuse A's atomic journal; never infer weight for count/unknown stock."""
+    grams_per_unit = {'g': 1, 'kg': 1000}
     # This uses the same lock order as A's apply_inventory_event.
     repo.db.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))', (repo.account_id,))
     prior = repo.db.execute("SELECT id FROM kini_private.inventory_events WHERE account_id=? AND cooking_session_id=? AND status='applied'",
@@ -169,19 +170,26 @@ def deduct_known_usage(repo, identifier, review, request_id):
     changes, pending = [], []
     for usage in review['usage']:
         amount = usage['quantity_g']
-        available = [r for r in lots if r['ingredient_id'] == usage['ingredient_id'] and r['unit'] == 'g' and number(r['quantity']) is not None]
-        if amount is None or not usage.get('inventory_exact', True) or sum(float(r['quantity']) for r in available) + 1e-6 < amount:
+        available = [r for r in lots if r['ingredient_id'] == usage['ingredient_id'] and
+                     r['unit'] in grams_per_unit and obj(r.get('weight_info')).get('status') != 'estimated' and
+                     number(r['quantity']) is not None]
+        available_grams = sum(Decimal(str(r['quantity'])) * grams_per_unit[r['unit']] for r in available)
+        remaining = Decimal(str(amount)) if amount is not None else None
+        if remaining is None or not usage.get('inventory_exact', True) or available_grams + Decimal('0.000001') < remaining:
             pending.append({'ingredient_id': usage['ingredient_id'], 'reason': 'usage_or_stock_quantity_unconfirmed'})
             continue
         for lot in available:
-            used = min(amount, float(lot['quantity']))
+            balance = Decimal(str(lot['quantity']))
+            factor = grams_per_unit[lot['unit']]
+            used = min(remaining, balance * factor)
             if used > 0:
-                before = float(lot['quantity']); after = before - used
+                before = float(balance)
+                after = float(balance - used / factor)
                 changes.append({'id': str(uuid4()), 'inventory_item_id': uid(lot['id']), 'ingredient_id': usage['ingredient_id'],
-                                'unit': 'g', 'before': before, 'after': after,
+                                'unit': lot['unit'], 'before': before, 'after': after,
                                 'delta': float(Decimal(str(after)) - Decimal(str(before)))})
                 lot['quantity'] = after
-                amount -= used
+                remaining -= used
     if not changes:
         return [], pending
     event = repo.db.execute("""SELECT kini_private.apply_inventory_event(

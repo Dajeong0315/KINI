@@ -75,6 +75,8 @@
   }
   const note = (t) => node("p", t, "data-note");
   const ingredientNumber = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
+  const inventoryNumber = new Intl.NumberFormat("ko-KR", { maximumSignificantDigits: 21 });
+  const inventoryUnits = ['g', 'kg', 'ml', 'L', '개', '알', '팩', '봉', '통', '병', '모', '장', '줄기', '송이', '쪽'];
   const smallerIngredientUnits = { kg: "g", L: "mL", l: "mL" };
   function ingredientAmount(value, unit = "g", separator = "") {
     if (!Number.isFinite(value)) return "분량 미확인";
@@ -86,6 +88,9 @@
     if (value > 0 && value < 1) return `1${suffix} 미만`;
     if (value < 0 && value > -1) return `1${suffix} 미만 감소`;
     return ingredientNumber.format(value) + suffix;
+  }
+  function storedInventoryAmount(item) {
+    return Number.isFinite(item.quantity) ? inventoryNumber.format(item.quantity) + (item.unit || '') : "수량 미확인";
   }
   const connectionLabels = {
     pending: "연동 예정", insufficient: "데이터 부족", empty: "데이터 없음",
@@ -1900,7 +1905,7 @@
       const details = node("dl", undefined, "readout");
       details.append(
         node("dt", "식재료"), node("dd", formatIngredientName(item.name)),
-        node("dt", "보유 수량"), node("dd", item.quantity_g != null
+        node("dt", "보유 수량"), node("dd", operating ? storedInventoryAmount(item) : item.quantity_g != null
           ? ingredientAmount(item.quantity_g, "g", " ") : ingredientAmount(item.quantity, item.unit, " ")),
         node("dt", "보관일"), node("dd", storage?.date || "미확인"),
       );
@@ -1919,19 +1924,24 @@
     const form = node("form");
     const editor = node("div", undefined, "scenario-controls");
     const name = field("식재료명", { value: formatIngredientName(item.name) });
-    const quantity = field(`수량 (${operating ? item.unit : "g"})`, {
+    const quantity = field(operating ? "수량" : "수량 (g)", {
       type: "number", min: 0, max: 1000000, step: "any",
       value: (operating ? item.quantity : item.quantity_g) ?? "",
     });
+    const unitOptions = inventoryUnits.includes(item.unit) || !item.unit ? inventoryUnits : [...inventoryUnits, item.unit];
+    const unit = field("단위", {value: item.unit || 'g', options: unitOptions.map(value => [value, value])});
     const received = field("보관일", { value: storage?.date || "미확인" });
     name.input.readOnly = received.input.readOnly = true;
     quantity.input.readOnly = !canWrite;
+    unit.input.disabled = !canWrite;
     quantity.input.required = true;
     const save = button("변경 저장", () => {}, "primary");
     save.type = "submit";
     save.disabled = !canWrite;
     footer.append(save);
-    editor.append(name.wrap, quantity.wrap, received.wrap);
+    editor.append(name.wrap);
+    if (operating) editor.append(received.wrap, unit.wrap, quantity.wrap);
+    else editor.append(quantity.wrap, received.wrap);
     form.append(editor);
     if (!operating) form.append(connectionState("pending", "기존 재고 수정은 연동 예정이에요."));
     form.append(footer);
@@ -1941,7 +1951,8 @@
       run(async () => {
         const value = quantity.input.valueAsNumber;
         if (!(value > 0)) throw new Error("수량은 0보다 크게 입력해 주세요. 재고를 없애려면 삭제를 선택해 주세요.");
-        await api.updateInventoryQuantity(item.id, value);
+        const nextUnit = unit.input.value !== item.unit ? unit.input.value : undefined;
+        await api.updateInventoryQuantity(item.id, value, nextUnit);
         closeDialog();
         inventoryMessage = `${item.displayName} 재고 수량을 변경했어요.`;
         await api.inventory();
@@ -2025,11 +2036,13 @@
     openDialog("재고 질문", note("로그인한 가구의 등록된 재고 수량과 보관일을 조회합니다."), form, answer);
   }
   function openInventoryForm() {
+    const operating = window.KINI_DB_CONTRACT === "lg_kini_v2";
+    const units = operating ? inventoryUnits : ['g', 'kg'];
     const form = node("form"),
       name = field("등록할 정확한 재료명"),
-      qty = field("측정 중량", { type: "number", min: 0.001, max: 1000000, step: "any" }),
-      unit = field("단위", { value: "g", options: [["g", "g"], ["kg", "kg"]] }),
-      confirm = checkbox("재료명·실제 중량을 확인했습니다"),
+      qty = field(operating ? "수량" : "측정 중량", { type: "number", min: 0.001, max: 1000000, step: "any" }),
+      unit = field("단위", { value: "g", options: units.map(value => [value, value]) }),
+      confirm = checkbox(operating ? "재료명·수량·단위를 확인했습니다" : "재료명·실제 중량을 확인했습니다"),
       save = button("입고 확정", () => {}, "primary");
     save.type = "submit";
     name.input.required = qty.input.required = confirm.input.required = true;
@@ -2184,7 +2197,7 @@
       const row = node("tr");
       const name = node("td", item.displayName, "item-name");
       const category = node("td", inventoryCategory(item.category) || "미제공");
-      const stockAmount = item.quantity_g == null
+      const stockAmount = window.KINI_DB_CONTRACT === "lg_kini_v2" ? storedInventoryAmount(item) : item.quantity_g == null
         ? (lgKini ? `${ingredientAmount(item.quantity, item.unit, " ")} · 중량 미확인` : "중량 미확인")
         : ingredientAmount(item.quantity_g, "g", " ");
       const quantity = node("td", stockAmount);

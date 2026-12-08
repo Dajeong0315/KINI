@@ -309,17 +309,19 @@ def test_unlinked_A_outflow_is_not_deducted_again(http,db,monkeypatch):
     assert not events and pending[0]['reason']=='unlinked_A_stock_out_requires_reconciliation'
 
 
-def test_decimal_inventory_balance_matches_postgres_json_constraint(http,db,monkeypatch):
+@pytest.mark.parametrize('unit, balance, expected', [('g', .3, .2), ('kg', .003, .0029)])
+def test_decimal_inventory_balance_matches_postgres_json_constraint(http,db,monkeypatch,unit,balance,expected):
     from decimal import Decimal
     from app.services.lg_kini_cooking_review import deduct_known_usage
     client,headers=http;cooking=seed_cooking(db,client,headers)
     stock=str(uuid4());event=str(uuid4());original=db.execute
     db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit) VALUES (?,?,?,?,?,?)',
-        (stock,ACCOUNT,'ingredient:bean','콩',.3,'g'))
+        (stock,ACCOUNT,'ingredient:bean','콩',balance,unit))
     def execute(sql,params=()):
         if 'pg_advisory_xact_lock' in sql:return original('SELECT 1')
         if 'apply_inventory_event' in sql:
             line=json.loads(params[-1])[0]
+            assert (line['unit'], line['after']) == (unit, expected)
             assert Decimal(str(line['after']))==Decimal(str(line['before']))+Decimal(str(line['delta']))
             return original('SELECT ? AS event_id',(event,))
         return original(sql,params)

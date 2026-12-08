@@ -200,10 +200,13 @@ def event_create(repo,data):
     return {'event_id':identifier,'status':'pending','requires_confirmation':True}
 
 
-def receive_inventory(repo, request_id, ingredient_id, grams, expiry_date):
+def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *, unit='g'):
+    amount = str(quantity.normalize())
+    # Preserve fingerprints for clients retrying the original quantity_g request.
+    quantity_key = {'quantity_g': amount} if unit == 'g' else {'quantity': amount, 'unit': unit}
     fingerprint = digest({
         'action': 'stock_in', 'ingredient_id': ingredient_id,
-        'quantity_g': str(grams.normalize()),
+        **quantity_key,
         'expiry_date': expiry_date.isoformat() if expiry_date else None,
     })
     with repo.db:
@@ -230,18 +233,18 @@ def receive_inventory(repo, request_id, ingredient_id, grams, expiry_date):
         repo.db.execute(
             """INSERT INTO kini_private.inventory_items
                    (id,account_id,ingredient_id,name,quantity,unit,expires_on,received_at,fridge_id)
-               VALUES (?,?,?,?,0,'g',?,CURRENT_TIMESTAMP,?)""",
-            (item_id, repo.account_id, ingredient_id, ingredient['name'], expiry_date, fridge_id),
+               VALUES (?,?,?,?,0,?,?,CURRENT_TIMESTAMP,?)""",
+            (item_id, repo.account_id, ingredient_id, ingredient['name'], unit, expiry_date, fridge_id),
         )
         event = repo.db.execute(
             """SELECT kini_private.apply_inventory_event(
                 ?::uuid,?::uuid,?,'stock_in','manual',NULL,
                 jsonb_build_array(jsonb_build_object(
-                    'id',?::text,'inventory_item_id',?::text,'ingredient_id',?::text,'unit','g',
+                    'id',?::text,'inventory_item_id',?::text,'ingredient_id',?::text,'unit',?::text,
                     'before',0,'after',?::numeric,'delta',?::numeric
                 ))
             ) AS event_id""",
-            (repo.account_id, request_id, fingerprint, str(uuid4()), item_id, ingredient_id, grams, grams),
+            (repo.account_id, request_id, fingerprint, str(uuid4()), item_id, ingredient_id, unit, quantity, quantity),
         ).fetchone()
         return {'status': 'applied', 'inventory_item_id': item_id, 'event_id': uid(event['event_id'])}
 
@@ -251,7 +254,7 @@ def lock_inventory_item(repo, item_id):
     # Match the inventory journal's lock order before reading the balance.
     repo.db.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))', (repo.account_id,))
     item = repo.db.execute(
-        '''SELECT quantity,unit FROM kini_private.inventory_items
+        '''SELECT quantity,unit,weight_info FROM kini_private.inventory_items
            WHERE account_id=? AND id=? FOR UPDATE''', (repo.account_id, item_id),
     ).fetchone()
     if not item:
@@ -283,14 +286,63 @@ def remove_inventory_item(repo, identifier):
         adjust_inventory_quantity(repo, item_id, item, 0, 'inventory_removal')
 
 
-def update_inventory_quantity(repo, identifier, quantity):
+def replace_inventory_unit(repo, item_id, item, quantity, unit, request_id, fingerprint):
+    # Move the balance to a new lot so applied events keep their original unit.
+    replacement = str(uuid4())
+    weight_info = {'status': 'unknown', 'grams': None}
+    capacity = obj(item['weight_info']).get('package_capacity')
+    if capacity is not None:
+        weight_info['package_capacity'] = capacity
+    repo.db.execute('''INSERT INTO kini_private.inventory_items
+            (id,account_id,ingredient_id,name,quantity,unit,weight_info,expires_on,
+             storage_location,received_at,opened_at,fridge_id)
+        SELECT ?,account_id,ingredient_id,name,0,?,?::jsonb,expires_on,
+             storage_location,received_at,opened_at,fridge_id
+        FROM kini_private.inventory_items WHERE account_id=? AND id=?''',
+        (replacement, unit, json.dumps(weight_info), repo.account_id, item_id))
+    repo.db.execute(
+        """SELECT kini_private.apply_inventory_event(
+            ?::uuid,?::uuid,?,'adjust','manual',NULL,
+            jsonb_build_array(
+                jsonb_build_object('id',?::text,'inventory_item_id',?::text,'unit',?::text,
+                    'before',?::numeric,'after',0,'delta',?::numeric,'reason','inventory_unit_correction'),
+                jsonb_build_object('id',?::text,'inventory_item_id',?::text,'unit',?::text,
+                    'before',0,'after',?::numeric,'delta',?::numeric,'reason','inventory_unit_correction')
+            ))""",
+        (repo.account_id, request_id, fingerprint,
+         str(uuid4()), item_id, item['unit'], item['quantity'], -item['quantity'],
+         str(uuid4()), replacement, unit, quantity, quantity),
+    )
+    settings = obj(repo.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',
+                                   (repo.account_id,)).fetchone()['settings'])
+    overrides = obj(settings.get('inventory_storage_classes'))
+    if item_id in overrides:
+        overrides[replacement] = overrides[item_id]
+        repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                        (json.dumps(settings), repo.account_id))
+    return replacement
+
+
+def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_id=None):
     item_id = uid(identifier)
     with repo.db:
         item = lock_inventory_item(repo, item_id)
+        if unit is not None and unit != item['unit']:
+            key = request_id or str(uuid4())
+            fingerprint = digest({'item': item_id, 'quantity': str(quantity.normalize()), 'unit': unit})
+            prior = repo.db.execute('''SELECT payload_hash,event_type,status,items FROM kini_private.inventory_events
+                WHERE account_id=? AND request_key=?''', (repo.account_id, key)).fetchone()
+            if prior:
+                if (prior['payload_hash'], prior['event_type'], prior['status']) == (fingerprint, 'adjust', 'applied'):
+                    return uid(obj(prior['items'], list)[1]['inventory_item_id'])
+                return None
+            if item['quantity'] > 0:
+                return replace_inventory_unit(repo, item_id, item, quantity, unit, key, fingerprint)
+            return None
         if item['quantity'] <= 0:
-            return False
+            return None
         adjust_inventory_quantity(repo, item_id, item, quantity, 'inventory_quantity_correction')
-        return True
+        return item_id
 
 
 def confirm_event(repo,identifier,data):
