@@ -9,8 +9,8 @@
   margin-bottom: 7px;
 }
 .heading-row .data-note { margin-top: 7px; font-size: .98rem; }
-.grid-two, .menu-grid, .family-grid { display: grid; gap: 16px; }
-.grid-two, .menu-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid-two, .family-grid { display: grid; gap: 16px; }
+.grid-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .family-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .card, .options {
   min-width: 0;
@@ -432,14 +432,41 @@
 .options > summary { margin-top: 0; }
 .card .options { box-shadow: none; padding: 7px 12px; }
 .options .scenario-controls { padding-bottom: 7px; }
-.recommendation-results { display: grid; gap: 16px; }
+.recommendation-results { display: grid; gap: 16px; container: recommendation-results / inline-size; }
 .inventory-recipe-section { display: block; }
 .inventory-recipe-results { display: grid; gap: 12px; justify-items: start; }
-.recommendation-notice { display: grid; gap: 8px; }
-.recommendation-notice > .quality-labels { margin-top: 2px; }
-.recommendation-notice > .inline-warning { padding-block: 7px; font-size: .91rem; }
 .recommendation-notice .scenario-status button { margin-left: 10px; }
 .recommendation-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.recommendation-card-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+@container recommendation-results (min-width: 480px) {
+  .recommendation-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container recommendation-results (min-width: 700px) {
+  .recommendation-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.recommendation-card-grid .recipe-option { padding: clamp(14px, 2cqi, 22px); gap: 12px; }
+.recommendation-card-heading {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.recommendation-card-heading h3 { font-size: clamp(1.13rem, 2.3cqi, 1.35rem); line-height: 1.3; }
+.recommendation-card-heading .badge { flex: none; }
+.recommendation-card-grid .public-recipe-photo {
+  display: block;
+  aspect-ratio: 3 / 2;
+  max-height: none;
+  object-fit: cover;
+}
+.recommendation-card-grid .nutrient-grid { gap: 6px; }
+.recommendation-card-grid .nutrient-grid > div { padding: 8px; }
 .menu-voice-toggle[aria-pressed="true"]:not(:disabled) { background: var(--selected); border-color: var(--gold-edge); }
 .voice-transcript { padding: 12px 14px; border: 1px solid var(--gold-edge); border-radius: 12px; background: var(--selected); color: var(--ink); }
 .voice-transcript strong { color: var(--brown); font-size: .85rem; }
@@ -458,7 +485,6 @@
 .menu-voice-icon::before, .menu-voice-icon::after { content: ""; position: absolute; border: 1.5px solid currentColor; }
 .menu-voice-icon::before { inset: 0 6px 7px; border-radius: 5px; }
 .menu-voice-icon::after { inset: 6px 3px 3px; border-top: 0; border-radius: 0 0 8px 8px; }
-.section-title + .menu-grid { margin-top: -7px; }
 [data-view="cook"] form, [data-view="record"] form { display: grid; gap: 10px; }
 [data-view="cook"] form button, [data-view="record"] form button { justify-self: start; }
 .inventory-card-heading {
@@ -490,11 +516,69 @@
 }
 .inventory-toolbar, .inventory-list { width: 100%; }
 .inventory-list { container: inventory-results / inline-size; }
-.inventory-toolbar { display: grid; gap: 12px; }
-.inventory-toolbar .filter {
+.inventory-toolbar { display: grid; gap: 8px; }
+.inventory-search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.inventory-search { position: relative; }
+.inventory-search input { padding-inline-start: 36px; }
+.inventory-search::before, .inventory-search::after {
+  content: "";
+  position: absolute;
+  color: var(--muted);
+  pointer-events: none;
+}
+.inventory-search::before {
+  inset-inline-start: 13px;
+  top: calc(50% - 7px);
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+.inventory-search::after {
+  inset-inline-start: 22px;
+  top: calc(50% + 2px);
+  width: 6px;
+  height: 1.5px;
+  background: currentColor;
+  transform: rotate(45deg);
+}
+.inventory-category > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  list-style: none;
+  padding: 8px 12px;
+  border: 1px solid var(--control-line);
+  border-radius: 10px;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+.inventory-category > summary::-webkit-details-marker { display: none; }
+.inventory-category > summary::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.inventory-category[open] > summary {
+  background: var(--selected);
+  border-color: var(--gold-edge);
+}
+.inventory-category[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+.inventory-category .filter {
   min-height: 38px;
   padding: 6px 11px;
-  border-radius: 10px;
+  border-radius: 999px;
+  font-size: .9rem;
 }
 .inventory-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
 .inventory-table th, .inventory-table td { padding: 10px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; vertical-align: middle; }
@@ -643,7 +727,7 @@
 }
 @container device-layout (max-width: 760px) {
   .view { gap: 14px; }
-  .grid-two, .menu-grid { grid-template-columns: minmax(0, 1fr); }
+  .grid-two { grid-template-columns: minmax(0, 1fr); }
   .heading-row { align-items: start; gap: 8px; }
   .heading-row .data-note { font-size: .91rem; }
 }
@@ -669,7 +753,7 @@
   .energy-progress .nutrition-track { grid-row: 2; grid-column: 1 / -1; }
 }
 @media (min-width: 700px) and (max-width: 1100px) and (orientation: portrait) {
-  .app-shell[data-device="fridge"] :is(.grid-two, .menu-grid) {
+  .app-shell[data-device="fridge"] .grid-two {
     grid-template-columns: minmax(0, 1fr);
   }
   .app-shell[data-device="fridge"] .home-summary .member-buttons {

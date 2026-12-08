@@ -281,6 +281,67 @@ def test_weighted_portions_leftover_and_personal_exclusion(db):
     assert result['usage'][0]['quantity_g']==200
 
 
+def test_published_nutrition_uses_deltas_for_changed_ingredients(http, db):
+    client, headers = http
+    salt = 'ingredient:salt'
+    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)', (salt, '소금', 'seasoning', json.dumps({
+        '기준량': 100, '기준단위': 'g', '열량_kcal': 0, '단백질_g': 0, '나트륨_mg': 40000,
+    }), '{}', 'ambient'))
+    db.execute('UPDATE public.recipes SET ingredients=?', (json.dumps([
+        {'식자재ID': 'ingredient:bean', '이름': '콩', '중량_g': 200},
+        {'식자재ID': salt, '이름': '소금', '원문': '소금 약간'},
+    ]),))
+    draft = seed_cooking(db, client, headers)
+    repo = Repository(db, ACCOUNT)
+    capture = Capture(phase='review', participant_ids=[PERSON], leftover_ratio=.5, leftover_declared=True)
+    capture.changes = [Change(ingredient_id=salt, operation='add', quantity=.5, unit='g')]
+    added = materialize(repo, draft, capture)['portions'][0]
+    assert added['nutrition_source'] == 'published_recipe_adjusted'
+    assert added['nutrition']['energy_kcal'] == 100 and added['nutrition']['sodium_mg'] == 125
+    assert added['nutrition']['protein_g'] == 10 and added['nutrition']['fat_g'] is None
+    assert next(line for line in added['ingredients'] if line['ingredient_id'] == salt)['quantity_g'] is None
+
+    capture.changes = [Change(ingredient_id='ingredient:bean', operation='set', quantity=80, unit='g')]
+    changed = materialize(repo, draft, capture)['portions'][0]
+    assert changed['nutrition']['energy_kcal'] == 90 and changed['nutrition']['sodium_mg'] == 25
+
+    capture.changes = [Change(ingredient_id=salt, operation='exclude')]
+    excluded = materialize(repo, draft, capture)['portions'][0]
+    assert excluded['nutrition']['energy_kcal'] == 100 and excluded['nutrition']['sodium_mg'] is None
+
+
+@pytest.mark.parametrize('changes_recorded, saved_weight, expected', [(False, 100, 100), (True, 100, None), (False, 80, None)])
+def test_legacy_meal_fills_only_pending_unmodified_recipe_values(http, db, changes_recorded, saved_weight, expected):
+    from app.services.lg_kini_cooking_review import KEY
+    from app.services.lg_kini_repository import meal_snapshot
+
+    client, headers = http
+    draft = seed_cooking(db, client, headers)
+    original_lines = draft['ingredients']
+    saved_lines = deepcopy(original_lines)
+    saved_lines[0][KEY] = {'changes': [{}] if changes_recorded else []}
+    db.execute("UPDATE kini_private.cooking_sessions SET status='completed',ingredients=? WHERE id=?",
+               (json.dumps(saved_lines), draft['id']))
+    item = meal_snapshot(str(uuid4()), draft['menu_name'], .5, 'servings', {'fat_g': 1.5},
+                         recipe_ref=draft['recipe_ref'], basis={'source': 'previous_calculation'})
+    migrated = [{**original_lines[0], 'ingredient_id': 'ingredient:renamed-bean', 'quantity_g': saved_weight}]
+    item.update(cooking_session_id=draft['id'], ingredients=migrated,
+                estimate={'ratio': 1, 'leftover_ratio': .5, 'policy_version': 'cooking-profile-estimate-v1'})
+    record_id = str(uuid4())
+    stored = json.dumps([item])
+    db.execute('''INSERT INTO kini_private.meals(id,account_id,member_id,meal_date,meal_slot,status,items)
+        VALUES (?,?,?,'2026-12-08','dinner','confirmed',?)''', (record_id, ACCOUNT, PERSON, stored))
+    db.execute("UPDATE public.recipes SET nutrition='{}'")
+    reply = client.get('/api/meal-records/' + record_id, headers=headers)
+    assert reply.status_code == 200
+    totals = reply.json['nutrition_totals']
+    assert totals['energy_kcal'] == expected
+    assert totals['fat_g'] == 1.5
+    assert reply.json['items'][0]['estimate'].get('nutrition_source') == (
+        None if expected is None else 'published_recipe_fallback')
+    assert db.execute('SELECT items FROM kini_private.meals WHERE id=?', (record_id,)).fetchone()[0] == stored
+
+
 @pytest.mark.parametrize('text',['설탕 넣자','설탕 더 넣어','설탕 넣으면 어때?','요리 끝났어?'])
 def test_suggestions_and_question_shaped_completion_do_not_change_state(context,text):
     start=turn(context)

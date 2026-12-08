@@ -1,6 +1,7 @@
 """Presentation of v2 per-profile meal snapshots; missing is never zero."""
 from datetime import timedelta
 from .lg_kini_catalog_meals import external_records, measured_records
+from .lg_kini_cooking_review import legacy_recipe_estimate
 from .lg_kini_repository import obj,number,uid,meal_nutrition,WEEK_NUTRIENTS
 from .meal_reporting import _sum
 from .nutrition_targets import profile_goals
@@ -9,7 +10,8 @@ from .nutrition_targets import profile_goals
 def hydrate(repo,row,people=None):
     row=dict(row); people=people or {p['id']:p for p in repo.members()}
     mid=uid(row['member_id']); person=people.get(mid,{})
-    raw_items=obj(row['items'],list); items=[]
+    raw_items = [legacy_recipe_estimate(repo, item) for item in obj(row['items'], list)]
+    items = []
     for item in raw_items:
         values=meal_nutrition([item])
         items.append({**item,'quantity_type':'ratio' if item.get('quantity_type')=='whole_recipe_ratio' else item.get('quantity_type'),'member_id':mid,'member_name':person.get('name',''),

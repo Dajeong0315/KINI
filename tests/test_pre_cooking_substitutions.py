@@ -159,6 +159,40 @@ def test_research_preview_start_and_replay_use_one_consistent_plan(setup,db):
     assert evidence['verified_claims'] and evidence['popularity']=='not_measured'
 
 
+def test_confirmed_alternative_nutrition_survives_review_and_meal_save(setup, db):
+    client, headers, rid, *_ = setup
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',
+               (json.dumps({'habitual_servings': 1}), PERSON))
+    plan = preview(setup)
+    created = client.post('/api/cooking-sessions', headers=headers, json={
+        'recommendation_request_id': rid, 'recipe_id': 'recipe:shrimp', 'confirmed': True,
+        'confirmation_token': plan['confirmation_token'],
+    })
+    assert created.status_code == 201, created.json
+    path = f"/api/cooking-sessions/{created.json['id']}"
+    state = client.post(path + '/dialogue', headers=headers, json={
+        'request_id': 'start', 'purpose': 'change_tracking', 'action': 'start',
+    }).json['state']
+    state = client.post(path + '/dialogue', headers=headers, json={
+        'request_id': 'end', 'purpose': 'change_tracking', 'action': 'complete', 'state': state,
+    }).json['state']
+    saved = client.post(path + '/review', headers=headers, json={
+        'confirmed': True, 'request_id': str(uuid4()), 'context_version': state['context_version'],
+        'capture': state['capture'],
+    })
+    assert saved.status_code == 200, saved.json
+    portion = saved.json['review']['portions'][0]
+    assert portion['nutrition'] == plan['nutrition_per_serving']
+    assert portion['nutrition_source'] == 'confirmed_cooking_plan'
+    meal = client.post(path + '/eat', headers=headers, json={
+        'confirmed': True, 'request_id': str(uuid4()), 'eaten_at': '2026-12-08T12:00:00+09:00',
+    })
+    assert meal.status_code == 201, meal.json
+    record = client.get('/api/meal-records/' + meal.json['record_ids'][0], headers=headers).json
+    assert record['nutrition_totals']['energy_kcal'] == plan['nutrition_per_serving']['energy_kcal']
+    assert record['items'][0]['estimate']['nutrition_source'] == 'confirmed_cooking_plan'
+
+
 @pytest.mark.parametrize('change',['allergy','profile','recipe','inventory','required','servings'])
 def test_changed_context_or_additional_allergy_invalidates_confirmation(setup,db,change):
     client,headers,rid,*_=setup
