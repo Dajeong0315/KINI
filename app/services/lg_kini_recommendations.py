@@ -111,6 +111,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
         if req.get('desired_menu') and canonical(req['desired_menu']) not in canonical(recipe['name']): continue
         conflicts = mentioned_allergies(recipe, ingredients, allergies) if allergies else []
         reasons = ['등록된 알레르기 재료: ' + ', '.join(conflicts)] if conflicts else []
+        if recipe.get('servings_status') == 'needs_review':
+            reasons.append('레시피 인분·재료량 재검토 필요')
         names=[i['name'] for i in recipe['ingredients'] if isinstance(i['name'],str)]
         nutrition=dict(recipe['nutrition']); basis=recipe['nutrition_basis']
         if basis['unit']!='serving' or not basis['amount']:
@@ -166,6 +168,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
             storage_age_days=inventory['storage_age_days'],history_known=bool(memory['recent_recipe_counts']),
             menu_role={'밥':'main','일품':'main','반찬':'side','국&찌개':'soup'}.get(recipe['category'],'other'))
         warnings=[]
+        if recipe.get('servings_status') == 'estimated': warnings.append('재료량 기반 추정 인분입니다.')
         if recipe['cook_time_status']=='estimated': warnings.append('DB에 등록된 추정 조리 시간입니다.')
         if nutrition['fiber_g'] is None: warnings.append('식이섬유 값 또는 전체 재료 환산이 없어 식이섬유 비교는 보류합니다.')
         if inventory['status']!='complete': warnings.append('인분·보유 중량 확인이 필요합니다.')
@@ -174,6 +177,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
             'cook_time_minutes':minutes,'cook_time_status':recipe['cook_time_status'],
             'nutrition_per_serving':nutrition,'ingredients_text':recipe['ingredients_text'],
             'ingredients':recipe['ingredients'],'steps':recipe['steps'],'servings':recipe['servings'],
+            **{k:recipe.get(k) for k in ('servings_status','estimated_weight_per_serving_g','weight_estimate_status','weight_estimate_confidence','weight_estimate_basis')},
             'stock_status':inventory['status'],'purchase_missing_g':None,'inventory_usage':[],
             'storage_priority':inventory['storage'],'required_ingredients_verified':True,'ranking_facts':facts,
             'featured_ingredient_evidence':featured,

@@ -12,7 +12,7 @@ def hydrate(repo,row,people=None):
     raw_items=obj(row['items'],list); items=[]
     for item in raw_items:
         values=meal_nutrition([item])
-        items.append({**item,'member_id':mid,'member_name':person.get('name',''),
+        items.append({**item,'quantity_type':'ratio' if item.get('quantity_type')=='whole_recipe_ratio' else item.get('quantity_type'),'member_id':mid,'member_name':person.get('name',''),
             'servings':number(item.get('quantity')) if item.get('quantity_type')=='servings' else None,
             'nutrition':values,'data_quality':'recorded' if all(values[k] is not None for k in WEEK_NUTRIENTS[:5]) else 'incomplete'})
     return {'record_id':uid(row['id']),'household_id':repo.account_id,'meal_date':str(row['meal_date']),
