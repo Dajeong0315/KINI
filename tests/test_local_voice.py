@@ -144,3 +144,59 @@ def test_stt_deadline_terminates_worker_and_closes_pipes(monkeypatch):
     monkeypatch.setattr(mp,'get_context',lambda _:SimpleNamespace(Pipe=lambda **_:(receiver,sender),Process=lambda **_:process))
     with pytest.raises(TimeoutError):local_stt.transcribe_bytes_bounded(b'audio',timeout_seconds=1)
     assert process.terminated and receiver.closed and sender.closed
+
+
+@pytest.mark.parametrize('text',[
+    ', '.join(['롤']*54),
+    '소금 넣어 '*6,
+    '소금 2g 넣었어. '+', '.join(['롤']*20),
+    '계란 � 알 넣었어',
+])
+def test_hallucinated_repetition_or_missing_characters_reject_whole_audio(monkeypatch,text):
+    from types import SimpleNamespace
+    class Model:
+        def transcribe(self,audio,**kwargs):
+            return iter([SimpleNamespace(text=text,no_speech_prob=0.01,avg_logprob=-0.1)]),None
+    monkeypatch.setattr(local_stt,'_load_model',lambda:Model())
+    with pytest.raises(ServiceError,match='확실한 발화'):
+        local_stt.transcribe_audio_bytes(b'synthetic audio')
+
+
+@pytest.mark.parametrize('text',[
+    '롤 하나 넣었어', '소금 소금 두 번 말했어',
+    '소금 2g 넣고 설탕 3g 넣고 두부 반 모 넣었어',
+    '소금 말고 설탕', '그건 취소해',
+])
+def test_short_commands_and_real_multi_ingredient_speech_remain_intact(monkeypatch,text):
+    from types import SimpleNamespace
+    class Model:
+        def transcribe(self,audio,**kwargs):
+            return iter([SimpleNamespace(text=text,no_speech_prob=0.01,avg_logprob=-0.1)]),None
+    monkeypatch.setattr(local_stt,'_load_model',lambda:Model())
+    assert local_stt.transcribe_audio_bytes(b'synthetic audio')==text
+
+
+@pytest.mark.parametrize('spoken,expected',[
+    ('드로콜리는 빼고 두부로 바꿔줘','브로콜리는 빼고 두부로 바꿔줘'),
+    ('드로콜리 안 넣었어','브로콜리 안 넣었어'),
+    ('드로콜리 20g 말고 30g','브로콜리 20g 말고 30g'),
+    ('드로콜리소스 넣었어','드로콜리소스 넣었어'),
+    ('생드로콜리는 빼줘','생드로콜리는 빼줘'),
+])
+def test_reviewed_food_spelling_keeps_boundaries_negation_and_numbers(monkeypatch,spoken,expected):
+    from types import SimpleNamespace
+    class Model:
+        def transcribe(self,audio,**kwargs):
+            return iter([SimpleNamespace(text=spoken,no_speech_prob=0.01,avg_logprob=-0.1)]),None
+    monkeypatch.setattr(local_stt,'_load_model',lambda:Model())
+    assert local_stt.transcribe_audio_bytes(b'synthetic audio')==expected
+
+
+def test_repetition_split_across_segments_rejects_the_entire_utterance(monkeypatch):
+    from types import SimpleNamespace
+    class Model:
+        def transcribe(self,audio,**kwargs):
+            return iter([SimpleNamespace(text='롤 롤 롤',no_speech_prob=0.01,avg_logprob=-0.1) for _ in range(4)]),None
+    monkeypatch.setattr(local_stt,'_load_model',lambda:Model())
+    with pytest.raises(ServiceError,match='확실한 발화'):
+        local_stt.transcribe_audio_bytes(b'synthetic audio')

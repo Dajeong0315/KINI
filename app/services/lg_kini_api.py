@@ -886,7 +886,7 @@ def instructions(repo,account,recipe_id):
 def cooking_dialogue(repo,account,session_id):
     from .lg_kini_cooking import session,dialogue_context
     from .cooking_dialogue import advance
-    from .cooking_dialogue_ai import understand,select_step
+    from .cooking_dialogue_ai import understand,select_step,understand_capture
     draft=session(repo,session_id)
     if draft['status']!='active': return jsonify(error='이미 완료한 조리입니다.',code='cooking_not_active'),409
     if draft.get('cooking_review'):
@@ -902,7 +902,7 @@ def cooking_dialogue(repo,account,session_id):
         context['participants'] = people
         context['blocked_ids'] = []
         context['safety_check'] = lambda ingredient: any(known_food_conflict(repo.db, p, [ingredient['name']], ingredient['ingredient_id']) for p in people)
-    return jsonify(advance(context,value,interpret=understand,select_step=select_step,
+    return jsonify(advance(context,value,interpret=understand,select_step=select_step,interpret_capture=understand_capture,
         state_factory=CookingState,quantity_factory=CookingDraft))
 
 

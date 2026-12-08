@@ -7,8 +7,9 @@ from playwright.sync_api import sync_playwright, expect
 @pytest.mark.parametrize('width,height', [(1280, 900), (820, 1180), (390, 680)])
 def test_end_summary_edit_save_and_meal_completion_are_separate(width, height):
     with sync_playwright() as p:
-        browser=p.chromium.launch(channel='chrome',headless=True)
+        browser=p.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking','--disable-component-update','--host-resolver-rules=MAP * ~NOTFOUND'])
         page=browser.new_page(viewport={'width':width,'height':height})
+        page.route('**/*', lambda route: route.abort())
         page.set_content('<main id="root" class="content"></main>')
         for stylesheet in ('style.css','scenario.css'):
             page.add_style_tag(path=str(Path('app/static',stylesheet).resolve()))
@@ -77,7 +78,9 @@ def test_end_summary_edit_save_and_meal_completion_are_separate(width, height):
         page.get_by_role('button',name='음성으로 요약 수정·확인',exact=True).click()
         expect(page.get_by_text('음성 안내 중',exact=True)).to_be_visible()
         salt=page.get_by_role('spinbutton',name='소금 사용량')
+        page.evaluate("state.cookingDialogue.conversation_context={last_target:{ingredient_id:'salt'},recent_turns:[{role:'user',text:'synthetic temporary turn'}]}")
         salt.fill('3')
+        assert page.evaluate('state.cookingDialogue.conversation_context') is None
         page.get_by_role('combobox',name='소금 단위').select_option('kg')
         assert page.evaluate('state.cookingDialogue.capture.changes[0].unit')=='kg'
         salt.fill('')

@@ -1,5 +1,6 @@
 """Transient cooking dialogue. Never writes stock, meals, or conversation text."""
 from .cooking_capture import Capture
+from .cooking_context import CookingContext
 from typing import Literal
 import re
 
@@ -20,6 +21,7 @@ class DialogueState(StrictModel):
     cooking_session_id: int = Field(gt=0)
     context_version: str = Field(min_length=64, max_length=64)
     capture: Capture | None = None
+    conversation_context: CookingContext | None = None
     mode: Literal['listening', 'paused', 'reviewing', 'ended'] = 'listening'
     step_index: int = Field(default=0, ge=0, le=1000)
     draft: list[DraftQuantity] = Field(default_factory=list, max_length=100)
@@ -69,7 +71,7 @@ COMMANDS = {
     'pause': ('일시정지', '잠깐멈춰', '잠깐멈춰줘', '좀쉬었다하자', '잠시쉬자', '잠깐만기다려줘'),
     'resume': ('다시시작', '다시시작해줘', '재개', '계속하자'),
     'end': ('대화종료', '대화끝내줘', '음성종료', '종료'),
-    'complete': ('조리완료', '요리끝났어', '요리다했어'),
+    'complete': ('조리완료', '조리끝났어', '조리다했어', '요리끝났어', '요리다했어'),
     'cancel_change': ('변경취소', '방금질문취소', '확인중인변경취소'),
 }
 NUMBER = r'(?:\d+(?:\.\d+)?|반|한|두|세|네)'
@@ -113,7 +115,7 @@ def _absolute_quantity(text, target, *, pending=False):
     return _quantity(body)
 
 
-def advance(context, request, *, select_step=None, interpret=None, state_factory=DialogueState, quantity_factory=DraftQuantity):
+def advance(context, request, *, select_step=None, interpret=None, interpret_capture=None, state_factory=DialogueState, quantity_factory=DraftQuantity):
     """Pure, replayable reducer. `context` is supplied by the authenticated API.
 
     State is an untrusted browser draft, not a confirmed server record. All
@@ -121,7 +123,7 @@ def advance(context, request, *, select_step=None, interpret=None, state_factory
     """
     if request.purpose == 'change_tracking':
         from .cooking_capture import advance_capture
-        return advance_capture(context, request, state_factory=state_factory, select_step=select_step)
+        return advance_capture(context, request, state_factory=state_factory, select_step=select_step, interpret=interpret_capture)
     state = request.state.model_copy(deep=True) if request.state else state_factory(
         cooking_session_id=context['session_id'], context_version=context['version'])
     if (state.cooking_session_id != context['session_id'] or
