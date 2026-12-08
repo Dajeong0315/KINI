@@ -163,17 +163,52 @@ def test_recommendation_uses_catalog_storage_without_inventory(db,storage_type,e
     assert bool(result['recommendations'])==(expected=='complete')
 
 
-def test_storage_policy_keeps_mapping_and_refrigerated_quantity_checks(db):
+@pytest.mark.parametrize('storage_type',['refrigerated','frozen'])
+def test_storage_policy_keeps_mapping_and_cold_quantity_checks(db,storage_type):
     repo=Repository(db,ACCOUNT)
     recipe=repo.recipes()[0]
     recipe['ingredients'][0]['mapping_status']='연결 확인 필요'
     assert stock_for(recipe,[],1,storage_catalog=repo.ingredients())['status']=='unverified'
     recipe['ingredients'][0]['mapping_status']='이름 일치'
-    db.execute("UPDATE public.ingredients SET storage_type='refrigerated'")
+    db.execute('UPDATE public.ingredients SET storage_type=?',(storage_type,))
     stock=[{'ingredient_id':'ingredient:bean','quantity':99,'unit':'g','weight_info':{}}]
     assert stock_for(recipe,stock,1,storage_catalog=repo.ingredients())['status']=='purchase_required'
     stock[0]['quantity']=100
     assert stock_for(recipe,stock,1,storage_catalog=repo.ingredients())['status']=='complete'
+
+
+@pytest.mark.parametrize('storage_type',['refrigerated','frozen'])
+@pytest.mark.parametrize('quantity,weight_info,expires_on,expected',[
+    (0,{},None,'purchase_required'),
+    (-1,{},None,'purchase_required'),
+    (100,{},'2026-12-07','purchase_required'),
+    (100,{'status':'estimated'},None,'purchase_required'),
+    (100,{},'2026-12-08','complete'),
+])
+def test_cold_storage_requires_positive_unexpired_verified_stock(
+        db,storage_type,quantity,weight_info,expires_on,expected):
+    db.execute('UPDATE public.ingredients SET storage_type=?',(storage_type,))
+    repo=Repository(db,ACCOUNT)
+    stock=[{'ingredient_id':'ingredient:bean','quantity':quantity,'unit':'g',
+            'weight_info':weight_info,'expires_on':expires_on}]
+    assert stock_for(repo.recipes()[0],stock,1,today=date(2026,12,8),
+                     storage_catalog=repo.ingredients())['status']==expected
+
+
+@pytest.mark.parametrize('storage_type',['refrigerated','frozen'])
+def test_mixed_recipe_ignores_ambient_shortage_but_requires_cold_stock(db,storage_type):
+    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+               ('ingredient:cold','냉장 또는 냉동 재료','fixture','{}','{}',storage_type))
+    repo=Repository(db,ACCOUNT);recipe=repo.recipes()[0]
+    recipe['ingredients'].append({'ingredient_id':'ingredient:cold','name':'냉장 또는 냉동 재료',
+                                  'quantity_g':100,'mapping_status':'이름 일치'})
+    catalog=repo.ingredients();before=db.connection.total_changes
+    check=stock_for(recipe,[],2,storage_catalog=catalog)
+    assert check['missing']==[{'ingredient_id':'ingredient:cold','missing_g':100}]
+    stock=[{'ingredient_id':'ingredient:cold','quantity':100,'unit':'g','weight_info':{}}]
+    check=stock_for(recipe,stock,2,storage_catalog=catalog)
+    assert check['status']=='complete' and check['missing']==[] and check['matched']==1
+    assert db.connection.total_changes==before
 
 
 @pytest.mark.parametrize('status,allergies', [('unknown', [])])

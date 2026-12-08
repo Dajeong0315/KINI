@@ -350,6 +350,20 @@ def test_existing_conditions_are_never_relaxed_for_replacement(setup,db,conditio
     assert db.execute('SELECT count(*) FROM kini_private.cooking_sessions').fetchone()[0]==0
 
 
+@pytest.mark.parametrize('storage_type,available',[
+    ('ambient',True),('refrigerated',False),('frozen',False),
+])
+def test_replacement_without_purchase_uses_catalog_storage_policy(setup,db,storage_type,available):
+    db.execute('UPDATE public.ingredients SET storage_type=?',(storage_type,))
+    repo=Repository(db,ACCOUNT);row=repo.recommendation(setup[2])
+    row['conditions']['purchase_allowed']=False
+    db.execute('UPDATE kini_private.recommendations SET conditions=? WHERE id=?',
+               (json.dumps(row['conditions']),setup[2]))
+    ctx=subject.context(repo,setup[2],'recipe:shrimp')
+    assert bool(subject.variants(repo,ctx,'ingredient:shrimp','닭고기'))==available
+    assert db.execute('SELECT count(*) FROM kini_private.inventory_items').fetchone()[0]==0
+
+
 def test_dish_title_does_not_create_an_ingredient_allergy_conflict(setup,db):
     from app.services.lg_kini_recommendations import recommend
     db.execute("UPDATE public.recipes SET name=? WHERE id='recipe:chicken'",('새우 없는 닭고기볶음밥',))
