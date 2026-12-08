@@ -166,7 +166,8 @@ def validate_final(repo, ctx, recipe):
         raise ValueError('구매 불가 조건을 충족하지 못합니다. 재고 또는 추천 조건을 확인해 주세요.')
     from .lg_kini_cooking import cooking_nutrition
     scaled = [{**i, 'quantity_g': i['quantity_g'] * ctx['servings'] / recipe['servings']} for i in recipe['ingredients']]
-    nutrition = cooking_nutrition(repo, {'ingredients': scaled, 'planned_servings': ctx['servings']}, ingredient_catalog=catalog)
+    nutrition, _ = cooking_nutrition(
+        repo, {'ingredients': scaled, 'planned_servings': ctx['servings']}, ingredient_catalog=catalog)
     if any(nutrition[n] is None for n in WEEK_NUTRIENTS[:5]):
         raise ValueError('영양 DB와 확인된 분량으로 계산할 수 없습니다.')
     for p in ctx['people']:

@@ -85,6 +85,70 @@ def request_recommend(page):
     page.locator('body[aria-busy=false]').wait_for()
 
 
+def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_copy(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': 1280, 'height': 850})
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    member = '10000000-0000-4000-8000-000000000002'
+    request_id = '10000000-0000-4000-8000-000000000003'
+    menu = ['식혜 팥빙수', '수삼당근정과', '잡곡강정']
+    warning = 'DB에 등록된 추정 조리 시간입니다.'
+    result = {
+        'status': 'recommendations_available', 'request_id': request_id, 'participant_ids': [member],
+        'requires_confirmation': True, 'data_quality': 'confirmation_required', 'warnings': [warning],
+        'message': '서버가 반환한 후보입니다. 재료와 데이터 품질을 확인해 주세요.',
+        'recommendations': [
+            {'recipe_id': f'recipe:{index}', 'catalog_recipe_id': f'recipe:{index}', 'name': name,
+             'cook_time_minutes': 15, 'cook_time_status': 'estimated', 'servings': 1,
+             'image_url': f'https://www.foodsafetykorea.go.kr/upload/recipe-{index}.png',
+             'warnings': [warning], 'requires_confirmation': True,
+             'nutrition_per_serving': {'energy_kcal': 136, 'protein_g': 3.6, 'sodium_mg': 5}}
+            for index, name in enumerate(menu)
+        ],
+    }
+    replies = {
+        'auth/login': {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800},
+        f'households/{account}': {'id': account, 'name': '합성 가구', 'members': [{'id': member, 'name': '엄마'}]},
+        'recommendations': result,
+        f'recommendations/{request_id}': result,
+        'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['팥을 삶는다.']},
+    }
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        route.fulfill(status=401 if path == 'auth/session' else 200, json=replies.get(path, {}))
+
+    page.route('**/api/**', synthetic_api)
+    page.route('https://www.foodsafetykorea.go.kr/upload/recipe-*.png', lambda route:
+               route.fulfill(path=str(Path('app/static/images/kini-logo.png').resolve()), content_type='image/png'))
+    page.goto(base + '/fridge#recommend')
+    sign_in(page)
+    page.get_by_role('checkbox', name='전체 선택').check()
+    request_recommend(page)
+    grid = page.locator('.recommendation-card-grid')
+    expect(grid.get_by_role('heading')).to_have_text(menu)
+    assert grid.locator('article').evaluate_all(
+        '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 1
+    page.wait_for_function('''() => {
+      const photos = [...document.querySelectorAll('.recommendation-card-grid img')];
+      return photos.length === 3 && photos.every(img => img.naturalWidth > 0 &&
+        img.previousElementSibling.querySelector('h3').getBoundingClientRect().bottom <= img.getBoundingClientRect().top);
+    }''')
+    for text in (result['message'], warning, '추천 근거와 제외된 후보', '공개 DB 레시피'):
+        expect(page.get_by_text(text, exact=False)).to_have_count(0)
+    page.set_viewport_size({'width': 390, 'height': 844})
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    assert grid.locator('article').evaluate_all(
+        '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 3
+    grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
+    page.get_by_role('dialog').get_by_role('button', name='조리 순서 확인').click()
+    expect(page.get_by_role('dialog').get_by_text('팥을 삶는다.', exact=True)).to_be_visible()
+
+
 def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,browser_page):
     base,_=live;page=browser_page;writes=[];sid='10000000-0000-4000-8000-000000000099';saved=[]
     page.add_init_script('window.KINI_VOICE_TEXT_STORAGE=true')
@@ -1599,19 +1663,33 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
             assert page.locator('.inventory-card-grid').evaluate(
                 '(grid) => new Set(Array.from(grid.children, item => item.getBoundingClientRect().top)).size <= 2'
             )
+            summary = page.locator('.inventory-category > summary')
+            categories = page.get_by_role('group', name='식재료 분류')
+            results = page.locator('.inventory-list')
+            collapsed_top = results.evaluate('(list) => list.offsetTop')
+            assert summary.inner_text() == '전체'
+            assert not categories.is_visible()
+            summary.press('Enter')
+            assert categories.is_visible()
+            assert results.evaluate('(list) => list.offsetTop') > collapsed_top
+
             page.get_by_role('button', name='상세보기', exact=True).click()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            categories = page.get_by_role('group', name='식재료 분류')
             categories.get_by_role('button', name='채소', exact=True).click()
+            assert summary.inner_text() == '채소'
+            summary.click()
+            assert not categories.is_visible()
             assert page.locator('.inventory-table tbody td[data-label="분류"]').all_text_contents() == ['채소'] * 3
+            summary.click()
             categories.get_by_role('button', name='전체', exact=True).click()
-            storage_order = page.get_by_role('group', name='보관일 정렬')
+            summary.click()
+            storage_order = page.get_by_role('combobox', name='보관일 정렬')
             rows = page.locator('.inventory-table tbody tr')
-            storage_order.get_by_role('button', name='오래 보관한 순', exact=True).click()
+            storage_order.select_option('oldest')
             assert rows.first.locator('time').get_attribute('datetime') == (today - timedelta(days=7)).isoformat()
             assert rows.nth(1).get_by_text('오늘 보관', exact=True).is_visible()
             assert rows.nth(2).get_by_text('보관일 미확인', exact=True).is_visible()
-            storage_order.get_by_role('button', name='기본 순서', exact=True).click()
+            storage_order.select_option('default')
             edit = page.locator('.inventory-table button', has_text='수정').first
             edit.click()
             assert page.get_by_role('dialog').get_by_label('식재료명').evaluate('(input) => input.readOnly')
