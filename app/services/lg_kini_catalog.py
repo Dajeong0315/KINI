@@ -1,6 +1,7 @@
 """Read-only public catalog adapter for sources.* and JSON nutrition."""
 from .lg_kini_repository import Repository, recipe, nutrients, obj, number
 from .public_catalog import ReadResult, PublicRecordMissing, _recipe_image_url
+from .recipe_ingredient_display import recipe_ingredient_display
 
 
 class LGPublicCatalog:
@@ -32,6 +33,9 @@ class LGPublicCatalog:
                 missing_cooking_weights=missing_cooking_weights(r['ingredients']),
                 nutrition={k:{'amount':v,'basis_amount':basis['amount'],'basis_unit':basis['unit']}
                     for k,v in r['nutrition'].items()},image_url=_recipe_image_url(r['image_url']))
+            display = recipe_ingredient_display(obj(raw.get('cooking')))
+            if display:
+                item['ingredients_display_text'] = display
             for key in ('servings_status','estimated_weight_per_serving_g','weight_estimate_status','weight_estimate_confidence','weight_estimate_basis'):
                 item[key]=r[key]
         else:

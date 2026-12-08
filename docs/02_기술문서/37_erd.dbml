@@ -416,6 +416,7 @@ Table public.ingredient_conversions {
   is_estimated bool [null]
   is_default bool [null]
   source_payload jsonb [not null]
+  ingredient_name text [not null, note: 'Synced from public.ingredients.name']
 
   indexes {
     (ingredient_id, rule_no) [pk]
