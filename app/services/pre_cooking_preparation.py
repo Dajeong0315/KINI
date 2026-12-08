@@ -1,0 +1,229 @@
+"""Explicit portion/food identity confirmation, never a public-master mutation."""
+from copy import deepcopy
+import re
+import unicodedata
+
+from pydantic import Field
+from .ai.private_ranking import StrictModel
+from .lg_kini_repository import nutrients, WEEK_NUTRIENTS
+
+
+def label_key(text):
+    text = unicodedata.normalize('NFKC', text or '')
+    text = re.sub(r'\[[^]]*\]', '', text)
+    text = re.sub(r'^\s*(?:재료|주재료|부재료|양념|육수|볶음밥)\s+','',text)
+    # Only unit annotations are removed; food qualifiers remain significant.
+    text = re.sub(r'\([^)]*\d[^)]*(?:g|kg|Ts|ts|개|마리|공기|큰술|작은술)[^)]*\)', '', text)
+    text=text.replace('(',' ').replace(')',' ')
+    return re.sub(r'\s+', '', text).casefold().strip()
+
+
+def name_index(catalog):
+    result = {}
+    for row in catalog.values(): result.setdefault(label_key(row['name']), []).append(row)
+    return result
+
+
+def mapping_options(line, catalog, index=None):
+    key = label_key(line.get('name'))
+    rows = list((index if index is not None else name_index(catalog)).get(key, []))
+    current = catalog.get(line.get('ingredient_id'))
+    if current and current not in rows:
+        # Existing reviewed linkage is a proposal, not a new inferred alias.
+        rows.insert(0, current)
+    return rows
+
+
+def propose(recipe, catalog, index=None):
+    result = deepcopy(recipe)
+    index = name_index(catalog) if index is None else index
+    pending = bool(recipe.get('_preparation_pending')) or recipe.get('servings_status') in {'estimated', 'needs_review'} or not recipe.get('servings')
+    for line_index, line in enumerate(result['ingredients']):
+        if line.get('ingredient_id') not in catalog:
+            options = mapping_options(line, catalog, index)
+            if len(options) == 1:
+                line['ingredient_id'] = options[0]['id']
+                line['mapping_status'] = 'exact_name_proposal'
+                pending = True
+        if line.get('ingredient_id') not in catalog or not line.get('quantity_g'):
+            pending = True
+        line['line_index'] = line_index
+    result['_preparation_pending'] = pending
+    return result
+
+
+def complete_nutrition(row):
+    values, basis, unit = nutrients(row['nutrition'])
+    return bool(basis and unit == 'g' and all(values[n] is not None for n in WEEK_NUTRIENTS[:5]))
+
+
+def needed(recipe, catalog):
+    catalog = {**catalog, **recipe.get('_nutrition_overrides', {})}
+    return bool(recipe.get('_preparation_pending') or recipe.get('servings_status') in {'estimated','needs_review'}
+        or not recipe.get('servings') or any(i.get('ingredient_id') not in catalog or not i.get('quantity_g')
+        or not complete_nutrition(catalog[i['ingredient_id']]) for i in recipe['ingredients']))
+
+
+def food_options(repo, row):
+    if complete_nutrition(row): return []
+    # Reuse the active-release/rights checks and per-food nutrient reader.
+    from .lg_kini_external_nutrition import food_options as lookup
+    try: rows = lookup(repo.db, row['name'],ingredient=True,ingredient_category=row.get('category'))
+    except Exception:
+        # A missing catalog is not zero nutrition or a guessed food mapping.
+        # Production schema errors are handled by the scoped endpoint boundary.
+        raise ValueError('식품 영양 DB를 조회할 수 없습니다. 다시 확인해 주세요.') from None
+    rows=[r for r in rows if r['basis_unit'] == 'g' and
+            all(r['nutrition'].get(n) is not None for n in WEEK_NUTRIENTS[:5])]
+    return rows+raw_food_options(repo,row)
+
+
+def raw_food_options(repo,row):
+    """Published ingredient facts, not a dish-name/biological equivalence guess.
+
+    A broad catalog group exposes choices, never selects a species or form.
+    The user must explicitly identify the actual edible food and weigh it on
+    the same raw/cooked basis as the selected official reference.
+    """
+    from .lg_kini_repository import obj
+    release=repo.release('mfds_raw_nutrition')
+    if not release:return []
+    # These are culinary catalog search groups only; no nutrient/allergy aliases.
+    key=label_key(row['name'])
+    groups={'새우':{'새우류'},'칵테일새우':{'새우류'},'흰다리새우':{'흰다리새우'},
+            # Catalog browsing groups, never an automatic nutrient equivalence.
+            '식용유':{'옥수수기름','유채씨기름','쌀겨기름미강유','잇꽃씨기름'}}
+    terms=groups.get(key,{key})
+    category='조미료류' if key=='소금' else row['category']
+    found=repo.db.execute('''SELECT id,name,category,nutrition,details FROM public.ingredients
+        WHERE details->>'source'=? AND details->>'release_id'=? AND category=? ORDER BY name,id''',
+        ('mfds_raw_nutrition',release['release_id'],category)).fetchall()
+    result=[]
+    for raw in found:
+        raw=dict(raw);parts={label_key(v) for v in raw['name'].split(',')}
+        if not parts & terms or not complete_nutrition(raw):continue
+        # Compound/prepared foods can contain undeclared coating, sauces or
+        # seasonings. They cannot stand in for a single recipe ingredient.
+        if key in {'소금','식용유','참깨'}:
+            # Pure salt/oil/seeds do not carry a raw/boiled label. Sesame may
+            # explicitly be roasted; show its exact form for user confirmation.
+            if re.search('양념|혼합|소스|첨가',raw['name']):continue
+        elif not parts & {'생것','삶은것','찐것'} or re.search('튀긴|튀김|젓갈|양념|조린|통조림|볶은|염장|훈제',raw['name']):continue
+        if terms & {'새우류','흰다리새우'} and '육' not in parts:continue
+        details=obj(raw['details']);values,basis,unit=nutrients(raw['nutrition'])
+        code=details.get('external_id')
+        if not code or unit!='g':continue
+        result.append({'food_id':code,'release_id':release['release_id'],'name':raw['name'],
+            'source':'mfds_raw_nutrition','category':raw['category'],
+            'basis_amount':basis,'basis_unit':unit,'nutrition':values,
+            'identity_confirmation_required':True,'ingredient_reference_id':raw['id'],
+            'identity_relation':'catalog_group_choice_not_equivalence'})
+    return result
+
+
+class ConfirmedLine(StrictModel):
+    line_index: int = Field(ge=0, le=99)
+    ingredient_id: str = Field(min_length=1, max_length=160)
+    quantity_g: float = Field(gt=0, le=1000000)
+    food_id: str | None = Field(default=None, max_length=160)
+    food_release_id: str | None = Field(default=None, max_length=160)
+    food_identity_confirmed: bool = False
+
+
+class Confirmation(StrictModel):
+    snapshot: str = Field(pattern=r'^[a-f0-9]{64}$')
+    recipe_servings: float = Field(gt=0, le=80)
+    planned_servings: float = Field(gt=0, le=80)
+    confirmed: bool
+    lines: list[ConfirmedLine] = Field(min_length=1, max_length=100)
+
+
+def snapshot(ctx, recipe):
+    from .pre_cooking_substitutions import fingerprint
+    return fingerprint([ctx['base_scope'], recipe])
+
+
+def form(repo, ctx, recipe, *, selected=False):
+    catalog = ctx['ingredients']
+    rows = []
+    for index, line in enumerate(recipe['ingredients']):
+        options = mapping_options(line, catalog, ctx.get('mapping_index'))
+        rows.append({'line_index': index, 'name': line['name'], 'original_text': line.get('original_text'),
+              'quantity_status':line.get('quantity_status'), 'quantity_basis':line.get('quantity_basis'),
+            'quantity_g': line.get('quantity_g'), 'original_quantity': line.get('quantity'), 'original_unit': line.get('unit'),
+            'ingredient_id': line.get('ingredient_id') if line.get('ingredient_id') in catalog else
+                options[0]['id'] if len(options) == 1 else None,
+            'ingredient_options': [{'ingredient_id': r['id'], 'name': r['name'],
+                'nutrition_selection_required': not complete_nutrition(r)} for r in options]})
+    return {'recipe_id': recipe['id'], 'name': recipe['name'], 'snapshot': snapshot(ctx, recipe),
+            'recipe_servings': recipe.get('servings'), 'servings_status': recipe.get('servings_status'),
+            'planned_servings': ctx['servings'], 'lines': rows, 'steps': recipe['steps'],
+            'target': 'alternative' if selected else 'source'}
+
+
+def materialize(repo, ctx, recipe, data):
+    value = Confirmation.model_validate(data)
+    if value.confirmed is not True or value.snapshot != snapshot(ctx, recipe):
+        raise ValueError('가족·레시피 정보가 바뀌었습니다. 실제 사용량을 다시 확인해 주세요.')
+    indices = [l.line_index for l in value.lines]
+    if sorted(indices) != list(range(len(recipe['ingredients']))):
+        raise ValueError('빠짐없이 모든 재료의 실제 식품과 사용량을 확인해 주세요.')
+    result = deepcopy(recipe); overrides = {}
+    for chosen in value.lines:
+        original = recipe['ingredients'][chosen.line_index]
+        options = mapping_options(original, ctx['ingredients'], ctx.get('mapping_index'))
+        row = next((r for r in options if r['id'] == chosen.ingredient_id), None)
+        if row is None:
+            raise ValueError('기존 재료와 연결 근거가 있는 식자재를 선택해 주세요.')
+        line = result['ingredients'][chosen.line_index]
+        line.update(ingredient_id=row['id'], quantity_g=chosen.quantity_g, name=row['name'], declared_name=original['name'],
+                    mapping_status='user_confirmed', quantity=chosen.quantity_g, unit='g')
+        if not complete_nutrition(row) or chosen.food_id is not None:
+            option = next((r for r in food_options(repo, row) if r['food_id'] == chosen.food_id
+                           and r['release_id'] == chosen.food_release_id), None)
+            if option is None: raise ValueError('실제로 사용할 식품의 영양 DB 항목을 확인해 주세요.')
+            if option.get('identity_confirmation_required') and chosen.food_identity_confirmed is not True:
+                raise ValueError('실제 식품의 종류·가식부·생것/익힌 형태와 계량 기준을 확인해 주세요.')
+            nutrition = {**option['nutrition'], 'basis_amount': option['basis_amount'], 'basis_unit': option['basis_unit']}
+            previous = overrides.get(row['id'])
+            if previous and previous['nutrition'] != nutrition:
+                raise ValueError('같은 식자재의 식품 선택이 서로 다릅니다.')
+            overrides[row['id']] = {**row, 'nutrition': nutrition}
+            line['nutrition_reference'] = {k: option[k] for k in ('food_id', 'release_id', 'name', 'source')}
+    result.update(servings=value.recipe_servings, servings_status='user_confirmed', _preparation_pending=False,
+                  _nutrition_overrides=overrides, _planned_servings=value.planned_servings)
+    return result, value.model_dump()
+
+
+def apply_token(repo, ctx, recipe, token, cache):
+    from .pre_cooking_substitutions import get
+    stored = get(cache, 'preparation', token)
+    if stored['base_scope'] != ctx['base_scope'] or stored['recipe_id'] != recipe['id']:
+        raise ValueError('가족 또는 레시피가 변경됐습니다. 재료를 다시 확인해 주세요.')
+    return materialize(repo, ctx, recipe, stored['confirmation'])[0]
+
+
+def endpoint(repo, request_id, recipe_id, *, action='inspect', target='source', selection_token=None,
+             preparation_token=None, confirmation=None, line_index=None, ingredient_id=None, cache=None):
+    from .pre_cooking_substitutions import context, get, put, selected_item
+    ctx = context(repo, request_id, recipe_id, allow_pending=True, preparation_token=preparation_token, cache=cache)
+    recipe = propose(ctx['raw_recipe'], ctx['ingredients'], ctx.get('mapping_index'))
+    if target == 'alternative':
+        data = get(cache, 'selection', selection_token)
+        item = selected_item(ctx, data, repo)
+        if item is None: raise ValueError('대체 후보를 다시 선택해 주세요.')
+        recipe = item['variant']
+    elif target != 'source': raise ValueError('확인할 조리안을 선택해 주세요.')
+    if action == 'inspect': return {'status': 'preparation_required', 'preparation': form(repo, ctx, recipe, selected=target=='alternative')}
+    if action == 'foods':
+        if type(line_index) is not int or not 0 <= line_index < len(recipe['ingredients']): raise ValueError()
+        row = next((r for r in mapping_options(recipe['ingredients'][line_index], ctx['ingredients'], ctx.get('mapping_index')) if r['id'] == ingredient_id), None)
+        if row is None: raise ValueError('현재 재료에 연결 가능한 식품을 선택해 주세요.')
+        return {'status': 'nutrition_options', 'options': food_options(repo, row)}
+    if action != 'confirm': raise ValueError('확인 단계를 선택해 주세요.')
+    prepared, confirmed = materialize(repo, ctx, recipe, confirmation)
+    # Preparation identifies a food/amount; it is never allergy clearance.
+    token = put(cache, 'preparation', {'base_scope': ctx['base_scope'], 'recipe_id': recipe['id'], 'confirmation': confirmed})
+    return {'status': 'preparation_confirmed', 'preparation_token': token,
+            'recipe': {k: prepared[k] for k in ('id','name','ingredients','servings','steps')},
+            'planned_servings': prepared['_planned_servings']}

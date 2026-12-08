@@ -62,7 +62,8 @@ def materialize(repo, draft, capture):
                                  '함께 먹는 가족의 평소 식사량을 먼저 저장해 주세요.')
     if capture.unresolved_ingredient or any(c.target_unknown or c.replacement_source_unknown for c in capture.changes):
         raise ValueError('확인하지 못한 재료·가족 대상을 먼저 수정해 주세요.')
-    catalog = repo.ingredients()
+    from .pre_cooking_substitutions import effective_catalog
+    catalog = effective_catalog(repo, draft)
     common = {}
     for line in cooking_ingredient_lines(draft):
         if not line.get('ingredient_id'):
@@ -84,7 +85,7 @@ def materialize(repo, draft, capture):
         if change.operation == 'exclude':
             lines.pop(change.ingredient_id, None)
             return
-        if any(known_food_conflict(repo.db, p, [item['name']], item['id']) for p in targets):
+        if any(known_food_conflict(repo.db, p, [item['name'],item.get('nutrition_food_name','')], item['id']) for p in targets):
             raise ValueError('등록된 알레르기·제한과 충돌하는 재료입니다.')
         g = grams(repo, item['id'], change.quantity, change.unit)
         previous = lines.get(item['id'], {}).get('quantity_g', 0)
@@ -116,7 +117,7 @@ def materialize(repo, draft, capture):
                 apply(lines, change, [person])
         totals = dict.fromkeys(WEEK_NUTRIENTS, 0.0)
         for line in lines.values():
-            if known_food_conflict(repo.db, person, [line['name']], line['ingredient_id']):
+            if known_food_conflict(repo.db, person, [line['name'],catalog.get(line['ingredient_id'],{}).get('nutrition_food_name','')], line['ingredient_id']):
                 raise ValueError('현재 프로필의 알레르기·제한을 다시 확인해 주세요.')
             key, g = line['ingredient_id'], line['quantity_g']
             prior = usage.get(key, {'ingredient_id': key, 'name': line['name'], 'quantity_g': 0.0})

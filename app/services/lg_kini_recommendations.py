@@ -15,6 +15,18 @@ ALLERGY_STATUS_UNKNOWN_REASON = "함께 먹을 가족의 알레르기 정보를 
 
 
 def reference(recipe):
+    public=recipe.get('_reviewed_public_reference')
+    if public is not None:
+        # Only server-created catalog objects can carry this field; HTTP input
+        # schemas and the DB recipe reader never accept client-supplied refs.
+        from .substitution_search import approved_recipe_url
+        if (not isinstance(public,dict) or set(public)!={'source','id','release_id','version'}
+            or public['source'] not in {'reviewed_public_recipe','recipe_adaptation_draft'}
+            or public['id']!=recipe['id'] or public['release_id'] is not None
+            or not isinstance(public['version'],str) or not 1<=len(public['version'])<=160
+            or not approved_recipe_url(recipe.get('_reviewed_source_url'))):
+            raise ValueError('공개 레시피 출처 참조를 확인해 주세요.')
+        return dict(public)
     return {'source':'mfds_recipe','id':recipe['id'],'release_id':recipe['release_id'], 'version':str(recipe['version'])}
 
 
@@ -28,7 +40,24 @@ def verified_grams(item):
     return number(info.get('grams')) if info.get('status') in {'exact','known','measured','confirmed'} else None
 
 
+def references_current(repo,candidates):
+    """Recheck release refs or an exact server-owned reviewed public manifest."""
+    release=repo.release();reviewed=None
+    if not candidates:return bool(release)
+    for candidate in candidates:
+        ref=candidate.get('recipe_ref',{})
+        if ref.get('source')=='mfds_recipe':
+            if not release or ref.get('release_id')!=release['release_id'] or ref.get('version')!=str(release['version']):return False
+        elif ref.get('source')=='reviewed_public_recipe':
+            if reviewed is None:reviewed={r['id']:r for r in repo.recipes() if r.get('_reviewed_public_reference')}
+            current=reviewed.get(ref.get('id'))
+            if not current or current.get('_adaptation_draft') or reference(current)!=ref:return False
+        else:return False
+    return True
+
+
 def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
+    """Assume catalogued ambient ingredients are on hand; verify cold stock."""
     today=today or kst_today()
     quantities=defaultdict(float); matched=set(); ages=[]
     for item in stock:
@@ -44,7 +73,9 @@ def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
     for ingredient in recipe['ingredients']:
         iid,weight=ingredient['ingredient_id'],ingredient['quantity_g']
         if storage_catalog is not None:
-            if ingredient.get('mapping_status') in {'연결 확인 필요', '기존 연결 확인 필요'}:
+            storage_type=storage_catalog.get(iid, {}).get('storage_type')
+            if (ingredient.get('mapping_status') in {'연결 확인 필요', '기존 연결 확인 필요'}
+                    or storage_type not in {'refrigerated','frozen','ambient'}):
                 pending=True
                 continue
             if storage_catalog.get(iid, {}).get('storage_type') == 'ambient':
@@ -89,28 +120,35 @@ def allergy_key(label):
 
 def mentioned_allergies(recipe, ingredients, terms):
     """Find positive matches in available recipe evidence for exclusion only."""
-    labels = [recipe['name'], recipe.get('ingredients_text')]
+    # A dish title (e.g. "새우 없는 볶음밥") is not an ingredient declaration.
+    labels = [recipe.get('ingredients_text')]
     for line in recipe['ingredients']:
         labels.extend((line['name'], line.get('original_text'), ingredients.get(line['ingredient_id'], {}).get('name')))
     searchable = [allergy_key(label) for label in labels if isinstance(label, str)]
-    return [label for label, key in terms.items() if key and any(key in value for value in searchable)]
+    from .allergen_terms import positive_match
+    return [label for label, key in terms.items() if key and positive_match(label,searchable)]
 
 
 def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_stock=False, include_allergy_review=False):
+    # Keep the older preview keyword compatible. FR-032-STORAGE-01 now applies
+    # the same catalogued-ambient policy to normal and preview recommendations.
     from .ai.private_ranking import profile_goal_codes
     people=repo.members(req['participant_ids'])
     if not people: raise ValueError('참여자를 선택해 주세요.')
     allergies = {label: allergy_key(label) for person in people for label in person['allergies']
-                 if isinstance(label, str)} if include_allergy_review else {}
+                 if isinstance(label, str)}
     stock,ingredients,recipes=repo.inventory(),repo.ingredients(),repo.recipes()
     memory=weekly_memory(repo,people)
     candidates,excluded=[],[]
     for recipe in recipes:
+        if recipe.get('_adaptation_draft'):continue  # Select through the source's reviewed-change flow only.
         if only_recipe_id is not None and recipe['id'] not in ({only_recipe_id} if isinstance(only_recipe_id,str) else set(only_recipe_id)): continue
         if recipe['id'] in req.get('excluded_catalog_recipe_ids',[]): continue
         if req.get('desired_menu') and canonical(req['desired_menu']) not in canonical(recipe['name']): continue
         conflicts = mentioned_allergies(recipe, ingredients, allergies) if allergies else []
-        reasons = ['등록된 알레르기 재료: ' + ', '.join(conflicts)] if conflicts else []
+        # Both normal and preview routes keep menus selectable. Only the
+        # individual conflicting menu loses permission to start unchanged.
+        reasons = []
         if recipe.get('servings_status') == 'needs_review':
             reasons.append('레시피 인분·재료량 재검토 필요')
         names=[i['name'] for i in recipe['ingredients'] if isinstance(i['name'],str)]
@@ -136,7 +174,6 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
         if any(canonical(t) in text for t in req.get('excluded_ingredients',[])): reasons.append('사용자 제외 재료')
         for person in people:
             if person['allergy_status']=='unknown': reasons.append(ALLERGY_STATUS_UNKNOWN_REASON)
-            if person['allergies'] and not allergies: reasons.append('알레르기가 있는 가족이 있어요. 재료와 제품 성분표를 먼저 확인해 주세요.')
             for limit in person['constraints']:
                 if not isinstance(limit,dict): reasons.append('섭취 제한 형식 확인 필요'); continue
                 kind,value=limit.get('kind'),limit.get('value')
@@ -151,7 +188,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
         minutes=recipe['cook_time_minutes']
         if minutes is None: reasons.append('조리 시간 확인 필요')
         elif req.get('cook_time_limit_minutes') and minutes>req['cook_time_limit_minutes']: reasons.append('조리 시간 초과')
-        inventory=stock_for(recipe,stock,len(people),storage_catalog=ingredients if ignore_ambient_stock else None)
+        inventory=stock_for(recipe,stock,len(people),storage_catalog=ingredients)
         if not req.get('purchase_allowed') and inventory['status']!='complete': reasons.append('구매 불가: 보유 중량·레시피 인분 확인 필요')
         if reasons:
             entry = {'catalog_recipe_id':recipe['id'],'name':recipe['name'],'reasons':sorted(set(reasons))}
@@ -168,14 +205,20 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
             storage_age_days=inventory['storage_age_days'],history_known=bool(memory['recent_recipe_counts']),
             menu_role={'밥':'main','일품':'main','반찬':'side','국&찌개':'soup'}.get(recipe['category'],'other'))
         warnings=[]
+        if recipe.get('nutrition_status')=='unconfirmed_reference_scenario':
+            warnings.append('영양 수치는 미확정 식품·분량을 가정한 참고값입니다. 실제 변경안 확인 후 다시 계산합니다.')
         if recipe.get('servings_status') == 'estimated': warnings.append('재료량 기반 추정 인분입니다.')
         if recipe['cook_time_status']=='estimated': warnings.append('DB에 등록된 추정 조리 시간입니다.')
         if nutrition['fiber_g'] is None: warnings.append('식이섬유 값 또는 전체 재료 환산이 없어 식이섬유 비교는 보류합니다.')
         if inventory['status']!='complete': warnings.append('인분·보유 중량 확인이 필요합니다.')
+        if allergies: warnings.append('실제 사용할 제품의 알레르기 성분표와 교차접촉 표시를 확인해 주세요.')
+        if conflicts: warnings.append('알레르기 충돌 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.')
         candidates.append({'recipe_id':recipe['id'],'catalog_recipe_id':recipe['id'],'catalog_release_id':recipe['release_id'],
+            'can_start_cooking':not bool(conflicts), 'allergen_conflicts':conflicts,
             'candidate_key':'catalog:'+recipe['id'],'recipe_ref':reference(recipe),'name':recipe['name'],
             'cook_time_minutes':minutes,'cook_time_status':recipe['cook_time_status'],
             'nutrition_per_serving':nutrition,'ingredients_text':recipe['ingredients_text'],
+            'nutrition_status':recipe.get('nutrition_status','published'),
             'ingredients':recipe['ingredients'],'steps':recipe['steps'],'servings':recipe['servings'],
             **{k:recipe.get(k) for k in ('servings_status','estimated_weight_per_serving_g','weight_estimate_status','weight_estimate_confidence','weight_estimate_basis')},
             'stock_status':inventory['status'],'purchase_missing_g':None,'inventory_usage':[],
@@ -193,19 +236,11 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
         -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['learned_preference_score'],
         -c['ranking_facts']['storage_age_days'],0 if c['ranking_facts'].get('recurring_weekly') else c['ranking_facts']['recent_meals_7d'],
         -c['ranking_facts']['liked_matches'],c['candidate_key']))
-    if allergies:
-        review = [{
-            'external_id': candidate['catalog_recipe_id'], 'name': candidate['name'],
-            'estimated_cook_time_minutes': candidate['cook_time_minutes'], 'recipe_ref': candidate['recipe_ref'],
-        } for candidate in candidates[:3]]
-        return {'status':'no_safe_recommendation', 'recommendations':[], 'allergy_review_candidates':review,
-                'excluded':excluded, 'participant_ids':req['participant_ids'], 'ranking_source':'rules_only',
-                'data_quality':'confirmation_required', 'requires_confirmation':True, 'warnings':[]}
-
     result={'status':'recommendations_available' if candidates else 'no_safe_recommendation',
         'recommendations':candidates[:4],'excluded':excluded,'excluded_candidates':excluded,
         'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
         'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.2-weekly-preferences',
+        'allergy_review_candidates':[],
         'warnings':sorted({w for c in candidates[:4] for w in c['warnings']}),
         'requires_confirmation':any(c['requires_confirmation'] for c in candidates[:4]),
         'data_quality':'confirmation_required','ranking_source':'pending_langchain'}
