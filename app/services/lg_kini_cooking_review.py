@@ -14,10 +14,15 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field
 
 from .cooking_capture import Capture
-from .lg_kini_repository import number, nutrients, obj, uid, WEEK_NUTRIENTS, meal_snapshot
-from .lg_kini_cooking import digest, session, lock_account, dialogue_context, cooking_ingredient_lines
+from .lg_kini_repository import meal_nutrition, meal_snapshot, number, obj, uid
+from .lg_kini_cooking import (
+    adjusted_recipe_nutrition, cooking_ingredient_lines, dialogue_context, digest, ingredient_deltas,
+    ingredient_weights, lock_account, recipe_candidate, recipe_nutrition_basis, session,
+)
 
 KEY = '_confirmed_cooking_review'
+NUTRITION_POLICY = 'cooking-recipe-estimate-v2'
+LEGACY_NUTRITION_POLICY = 'cooking-profile-estimate-v1'
 
 
 class CookingReviewError(ValueError):
@@ -37,6 +42,62 @@ class ReviewInput(BaseModel):
 
 def stored_review(draft):
     return next((line[KEY] for line in draft['ingredients'] if isinstance(line.get(KEY), dict)), None)
+
+
+def named_ingredient_weights(lines, scale=1):
+    ids = {}
+    for line in lines:
+        name, identifier = line.get('name'), line.get('ingredient_id')
+        if not name or not identifier or ids.setdefault(name, identifier) != identifier:
+            return None
+    return ingredient_weights(lines, scale, key_field='name')
+
+
+def legacy_recipe_estimate(repo, item):
+    """Fill pending values on eligible historical reads from the original recommendation."""
+    estimate = obj(item.get('estimate'))
+    servings = number(item.get('quantity'))
+    ratio = number(estimate.get('ratio'))
+    if (estimate.get('policy_version') != LEGACY_NUTRITION_POLICY or not item.get('cooking_session_id')
+            or not servings or not ratio or ratio > 1 or item.get('quantity_type') != 'servings'):
+        return item
+    pending = {key for key, value in meal_nutrition([item]).items() if value is None}
+    if not pending:
+        return item
+    row = repo.db.execute('''SELECT c.recipe_ref,c.ingredients,c.planned_servings,r.candidates
+        FROM kini_private.cooking_sessions c JOIN kini_private.recommendations r
+          ON r.id=c.recommendation_id AND r.account_id=c.account_id
+        WHERE c.account_id=? AND c.id=? AND c.status='completed' ''',
+        (repo.account_id, uid(item['cooking_session_id']))).fetchone()
+    if not row or obj(row['recipe_ref']) != item.get('recipe_ref'):
+        return item
+    review = stored_review({'ingredients': obj(row['ingredients'], list)})
+    saved_ingredients = obj(item.get('ingredients'), list)
+    if not review or review.get('changes') != [] or not saved_ingredients:
+        return item
+    candidate = recipe_candidate({'candidates': obj(row['candidates'], list)}, item['recipe_ref'])
+    planned = number(row['planned_servings'])
+    if not candidate or not planned:
+        return item
+    original, _ = recipe_nutrition_basis(candidate, planned * ratio)
+    if ingredient_deltas(original, ingredient_weights(saved_ingredients)):
+        # Catalog migrations can update an ingredient ID without changing the saved recipe.
+        source_weights = named_ingredient_weights(candidate['ingredients'], planned * ratio / candidate['servings'])
+        saved_weights = named_ingredient_weights(saved_ingredients)
+        if not source_weights or not saved_weights or ingredient_deltas(source_weights, saved_weights):
+            return item
+    _, facts = recipe_nutrition_basis(candidate, servings)
+    fills = {key: value for key, value in facts.items() if key in pending and value is not None}
+    if not fills:
+        return item
+    snapshot = meal_snapshot(item['id'], item['name'], servings, 'servings', fills,
+                             basis={'source': 'published_recipe', 'recipe_ref': item['recipe_ref']})
+    return {**item,
+            'nutrition': {**obj(item.get('nutrition')),
+                          **{key: snapshot['nutrition'][key] for key in fills if key != 'fiber_g'}},
+            'additional_nutrition': {**obj(item.get('additional_nutrition')),
+                                     **{key: snapshot['additional_nutrition'][key] for key in fills if key == 'fiber_g'}},
+            'estimate': {**estimate, 'nutrition_source': 'published_recipe_fallback'}}
 
 
 def grams(repo, ingredient_id, amount, unit):
@@ -62,6 +123,11 @@ def materialize(repo, draft, capture):
                                  '함께 먹는 가족의 평소 식사량을 먼저 저장해 주세요.')
     if capture.unresolved_ingredient or any(c.target_unknown or c.replacement_source_unknown for c in capture.changes):
         raise ValueError('확인하지 못한 재료·가족 대상을 먼저 수정해 주세요.')
+    planned = number(draft['planned_servings'])
+    if planned is None or planned <= 0:
+        raise ValueError('전체 조리 인분을 확인해 주세요.')
+    candidate = recipe_candidate(recommendation, draft.get('recipe_ref'))
+    original, _ = recipe_nutrition_basis(candidate, planned)
     catalog = repo.ingredients()
     common = {}
     for line in cooking_ingredient_lines(draft):
@@ -71,9 +137,12 @@ def materialize(repo, draft, capture):
         prior = common.get(key, {'ingredient_id': key, 'name': line['name'], 'quantity_g': 0.0})
         prior['quantity_g'] = prior['quantity_g'] + g if prior['quantity_g'] is not None and g is not None else None
         common[key] = prior
+    # An added quantity can be known even when the recipe's initial weight is unknown.
+    common_unknown_deltas = {key: 0.0 for key, line in common.items()
+                             if line['quantity_g'] is None and key in original and original[key] is None}
     from .family_meals import known_food_conflict
 
-    def apply(lines, change, targets):
+    def apply(lines, unknown_deltas, change, targets):
         item = catalog.get(change.ingredient_id)
         if not item or (change.member_id is not None and change.member_id not in selected):
             raise ValueError('재료·가족 대상을 확인해 주세요.')
@@ -81,15 +150,22 @@ def materialize(repo, draft, capture):
             if change.replacement_source_id == change.ingredient_id or change.replacement_source_id not in common:
                 raise ValueError('교체할 원래 재료를 확인해 주세요.')
             lines.pop(change.replacement_source_id, None)
+            unknown_deltas.pop(change.replacement_source_id, None)
         if change.operation == 'exclude':
             lines.pop(change.ingredient_id, None)
+            unknown_deltas.pop(change.ingredient_id, None)
             return
         if any(known_food_conflict(repo.db, p, [item['name']], item['id']) for p in targets):
             raise ValueError('등록된 알레르기·제한과 충돌하는 재료입니다.')
         g = grams(repo, item['id'], change.quantity, change.unit)
         previous = lines.get(item['id'], {}).get('quantity_g', 0)
         if change.operation == 'add':
+            if item['id'] in unknown_deltas:
+                delta = unknown_deltas[item['id']]
+                unknown_deltas[item['id']] = delta + g if delta is not None and g is not None else None
             g = previous + g if previous is not None and g is not None else None
+        else:
+            unknown_deltas.pop(item['id'], None)
         lines[item['id']] = {'ingredient_id': item['id'], 'name': item['name'], 'quantity_g': g,
                             'original_quantity': change.quantity, 'original_unit': change.unit,
                             'inventory_exact': change.unit in {'g','kg'} and g is not None and
@@ -98,12 +174,9 @@ def materialize(repo, draft, capture):
 
     for change in capture.changes:
         if change.member_id is None:
-            apply(common, change, people)
+            apply(common, common_unknown_deltas, change, people)
     portions, usage = [], {}
     total_weight = sum(weights.values())
-    planned = number(draft['planned_servings'])
-    if planned is None or planned <= 0:
-        raise ValueError('전체 조리 인분을 확인해 주세요.')
     remaining = 1 - capture.leftover_ratio
     for person in people:
         ratio = weights[person['id']] / total_weight
@@ -111,10 +184,11 @@ def materialize(repo, draft, capture):
         for line in lines.values():
             if line['quantity_g'] is not None:
                 line['quantity_g'] *= ratio
+        unknown_deltas = {key: value * ratio if value is not None else None
+                          for key, value in common_unknown_deltas.items()}
         for change in capture.changes:
             if change.member_id == person['id']:
-                apply(lines, change, [person])
-        totals = dict.fromkeys(WEEK_NUTRIENTS, 0.0)
+                apply(lines, unknown_deltas, change, [person])
         for line in lines.values():
             if known_food_conflict(repo.db, person, [line['name']], line['ingredient_id']):
                 raise ValueError('현재 프로필의 알레르기·제한을 다시 확인해 주세요.')
@@ -123,14 +197,9 @@ def materialize(repo, draft, capture):
             prior['quantity_g'] = prior['quantity_g'] + g if prior['quantity_g'] is not None and g is not None else None
             prior['inventory_exact'] = prior.get('inventory_exact', True) and line.get('inventory_exact', True)
             usage[key] = prior
-            item = catalog.get(key)
-            facts, basis, unit = nutrients(item['nutrition']) if item else ({}, None, None)
-            for n in totals:
-                if totals[n] is not None:
-                    if g is None or not basis or unit != 'g' or facts.get(n) is None:
-                        totals[n] = None
-                    else:
-                        totals[n] += facts[n] * g / basis * remaining
+        totals, source = adjusted_recipe_nutrition(
+            candidate, planned * ratio, ingredient_weights(lines.values()), catalog,
+            remaining=remaining, unknown_deltas=unknown_deltas)
         for constraint in person.get('constraints', []):
             if constraint['kind'] == 'meal_sodium_max_mg':
                 limit = number(constraint['value'])
@@ -138,8 +207,8 @@ def materialize(repo, draft, capture):
                     raise ValueError('등록한 나트륨 제한을 확인해 주세요.')
         portions.append({'member_id': person['id'], 'name': person['name'], 'weight': weights[person['id']],
                          'servings': planned * remaining * ratio, 'ratio': ratio,
-                         'ingredients': list(lines.values()), 'nutrition': totals})
-    return {'policy_version': 'cooking-profile-estimate-v1', 'participant_ids': selected,
+                         'ingredients': list(lines.values()), 'nutrition': totals, 'nutrition_source': source})
+    return {'policy_version': NUTRITION_POLICY, 'participant_ids': selected,
             'leftover_ratio': capture.leftover_ratio, 'leftover_declared': capture.leftover_declared,
             'missing_segments': capture.missing_segments, 'changes': [c.model_dump(mode='json') for c in capture.changes],
             'portions': portions, 'usage': list(usage.values()), 'estimation_label': '프로필 기준 추정 섭취량'}
@@ -267,13 +336,15 @@ def eat_review(repo, identifier, data):
             if repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
                                (repo.account_id, mid, day, slot)).fetchone():
                 raise ValueError('이미 기록한 끼니입니다. 기존 기록을 수정해 주세요.')
+            source = portion.get('nutrition_source')
             item = meal_snapshot(str(uuid5(UUID(key), mid)), draft['menu_name'], portion['servings'], 'servings',
                                  portion['nutrition'], recipe_ref=draft['recipe_ref'],
-                                 basis={'source': review['policy_version'], 'cooking_session_id': draft['id']})
+                                 basis={'source': source or review['policy_version'], 'cooking_session_id': draft['id']})
             item.update(cooking_session_id=draft['id'], ingredients=portion['ingredients'],
                         estimate={'policy_version': review['policy_version'], 'weight': portion['weight'],
                                   'ratio': portion['ratio'], 'leftover_ratio': review['leftover_ratio'],
-                                  'label': review['estimation_label'], 'missing_segments': review['missing_segments']})
+                                  'label': review['estimation_label'], 'missing_segments': review['missing_segments'],
+                                  **({'nutrition_source': source} if source else {})})
             record = str(uuid4()); result.append(record)
             repo.db.execute('''INSERT INTO kini_private.meals
                 (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)

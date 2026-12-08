@@ -576,7 +576,7 @@ def test_cooking_start_accepts_optional_recipe_weight(http, db, salt_grams):
 
     unmeasured = {'ingredient_id': 'ingredient:salt', 'name': '소금', 'quantity_g': None}
     assert cooking.json['unmeasured_ingredients'] == [unmeasured]
-    assert cooking.json['nutrition_per_serving']['sodium_mg'] is None
+    assert cooking.json['nutrition_per_serving']['sodium_mg'] == 50
     stock = str(uuid4())
     db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit) VALUES (?,?,?,?,?,?)',
                (stock, ACCOUNT, 'ingredient:salt', '소금', 100, 'g'))
@@ -592,11 +592,16 @@ def test_cooking_start_accepts_optional_recipe_weight(http, db, salt_grams):
                         'context_version': state['context_version'], 'capture': state['capture']})
     assert saved.status_code == 200
     assert unmeasured in saved.json['review']['portions'][0]['ingredients']
+    assert saved.json['review']['portions'][0]['nutrition']['energy_kcal'] == 200
+    assert saved.json['review']['portions'][0]['nutrition_source'] == 'published_recipe'
     assert any(line['ingredient_id'] == 'ingredient:salt' for line in saved.json['review']['inventory_pending'])
     assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=?', (stock,)).fetchone()[0] == 100
     eaten = client.post(path + '/eat', headers=headers, json={'confirmed': True, 'request_id': str(uuid4()),
                         'eaten_at': '2026-12-08T12:00:00+09:00'})
     assert eaten.status_code == 201
+    detail = client.get('/api/meal-records/' + eaten.json['record_ids'][0], headers=headers)
+    assert detail.json['nutrition_totals']['energy_kcal'] == 200
+    assert detail.json['items'][0]['estimate']['nutrition_source'] == 'published_recipe'
 
 
 def test_new_schema_cooking_outflow_and_intake_are_replay_safe(http,db):

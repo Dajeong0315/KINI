@@ -2672,9 +2672,15 @@
       openDialog(record.recipe_name || "외식 기록", detail);
       return;
     }
+    const nutritionSourceNotes = {
+      published_recipe: "원본 레시피 영양값 기준 추정",
+      published_recipe_adjusted: "원본 레시피 영양값에 재료 변경 반영",
+      published_recipe_fallback: "미확인 영양값은 원본 레시피 기준으로 추정",
+    };
     for (const item of record.items) {
       const serving = item.servings == null ? "섭취량 미기록" : `${item.servings}인분`;
-      detail.append(note(`${item.member_name} · ${serving}`));
+      const basis = nutritionSourceNotes[item.estimate?.nutrition_source];
+      detail.append(note([item.member_name, serving, basis].filter(Boolean).join(" · ")));
     }
     detail.append(node("h3", "기록된 영양 합계"));
     nutrition(detail, record.nutrition_totals, reportNutrients);

@@ -8,6 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
 import json
+from math import isclose
 from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
@@ -39,7 +40,6 @@ def session(repo,identifier):
     meals=repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
         (repo.account_id,result['id'])).fetchall()
     result['meal_record_id']=uid(meals[0]['id']) if meals else None
-    result['nutrition_per_serving']=cooking_nutrition(repo,result)
     from .lg_kini_cooking_review import stored_review
     result['cooking_review'] = stored_review(result)
     if result['cooking_review']:
@@ -49,6 +49,8 @@ def session(repo,identifier):
         result['nutrition_per_serving'] = {n: (sum(p['nutrition'][n] for p in review['portions']) / total_servings
             if total_servings > 0 and all(p['nutrition'][n] is not None for p in review['portions']) else None)
             for n in WEEK_NUTRIENTS}
+    else:
+        result['nutrition_per_serving'], result['nutrition_source'] = cooking_nutrition(repo, result)
     return result
 
 
@@ -56,20 +58,82 @@ def cooking_ingredient_lines(draft):
     return [*draft['ingredients'], *draft.get('unmeasured_ingredients', [])]
 
 
-def cooking_nutrition(repo,draft):
-    ingredients=repo.ingredients(); totals=dict.fromkeys(WEEK_NUTRIENTS,0.0)
-    servings=draft.get('planned_servings')
-    lines = cooking_ingredient_lines(draft)
-    if not servings or not lines: return dict.fromkeys(WEEK_NUTRIENTS)
+def recipe_candidate(recommendation, ref):
+    return next((candidate for candidate in recommendation['candidates']
+                 if ref and candidate.get('recipe_ref') == ref and number(candidate.get('servings'))
+                 and candidate.get('nutrition_per_serving')), None)
+
+
+def ingredient_weights(lines, scale=1, *, key_field='ingredient_id'):
+    weights = {}
     for line in lines:
-        row=ingredients.get(line.get('ingredient_id')); weight=number(line.get('quantity_g'))
-        if not row or weight is None: return dict.fromkeys(WEEK_NUTRIENTS)
-        facts,basis,unit=nutrients(row['nutrition'])
-        for n in totals:
-            if totals[n] is None: continue
-            if facts[n] is None or not basis or unit!='g': totals[n]=None
-            else: totals[n]+=facts[n]*weight/basis/servings
-    return {n:round(v,4) if v is not None else None for n,v in totals.items()}
+        key = line[key_field]
+        previous = weights.get(key, 0.0)
+        weight = number(line.get('quantity_g'))
+        weights[key] = previous + weight * scale if previous is not None and weight is not None else None
+    return weights
+
+
+def recipe_nutrition_basis(candidate, servings):
+    if candidate is None:
+        return {}, dict.fromkeys(WEEK_NUTRIENTS, 0.0)
+    weights = ingredient_weights(candidate['ingredients'], servings / candidate['servings'])
+    totals = {key: amount * servings if (amount := number(candidate['nutrition_per_serving'].get(key))) is not None else None
+              for key in WEEK_NUTRIENTS}
+    return weights, totals
+
+
+def ingredient_deltas(original, actual, unknown_deltas=None):
+    changes = {}
+    for key in dict.fromkeys((*original, *actual)):
+        before, after = original.get(key, 0), actual.get(key, 0)
+        if before is None and after is None:
+            delta = unknown_deltas.get(key) if unknown_deltas is not None else 0
+        else:
+            delta = after - before if before is not None and after is not None else None
+        if delta is None or not isclose(delta, 0, abs_tol=1e-6):
+            changes[key] = delta
+    return changes
+
+
+def adjusted_recipe_nutrition(candidate, servings, actual, catalog, *, remaining=1, unknown_deltas=None):
+    """Apply only ingredient differences to the pinned recipe nutrition."""
+    original, totals = recipe_nutrition_basis(candidate, servings)
+    if original and all(actual.get(key, 0) == 0 for key in original):
+        candidate = None
+        original, totals = recipe_nutrition_basis(candidate, servings)
+    changes = ingredient_deltas(original, actual, unknown_deltas)
+    for key, delta in changes.items():
+        row = catalog.get(key)
+        facts, basis, unit = nutrients(row['nutrition']) if row else ({}, None, None)
+        for nutrient, current in totals.items():
+            if current is None:
+                continue
+            value = facts.get(nutrient) if basis and unit == 'g' else None
+            if value == 0:
+                continue
+            totals[nutrient] = current + value * delta / basis if value is not None and delta is not None else None
+    source = 'cooking_ingredients'
+    if candidate:
+        source = 'published_recipe_adjusted' if changes else 'published_recipe'
+    return ({key: max(0, value) * remaining if value is not None and value >= -1e-6 else None
+             for key, value in totals.items()}, source)
+
+
+def cooking_nutrition(repo, draft, *, use_published_default=True):
+    servings = draft.get('planned_servings')
+    lines = cooking_ingredient_lines(draft)
+    if not servings or not lines:
+        return dict.fromkeys(WEEK_NUTRIENTS), 'cooking_ingredients'
+    candidate = (recipe_candidate(repo.recommendation(draft['request_id']), draft['recipe_ref'])
+                 if use_published_default and draft['request_id'] else None)
+    actual = ingredient_weights(lines)
+    original, totals = recipe_nutrition_basis(candidate, servings)
+    if candidate and not ingredient_deltas(original, actual):
+        total, source = totals, 'published_recipe'
+    else:
+        total, source = adjusted_recipe_nutrition(None, servings, actual, repo.ingredients())
+    return {key: round(value / servings, 4) if value is not None else None for key, value in total.items()}, source
 
 
 def missing_cooking_weights(ingredients):
@@ -427,7 +491,7 @@ def complete(repo,identifier,data):
             snapshot=meal_snapshot(
                 str(uuid5(UUID(draft['id']),mid)),draft['menu_name'],intake['servings'],'servings',
                 {n:v*intake['servings'] if v is not None else None for n,v in draft['nutrition_per_serving'].items()},
-                recipe_ref=draft['recipe_ref'],basis={'source':'cooking_ingredients','servings':intake['servings']})
+                recipe_ref=draft['recipe_ref'],basis={'source':draft['nutrition_source'],'servings':intake['servings']})
             snapshot.update(cooking_session_id=draft['id'],
                             ingredients=[{'name':i.get('name')} for i in draft['ingredients']])
             # The v2 DB has one slot per profile/day. Never overwrite a previous
@@ -481,7 +545,8 @@ def substitution_candidates(repo,identifier,source_id,goal):
     if draft['status']!='active': raise ValueError()
     source=next((i for i in draft['ingredients'] if i.get('ingredient_id')==source_id),None)
     if not source: raise ValueError()
-    before=draft['nutrition_per_serving']; ingredients=repo.ingredients()
+    before,_=cooking_nutrition(repo,draft,use_published_default=False)
+    ingredients=repo.ingredients()
     recommendation=repo.recommendation(draft['request_id']); people=repo.members(recommendation['participant_ids'])
     results=[]; source_row=ingredients.get(source_id)
     core=WEEK_NUTRIENTS[:5]
@@ -503,7 +568,7 @@ def substitution_candidates(repo,identifier,source_id,goal):
         if missing_required(conditions.get('required_ingredients',[]),[i['name'] for i in changed['ingredients']]): continue
         names=canonical(' '.join(i['name'] for i in changed['ingredients']))
         if any(canonical(name) in names for name in conditions.get('excluded_ingredients',[])): continue
-        after=cooking_nutrition(repo,changed)
+        after,_=cooking_nutrition(repo,changed,use_published_default=False)
         if any(after[n] is None for n in core): continue
         blocked=False
         for person in people:
