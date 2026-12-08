@@ -146,8 +146,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         if recipe['id'] in req.get('excluded_catalog_recipe_ids',[]): continue
         if req.get('desired_menu') and canonical(req['desired_menu']) not in canonical(recipe['name']): continue
         conflicts = mentioned_allergies(recipe, ingredients, allergies) if allergies else []
-        # Both normal and preview routes keep menus selectable. Only the
-        # individual conflicting menu loses permission to start unchanged.
+        # Keep conflicting menus for replacement review, outside the ranked
+        # recommendations. Other hard conditions still apply to both lists.
         reasons = []
         if recipe.get('servings_status') == 'needs_review':
             reasons.append('레시피 인분·재료량 재검토 필요')
@@ -237,21 +237,28 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['learned_preference_score'],
         -c['ranking_facts']['storage_age_days'],0 if c['ranking_facts'].get('recurring_weekly') else c['ranking_facts']['recent_meals_7d'],
         -c['ranking_facts']['liked_matches'],c['candidate_key']))
+    review=[c for c in candidates if c['can_start_cooking'] is False][:4]
+    candidates=[c for c in candidates if c['can_start_cooking'] is not False]
     result={'status':'recommendations_available' if candidates else 'no_safe_recommendation',
         'recommendations':candidates[:4],'excluded':excluded,'excluded_candidates':excluded,
         'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
         'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.2-weekly-preferences',
-        'allergy_review_candidates':[],
-        'warnings':sorted({w for c in candidates[:4] for w in c['warnings']}),
-        'requires_confirmation':any(c['requires_confirmation'] for c in candidates[:4]),
+        'allergy_review_candidates':review,
+        'warnings':sorted({w for c in [*candidates[:4],*review] for w in c['warnings']}),
+        'requires_confirmation':any(c['requires_confirmation'] for c in [*candidates[:4],*review]),
         'data_quality':'confirmation_required','ranking_source':'pending_langchain'}
     if not candidates and req.get('featured_ingredients'):
         result['message']='주재료 근거와 현재 조건을 함께 충족하는 메뉴를 찾지 못했어요. 조건과 재료 정보를 확인해 주세요.'
-    if ranker: return ranker(req,result)
+    if review and not candidates:
+        result['message']='현재 조건으로 원본 조리 가능한 메뉴가 없어요. 대체 검토용 메뉴에서 재료 변경을 검토해 주세요.'
+    if ranker: return ranker(req,result) if candidates else result
     from flask import current_app,has_app_context
     mode=current_app.config.get('B_AI_MODE') if has_app_context() else os.getenv('KINI_B_AI_MODE')
     if (has_app_context() and current_app.config.get('B_RULES_ONLY') is True) or mode=='rules-only':
         result.update(recommendations=candidates[:3],ranking_source='rules_only',ai_mode='rules-only',ai_status='disabled')
+        return result
+    if not candidates:
+        result['ranking_source']='local_filter'
         return result
     if mode!='real':
         # Legacy synthetic modes must never accidentally create a real
@@ -263,4 +270,6 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     # The catalog selector is consumed locally above, just as in the legacy
     # inventory route. Never send it to the privacy gate or external ranker.
     ranking_request={k:v for k,v in req.items() if k!='inventory_recipe_external_id'}
-    return _rank_with_langchain(ranking_request,result)
+    ranked=_rank_with_langchain(ranking_request,result)
+    ranked['allergy_review_candidates']=review
+    return ranked

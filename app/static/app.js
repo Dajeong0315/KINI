@@ -323,8 +323,8 @@
   }
   function selectedRecipe() {
     if (s.picked == null) return undefined;
-    return s.result?.status === "recommendations_available"
-      ? s.result.recommendations.find((r) => r.recipe_id === s.picked)
+    return ["recommendations_available","no_safe_recommendation"].includes(s.result?.status)
+      ? [...(s.result.recommendations || []),...(s.result.allergy_review_candidates || [])].find((r) => r.recipe_id === s.picked)
       : null;
   }
   function active() {
@@ -721,7 +721,7 @@
     content.append(node("h3", "재료"), note(item.ingredients_display_text || item.ingredients_text));
     if (allergyReview) content.append(node("p", "성분표 확인 필요 · 실제 제품의 성분과 조리 중 교차접촉을 확인해 주세요.", "inline-warning"));
     if (inventoryMatch) appendInventoryRecipeNotes(content, inventoryMatch);
-    if (inventoryMatch) {
+    if (inventoryMatch && !allergyReview) {
       if (active() || hasStandaloneGuide()) {
         content.append(button("진행 중인 조리 보기", () => go("cook"), "primary"));
       } else if (steps.length || cookingAvailable) {
@@ -752,23 +752,23 @@
             note("비워 두면 양 미상으로 기록돼요."), fields);
           content.append(weights);
         }
-        const start = button("조리 시작", () => {
+        const start = button("조리 시작", async () => {
           const guide = { name: item.name, steps, recipeExternalId: id, publicRecipe: item, inventoryMatch };
           if (!cookingAvailable) {
             openCookingGuide(guide);
             return;
           }
-          return run(async () => {
+          let replacementReview = null;
+          await run(async () => {
             const result = await api.recommend(conditions, false, { recipeExternalId: id });
-            const candidate = result.recommendations[0];
+            const candidate = result.recommendations[0] || result.allergy_review_candidates?.[0];
             if (!candidate) {
               const reasons = (result.excluded || []).flatMap(entry => entry.reasons || []);
               throw Error(reasons.join(" · ") || messages[result.status] || "조리를 시작할 수 없어요.");
             }
             if (candidate.can_start_cooking === false) {
-              s.picked=candidate.recipe_id;
-              const detail=node("div",undefined,"recipe-detail");
-              recipe(detail,true); openDialog(candidate.name,detail); return;
+              replacementReview = candidate;
+              return;
             }
             const missingWeights = Object.fromEntries(weightFields
               .filter(({ input }) => input.value !== "")
@@ -776,6 +776,14 @@
             const session = await api.startCooking(candidate.recipe_id, confirmed.input.checked, conditions, missingWeights);
             openCookingGuide({ ...guide, cookingSessionId: session.id });
           }, start);
+          // Build controls after run() releases busy; newly created dialog
+          // buttons are not part of run()'s saved control list.
+          if (replacementReview && s.session && current === "recommend") {
+            s.picked = replacementReview.recipe_id;
+            const detail = node("div", undefined, "recipe-detail");
+            recipe(detail, true);
+            openDialog(replacementReview.name, detail);
+          }
         }, "primary");
         const updateStart = () => {
           start.disabled = !confirmed.input.checked || (cookingAvailable && !s.selected.length)
@@ -976,7 +984,7 @@
 
   function recommendationResult(root) {
     root.replaceChildren();
-    const hasRecommendations = s.result?.status === "recommendations_available";
+    const hasRecommendations = s.result?.status === "recommendations_available" && s.result.recommendations?.length > 0;
     const notice = node("div", undefined, "recommendation-notice");
     root.append(notice);
     const status = node("div", undefined, "scenario-status");
@@ -996,7 +1004,7 @@
     }
     recommendationRefinement(root);
     const review = s.result.allergy_review_candidates;
-    const hasReview = lgKini && Array.isArray(review) && review.length > 0;
+    const hasReview = ["recommendations_available","no_safe_recommendation"].includes(s.result.status) && Array.isArray(review) && review.length > 0;
     if (!hasRecommendations && !hasReview) {
       status.append(button("다시 요청", () => requestRecommendation(false)));
       return;
@@ -1005,10 +1013,10 @@
     const title = node("div", undefined, "recommendation-heading");
     title.append(hasRecommendations
       ? node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title")
-      : node("h2", "알레르기 성분표 확인이 필요한 후보"));
+      : node("h2", "원본 조리 가능한 메뉴가 없어요"));
     const voice = button("", toggleMenuVoice, "outline menu-voice-toggle");
     voice.id = "menu-voice-toggle";
-    voice.disabled = lgKini || busy || active() || hasStandaloneGuide();
+    voice.disabled = !hasRecommendations || lgKini || busy || active() || hasStandaloneGuide();
     if (lgKini) voice.title = "음성 서비스 연결 대기 중";
     voice.append(node("span", undefined, "menu-voice-icon"), node("span"));
     voice.firstElementChild.setAttribute("aria-hidden", "true");
@@ -1023,14 +1031,14 @@
     if (showVoiceTranscript) resultSection.append(voiceTranscriptBox("menu-voice-transcript"));
     if (!hasRecommendations) root.append(resultSection);
     updateMenuVoice();
-    if (!hasRecommendations) {
-      if (s.result.allergy_excluded_count > 0)
-        resultSection.append(note(`알레르기 재료가 확인된 메뉴 ${s.result.allergy_excluded_count}개를 제외했어요.`));
-      resultSection.append(publicRecipeList(review, { allergyReview: true }));
-      return;
-    }
     const layout = node("div", undefined, "recommendation-card-grid");
-    for (const r of s.result.recommendations) {
+    const reviewSection = node("section", undefined, "card scenario-section");
+    reviewSection.dataset.testid = "allergy-review-section";
+    reviewSection.append(node("h2", "대체 검토용 메뉴", "section-title"),
+      note("알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요."));
+    const reviewLayout = node("div", undefined, "recommendation-card-grid");
+    reviewSection.append(reviewLayout);
+    for (const r of [...(hasRecommendations ? s.result.recommendations : []),...(hasReview ? review : [])]) {
       const card = node("article", undefined, "card recipe-option");
       const cardHeading = node("div", undefined, "recommendation-card-heading");
       cardHeading.append(node("h3", r.name),
@@ -1040,14 +1048,15 @@
       appendRecipePhoto(card, r, true);
       appendRecipePortionEstimate(card, r);
       nutrition(card, r.nutrition_per_serving);
-      if(r.can_start_cooking===false)card.append(note('알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.'));
+      if(r.can_start_cooking===false)card.append(note('원본 조리 불가 · 재료 대체 확인이 필요해요.'));
       if(r.nutrition_status==='unconfirmed_reference_scenario')card.append(note('식품·분량 확인 전 참고 영양값입니다. 실제 변경안 확인 후 다시 계산합니다.'));
       if (!lgKini && r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
         stopMenuVoice();
         if (r.catalog_recipe_id && globalThis.KINI_DB_CONTRACT !== "lg_kini_v2") {
           showPublicRecipe(r.catalog_recipe_id, {external_id:r.catalog_recipe_id, name:r.name,
-            matched:[], missing:[], unverified:["현재 가족 수에 맞춘 분량·재료와 제품 성분표 확인 필요"]});
+            matched:[], missing:[], unverified:["현재 가족 수에 맞춘 분량·재료와 제품 성분표 확인 필요"]},
+            {allergyReview:r.can_start_cooking===false});
           return;
         }
         api.clearPreCooking?.();
@@ -1059,12 +1068,15 @@
       detail.setAttribute("aria-label", `${r.name} 조리법 확인`);
       detail.disabled = busy || active();
       card.append(detail);
-      layout.append(card);
+      (r.can_start_cooking === false ? reviewLayout : layout).append(card);
     }
-    root.append(layout);
-    const more = button("같은 조건으로 더 보기", () => requestRecommendation(true));
-    more.disabled = busy || active();
-    root.append(more);
+    if (hasRecommendations) {
+      root.append(layout);
+      const more = button("같은 조건으로 더 보기", () => requestRecommendation(true));
+      more.disabled = busy || active();
+      root.append(more);
+    }
+    if (hasReview) root.append(reviewSection);
   }
 
   function recommendationRefinement(root) {

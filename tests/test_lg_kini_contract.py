@@ -231,9 +231,65 @@ def test_known_allergy_preserves_safe_menu_and_blocks_only_conflicting_start(db,
     assert result['recommendations'][0]['allergen_conflicts']==[]
     db.execute('UPDATE public.recipes SET ingredients_text=?',('콩과 땅콩',))
     conflict=recommend(Repository(db,ACCOUNT),request_conditions(),include_allergy_review=preview,ranker=rules)
-    assert conflict['recommendations'][0]['can_start_cooking'] is False
-    assert conflict['recommendations'][0]['allergen_conflicts']==['땅콩']
-    assert conflict['allergy_review_candidates']==[]
+    assert conflict['status']=='no_safe_recommendation'
+    assert conflict['recommendations']==[]
+    assert conflict['allergy_review_candidates'][0]['can_start_cooking'] is False
+    assert conflict['allergy_review_candidates'][0]['allergen_conflicts']==['땅콩']
+
+
+def test_conflicting_shortlist_cannot_hide_eligible_menus_from_ranker(db):
+    db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',('declared',json.dumps(['땅콩'])))
+    for index in range(4):
+        db.execute('''INSERT INTO public.recipes SELECT ?,release_id,?,? ,category,nutrition,ingredients,cooking,
+            servings,estimated_cook_time_minutes,cooking_steps,'콩, 땅콩',image_url
+            FROM public.recipes WHERE id='recipe:beans' ''',
+            (f'recipe:a{index}',f'conflict-{index}',f'충돌 메뉴 {index}'))
+    calls=[]
+    def ranker(req,result):
+        calls.append(result)
+        assert [c['recipe_id'] for c in result['recommendations']]==['recipe:beans']
+        assert all(c['can_start_cooking'] is False for c in result['allergy_review_candidates'])
+        return rules(req,result)
+    result=recommend(Repository(db,ACCOUNT),request_conditions(),ranker=ranker)
+    assert len(calls)==1 and len(result['allergy_review_candidates'])==4
+    assert not {c['recipe_id'] for c in result['recommendations']} & {c['recipe_id'] for c in result['allergy_review_candidates']}
+
+
+def test_review_only_is_persisted_and_restored_without_ranking_or_original_start(http,db,monkeypatch):
+    db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',('declared',json.dumps(['땅콩'])))
+    db.execute("UPDATE public.recipes SET ingredients_text='콩, 땅콩'")
+    result=recommend(Repository(db,ACCOUNT),request_conditions(),ranker=lambda *_:pytest.fail('No ranker for review-only menus'))
+    assert result['recommendations']==[] and result['allergy_review_candidates']
+    client,headers=http
+    response=client.post('/api/recommendations',json=request_conditions(),headers=headers)
+    assert response.status_code==201,response.json
+    saved=response.json
+    assert saved['status']=='no_safe_recommendation' and saved['recommendations']==[]
+    restored=client.get('/api/recommendations/'+saved['request_id'],headers=headers).json
+    assert restored['allergy_review_candidates']==saved['allergy_review_candidates']
+    assert restored['recommendations']==[] and restored['status']=='no_safe_recommendation'
+    stored=Repository(db,ACCOUNT).recommendation(saved['request_id'])
+    assert stored['status']=='completed' and len(stored['candidates'])==1
+    from app.services.pre_cooking_substitutions import context
+    assert context(Repository(db,ACCOUNT),saved['request_id'],'recipe:beans',allow_pending=True)['recipe']['id']=='recipe:beans'
+    denied=client.post('/api/cooking-sessions',json={'recommendation_request_id':saved['request_id'],
+        'recipe_id':'recipe:beans','confirmed':True},headers=headers)
+    assert denied.status_code==400
+    assert db.execute('SELECT COUNT(*) FROM kini_private.cooking_sessions').fetchone()[0]==0
+
+
+def test_failed_ranking_with_review_candidates_stays_failed_on_saved_lookup(http,db):
+    db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',('declared',json.dumps(['땅콩'])))
+    db.execute("UPDATE public.recipes SET ingredients_text='콩, 땅콩'")
+    repo=Repository(db,ACCOUNT)
+    result=recommend(repo,request_conditions(),ranker=rules)
+    assert result['requires_confirmation'] and result['warnings']
+    result['status']='api_error'
+    saved=repo.save_recommendation(request_conditions(),result)
+    assert repo.recommendation(saved['request_id'])['status']=='failed'
+    client,headers=http
+    restored=client.get('/api/recommendations/'+saved['request_id'],headers=headers).json
+    assert restored['status']=='api_error' and restored['recommendations']==[]
 
 
 def test_legacy_synthetic_mode_cannot_start_real_external_ranking(db,monkeypatch):

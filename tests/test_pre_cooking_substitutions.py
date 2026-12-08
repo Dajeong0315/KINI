@@ -129,7 +129,8 @@ def preview(setup):
 def test_conflict_free_menu_starts_but_original_conflict_cannot_start(setup,db):
     client,headers,rid,*_=setup
     source=client.get('/api/recommendations/'+rid,headers=headers).json
-    assert next(c for c in source['recommendations'] if c['recipe_id']=='recipe:shrimp')['can_start_cooking'] is False
+    assert next(c for c in source['allergy_review_candidates'] if c['recipe_id']=='recipe:shrimp')['can_start_cooking'] is False
+    assert all(c['can_start_cooking'] for c in source['recommendations'])
     body={'recommendation_request_id':rid,'confirmed':True}
     assert client.post('/api/cooking-sessions',json={**body,'recipe_id':'recipe:shrimp'},headers=headers).status_code==400
     assert client.post('/api/cooking-sessions',json={**body,'recipe_id':'recipe:chicken'},headers=headers).status_code==201

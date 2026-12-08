@@ -21,14 +21,14 @@ def test_actual_preview_handler_does_not_drop_all_menus_for_known_allergy(db,mon
     response=app.test_client().post('/api/recommendations',json=request_conditions())
     assert response.status_code==200,response.json
     result=response.json
-    assert {r['recipe_id']:r['can_start_cooking'] for r in result['recommendations']}==expected
-    assert result['allergy_review_candidates']==[]
-    assert result['status']==('recommendations_available' if expected else 'no_safe_recommendation')
+    assert {r['recipe_id']:r['can_start_cooking'] for r in result['recommendations']}=={k:v for k,v in expected.items() if v}
+    assert {r['recipe_id']:r['can_start_cooking'] for r in result['allergy_review_candidates']}=={k:v for k,v in expected.items() if not v}
+    assert result['status']==('recommendations_available' if any(expected.values()) else 'no_safe_recommendation')
     assert result['ranking_source']=='rules_only'
     if status=='unknown':assert '알레르기 확인' in result['message']
     if allergies==['새우']:
         assert result['recommendations'][0]['can_start_cooking']
-        assert next(r for r in result['recommendations'] if r['recipe_id']=='recipe:shrimp')['allergen_conflicts']==['새우']
+        assert result['allergy_review_candidates'][0]['allergen_conflicts']==['새우']
 
 @pytest.mark.parametrize('changes',[
     {'purchase_allowed':False},{'cook_time_limit_minutes':1},{'excluded_ingredients':['콩']},

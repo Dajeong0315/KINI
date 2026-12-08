@@ -261,18 +261,18 @@ def recommendations(repo,account):
 def publish_recommendation(repo,conditions, *, request_key=None):
     from .lg_kini_recommendations import recommend
     result=recommend(repo,conditions,only_recipe_id=conditions.get('inventory_recipe_external_id'))
-    chosen=result.get('recommendations',[])
+    chosen=[*result.get('recommendations',[]),*result.get('allergy_review_candidates',[])]
     if chosen:
         fresh=recommend(repo,conditions,only_recipe_id=[c['catalog_recipe_id'] for c in chosen],ranker=lambda req,value:value)
-        by_id={c['catalog_recipe_id']:c for c in fresh['recommendations']}
+        by_id={c['catalog_recipe_id']:c for c in [*fresh['recommendations'],*fresh.get('allergy_review_candidates',[])]}
         if any(c['catalog_recipe_id'] not in by_id or any(c.get(k)!=by_id[c['catalog_recipe_id']].get(k)
-            for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status')) for c in chosen):
-            result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
+            for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status','can_start_cooking','allergen_conflicts')) for c in chosen):
+            result.update(status='stale_unvalidated',recommendations=[],allergy_review_candidates=[],requires_confirmation=True)
     # Recheck public release immediately before publishing; never persist a
     # raw profile, history, weekly memory or a model prompt in conditions JSON.
     from .lg_kini_recommendations import references_current
-    if not references_current(repo,result.get('recommendations',[])):
-        result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
+    if not references_current(repo,[*result.get('recommendations',[]),*result.get('allergy_review_candidates',[])]):
+        result.update(status='stale_unvalidated',recommendations=[],allergy_review_candidates=[],requires_confirmation=True)
     result.pop('profile_snapshot',None); result.pop('weekly_memory',None)
     return repo.save_recommendation(conditions,result,request_key=request_key)
 
@@ -285,8 +285,11 @@ def recommendation_get(repo,account,request_id):
     from .lg_kini_recommendations import references_current
     stale=not references_current(repo,candidates)
     result={**row['conditions'].get('_outcome',{}),'request_id':row['id'],'participant_ids':row['participant_ids'],
-        'recommendations':[] if stale else candidates}
+        'recommendations':[] if stale else [c for c in candidates if c.get('can_start_cooking') is not False],
+        'allergy_review_candidates':[] if stale else [c for c in candidates if c.get('can_start_cooking') is False]}
     if stale: result['status']='stale_unvalidated'
+    elif result.get('status')=='recommendations_available' and not result['recommendations'] and result['allergy_review_candidates']:
+        result['status']='no_safe_recommendation'
     return jsonify(result)
 
 
