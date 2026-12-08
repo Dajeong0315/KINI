@@ -122,6 +122,7 @@ erDiagram
   public_ingredient_conversions {
     text ingredient_id PK, FK
     int8 rule_no PK
+    text ingredient_name
   }
   sources_registry {
     text code PK

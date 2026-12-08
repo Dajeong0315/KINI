@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .inventory_events import DetectionEvent
 from .lg_kini_preview_api import ScopeError, api, payload, session_required, uuid_value
 from .meal_reporting import KST
+from .unit_conversion import catalog_unit_rules
 
 
 class NormalizeInput(BaseModel):
@@ -97,13 +98,14 @@ def normalize():
         elif obj.unit.lower() in {"kg", "킬로그램"}:
             grams = obj.quantity * 1000
         else:
-            rules = g.db.execute(
-                """SELECT grams,basis_quantity FROM public.ingredient_conversions
-                   WHERE ingredient_id=%s AND unit_name=%s AND is_estimated IS FALSE LIMIT 2""",
-                (hit["id"], obj.unit),
+            rows = g.db.execute(
+                """SELECT grams,basis_quantity,unit_name,is_estimated,source_payload
+                   FROM public.ingredient_conversions WHERE ingredient_id=%s""",
+                (hit["id"],),
             ).fetchall()
+            rules = [rule for rule in catalog_unit_rules(rows, obj.unit) if rule['is_estimated'] is False]
             if len(rules) == 1:
-                grams = round(obj.quantity * rules[0]["grams"] / rules[0]["basis_quantity"], 6)
+                grams = round(obj.quantity * Decimal(str(rules[0]["grams"])) / Decimal(str(rules[0]["basis_quantity"])), 6)
     result = float(grams) if grams and grams <= 1000000 else None
     return jsonify(
         ingredient={"ingredient_id": hit["id"] if hit else None, "name": hit["name"] if hit else obj.name,
