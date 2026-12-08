@@ -63,7 +63,7 @@ def test_approved_150_call_limit_still_obeys_total_cost(budget,monkeypatch):
 
 
 def test_unapproved_call_limit_is_rejected_before_ledger_creation(budget,monkeypatch):
-    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_CALLS','151')
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_CALLS','301')
     with pytest.raises(OpenAIClientError):reserve(1000,768,'gpt-6-luna')
     assert not budget.exists()
 
@@ -158,3 +158,42 @@ def test_invalid_budget_mode_does_not_disable_limits(budget, monkeypatch):
     monkeypatch.setenv('KINI_OPENAI_BUDGET_MODE', 'typo')
     with pytest.raises(OpenAIClientError):
         reserve(1000, 768, 'gpt-6-luna')
+
+
+def test_300_call_limit_preserves_exhausted_150_call_ledger(budget, monkeypatch):
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_CALLS', '300')
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_USD', '0.25')
+    with sqlite3.connect(budget) as db:
+        db.execute('CREATE TABLE budget(id INTEGER PRIMARY KEY,calls INTEGER,reserved_usd TEXT)')
+        db.execute("INSERT INTO budget VALUES(1,150,'0.1908944')")
+    reserve(1000, 768, 'gpt-6-luna')
+    with sqlite3.connect(budget) as db:
+        calls, used = db.execute('SELECT calls,reserved_usd FROM budget').fetchone()
+    assert calls == 151 and float(used) > 0.1908944
+
+
+def test_300_call_limit_stops_at_boundary_without_refund(budget, monkeypatch):
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_CALLS', '300')
+    with sqlite3.connect(budget) as db:
+        db.execute('CREATE TABLE budget(id INTEGER PRIMARY KEY,calls INTEGER,reserved_usd TEXT)')
+        db.execute("INSERT INTO budget VALUES(1,299,'0.01')")
+    reserve(1000, 768, 'gpt-6-luna')
+    with sqlite3.connect(budget) as db:
+        saved = db.execute('SELECT calls,reserved_usd FROM budget').fetchone()
+    assert saved[0] == 300
+    with pytest.raises(OpenAIClientError):
+        reserve(1000, 768, 'gpt-6-luna')
+    with sqlite3.connect(budget) as db:
+        assert db.execute('SELECT calls,reserved_usd FROM budget').fetchone() == saved
+
+
+def test_300_call_limit_preserves_cost_ceiling(budget, monkeypatch):
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_CALLS', '300')
+    monkeypatch.setenv('KINI_OPENAI_TEST_MAX_USD', '0.25')
+    with sqlite3.connect(budget) as db:
+        db.execute('CREATE TABLE budget(id INTEGER PRIMARY KEY,calls INTEGER,reserved_usd TEXT)')
+        db.execute("INSERT INTO budget VALUES(1,150,'0.24999')")
+    with pytest.raises(OpenAIClientError):
+        reserve(1000, 768, 'gpt-6-luna')
+    with sqlite3.connect(budget) as db:
+        assert db.execute('SELECT calls,reserved_usd FROM budget').fetchone() == (150, '0.24999')
