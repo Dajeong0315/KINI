@@ -137,7 +137,7 @@ def draw_overlay(frame, det: DoorEventDetector, status: str):
     view = cv2.resize(frame, (960, int(frame.shape[0] * 960 / frame.shape[1])))
     m = det.metrics
     lines = [
-        f"state: {det.state.value}",
+        f"state: {det.state.value}  (door: {det.mode})",
         f"motion {m.motion:.3f}  bright {m.brightness:.0f} (base {m.base_brightness:.0f})  scene {m.scene_change:.3f}",
         status,
     ]
@@ -196,6 +196,28 @@ def ask_unknown_labels(comparer, result: dict, before, after, cid: str, show: bo
     return new
 
 
+def make_analysis_log(args, comparer, source_text: str, db_text: str):
+    """시연용 분석 로그 (HTML 1개). --no-analysis-log 또는 ANALYSIS_LOG=0 이면 None."""
+    if args.no_analysis_log or not config.ANALYSIS_LOG_ENABLED:
+        return None
+    from analysis_log import AnalysisLog
+    try:
+        return AnalysisLog(run_info={"입력": source_text, "엔진": args.engine,
+                                     "문 닫힘 판단": config.DOOR_DETECT_MODE, "재고 DB": db_text}, log=log)
+    except OSError as e:
+        log(f"분석 로그를 만들지 못함 → 로그 없이 실행: {type(e).__name__}")
+        return None
+
+
+def log_capture(alog, comparer, result: dict, before_frame, after_frame) -> None:
+    """분석 로그에 촬영 1건 (YOLO 는 최종 상자, 다른 엔진은 사진만)."""
+    if alog is None:
+        return
+    from vision import location_of
+    boxes = getattr(comparer, "last_compare_boxes", None)
+    alog.add_capture(result, before_frame, after_frame, boxes=boxes, slot_of=location_of)
+
+
 def new_capture_id() -> str:
     return "capture-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
 
@@ -217,6 +239,8 @@ def run_compare(args) -> None:
     result = ask_unknown_labels(comparer, result, before, after, cid, show=not args.no_window)
     cv2.destroyAllWindows()
     save_json(out / "result.json", result)
+    alog = make_analysis_log(args, comparer, f"사진 비교 {args.compare[0]} → {args.compare[1]}", "보내지 않음 (--compare)")
+    log_capture(alog, comparer, result, before, after)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
@@ -239,6 +263,10 @@ def run_stream(args) -> None:
             if not sync.enabled:
                 sync = None
     det = DoorEventDetector()
+    log(f"문 닫힘 판단: {det.mode}" + (" (고내 LED 상시 점등 — 움직임이 멈추면 문 닫힘)" if det.mode == "motion" else ""))
+    db_text = ("보내지 않음" if sync is None else
+               "KINI A 재고 이벤트 API" if not hasattr(sync, "repo") else "LG_KINI kini_private (직접 연결)")
+    alog = make_analysis_log(args, comparer, f"{'영상 파일' if is_file else '카메라'} {args.source}", db_text)
     pool = ThreadPoolExecutor(max_workers=1)
     pending = None          # (future, after_frame, capture_dir)
     awaiting = None         # 확인 대기 중인 (result, after_frame)
@@ -263,6 +291,8 @@ def run_stream(args) -> None:
         save_json(config.CAPTURE_DIR / "inventory.json", inventory)
         status = "applied: " + ascii_summary(result)
         log(f"재고 반영 → {stock_text(inventory)}")
+        if alog is not None:
+            alog.note(f"{result['capture_id']} 재고 반영 → {stock_text(inventory)}")
         if sync is not None:
             sync.decide(result, "confirm")   # DB: 이 촬영의 pending 이벤트 → kini_private.confirm_stock_event()
 
@@ -329,6 +359,8 @@ def run_stream(args) -> None:
             if event.kind == "no_change":
                 log("문 닫힘 감지 → 장면 변화 거의 없음, API 호출 생략")
                 status = "no change (API skipped)"
+                if alog is not None:
+                    alog.note(f"문 닫힘 감지 → 장면 변화 거의 없음 (바뀐 픽셀 {event.metrics.scene_change:.3f}), 분석 생략")
                 if hasattr(comparer, "on_no_change"):
                     comparer.on_no_change()
             else:
@@ -345,10 +377,14 @@ def run_stream(args) -> None:
                 log(f"재료 목록에 없음 → DB 에 저장 안 함: {names} ({a['capture_id']}). "
                     f"public.ingredients 에 같은 이름·대표코드가 있어야 기록됩니다")
                 status = f"NOT IN INGREDIENTS: {', '.join(u['item_id'] for u in a['items'])}"
+                if alog is not None:
+                    alog.note(f"DB: 재료 목록에 없음 → 저장 안 함: {names} ({a['capture_id']})", "warn")
                 continue
             log(f"확인 필요 (DB 재고 불일치): {a['ingredient_id']} {a['delta_qty']:+d} — 이벤트 {a['event_id']} pending 유지. "
                 f"화면에서 수정하거나 거절해 주세요 ({a['reason']})")
             status = f"CHECK NEEDED: DB stock mismatch {a['ingredient_id']} {a['delta_qty']:+d}"
+            if alog is not None:
+                alog.note(f"DB 확인 필요 (재고 불일치): {a['ingredient_id']} {a['delta_qty']:+d} — 이벤트 pending 유지", "warn")
 
         # Vision 결과 수신
         if pending and pending[0].done():
@@ -359,12 +395,15 @@ def run_stream(args) -> None:
             except Exception as e:  # API 실패 → 폴백은 서버 쪽에서 저장된 JSON 사용
                 log(f"Vision 실패: {e}")
                 status = "vision failed (see console)"
+                if alog is not None:
+                    alog.note(f"{out.name} Vision 분석 실패: {type(e).__name__}", "error")
             else:
                 log(f"결과: {summarize(result)}  ({result['latency_sec']}초)")
                 if not args.no_window:
                     result = ask_unknown_labels(comparer, result, cv2.imread(str(out / "before.jpg")),
                                                 after_frame, out.name, show=True)
                 save_json(out / "result.json", result)
+                log_capture(alog, comparer, result, cv2.imread(str(out / "before.jpg")), after_frame)
                 if sync is not None:
                     sync.record(result)      # DB: kini_private.stock_event(pending)
                     n_wait = sync.outbox_count() if hasattr(sync, "outbox_count") else 0
@@ -398,6 +437,8 @@ def run_stream(args) -> None:
                 else:
                     status = "rejected"
                     log("결과 거절 → 재고·기준 화면 유지")
+                    if alog is not None:
+                        alog.note(f"{result['capture_id']} 결과 거절 → 재고·기준 화면 유지")
                     if sync is not None:
                         sync.decide(result, "reject")   # DB: kini_private.reject_stock_event()
 
@@ -418,6 +459,7 @@ def run_stream(args) -> None:
                 result = ask_unknown_labels(comparer, result, cv2.imread(str(out / "before.jpg")),
                                             after_frame, out.name, show=True)
             save_json(out / "result.json", result)
+            log_capture(alog, comparer, result, cv2.imread(str(out / "before.jpg")), after_frame)
             if sync is not None:
                 sync.record(result)
             apply(result, after_frame)
@@ -443,6 +485,10 @@ def run_stream(args) -> None:
         log("종료. 인식에 성공한 촬영이 없어 재고를 만들지 못했습니다.")
     else:
         log(f"종료. 최종 재고: {stock_text(inventory)}")
+    if alog is not None:
+        alog.note("종료. " + (f"최종 재고: {stock_text(inventory)}" if inventory is not None else "재고 없음")
+                  + f" (촬영 기록 {alog.count}건)")
+        log(f"분석 로그 저장: {alog.path}  (촬영 {alog.count}건)")
 
 
 def main() -> None:
@@ -455,6 +501,8 @@ def main() -> None:
     p.add_argument("--no-window", action="store_true", help="화면 창 없이 실행 (확인 필요 결과도 자동 반영)")
     p.add_argument("--loop", action="store_true", help="영상 파일을 반복 재생")
     p.add_argument("--no-sync", action="store_true", help="재고 이벤트를 보내지 않음 (KINI A API / LG_KINI DB)")
+    p.add_argument("--no-analysis-log", action="store_true",
+                   help="시연용 분석 로그(logs/analysis_*.html)를 만들지 않음")
     p.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), help="사진 2장만 비교")
     p.add_argument("--reset-reid", action="store_true",
                    help="데모 초기화: 냉장고 안 물체 목록(state/tracks.json)을 비움 (등록 갤러리는 남김). 단독으로 쓰면 비우고 끝냄")

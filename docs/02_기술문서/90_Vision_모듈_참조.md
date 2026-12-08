@@ -18,7 +18,8 @@ GPU 없는 노트북(CPU)에서 돌아가도록 만들었고, ESP32·아두이�
 
 ```text
 영상 입력 (액션캠 USB 웹캠 모드 / 영상 파일)
-  → 문 닫힘 감지: 움직임이 멈추고 밝기가 기준으로 돌아온 상태가 1.5초 유지 (영상 파일은 끝에서 자동 촬영)
+  → 문 닫힘 감지: (기본, 고내 LED 상시 점등) 움직임이 생겼다가 1.5초 동안 움직임이 없으면 촬영 — 밝기는 보지 않음
+     (예전 방식 DOOR_DETECT_MODE=motion_brightness: 밝기도 기준으로 돌아와야 함. 영상 파일은 끝에서 자동 촬영)
   → before(직전 기준 화면) · after(지금) 사진
   → YOLOE-v8m(원본): 영어 검색어로 사진별 후보 상자 찾기 — 학습 없이 config 의 품목을 인식
   → CLIP 재확인: 상자를 잘라 다시 보고, 확신하면 그 라벨로 확정 (비슷한 물건 헷갈림 보정)
@@ -40,7 +41,8 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
 | 파일 | 역할 |
 |---|---|
 | `main.py` | 실행 파일 (영상 처리 루프, 키 조작, Unknown 이름 입력, 결과 저장, 재고 DB 전송) |
-| `detector.py` | 문 닫힘(장면 안정) 감지기 |
+| `detector.py` | 문 닫힘(장면 안정) 감지기. `DOOR_DETECT_MODE`: `motion`(기본, LED 상시 점등) / `motion_brightness`(예전) |
+| `analysis_log.py` | 시연용 분석 로그: 실행 1회 = `logs/analysis_<시각>.html` 1개. 촬영마다 문 닫힘 이후 사진 위에 객체 상자·한글 라벨 |
 | `vision.py` | 인식 엔진 3종(YOLO / OpenAI / MOCK), YOLO 의 두 방식(새 방식 / 예전 방식), CLIP 재확인, 전후 보정, Unknown 처리, 추가·제거 계산, 위치(LOC) 계산 |
 | `ocr_names.py` | 포장 식품 OCR(EasyOCR) → 대표 이름 규칙. OCR 엔진은 작은 인터페이스(`OcrEngine`)로 분리 |
 | `tools/build_prompt_cache.py` | 검색어 임베딩 NPZ 만들기 (인터넷 없이 실행용). 검색어를 바꾸면 다시 실행 |
@@ -74,6 +76,7 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
 | `state/tracks.json` | 재인식: 지금 냉장고 안에 있다고 보는 물체 목록 (트랙). `python main.py --reset-reid` 로 비움 |
 | `gallery/` | 재인식: 등록 물체별 특징값(`<id>.npz`)·정보(`<id>.json`)·잘라낸 사진·증강 미리보기(`<id>/preview/`) |
 | `logs/reid.jsonl` | 재인식 판정 근거 (후보 1·2등 점수, 적용 규칙, 제거·이동) |
+| `logs/analysis_<시작 시각>.html` | 시연용 분석 로그 (아래 5장). 사진이 파일 안에 들어 있어 이 파일 하나만 열면 됨. 개인 사진이 들어가므로 공유 주의 |
 | `models/`, `weights/`, `*.pt`, `mobileclip_blt.ts` | 자동으로 내려받는 모델 파일 (단 `models/prompts_*.npz` 는 Git 에 포함) |
 
 ---
@@ -274,7 +277,18 @@ captures/
     before.jpg  after.jpg         촬영 사진
     before_yolo.jpg  after_yolo.jpg   최종 상자 표시 (초록: 품목, 노랑: 사용자 이름표, 빨강: Unknown)
     result.json
+logs/
+  analysis_20261208-123413.html   시연용 분석 로그 (실행 1회 = 파일 1개, 촬영마다 항목 추가)
 ```
+
+**시연용 분석 로그 (`analysis_log.py`, 2026-12-08)** — 실행할 때 `logs/analysis_<시작 시각>.html` 을 만들고 촬영(문 닫힘)마다 이어 붙입니다. 브라우저로 열면 됩니다.
+
+- 문 닫힘 이후 고내 사진(after) 위에 객체 상자와 라벨(한글 이름·영문 id·점수). 색: 초록 = 그대로 있음, 파랑 = 새로 들어옴, 빨강 점선 = 꺼냄(기준 사진에서 있던 자리), 주황 = Unknown
+- 재고 변화 요약(칸 포함), 확인 필요 사유, 상자 표(객체·점수·상태·칸), 기준 사진(before)과 상자(접어 둠)
+- 재고 반영·거절·변화 없음(분석 생략)·Vision 실패·DB 확인 필요(재고 불일치, 재료 목록에 없음)도 시각과 함께 한 줄씩 기록
+- 상자는 YOLO 엔진의 최종 상자(보정 후)입니다. MOCK·OpenAI 엔진은 상자 정보가 없어 사진만 넣습니다
+- 끄려면 `--no-analysis-log` 또는 `.env` 의 `ANALYSIS_LOG=0`. 사진 크기는 `ANALYSIS_LOG_IMAGE_WIDTH`(기본 960px)
+- `python main.py --compare before.jpg after.jpg` 도 로그 파일 1개를 만듭니다
 
 `result.json` 예시 (h265 영상, 일부 생략)
 
@@ -412,17 +426,21 @@ python -m pytest tests/test_db_repository.py tests/test_supabase_sync.py -q
 | `OCR_MIN_BOX_PX`, `OCR_MAX_PER_FRAME`, `OCR_CACHE_SECONDS` | 48, 6, 30 | 속도 |
 
 ### 감지 기준값 튜닝 (부스 조명에서 꼭 한 번)
-창 위쪽 숫자(`motion`, `bright`, `base`, `scene`)를 보면서 조정합니다.
+창 위쪽 숫자(`motion`, `bright`, `base`, `scene`)와 `state: … (door: motion)` 을 보면서 조정합니다.
+
+**문 닫힘 판단 방식 (`DOOR_DETECT_MODE`, 2026-12-08 시연 기준)** — 시연 냉장고는 **고내 LED 가 항상 켜져** 있어 밝기로는 문 열림을 알 수 없으므로 기본값을 `motion` 으로 바꿨습니다.
+움직임(손·문, `MOTION_START_RATIO` 초과)이 `MOTION_MIN_ACTIVE_SECONDS`(0.3초) 이상 이어진 뒤 `SETTLE_SECONDS`(1.5초) 동안 움직임이 없으면(`MOTION_STILL_RATIO` 미만) 문이 닫혔다고 보고 촬영합니다. 0.3초보다 짧은 움직임(LED 깜빡임·진동)은 잡음으로 버립니다. 기준 사진과 거의 같으면(`NO_CHANGE_RATIO`) 분석을 생략합니다. 예전 방식(밝기도 기준으로 돌아와야 촬영)은 `.env` 에 `DOOR_DETECT_MODE=motion_brightness`.
 
 | 증상 | 바꿀 값 |
 |---|---|
-| 문을 열어도 `ACTIVE` 로 안 바뀜 | `BRIGHTNESS_DELTA` 를 낮춤. 문 열 때와 닫을 때 `bright` 차이의 절반 정도가 적당 |
-| 문을 닫기 전에 찍힘 | `SETTLE_SECONDS` 를 늘리거나 `BRIGHTNESS_DELTA` 를 낮춤 |
-| 가만히 있어도 `ACTIVE` 로 바뀜 (화면 노이즈) | `MOTION_START_RATIO`, `PIXEL_DIFF_THRESHOLD` 를 올림 |
+| 문을 닫기 전에 찍힘 (문을 연 채 손을 멈춤) | `SETTLE_SECONDS` 를 늘림 (예: 2.5). 시연 안내에서 "다 넣고 문을 닫아 주세요" |
+| 가만히 있어도 `ACTIVE` 로 바뀜 (화면 노이즈·LED 깜빡임) | `MOTION_START_RATIO`, `PIXEL_DIFF_THRESHOLD`, `MOTION_MIN_ACTIVE_SECONDS` 를 올림 |
 | 식재료를 바꿨는데 '변화 없음'으로 처리됨 | `NO_CHANGE_RATIO` 를 낮춤 |
+| (motion_brightness 모드) 문을 열어도 `ACTIVE` 로 안 바뀜 | `BRIGHTNESS_DELTA` 를 낮춤. 문 열 때와 닫을 때 `bright` 차이의 절반 정도가 적당 |
 
-> 이 감지 방식은 **문을 열면 내부 밝기가 확실히 달라진다**는 전제에 기대고 있습니다.
-> 차이가 작으면 내부 LED를 조금 어둡게 하거나 문틈을 막으세요. 그래도 부족하면 `c` 키(또는 iPad 버튼) 수동 촬영을 함께 씁니다.
+> `motion` 방식은 **움직임이 멈춘 것**을 문 닫힘으로 봅니다. 문을 연 채 1.5초 이상 가만히 있으면 문을 닫기 전에 찍힐 수 있습니다
+> (시험: 문이 열린 채 찍은 h265 영상에서 사람이 멈춘 순간 촬영됨). 이때 일부만 바뀐 결과가 먼저 반영되고, 다시 움직였다 멈추면 나머지가 이어서 반영됩니다.
+> 결과 사진에 손·열린 문이 보이면 '확인 필요'로 표시됩니다. 부족하면 `c` 키(또는 iPad 버튼) 수동 촬영을 함께 씁니다.
 
 ---
 
