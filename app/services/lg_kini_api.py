@@ -621,7 +621,9 @@ def profile_save(repo,account,household_id,member_id=None):
     if member_id and not old: raise PermissionError()
     profile=obj(old['profile']) if old else {}; preferences=obj(old['preferences']) if old else {}
     if usual is not ...:
-        profile['habitual_servings'] = usual
+        profile['habitual_servings'] = 1 if usual is None else usual
+    elif profile.get('habitual_servings') is None:
+        profile['habitual_servings'] = 1
     for k in ('height_cm','weight_kg','activity_level','reference_sex'):
         if k in changes: profile[k]=changes[k]
     if 'dislikes' in changes:

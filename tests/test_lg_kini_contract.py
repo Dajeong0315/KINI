@@ -388,6 +388,8 @@ def test_logout_invalidates_previous_bearer(http):
 
 def test_allergy_confirmation_preserves_other_profile_fields(http,db):
     client,headers=http
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',
+        (json.dumps({'habitual_servings':.5,'height_cm':170}),PERSON))
     before=dict(db.execute('SELECT * FROM kini_private.members WHERE id=?',(PERSON,)).fetchone())
     path=f'/api/households/{ACCOUNT}/members/{PERSON}'
     registered=client.patch(path,headers=headers,json={'allergies':['땅콩']})

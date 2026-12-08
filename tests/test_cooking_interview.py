@@ -133,12 +133,45 @@ def test_profile_amount_validation_and_preservation(http,db):
     client,headers=http
     before=dict(db.execute('SELECT * FROM kini_private.members WHERE id=?',(PERSON,)).fetchone())
     path=f'/api/households/{ACCOUNT}/members/{PERSON}'
-    for invalid in [0,-1,11,True,'1']:
+    for invalid in [0,-1,11,True,'1',float('nan'),float('inf')]:
         assert client.patch(path,headers=headers,json={'habitual_servings':invalid}).status_code==400
     r=client.patch(path,headers=headers,json={'habitual_servings':2})
     assert r.status_code==200 and r.json['habitual_servings']==2
     after=dict(db.execute('SELECT * FROM kini_private.members WHERE id=?',(PERSON,)).fetchone())
     assert {k:v for k,v in before.items() if k not in {'profile','updated_at'}}=={k:v for k,v in after.items() if k not in {'profile','updated_at'}}
+
+
+@pytest.mark.parametrize('supplied', [{}, {'habitual_servings':None}, {'habitual_servings':.5}, {'habitual_servings':1.5}])
+def test_new_member_servings_default_and_custom_value_persist(http,db,supplied):
+    client,headers=http
+    response=client.post(f'/api/households/{ACCOUNT}/members',headers=headers,
+        json={'name':'합성 구성원','age':30,**supplied})
+    expected=supplied.get('habitual_servings') or 1
+    assert response.status_code==201 and response.json['habitual_servings']==expected
+    stored=json.loads(db.execute('SELECT profile FROM kini_private.members WHERE id=?',(response.json['id'],)).fetchone()[0])
+    assert stored['habitual_servings']==expected
+
+
+def test_servings_edit_reload_preserve_and_reset(http,db):
+    client,headers=http
+    path=f'/api/households/{ACCOUNT}/members/{PERSON}'
+    assert client.patch(path,headers=headers,json={'habitual_servings':.5}).json['habitual_servings']==.5
+    assert Repository(db,ACCOUNT).members([PERSON])[0]['habitual_servings']==.5
+    assert client.patch(path,headers=headers,json={'name':'변경한 호칭'}).json['habitual_servings']==.5
+    assert client.patch(path,headers=headers,json={'habitual_servings':None}).json['habitual_servings']==1
+    assert json.loads(db.execute('SELECT profile FROM kini_private.members WHERE id=?',(PERSON,)).fetchone()[0])['habitual_servings']==1
+
+
+@pytest.mark.parametrize('physical',[{}, {'habitual_servings':None}])
+def test_unconfigured_servings_read_default_without_write_and_persist_on_save(http,db,physical):
+    client,headers=http
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',(json.dumps(physical),PERSON))
+    before=db.connection.total_changes
+    assert Repository(db,ACCOUNT).members([PERSON])[0]['habitual_servings']==1
+    assert db.connection.total_changes==before
+    response=client.patch(f'/api/households/{ACCOUNT}/members/{PERSON}',headers=headers,json={'name':'합성 호칭'})
+    assert response.status_code==200 and response.json['habitual_servings']==1
+    assert json.loads(db.execute('SELECT profile FROM kini_private.members WHERE id=?',(PERSON,)).fetchone()[0])['habitual_servings']==1
 
 
 def test_save_review_then_eat_once_unknown_amount_and_other_household(http,db,monkeypatch):
@@ -173,9 +206,20 @@ def test_save_review_then_eat_once_unknown_amount_and_other_household(http,db,mo
     assert client.get(path,headers=headers).status_code==403
 
 
-def test_missing_profile_quantity_blocks_estimation_not_default_equal_shares(http,db):
+@pytest.mark.parametrize('physical',[{}, {'habitual_servings':None}])
+def test_missing_profile_quantity_uses_one_serving_weight(http,db,physical):
     client,headers=http;cooking=seed_cooking(db,client,headers)
-    db.execute("UPDATE kini_private.members SET profile='{}' WHERE id=?",(PERSON,))
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',(json.dumps(physical),PERSON))
+    repo=Repository(db,ACCOUNT)
+    review=materialize(repo,cooking,Capture(phase='review',participant_ids=[PERSON]))
+    assert review['portions'][0]['weight']==1
+    assert review['portions'][0]['servings']==cooking['planned_servings']
+
+
+@pytest.mark.parametrize('invalid',[0,-1,11,True,'1'])
+def test_invalid_stored_profile_quantity_still_blocks_estimation(http,db,invalid):
+    client,headers=http;cooking=seed_cooking(db,client,headers)
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',(json.dumps({'habitual_servings':invalid}),PERSON))
     repo=Repository(db,ACCOUNT)
     with pytest.raises(ValueError,match='평소 식사량'):
         materialize(repo,cooking,Capture(phase='review',participant_ids=[PERSON]))
