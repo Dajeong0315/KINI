@@ -2115,7 +2115,8 @@
     const styles = getComputedStyle(grid);
     const gap = parseFloat(styles.columnGap);
     const cardWidth = parseFloat(styles.getPropertyValue("--inventory-card-min-width"));
-    return Math.max(1, Math.floor((parseFloat(styles.width) + gap) / (cardWidth + gap)));
+    const columns = Math.floor((parseFloat(styles.width) + gap) / (cardWidth + gap));
+    return Math.min(5, Math.max(1, columns));
   }
   const inventoryResizeObserver = new ResizeObserver(([{ target }]) => {
     const grid = $(".inventory-card-grid", target);
