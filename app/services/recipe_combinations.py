@@ -42,7 +42,13 @@ def canonical(value):
 
 
 def family(title):
-    return next((code for code,terms in FAMILIES if any(t in title for t in terms)),None)
+    # Finished-dish suffixes take precedence over an ingredient such as kimchi.
+    if re.search(r'(?:전|부침개)\s*$',title):return 'pancake'
+    if re.search(r'조림\s*$',title):return 'braise'
+    found=next((code for code,terms in FAMILIES if any(t in title for t in terms)),None)
+    if found:return found
+    if '만두' in title:return 'dumpling'
+    return None
 
 
 @dataclass(frozen=True)

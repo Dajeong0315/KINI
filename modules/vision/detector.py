@@ -1,10 +1,14 @@
 """문 닫힘(장면 안정) 감지기.
 
 ESP32 없이 카메라 영상만으로 '관람객이 식재료를 바꾸고 문을 닫았다'를 판단합니다.
+판단 방식은 config.DOOR_DETECT_MODE:
+  "motion" (기본, 고내 LED 상시 점등): 밝기는 보지 않고 움직임만 봄
+  "motion_brightness" (예전): 움직임 + 밝기가 기준으로 돌아왔는지
 
   IDLE     : 기준 화면·기준 밝기를 기억하고 대기
-  ACTIVE   : 움직임(손) 또는 밝기 변화(문 열림)가 생김
-  SETTLING : 움직임이 멈추고 밝기가 기준으로 돌아옴 → SETTLE_SECONDS 동안 유지되면 촬영
+  ACTIVE   : 움직임(손·문)이 생김 (motion_brightness 모드는 밝기 변화도)
+  SETTLING : 움직임이 멈춤 (motion_brightness 모드는 밝기도 기준으로) → SETTLE_SECONDS 동안 유지되면 촬영
+             motion 모드는 활동이 MOTION_MIN_ACTIVE_SECONDS 보다 짧았으면 잡음으로 보고 촬영 없이 IDLE 로
   COOLDOWN : 촬영 직후 중복 촬영 방지
 """
 from dataclasses import dataclass
@@ -51,14 +55,22 @@ def _changed_ratio(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.count_nonzero(diff > config.PIXEL_DIFF_THRESHOLD)) / diff.size
 
 
+MODES = ("motion", "motion_brightness")
+
+
 class DoorEventDetector:
-    def __init__(self) -> None:
+    def __init__(self, mode: str | None = None) -> None:
+        mode = config.DOOR_DETECT_MODE if mode is None else mode
+        if mode not in MODES:
+            raise ValueError(f"DOOR_DETECT_MODE 는 {MODES} 중 하나여야 합니다 (지금: {mode!r})")
+        self.mode = mode
         self.state = State.IDLE
         self.metrics = Metrics()
         self._prev = None
         self._base = None
         self._base_frame = None
         self._stable_since = None
+        self._active_since = None
         self._cooldown_until = 0.0
 
     # 외부에서 기준 화면을 지정 (시작 시 before.jpg, 확정 후 after.jpg)
@@ -86,7 +98,9 @@ class DoorEventDetector:
         m.scene_change = _changed_ratio(g, self._base)
         self._prev = g
 
-        bright_ok = abs(m.brightness - m.base_brightness) < config.BRIGHTNESS_DELTA
+        motion_only = self.mode == "motion"
+        # LED 상시 점등(motion): 밝기로는 문 상태를 알 수 없으므로 항상 '정상'으로 봄
+        bright_ok = motion_only or abs(m.brightness - m.base_brightness) < config.BRIGHTNESS_DELTA
         still = m.motion < config.MOTION_STILL_RATIO
 
         if self.state == State.COOLDOWN:
@@ -97,6 +111,7 @@ class DoorEventDetector:
         if self.state == State.IDLE:
             if m.motion > config.MOTION_START_RATIO or not bright_ok:
                 self.state = State.ACTIVE
+                self._active_since = t
             elif still:
                 # 전시장 조명이 천천히 바뀌는 것만 따라감
                 r = config.BASELINE_ADAPT_RATE
@@ -105,6 +120,9 @@ class DoorEventDetector:
 
         if self.state == State.ACTIVE:
             if still and bright_ok:
+                if motion_only and t - self._active_since < config.MOTION_MIN_ACTIVE_SECONDS:
+                    self.state = State.IDLE          # 아주 짧은 움직임 = 잡음 (LED 깜빡임·진동)
+                    return None
                 self.state = State.SETTLING
                 self._stable_since = t
             return None

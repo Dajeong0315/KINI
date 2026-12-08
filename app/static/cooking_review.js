@@ -1,10 +1,10 @@
-/* Fridge cooking capture. Original speech stays in the active input only. */
+/* Fridge cooking capture. Bounded recent speech is transient dialogue context; only capture is saved. */
 (() => {
   let voice, options, host, sessionId, status = '', reply = '', commandText = '';
   let interrupted = false, busy = false, voiceProcessing = false, actionFailed = false;
   const servingDrafts = new Map();
   const changeLabels = {add: '추가', exclude: '제외', set: '사용량 변경'};
-  const units = ['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '쪽', '큰술', '작은술'];
+  const units = ['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술'];
   const el = (tag, text, cls) => {
     const n = document.createElement(tag);
     if (text != null) n.textContent = text;
@@ -30,6 +30,11 @@
     if (options?.state.session === null) { host?.replaceChildren(); options=null;host=null;sessionId=null; }
   }
   function current() { return options && options.isCurrent() && options.state.cooking?.id === sessionId; }
+  function clearConversationContext() {
+    // Manual edits can change the referent of "that". Retain the draft, but
+    // do not let old voice pointers or raw turns reinterpret later speech.
+    if (options?.state.cookingDialogue) options.state.cookingDialogue.conversation_context = null;
+  }
   function refreshStatus() {
     const n = host?.querySelector('[data-cooking-status]');
     if (n) {
@@ -202,6 +207,7 @@
     if (change.planned) identity.append(el('span', '사용 예정 · 실제 사용 확인', 'cooking-review-tag tag-pending'));
     header.append(identity, button('이 변경 기록 지우기', () => {
       capture.changes = capture.changes.filter(entry => entry !== change);
+      clearConversationContext();
       draw();
       host.querySelector('.cooking-review-changes h3')?.focus();
     }, 'text-button cooking-review-remove'));
@@ -219,6 +225,7 @@
       const update = () => {
         change.quantity = Number.isFinite(quantity.valueAsNumber) ? quantity.valueAsNumber : null;
         change.unit = change.quantity == null ? null : unit.value;
+        clearConversationContext();
       };
       quantity.oninput = unit.onchange = update;
       controls.append(field('사용량', quantity), field('단위', unit));
@@ -236,6 +243,7 @@
     target.onchange = () => {
       change.member_id = target.value && target.value !== '?' ? target.value : null;
       change.target_unknown = target.value === '?';
+      clearConversationContext();
       updateWarnings(capture);
     };
     controls.append(field('적용 대상', target));
@@ -254,6 +262,7 @@
       source.onchange = () => {
         change.replacement_source_id = source.value || null;
         change.replacement_source_unknown = !source.value;
+        clearConversationContext();
         updateWarnings(capture);
       };
       row.append(field('교체할 원래 재료', source));
@@ -300,6 +309,7 @@
       input.onchange = () => {
         capture.participant_ids = input.checked ? [...new Set([...capture.participant_ids, person.id])] :
           capture.participant_ids.filter(id => id !== person.id);
+        clearConversationContext();
         if (form) form.hidden = !input.checked;
         updateWarnings(capture);
       };
@@ -320,6 +330,7 @@
     percent.oninput = () => {
       capture.leftover_declared = percent.value !== '';
       capture.leftover_ratio = (percent.valueAsNumber || 0) / 100;
+      clearConversationContext();
     };
     leftovers.append(field('전체 조리량 중 비율 (%)', percent));
     side.append(participants, leftovers);

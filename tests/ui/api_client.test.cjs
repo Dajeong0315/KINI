@@ -84,13 +84,15 @@ test('capture command keeps one session and saves neither raw speech nor meals',
   const {api}=client((path,options)=>{
     if (identity(path)) return identity(path);
     requests.push(JSON.parse(options.body));
-    return response({state:{mode:'reviewing',cooking_session_id:7,context_version:'a'.repeat(64),capture:{phase:'review',changes:[]}},
+    return response({state:{mode:'reviewing',cooking_session_id:7,context_version:'a'.repeat(64),capture:{phase:'review',changes:[]},
+      conversation_context:{pending_question:{kind:'quantity',ingredient_id:'salt',member_id:null},recent_turns:[]}},
       answer:'종료 요약',audio:{listen:true},ingredient_labels:{}});
   });
   await api.login('synthetic','synthetic-password',1);api.state.cooking={id:7,status:'active'};
   await api.cookingCommand('start');await api.cookingCommand('complete');
   assert.equal(requests[0].purpose,'change_tracking');
   assert.equal(requests[1].state.cooking_session_id,7);
+  assert.equal(requests[1].state.conversation_context.pending_question.ingredient_id,'salt');
   assert.equal(requests[1].action,'complete');
   assert.equal(api.state.cooking.status,'active');
   api.clearSession();assert.equal(api.state.cookingDialogue,null);
@@ -1126,4 +1128,106 @@ test('production outflow creation carries the selected lot, grams and cooking ow
   for (const key of ['inventory_item_id','ingredient_id','quantity_g'])
     assert.equal(creation.body[key],confirmation.body[key]);
   assert.equal(creation.body.inventory_item_id,'lot');
+});
+
+
+test('pre-cooking research preserves conditions and displays only validated material choices before confirmation', async()=>{
+  const old={...structuredClone(success),recommendations:[{recipe_id:2,name:'source',can_start_cooking:false}]};
+  const stages=[];
+  const {api,calls}=client((path,options)=>{
+    const auth=identity(path);if(auth)return auth;
+    if(path.endsWith('/preview'))return response({status:'substitution_preview',ingredients:[{name:'replacement',quantity_g:50}],steps:['replacement step'],confirmation_token:'confirmed'});
+    if(path.endsWith('/pre-cooking-substitutions')){
+      const body=JSON.parse(options.body);stages.push(body.stage);
+      if(body.stage==='cache')return response({status:'research_required',candidates:[],next_stage:'suggest',work_token:'work1'});
+      if(body.stage==='suggest')return response({status:'research_required',candidates:[],next_stage:'verify',work_token:'work2'});
+      return response({status:'substitutions_available',candidates:[{name:'replacement',selection_token:'chosen'}]});
+    }
+    if(path==='/api/cooking-sessions')return response({id:'session',recipe_id:2,status:'active',steps:['replacement step']});
+    return response(old);
+  },{KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+  api.state.result=old;api.state.picked=2;
+  const result=await api.preCookingCandidates(2,'source-id');
+  assert.deepEqual(stages,['cache','suggest','verify']);
+  assert.equal(api.state.result,old);assert.equal(api.state.cooking,null);
+  assert.equal(result.candidates[0].name,'replacement');
+  assert.equal(calls.some(c=>c.path==='/api/cooking-sessions'),false);
+  await assert.rejects(()=>api.startCooking(2,true,{}));
+  const plan=await api.preCookingPreview(2,'chosen');
+  await assert.rejects(()=>api.startCooking(2,false,{},plan.confirmation_token));
+  await api.startCooking(2,true,{},plan.confirmation_token);
+  assert.equal(calls.at(-1).body.confirmation_token,'confirmed');
+  const instructions=await api.recipeInstructions(2);
+  assert.deepEqual(Array.from(instructions.steps),['replacement step']);
+});
+
+test('merged cooking start keeps entered weights and confirmation tokens in separate requests',async()=>{
+  for(const [input,field,value] of [[{'1':12.5},'missing_weights_g',{'1':12.5}],['confirmed-plan','confirmation_token','confirmed-plan']]){
+    const result=structuredClone(success);
+    const {api,calls}=client(path=>identity(path) || response(path==='/api/cooking-sessions' ? {id:'session',status:'active'} : result),{KINI_DB_CONTRACT:'lg_kini_v2'});
+    await api.login('synthetic','synthetic-password',1);
+    api.state.result=result;
+    api.state.preCooking={recipeId:2,preparationToken:'older-preparation'};
+    await api.startCooking(2,true,{},input);
+    const body=calls.find(c=>c.path==='/api/cooking-sessions').body;
+    assert.deepEqual(body[field],value);
+    assert.equal(Object.hasOwn(body,'preparation_token'),false);
+    assert.equal(Object.hasOwn(body,field==='confirmation_token' ? 'missing_weights_g' : 'confirmation_token'),false);
+  }
+});
+
+test('switching menu during pre-cooking search discards late results without changing recommendation conditions',async()=>{
+  let resolve;
+  const {api}=client(path=>identity(path) || new Promise(done=>{resolve=done;}));
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+  const old=structuredClone(success);api.state.result=old;api.state.picked=2;
+  const pending=api.preCookingCandidates(2,'source');
+  api.state.picked=null;api.state.preCooking=null;
+  resolve(response({status:'substitutions_available',candidates:[{name:'late',selection_token:'late'}]}));
+  await assert.rejects(()=>pending,/다시 조회/);
+  assert.equal(api.state.result,old);assert.equal(api.state.preCooking,null);
+  assert.deepEqual(Array.from(api.state.selected),[3]);
+});
+
+test('pre-cooking external failure preserves the previous selection and never starts cooking',async()=>{
+  const {api}=client(path=>identity(path)||response({status:'substitution_unavailable',message:'unavailable',reason_code:'external_budget_exhausted',candidates:[]}));
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+  api.state.result=structuredClone(success);api.state.picked=2;
+  const previous={recipeId:2,preview:{confirmation_token:'old'}};api.state.preCooking=previous;
+  await assert.rejects(()=>api.preCookingCandidates(2,'source'),/unavailable/);
+  assert.equal(api.state.preCooking,previous);assert.equal(api.state.picked,2);assert.equal(api.state.cooking,null);
+});
+
+
+test('a failure after pre-cooking preparation preserves the earlier confirmed preview',async()=>{
+  const {api}=client((path,options)=>identity(path)||response(JSON.parse(options.body).stage==='cache'
+    ? {status:'research_required',candidates:[],next_stage:'suggest',work_token:'public-work'}
+    : {status:'substitution_unavailable',candidates:[],message:'budget',reason_code:'external_budget_exhausted'}));
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+  api.state.result=structuredClone(success);api.state.picked=2;
+  const previous={recipeId:2,preview:{confirmation_token:'original'}};api.state.preCooking=previous;
+  await assert.rejects(()=>api.preCookingCandidates(2,'source'),/budget/);
+  assert.equal(api.state.preCooking,previous);assert.equal(api.state.cooking,null);
+});
+
+test('source and alternative portion confirmations propagate separately and do not create a session',async()=>{
+  const {api,calls}=client((path,options)=>{
+    const auth=identity(path);if(auth)return auth;
+    if(path.endsWith('/preparation'))return response({status:'preparation_confirmed',preparation_token:JSON.parse(options.body).target==='alternative'?'alt-portions':'source-portions'});
+    if(path.endsWith('/preview'))return response({status:'preparation_required',alternative_preparation:{lines:[]}});
+    return response({status:'no_verified_substitution',candidates:[]});
+  },{KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+  api.state.result=structuredClone(success);api.state.picked=2;
+  await api.recipePreparation(2,{action:'confirm',confirmation:{confirmed:true}});
+  await api.preCookingCandidates(2,'source');
+  assert.equal(calls.at(-1).body.preparation_token,'source-portions');
+  await api.recipePreparation(2,{action:'confirm',target:'alternative',selection_token:'choice'});
+  assert.equal(api.state.preCooking.preparationToken,'source-portions');
+  const result=await api.preCookingPreview(2,'choice','alt-portions');
+  assert.equal(result.status,'preparation_required');
+  assert.equal(calls.at(-1).body.preparation_token,'source-portions');
+  assert.equal(calls.at(-1).body.alternative_preparation_token,'alt-portions');
+  assert.equal(calls.some(c=>c.path==='/api/cooking-sessions'),false);
 });

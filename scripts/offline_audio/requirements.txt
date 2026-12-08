@@ -1,0 +1,4 @@
+faster-whisper>=1.1,<2.0
+pydantic>=2.7,<3.0
+requests>=2.31,<3.0
+av>=14,<19

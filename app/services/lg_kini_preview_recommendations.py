@@ -18,7 +18,7 @@ class PreviewRepository(Repository):
         ).fetchone()
         if active is None:
             return None
-        return {"release_id": str(active["release_id"]), "version": active["cache_version"], "source": source}
+        return {"release_id": str(active["release_id"]), "version": str(active["cache_version"]), "source": source}
 
     def inventory(self):
         rows = inventory_rows()

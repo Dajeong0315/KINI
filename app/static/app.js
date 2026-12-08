@@ -765,6 +765,11 @@
               const reasons = (result.excluded || []).flatMap(entry => entry.reasons || []);
               throw Error(reasons.join(" · ") || messages[result.status] || "조리를 시작할 수 없어요.");
             }
+            if (candidate.can_start_cooking === false) {
+              s.picked=candidate.recipe_id;
+              const detail=node("div",undefined,"recipe-detail");
+              recipe(detail,true); openDialog(candidate.name,detail); return;
+            }
             const missingWeights = Object.fromEntries(weightFields
               .filter(({ input }) => input.value !== "")
               .map(({ index, input }) => [index, input.valueAsNumber]));
@@ -1035,14 +1040,17 @@
       appendRecipePhoto(card, r, true);
       appendRecipePortionEstimate(card, r);
       nutrition(card, r.nutrition_per_serving);
+      if(r.can_start_cooking===false)card.append(note('알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.'));
+      if(r.nutrition_status==='unconfirmed_reference_scenario')card.append(note('식품·분량 확인 전 참고 영양값입니다. 실제 변경안 확인 후 다시 계산합니다.'));
       if (!lgKini && r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
         stopMenuVoice();
-        if (r.catalog_recipe_id) {
+        if (r.catalog_recipe_id && globalThis.KINI_DB_CONTRACT !== "lg_kini_v2") {
           showPublicRecipe(r.catalog_recipe_id, {external_id:r.catalog_recipe_id, name:r.name,
             matched:[], missing:[], unverified:["현재 가족 수에 맞춘 분량·재료와 제품 성분표 확인 필요"]});
           return;
         }
+        api.clearPreCooking?.();
         s.picked = r.recipe_id;
         const detailContent = node("div", undefined, "recipe-detail");
         recipe(detailContent, true);
@@ -1171,7 +1179,7 @@
       );
     p.append(note("이번 식사에 필요한 재료량입니다. 조리 중 재료를 변경하면 총 조리량을 다시 확인할 수 있어요."));
     nutrition(p, r.nutrition_per_serving);
-    mealAssistance(p, {recipe_id:r.recipe_id});
+    if (globalThis.KINI_DB_CONTRACT !== "lg_kini_v2") mealAssistance(p, {recipe_id:r.recipe_id});
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
     quality(p, r);
     p.append(button("조리 순서 확인", () => run(async () => {
@@ -1186,6 +1194,17 @@
     if (hasStandaloneGuide()) {
       p.append(button("진행 중인 조리 보기", () => go("cook")));
       return;
+    }
+    if (r.can_start_cooking === false) {
+      preCookingReplacement(p, r, inDialog);
+      return;
+    }
+    let preparationReady=globalThis.KINI_DB_CONTRACT !== 'lg_kini_v2' || Boolean(s.preCooking?.recipeId===r.recipe_id && s.preCooking.preparationToken);
+    if(globalThis.KINI_DB_CONTRACT==='lg_kini_v2') {
+      const preparation=node('div');
+      p.append(button('재료·인분 확인하기',()=>run(async()=>{
+        await showRecipePreparation(preparation,r.recipe_id,{onConfirm:async()=>{preparationReady=true;const ready=start.cloneNode(true);ready.onclick=start.onclick;ready.disabled=active();start.replaceWith(ready);preparation.replaceChildren(note('재료와 인분을 확인했습니다.'));}});
+      }),'outline'),preparation);
     }
     const confirm = checkbox("실제 재료·분량 및 데이터 품질을 확인했습니다");
     const start = button(
@@ -1206,8 +1225,127 @@
         }),
       "primary",
     );
-    start.disabled = busy || active();
+    start.disabled = busy || active() || !preparationReady;
     p.append(confirm.wrap, start);
+  }
+  async function showRecipePreparation(root, recipeId, {target='source',selectionToken=null,onConfirm}={}) {
+    const formResult=await api.recipePreparation(recipeId,{target,action:'inspect',...(selectionToken?{selection_token:selectionToken}:{})});
+    const form=formResult.preparation;
+    root.replaceChildren(node('h3','실제 사용할 재료와 인분 확인'));
+    root.append(note('제안된 값은 확인 전 초안입니다. 실제 사용할 식품과 전체 사용 중량(g)을 확인해 주세요.'));
+    const servings=field('이번 재료량으로 조리할 인분',{type:'number',min:0.1,step:0.1,value:form.planned_servings});
+    root.append(servings.wrap);
+    const entries=[];
+    for(const row of form.lines) {
+      const card=node('div',undefined,'options');
+      card.append(note(row.name));
+      if(row.quantity_basis)card.append(note(row.quantity_basis));
+      const item=node('select');item.setAttribute('aria-label',`${row.name} 식자재`);
+      for(const option of row.ingredient_options){const choice=node('option',option.name);choice.value=option.ingredient_id;item.append(choice);}
+      if(row.ingredient_id)item.value=row.ingredient_id;
+      if(!row.ingredient_options.length)card.append(note('연결 근거가 있는 식자재가 없어 검토가 필요해요. 임의로 다른 재료로 연결하지 않습니다.'));
+      const suggested=row.quantity_g!=null && form.recipe_servings ? row.quantity_g*form.planned_servings/form.recipe_servings : '';
+      const amount=field(`${row.name} 전체 사용량(g)`,{type:'number',min:0.01,step:0.01,value:suggested});
+      card.append(item,amount.wrap);
+      const food=node('select');food.setAttribute('aria-label',`${row.name} 실제 식품`);food.hidden=true;
+      const entry={row,item,amount,food,options:[]};entries.push(entry);
+      const choose=button('실제 식품 영양 항목 선택',()=>run(async()=>{
+        const result=await api.recipePreparation(recipeId,{target,action:'foods',line_index:row.line_index,ingredient_id:item.value,
+          ...(selectionToken?{selection_token:selectionToken}:{})});
+        entry.options=result.options;food.replaceChildren(node('option','실제 식품을 선택해 주세요'));food.firstChild.value='';
+        for(const option of result.options){const nodeOption=node('option',option.name);nodeOption.value=option.food_id+'|'+option.release_id;food.append(nodeOption);}
+        food.hidden=false;
+        if(!result.options.length)card.append(note('확인 가능한 g 기준 영양 항목이 없어요.'));
+      }),'outline');
+      const needsFood=()=>row.ingredient_options.find(o=>o.ingredient_id===item.value)?.nutrition_selection_required;
+      choose.hidden=!needsFood();choose.disabled=false;
+      item.onchange=()=>{entry.options=[];food.hidden=true;food.replaceChildren();choose.hidden=!needsFood();};
+      card.append(choose,food);root.append(card);
+    }
+    const confirmed=checkbox('실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다');
+    const confirm=button('이 재료와 분량으로 확인',()=>run(async()=>{
+      if(!confirmed.input.checked)throw Error('실제 식품과 분량을 확인해 주세요.');
+      const count=Number(servings.input.value);
+      const lines=entries.map(({row,item,amount,food,options})=>{
+        const quantity=Number(amount.input.value),selected=options.find(o=>o.food_id+'|'+o.release_id===food.value);
+        if(!item.value || !Number.isFinite(quantity) || quantity<=0)throw Error('모든 재료의 식품과 실제 중량을 확인해 주세요.');
+        return {line_index:row.line_index,ingredient_id:item.value,quantity_g:quantity,
+            ...(selected?{food_id:selected.food_id,food_release_id:selected.release_id,
+              food_identity_confirmed:confirmed.input.checked}: {})};
+      });
+      const result=await api.recipePreparation(recipeId,{target,action:'confirm',...(selectionToken?{selection_token:selectionToken}:{}),
+        confirmation:{snapshot:form.snapshot,confirmed:true,recipe_servings:count,planned_servings:count,lines}});
+      await onConfirm(result);
+    }),'primary');
+    confirm.disabled=true;confirmed.input.onchange=()=>{confirm.disabled=!confirmed.input.checked;};
+    root.append(confirmed.wrap,confirm);
+  }
+  function preCookingReplacement(root, recipe, inDialog) {
+    root.append(note("참여 가족의 알레르기와 충돌하는 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요."));
+    const controls=node("div",undefined,"actions"), output=node("div");
+    const other=button("다른 메뉴 선택하기",()=>{
+      api.clearPreCooking(); s.picked=null;
+      if(inDialog) closeDialog();
+      go("recommend");
+    },"outline");
+    const replace=button("재료를 대체하기",()=>run(async()=>{
+      await showRecipePreparation(output,recipe.recipe_id,{onConfirm:async(prepared)=>{
+      recipe.ingredients=prepared.recipe.ingredients;
+      output.replaceChildren();
+      const source=node("select"); source.setAttribute("aria-label","대체할 재료");
+      for(const ingredient of recipe.ingredients || []) {
+        if(!ingredient.ingredient_id) continue;
+        const option=node("option",ingredient.name);option.value=ingredient.ingredient_id;
+        source.append(option);
+      }
+      const conflict=(recipe.ingredients || []).find(i=>(recipe.allergen_conflicts || []).some(t=>(i.name || "").includes(t)));
+      if(conflict) source.value=conflict.ingredient_id;
+      const candidates=node("div");
+      source.onchange=()=>{api.clearPreCooking(true); candidates.replaceChildren();};
+      const search=button("대체 재료 찾기",()=>run(async()=>{
+        search.disabled=true;
+        try {
+          const result=await api.preCookingCandidates(recipe.recipe_id,source.value);
+          candidates.replaceChildren();
+          if(!result.candidates.length) candidates.append(note(result.message));
+          for(const item of result.candidates) {
+            // Default candidate list deliberately contains names only.
+            const pick=button(item.name,()=>run(async()=>{
+              let plan=await api.preCookingPreview(recipe.recipe_id,item.selection_token);
+              if(plan.status==='preparation_required') {
+                await showRecipePreparation(candidates,recipe.recipe_id,{target:'alternative',selectionToken:item.selection_token,onConfirm:async(prepared)=>{
+                  const ready=await api.preCookingPreview(recipe.recipe_id,item.selection_token,prepared.preparation_token);
+                  if(ready.status!=='substitution_preview')throw Error('원본과 변경 재료의 분량을 다시 확인해 주세요.');
+                  showConfirmedReplacement(candidates,recipe,ready,inDialog);
+                }});
+                return;
+              }
+              showConfirmedReplacement(candidates,recipe,plan,inDialog);
+            }));
+            pick.disabled=false;candidates.append(pick);
+          }
+        } finally {search.disabled=false;}
+      }),"primary");
+      search.disabled=false;output.append(source,search,candidates);
+      }});
+    }),"primary");
+    controls.append(replace,other); root.append(controls,output);
+  }
+  function showConfirmedReplacement(candidates,recipe,plan,inDialog) {
+              const detail=node("div");
+              detail.append(node("h3","변경된 재료와 조리법"),note(`${plan.planned_servings}인분`));
+              for(const row of plan.ingredients) detail.append(note(`${row.name} · ${ingredientAmount(row.quantity_g)}`));
+              detail.append(recipeStepList(plan.steps));
+              const confirmed=checkbox("변경된 재료·분량·조리법과 실제 제품 성분을 확인했습니다");
+              const start=button("이 대체안으로 조리 시작",()=>run(async()=>{
+                const session=await api.startCooking(recipe.recipe_id,confirmed.input.checked,conditions,plan.confirmation_token);
+                if(inDialog) closeDialog();
+                openCookingGuide({name:session.menu_name,steps:session.steps || [],cookingSessionId:session.id});
+              }),"primary");
+              start.disabled=true;
+              confirmed.input.onchange=()=>{start.disabled=!confirmed.input.checked;};
+              detail.append(confirmed.wrap,start);
+              candidates.replaceChildren(detail);
   }
   const assistanceTags = {
     recipe_author_independence_not_verified:'서로 다른 레시피 확인 · 작성자 독립성 미확인',
@@ -2697,6 +2835,8 @@
       published_recipe: "원본 레시피 영양값 기준 추정",
       published_recipe_adjusted: "원본 레시피 영양값에 재료 변경 반영",
       published_recipe_fallback: "미확인 영양값은 원본 레시피 기준으로 추정",
+      confirmed_cooking_plan: "확정한 조리안 영양값 기준 추정",
+      confirmed_cooking_plan_adjusted: "확정한 조리안 영양값에 재료 변경 반영",
     };
     for (const item of record.items) {
       const serving = item.servings == null ? "섭취량 미기록" : `${item.servings}인분`;

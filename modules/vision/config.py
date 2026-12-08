@@ -67,13 +67,21 @@ if DETECTOR_BACKEND == "yoloe_openvocab":
 # 2. 문 닫힘(장면 안정) 감지 기준값
 #    값은 부스 조명에서 실제로 재 보고 조정해야 합니다. README의 '튜닝' 항목 참고.
 # ---------------------------------------------------------------------------
+# 문 닫힘 판단 방식 (2026-12-08 시연 기준: 고내 LED 상시 점등)
+#   "motion"            : LED 가 항상 켜져 있어 밝기로는 문 열림을 알 수 없음 → 움직임만 봄 (기본).
+#                         움직임(손·문)이 MOTION_MIN_ACTIVE_SECONDS 이상 이어진 뒤 SETTLE_SECONDS 동안 움직임이 없으면
+#                         '문 닫힘'으로 보고 촬영. 밝기 변화는 판단에 쓰지 않음
+#   "motion_brightness" : 예전 방식. 움직임이 멈추고 밝기도 기준으로 돌아와야 촬영 (문을 열면 밝기가 바뀌는 환경)
+#   .env 또는 환경변수 DOOR_DETECT_MODE 로도 바꿀 수 있습니다.
+DOOR_DETECT_MODE = os.getenv("DOOR_DETECT_MODE", "motion").strip()
 ANALYSIS_WIDTH = 320          # 감지용으로 프레임을 이 폭까지 줄여서 계산 (속도용)
 PIXEL_DIFF_THRESHOLD = 25     # 0~255 밝기 차이가 이 값보다 크면 '변한 픽셀'로 봄
 
 MOTION_START_RATIO = 0.02     # 직전 프레임 대비 변한 픽셀 비율이 이보다 크면 '활동 시작'
 MOTION_STILL_RATIO = 0.004    # 이보다 작으면 '움직임 없음'
-BRIGHTNESS_DELTA = 12.0       # 기준 밝기와 이만큼 차이 나면 '문이 열린 상태'로 봄 (0~255)
-SETTLE_SECONDS = 1.5          # 움직임 없음 + 밝기 정상이 이 시간 동안 이어지면 촬영
+MOTION_MIN_ACTIVE_SECONDS = 0.3  # (motion 모드) 활동이 이보다 짧으면 잡음(LED 깜빡임·진동)으로 보고 촬영하지 않음
+BRIGHTNESS_DELTA = 12.0       # (motion_brightness 모드) 기준 밝기와 이만큼 차이 나면 '문이 열린 상태'로 봄 (0~255)
+SETTLE_SECONDS = 1.5          # 움직임 없음(+ motion_brightness 모드는 밝기 정상)이 이 시간 동안 이어지면 촬영
 COOLDOWN_SECONDS = 3.0        # 촬영 후 이 시간 동안은 다시 촬영하지 않음
 NO_CHANGE_RATIO = 0.01        # 기준 장면 대비 바뀐 픽셀이 이보다 적으면 '변화 없음' 처리 (API 호출 생략)
 BASELINE_ADAPT_RATE = 0.02    # 대기 중 기준 밝기를 천천히 따라가는 비율 (전시장 조명 변화 대응)
@@ -442,6 +450,13 @@ CONFIRM_IF_DELTA_AT_LEAST = 2  # 한 품목이 한 번에 2개 이상 변하면 
 # ---------------------------------------------------------------------------
 CAPTURE_DIR = BASE_DIR / "captures"
 DUMMY_DIR = BASE_DIR / "dummy"
+# 시연용 분석 로그 (analysis_log.py): 실행 1회 = HTML 파일 1개 (logs/analysis_<시작 시각>.html).
+#   촬영마다 문 닫힘 이후 고내 사진 위에 객체 상자·라벨(한글 이름·점수·추가/제거 표시)을 그려 이어 붙임.
+#   사진이 파일 안에 들어 있어(base64) 이 파일 하나만 열면 됨. 개인 사진이 들어가므로 Git 에 올리지 않음 (logs/ 제외)
+ANALYSIS_LOG_ENABLED = os.getenv("ANALYSIS_LOG", "1").strip().lower() not in ("0", "false", "no")
+ANALYSIS_LOG_DIR = BASE_DIR / "logs"
+ANALYSIS_LOG_IMAGE_WIDTH = 960     # 로그에 넣는 사진 폭 (px). 파일 크기용
+ANALYSIS_LOG_JPEG_QUALITY = 80
 
 # ---------------------------------------------------------------------------
 # 6. 더미 시나리오 (make_dummy_video.py 와 --mock 모드가 함께 사용)

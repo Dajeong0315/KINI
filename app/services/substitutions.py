@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
+from .ai.pre_cooking_schema import ReviewedPreCookingProof
 
 from . import cooking
 from .data_quality import inspect_ingredient
@@ -30,6 +31,7 @@ class Pair(BaseModel):
     grams_ratio: float = Field(gt=0, le=100)
     evidence_url: str
     reviewed_at: str = Field(min_length=10, max_length=40)
+    pre_cooking: ReviewedPreCookingProof | None = None
 
 
 def reviewed_pairs(*, model=Pair):

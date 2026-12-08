@@ -115,8 +115,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         f'households/{account}': {'id': account, 'name': '합성 가구', 'members': [{'id': member, 'name': '엄마'}]},
         'recommendations': result,
         f'recommendations/{request_id}': result,
-        'data/catalog/recipes/recipe%3A0': {'item': {'name': menu[0], 'nutrition': {}, 'ingredients_text': '팥',
-                                                  'steps': ['팥을 삶는다.']}, 'cooking_available': True},
+        'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['팥을 삶는다.']},
     }
 
     def synthetic_api(route):
@@ -146,6 +145,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     assert grid.locator('article').evaluate_all(
         '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 3
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
+    page.get_by_role('dialog').get_by_role('button', name='조리 순서 확인').click()
     expect(page.get_by_role('dialog').get_by_text('팥을 삶는다.', exact=True)).to_be_visible()
 
 

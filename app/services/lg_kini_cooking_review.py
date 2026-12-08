@@ -71,7 +71,11 @@ def legacy_recipe_estimate(repo, item):
         (repo.account_id, uid(item['cooking_session_id']))).fetchone()
     if not row or obj(row['recipe_ref']) != item.get('recipe_ref'):
         return item
-    review = stored_review({'ingredients': obj(row['ingredients'], list)})
+    from .pre_cooking_substitutions import stored_plan
+    draft = {'ingredients': obj(row['ingredients'], list)}
+    if stored_plan(draft):
+        return item
+    review = stored_review(draft)
     saved_ingredients = obj(item.get('ingredients'), list)
     if not review or review.get('changes') != [] or not saved_ingredients:
         return item
@@ -126,11 +130,21 @@ def materialize(repo, draft, capture):
     planned = number(draft['planned_servings'])
     if planned is None or planned <= 0:
         raise ValueError('전체 조리 인분을 확인해 주세요.')
-    candidate = recipe_candidate(recommendation, draft.get('recipe_ref'))
+    from .pre_cooking_substitutions import effective_catalog, effective_steps, stored_plan
+    catalog = effective_catalog(repo, draft)
+    lines = cooking_ingredient_lines(draft)
+    plan_steps = effective_steps(draft)
+    if plan_steps:
+        candidate = {'ingredients': lines, 'servings': planned,
+                     'nutrition_per_serving': stored_plan(draft)['nutrition_per_serving'],
+                     'nutrition_source': 'confirmed_cooking_plan'}
+    elif plan_steps is None:
+        candidate = recipe_candidate(recommendation, draft.get('recipe_ref'))
+    else:
+        candidate = None
     original, _ = recipe_nutrition_basis(candidate, planned)
-    catalog = repo.ingredients()
     common = {}
-    for line in cooking_ingredient_lines(draft):
+    for line in lines:
         if not line.get('ingredient_id'):
             raise ValueError('레시피 재료 연결을 확인해 주세요.')
         key, g = line['ingredient_id'], number(line.get('quantity_g'))
@@ -155,7 +169,7 @@ def materialize(repo, draft, capture):
             lines.pop(change.ingredient_id, None)
             unknown_deltas.pop(change.ingredient_id, None)
             return
-        if any(known_food_conflict(repo.db, p, [item['name']], item['id']) for p in targets):
+        if any(known_food_conflict(repo.db, p, [item['name'],item.get('nutrition_food_name','')], item['id']) for p in targets):
             raise ValueError('등록된 알레르기·제한과 충돌하는 재료입니다.')
         g = grams(repo, item['id'], change.quantity, change.unit)
         previous = lines.get(item['id'], {}).get('quantity_g', 0)
@@ -190,7 +204,7 @@ def materialize(repo, draft, capture):
             if change.member_id == person['id']:
                 apply(lines, unknown_deltas, change, [person])
         for line in lines.values():
-            if known_food_conflict(repo.db, person, [line['name']], line['ingredient_id']):
+            if known_food_conflict(repo.db, person, [line['name'],catalog.get(line['ingredient_id'],{}).get('nutrition_food_name','')], line['ingredient_id']):
                 raise ValueError('현재 프로필의 알레르기·제한을 다시 확인해 주세요.')
             key, g = line['ingredient_id'], line['quantity_g']
             prior = usage.get(key, {'ingredient_id': key, 'name': line['name'], 'quantity_g': 0.0})

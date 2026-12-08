@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import math
+import re
 from pathlib import Path
 from threading import Lock
 
@@ -15,7 +16,12 @@ _model_key: tuple[str, str, str] | None = None
 _model_lock = Lock()
 
 # Vocabulary only, not a suggested answer or an expected test sentence.
-COOKING_HOTWORDS = '식이섬유, 단백질, 나트륨, 탄수화물, 브로콜리, 조리 시간'
+COOKING_HOTWORDS = (
+    '식이섬유, 단백질, 나트륨, 탄수화물, 브로콜리, 조리 시간, '
+    '소금, 설탕, 달걀, 계란, 두부, 땅콩, '
+    '그램, 킬로그램, 밀리리터, 큰술, 작은술, 개, 알, 모, '
+    '취소, 정정, 일시정지, 재개'
+)
 
 
 def _path_from_env(name: str, default: str) -> Path:
@@ -80,6 +86,34 @@ def transcribe_audio_bytes(data: bytes) -> str:
         return _transcribe(audio)
 
 
+def _checked_transcript(text: str) -> str:
+    """Reject unusable whole utterances, then normalize one reviewed food word.
+
+    This is not a silence detector or fuzzy ingredient matcher. Known food
+    spelling normalization does not assign an ingredient ID or bypass catalog,
+    negation, safety, quantity or confirmation checks in downstream services.
+    """
+    uncertain='음성에서 확실한 발화를 확인하지 못했습니다. 기존 조건을 유지하고 다시 말씀해 주세요.'
+    if '\ufffd' in text:
+        raise ServiceError(uncertain)
+    tokens=re.findall(r'[가-힣A-Za-z0-9]+',text.casefold())
+    if len(tokens)>=8:
+        # A contiguous 1~4 token phrase repeated at least four times and
+        # dominating the output is unreliable, even if model confidence is high.
+        for width in range(1,5):
+            for start in range(len(tokens)-width*4+1):
+                end=start+width
+                while end+width<=len(tokens) and tokens[end:end+width]==tokens[start:start+width]:
+                    end+=width
+                if end-start>=width*4 and end-start>=len(tokens)*0.6:
+                    raise ServiceError(uncertain)
+    # Exact reviewed ASR variant only, bounded by a full noun and a known
+    # particle. Never rewrite a compound, a number, a negation or an unknown name.
+    return re.sub(r'(?<![가-힣A-Za-z0-9_])드로콜리'
+        r'(?=(?:에는|에서|으로|은|는|을|를|이|가|도|만|에|로)?(?:$|[\s,.!?。！？:：]))',
+        '브로콜리',text)
+
+
 def _transcribe(audio_source) -> str:
     try:
         model = _load_model()
@@ -103,7 +137,7 @@ def _transcribe(audio_source) -> str:
             if (not math.isfinite(no_speech) or not math.isfinite(logprob)
                     or (no_speech >= 0.35 and logprob <= -0.6)):
                 raise ServiceError('음성에서 확실한 발화를 확인하지 못했습니다. 기존 조건을 유지하고 다시 말씀해 주세요.')
-            parts.append(text)
+            parts.append(_checked_transcript(text))
         transcript = " ".join(parts).strip()
     except ServiceError:
         raise
@@ -111,7 +145,7 @@ def _transcribe(audio_source) -> str:
         raise ServiceError("음성 파일을 전사하지 못했습니다. 지원 형식과 오디오 내용을 확인해 주세요.") from exc
     if not transcript:
         raise ServiceError("음성에서 전사할 내용을 찾지 못했습니다. 더 선명한 한국어 음성 파일을 사용해 주세요.")
-    return transcript
+    return _checked_transcript(transcript)
 
 
 def _transcription_worker(sender, data):

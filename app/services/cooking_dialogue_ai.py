@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from typing import Literal
 
 from .ollama import configured_model
+from .cooking_context_ai import understand_capture
 
 
 class Understanding(BaseModel):
