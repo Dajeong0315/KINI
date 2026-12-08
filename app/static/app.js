@@ -17,7 +17,7 @@
   const sharedRecipeId = query.get('recipe');
   const showVoiceTranscript = query.get("voice_test") === "1";
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
-  const inventoryDefaults = { query: "", category: "all", storageOrder: "default", page: 1, layout: "compact" };
+  const inventoryDefaults = { query: "", category: "all", categoryOpen: false, storageOrder: "default", page: 1, layout: "compact" };
   const inventoryView = { ...inventoryDefaults };
   const inventoryCategoryLabels = new Map([
     ["vegetable", "채소"], ["grain", "곡류"], ["protein", "단백질 식재료"], ["seasoning", "조미료"],
@@ -2302,12 +2302,18 @@
     const toolbar = node("div", undefined, "inventory-toolbar");
     const search = field("식재료 검색", { type: "search", value: inventoryView.query });
     search.input.placeholder = "재료 이름";
+    search.wrap.classList.add("inventory-search");
+    search.wrap.firstElementChild.classList.add("sr-only");
     const available = new Set((s.inventory?.items || []).filter(item => item.quantity_g !== 0)
       .map(item => inventoryCategory(item.category)).filter(Boolean));
+    if (s.inventoryStatus === "ready" && inventoryView.category !== "all" && !available.has(inventoryView.category)) {
+      inventoryView.category = "all";
+      inventoryView.page = 1;
+    }
     const list = node("div", undefined, "inventory-list");
     list.id = "inventory-results";
     list.setAttribute("aria-live", "polite");
-    const filters = (label, key, options) => {
+    const filters = (label, key, options, onSelect) => {
       const group = node("div", undefined, "button-row filters");
       group.setAttribute("role", "group");
       group.setAttribute("aria-label", label);
@@ -2316,6 +2322,7 @@
           inventoryView[key] = value;
           if (key !== "layout") inventoryView.page = 1;
           for (const choice of group.children) choice.setAttribute("aria-pressed", String(choice === filter));
+          onSelect?.(title);
           stockRows(list);
         }, "filter");
         filter.disabled = busy;
@@ -2330,14 +2337,39 @@
     viewSwitch.classList.add("inventory-view-switch");
     cardHeading.append(card.firstElementChild, viewSwitch);
     card.prepend(cardHeading);
-    const categoryFilters = filters("식재료 분류", "category", [["all", "전체"], ...Array.from(available, category => [category, category])]);
-    const storageOrder = filters("보관일 정렬", "storageOrder", [["default", "기본 순서"], ["oldest", "오래 보관한 순"]]);
     search.input.oninput = () => {
       inventoryView.query = search.input.value;
       inventoryView.page = 1;
       stockRows(list);
     };
-    toolbar.append(search.wrap, categoryFilters, storageOrder);
+    const order = field("보관일 정렬", {
+      value: inventoryView.storageOrder,
+      options: [["default", "기본 순서"], ["oldest", "오래 보관한 순"]],
+    });
+    order.wrap.firstElementChild.classList.add("sr-only");
+    order.input.disabled = busy;
+    order.input.onchange = () => {
+      inventoryView.storageOrder = order.input.value;
+      inventoryView.page = 1;
+      stockRows(list);
+    };
+    const searchRow = node("div", undefined, "inventory-search-row");
+    searchRow.append(search.wrap, order.wrap);
+    toolbar.append(searchRow);
+    if (available.size) {
+      const disclosure = node("details", undefined, "inventory-category");
+      const summary = node("summary");
+      const showSelection = title => {
+        summary.textContent = title;
+        summary.setAttribute("aria-label", `식재료 분류 · ${title}`);
+      };
+      showSelection(inventoryView.category === "all" ? "전체" : inventoryView.category);
+      const options = [["all", "전체"], ...Array.from(available, category => [category, category])];
+      disclosure.open = inventoryView.categoryOpen;
+      disclosure.ontoggle = () => { inventoryView.categoryOpen = disclosure.open; };
+      disclosure.append(summary, filters("식재료 분류", "category", options, showSelection));
+      toolbar.append(disclosure);
+    }
     card.append(toolbar);
     if (!available.size && s.inventory?.items.some(item => item.quantity_g !== 0))
       card.append(note("분류가 등록된 식재료가 없어요. 재료 이름으로 검색할 수 있어요."));

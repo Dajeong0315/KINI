@@ -1599,19 +1599,33 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
             assert page.locator('.inventory-card-grid').evaluate(
                 '(grid) => new Set(Array.from(grid.children, item => item.getBoundingClientRect().top)).size <= 2'
             )
+            summary = page.locator('.inventory-category > summary')
+            categories = page.get_by_role('group', name='식재료 분류')
+            results = page.locator('.inventory-list')
+            collapsed_top = results.evaluate('(list) => list.offsetTop')
+            assert summary.inner_text() == '전체'
+            assert not categories.is_visible()
+            summary.press('Enter')
+            assert categories.is_visible()
+            assert results.evaluate('(list) => list.offsetTop') > collapsed_top
+
             page.get_by_role('button', name='상세보기', exact=True).click()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            categories = page.get_by_role('group', name='식재료 분류')
             categories.get_by_role('button', name='채소', exact=True).click()
+            assert summary.inner_text() == '채소'
+            summary.click()
+            assert not categories.is_visible()
             assert page.locator('.inventory-table tbody td[data-label="분류"]').all_text_contents() == ['채소'] * 3
+            summary.click()
             categories.get_by_role('button', name='전체', exact=True).click()
-            storage_order = page.get_by_role('group', name='보관일 정렬')
+            summary.click()
+            storage_order = page.get_by_role('combobox', name='보관일 정렬')
             rows = page.locator('.inventory-table tbody tr')
-            storage_order.get_by_role('button', name='오래 보관한 순', exact=True).click()
+            storage_order.select_option('oldest')
             assert rows.first.locator('time').get_attribute('datetime') == (today - timedelta(days=7)).isoformat()
             assert rows.nth(1).get_by_text('오늘 보관', exact=True).is_visible()
             assert rows.nth(2).get_by_text('보관일 미확인', exact=True).is_visible()
-            storage_order.get_by_role('button', name='기본 순서', exact=True).click()
+            storage_order.select_option('default')
             edit = page.locator('.inventory-table button', has_text='수정').first
             edit.click()
             assert page.get_by_role('dialog').get_by_label('식재료명').evaluate('(input) => input.readOnly')

@@ -490,11 +490,69 @@
 }
 .inventory-toolbar, .inventory-list { width: 100%; }
 .inventory-list { container: inventory-results / inline-size; }
-.inventory-toolbar { display: grid; gap: 12px; }
-.inventory-toolbar .filter {
+.inventory-toolbar { display: grid; gap: 8px; }
+.inventory-search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.inventory-search { position: relative; }
+.inventory-search input { padding-inline-start: 36px; }
+.inventory-search::before, .inventory-search::after {
+  content: "";
+  position: absolute;
+  color: var(--muted);
+  pointer-events: none;
+}
+.inventory-search::before {
+  inset-inline-start: 13px;
+  top: calc(50% - 7px);
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+.inventory-search::after {
+  inset-inline-start: 22px;
+  top: calc(50% + 2px);
+  width: 6px;
+  height: 1.5px;
+  background: currentColor;
+  transform: rotate(45deg);
+}
+.inventory-category > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  list-style: none;
+  padding: 8px 12px;
+  border: 1px solid var(--control-line);
+  border-radius: 10px;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+.inventory-category > summary::-webkit-details-marker { display: none; }
+.inventory-category > summary::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.inventory-category[open] > summary {
+  background: var(--selected);
+  border-color: var(--gold-edge);
+}
+.inventory-category[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+.inventory-category .filter {
   min-height: 38px;
   padding: 6px 11px;
-  border-radius: 10px;
+  border-radius: 999px;
+  font-size: .9rem;
 }
 .inventory-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
 .inventory-table th, .inventory-table td { padding: 10px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; vertical-align: middle; }
