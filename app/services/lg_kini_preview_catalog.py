@@ -12,6 +12,7 @@ from .lg_kini_preview_api import ScopeError, api, query_integer, session_require
 from .lg_kini_preview_inventory import inventory_rows, quantity_grams
 from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, grams_from_unit, match_catalog_recipe_stock
 from .meal_reporting import kst_today
+from .recipe_ingredient_display import recipe_ingredient_display
 
 
 NAMES = {
@@ -92,6 +93,9 @@ def recipe_details(recipe_id):
             steps.append(step)
     item = {**public_recipe(row), "nutrition": recipe_nutrition(row["nutrition"]), "steps": steps,
             "ingredients_text": row["ingredients_text"] or "원문 재료 정보 없음"}
+    display = recipe_ingredient_display(row["cooking"])
+    if display:
+        item['ingredients_display_text'] = display
     return jsonify(item=item, cooking_available=False)
 
 

@@ -8,6 +8,16 @@ from .quantity_models import PackageCapacity
 SI = {'g':('g',1), 'kg':('g',1000), 'ml':('ml',1), 'mL':('ml',1), 'L':('ml',1000), 'l':('ml',1000)}
 
 
+def catalog_unit_rules(rows, unit):
+    """Read old per-unit rows and the current compact catalog representation."""
+    for row in rows:
+        rule = (row['source_payload'] or {}).get('unit_rules', {}).get(unit)
+        if rule is not None:
+            yield rule
+        elif row['unit_name'] == unit:
+            yield row
+
+
 def convert_quantity(db, quantity, unit, ingredient_id=None, *, package_capacity=None,
                      input_status='EXACT', preparation_state='raw'):
     if isinstance(quantity,bool) or not isinstance(quantity,(int,float)) or not math.isfinite(quantity) or not 0 <= quantity <= 1000000:
@@ -41,10 +51,16 @@ def convert_quantity(db, quantity, unit, ingredient_id=None, *, package_capacity
             return converted(quantity*capacity['amount']*factor,target,'confirmed_package',capacity['source'])
     from .lg_kini_repository import enabled,number
     if enabled():
-        rows=db.execute('''SELECT basis_quantity,grams FROM public.ingredient_conversions
-            WHERE ingredient_id=? AND unit_name=?''',(ingredient_id,unit)).fetchall() if ingredient_id else []
-        factors={float(r['grams'])/float(r['basis_quantity']) for r in rows if
-            number(r['grams']) is not None and number(r['basis_quantity']) is not None and float(r['basis_quantity'])>0}
+        rows=db.execute('''SELECT basis_quantity,grams,unit_name,source_payload FROM public.ingredient_conversions
+            WHERE ingredient_id=?''',(ingredient_id,)).fetchall() if ingredient_id else []
+        factors={
+            float(rule['grams']) / float(rule['basis_quantity'])
+            for rule in catalog_unit_rules(rows, unit)
+            if not (rule['source_payload'] or {}).get('required_pattern')
+            and number(rule['grams']) is not None
+            and number(rule['basis_quantity']) is not None
+            and float(rule['basis_quantity']) > 0
+        }
         if len(factors)==1:
             return converted(quantity*next(iter(factors)),'g','ingredient_reference','public.ingredient_conversions',True,
                 ('DB의 재료별 일반 환산이며 개별 식재료의 실측 중량이 아닙니다.',))

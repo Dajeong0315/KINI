@@ -710,7 +710,7 @@
     content.append(node("h3", "영양 정보"));
     publicRecipeNutrition(content, item.nutrition);
     const steps = normalizedRecipeSteps(item.steps);
-    content.append(node("h3", "재료"), note(item.ingredients_text));
+    content.append(node("h3", "재료"), note(item.ingredients_display_text || item.ingredients_text));
     if (allergyReview) content.append(node("p", "성분표 확인 필요 · 실제 제품의 성분과 조리 중 교차접촉을 확인해 주세요.", "inline-warning"));
     if (inventoryMatch) appendInventoryRecipeNotes(content, inventoryMatch);
     if (inventoryMatch) {
@@ -1570,8 +1570,8 @@
     appendInventoryRecipeNotes(root, inventoryMatch, { showMatched: false });
     publicRecipeNutrition(root, publicRecipe.nutrition, mainNutrients);
     root.append(
-      node("h3", "원문 레시피 재료량"),
-      note(publicRecipe.ingredients_text),
+      node("h3", publicRecipe.ingredients_display_text ? "레시피 재료량" : "원문 레시피 재료량"),
+      note(publicRecipe.ingredients_display_text || publicRecipe.ingredients_text),
       cookingIngredientForm(),
       note("재료 변경과 출고·식사 기록은 승인된 조리 세션이 연결되면 사용할 수 있어요."),
     );
