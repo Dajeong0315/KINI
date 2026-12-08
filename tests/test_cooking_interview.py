@@ -176,9 +176,35 @@ def test_save_review_then_eat_once_unknown_amount_and_other_household(http,db,mo
 def test_missing_profile_quantity_blocks_estimation_not_default_equal_shares(http,db):
     client,headers=http;cooking=seed_cooking(db,client,headers)
     db.execute("UPDATE kini_private.members SET profile='{}' WHERE id=?",(PERSON,))
-    repo=Repository(db,ACCOUNT)
-    with pytest.raises(ValueError,match='평소 식사량'):
-        materialize(repo,cooking,Capture(phase='review',participant_ids=[PERSON]))
+    path = f"/api/cooking-sessions/{cooking['id']}"
+    dialogue = {'purpose': 'change_tracking'}
+    state = client.post(path + '/dialogue', headers=headers,
+                        json={**dialogue, 'request_id': 'start', 'action': 'start'}).json['state']
+    state = client.post(path + '/dialogue', headers=headers,
+                        json={**dialogue, 'request_id': 'end', 'action': 'complete', 'state': state}).json['state']
+    state['capture'].update(leftover_ratio=.25, leftover_declared=True)
+    body = {'confirmed': True, 'request_id': str(uuid4()), 'context_version': state['context_version'],
+            'capture': state['capture']}
+    missing = client.post(path + '/review', headers=headers, json=body)
+    assert missing.status_code == 400
+    assert missing.json['code'] == 'cooking_review_servings_required'
+    assert '평소 식사량' in missing.json['error']
+    assert client.get(path, headers=headers).json['cooking_review'] is None
+
+    assert client.patch(f'/api/households/{ACCOUNT}/members/{PERSON}', headers=headers,
+                        json={'habitual_servings': .5}).status_code == 200
+    stale = client.post(path + '/review', headers=headers, json=body)
+    assert stale.status_code == 409 and stale.json['code'] == 'cooking_review_context_changed'
+    fresh = client.post(path + '/dialogue', headers=headers,
+                        json={**dialogue, 'request_id': 'refresh-start', 'action': 'start'}).json['state']
+    fresh['capture'] = state['capture']
+    checked = client.post(path + '/dialogue', headers=headers,
+                          json={**dialogue, 'request_id': 'refresh-review', 'action': 'complete', 'state': fresh}).json['state']
+    saved = client.post(path + '/review', headers=headers, json={**body, 'context_version': checked['context_version'],
+                        'capture': checked['capture']})
+    assert saved.status_code == 200
+    assert saved.json['review']['portions'][0]['weight'] == .5
+    assert saved.json['review']['leftover_ratio'] == .25
 
 
 def test_weighted_portions_leftover_and_personal_exclusion(db):
@@ -283,17 +309,19 @@ def test_unlinked_A_outflow_is_not_deducted_again(http,db,monkeypatch):
     assert not events and pending[0]['reason']=='unlinked_A_stock_out_requires_reconciliation'
 
 
-def test_decimal_inventory_balance_matches_postgres_json_constraint(http,db,monkeypatch):
+@pytest.mark.parametrize('unit, balance, expected', [('g', .3, .2), ('kg', .003, .0029)])
+def test_decimal_inventory_balance_matches_postgres_json_constraint(http,db,monkeypatch,unit,balance,expected):
     from decimal import Decimal
     from app.services.lg_kini_cooking_review import deduct_known_usage
     client,headers=http;cooking=seed_cooking(db,client,headers)
     stock=str(uuid4());event=str(uuid4());original=db.execute
     db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit) VALUES (?,?,?,?,?,?)',
-        (stock,ACCOUNT,'ingredient:bean','콩',.3,'g'))
+        (stock,ACCOUNT,'ingredient:bean','콩',balance,unit))
     def execute(sql,params=()):
         if 'pg_advisory_xact_lock' in sql:return original('SELECT 1')
         if 'apply_inventory_event' in sql:
             line=json.loads(params[-1])[0]
+            assert (line['unit'], line['after']) == (unit, expected)
             assert Decimal(str(line['after']))==Decimal(str(line['before']))+Decimal(str(line['delta']))
             return original('SELECT ? AS event_id',(event,))
         return original(sql,params)

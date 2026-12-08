@@ -75,6 +75,8 @@
   }
   const note = (t) => node("p", t, "data-note");
   const ingredientNumber = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
+  const inventoryNumber = new Intl.NumberFormat("ko-KR", { maximumSignificantDigits: 21 });
+  const inventoryUnits = ['g', 'kg', 'ml', 'L', '개', '알', '팩', '봉', '통', '병', '모', '장', '줄기', '송이', '쪽'];
   const smallerIngredientUnits = { kg: "g", L: "mL", l: "mL" };
   function ingredientAmount(value, unit = "g", separator = "") {
     if (!Number.isFinite(value)) return "분량 미확인";
@@ -86,6 +88,9 @@
     if (value > 0 && value < 1) return `1${suffix} 미만`;
     if (value < 0 && value > -1) return `1${suffix} 미만 감소`;
     return ingredientNumber.format(value) + suffix;
+  }
+  function storedInventoryAmount(item) {
+    return Number.isFinite(item.quantity) ? inventoryNumber.format(item.quantity) + (item.unit || '') : "수량 미확인";
   }
   const connectionLabels = {
     pending: "연동 예정", insufficient: "데이터 부족", empty: "데이터 없음",
@@ -327,6 +332,9 @@
   }
   function hasStandaloneGuide() {
     return Boolean(cookingGuide && !cookingGuide.cookingSessionId);
+  }
+  function usesCookingReview() {
+    return s.cooking && !hasStandaloneGuide() && window.KINI_DB_CONTRACT === 'lg_kini_v2' && window.KiniCookingReviewUI;
   }
   function panel(root, title) {
     const p = node("section", undefined, "card scenario-section");
@@ -718,6 +726,32 @@
         content.append(button("진행 중인 조리 보기", () => go("cook"), "primary"));
       } else if (steps.length || cookingAvailable) {
         const confirmed = checkbox("사용할 재료·분량과 알레르기 조건을 확인했습니다");
+        const weightFields = (cookingAvailable ? item.missing_cooking_weights || [] : []).map(entry => {
+          const input = field(formatIngredientName(entry.name) + " 사용량 (g)", {
+            type: "number", min: 0, max: 10000, step: "any",
+          });
+          input.input.required = !entry.optional;
+          input.input.inputMode = "decimal";
+          return { ...input, index: entry.line_index, optional: entry.optional };
+        });
+        const requiredWeights = weightFields.filter(entry => !entry.optional);
+        if (requiredWeights.length) {
+          const weights = node("div", undefined, "recipe-cooking-weights");
+          weights.append(node("h3", "중량 확인이 필요한 재료"), note("이번 조리 전체에 사용할 양을 입력해 주세요. 사용하지 않으면 0을 입력하세요."));
+          const fields = node("div", undefined, "scenario-controls");
+          fields.append(...requiredWeights.map(field => field.wrap));
+          weights.append(fields);
+          content.append(weights);
+        }
+        const optionalWeights = weightFields.filter(entry => entry.optional);
+        if (optionalWeights.length) {
+          const weights = node("details", undefined, "recipe-optional-weights");
+          const fields = node("div", undefined, "scenario-controls");
+          fields.append(...optionalWeights.map(field => field.wrap));
+          weights.append(node("summary", "재료 사용량 추가 입력 (선택)"),
+            note("비워 두면 양 미상으로 기록돼요."), fields);
+          content.append(weights);
+        }
         const start = button("조리 시작", () => {
           const guide = { name: item.name, steps, recipeExternalId: id, publicRecipe: item, inventoryMatch };
           if (!cookingAvailable) {
@@ -731,14 +765,20 @@
               const reasons = (result.excluded || []).flatMap(entry => entry.reasons || []);
               throw Error(reasons.join(" · ") || messages[result.status] || "조리를 시작할 수 없어요.");
             }
-            const session = await api.startCooking(candidate.recipe_id, confirmed.input.checked, conditions);
+            const missingWeights = Object.fromEntries(weightFields
+              .filter(({ input }) => input.value !== "")
+              .map(({ index, input }) => [index, input.valueAsNumber]));
+            const session = await api.startCooking(candidate.recipe_id, confirmed.input.checked, conditions, missingWeights);
             openCookingGuide({ ...guide, cookingSessionId: session.id });
-          });
+          }, start);
         }, "primary");
-        start.disabled = true;
-        confirmed.input.onchange = () => {
-          start.disabled = !confirmed.input.checked || (cookingAvailable && !s.selected.length);
+        const updateStart = () => {
+          start.disabled = !confirmed.input.checked || (cookingAvailable && !s.selected.length)
+            || weightFields.some(({ input }) => !input.validity.valid);
         };
+        confirmed.input.onchange = updateStart;
+        for (const { input } of weightFields) input.oninput = updateStart;
+        updateStart();
         if (cookingAvailable && !s.selected.length) {
           content.append(note("조리할 식사 대상을 메뉴 화면에서 먼저 선택해 주세요."));
         }
@@ -1419,7 +1459,7 @@
     cookingGuide = guide;
     existingOutflows = lastAnswer = "";
     go("cook");
-    startCookingVoice(guide);
+    if (!usesCookingReview()) startCookingVoice(guide);
   }
 
   async function loadCookingGuideSteps(guide, recipeId) {
@@ -1579,6 +1619,21 @@
 
   function cook(root) {
     const guide = cookingGuide;
+    if (usesCookingReview()) {
+      heading(root, s.cooking.menu_name || guide?.name || "조리 기록", "",
+        guide ? button("안내 종료", finishCookingGuide) : undefined);
+      window.KiniCookingReviewUI.mount(root, {api, state:s, showMenuName:false,
+        isCurrent:()=>current === 'cook'});
+      if (guide) {
+        const instructions = node("details", undefined, "options cooking-review-recipe");
+        const steps = node("div");
+        steps.id = "cooking-guide-steps";
+        instructions.append(node("summary", "조리 순서"), steps);
+        root.append(instructions);
+        showCookingGuideSteps(guide);
+      }
+      return;
+    }
     if (guide) renderCookingGuide(root, guide);
     else heading(root, "조리 기록", "이번에 조리할 재료와 총 사용량을 확인하세요.");
     const standalone = hasStandaloneGuide();
@@ -1588,11 +1643,6 @@
         note("진행 중인 조리가 없습니다."),
         button("추천으로 이동", () => go("recommend")),
       );
-      return;
-    }
-    if (c && window.KINI_DB_CONTRACT === 'lg_kini_v2' && window.KiniCookingReviewUI) {
-      window.KiniCookingReviewUI.mount(root, {api, state:s, isCurrent:()=>current === 'cook',
-        onProfile:()=>go('profile')});
       return;
     }
     const r = selectedRecipe();
@@ -1707,7 +1757,7 @@
   }
   function record(root) {
     if (s.cooking?.cooking_review && window.KINI_DB_CONTRACT === 'lg_kini_v2' && window.KiniCookingReviewUI) {
-      window.KiniCookingReviewUI.mount(root, {api,state:s,isCurrent:()=>current === 'record',onProfile:()=>go('profile')});
+      window.KiniCookingReviewUI.mount(root, {api,state:s,isCurrent:()=>current === 'record'});
       return;
     }
     heading(root, "실제 섭취량 기록", "변경된 조리 세션을 기준으로 서버에 저장합니다.");
@@ -1855,7 +1905,7 @@
       const details = node("dl", undefined, "readout");
       details.append(
         node("dt", "식재료"), node("dd", formatIngredientName(item.name)),
-        node("dt", "보유 수량"), node("dd", item.quantity_g != null
+        node("dt", "보유 수량"), node("dd", operating ? storedInventoryAmount(item) : item.quantity_g != null
           ? ingredientAmount(item.quantity_g, "g", " ") : ingredientAmount(item.quantity, item.unit, " ")),
         node("dt", "보관일"), node("dd", storage?.date || "미확인"),
       );
@@ -1874,19 +1924,24 @@
     const form = node("form");
     const editor = node("div", undefined, "scenario-controls");
     const name = field("식재료명", { value: formatIngredientName(item.name) });
-    const quantity = field(`수량 (${operating ? item.unit : "g"})`, {
+    const quantity = field(operating ? "수량" : "수량 (g)", {
       type: "number", min: 0, max: 1000000, step: "any",
       value: (operating ? item.quantity : item.quantity_g) ?? "",
     });
+    const unitOptions = inventoryUnits.includes(item.unit) || !item.unit ? inventoryUnits : [...inventoryUnits, item.unit];
+    const unit = field("단위", {value: item.unit || 'g', options: unitOptions.map(value => [value, value])});
     const received = field("보관일", { value: storage?.date || "미확인" });
     name.input.readOnly = received.input.readOnly = true;
     quantity.input.readOnly = !canWrite;
+    unit.input.disabled = !canWrite;
     quantity.input.required = true;
     const save = button("변경 저장", () => {}, "primary");
     save.type = "submit";
     save.disabled = !canWrite;
     footer.append(save);
-    editor.append(name.wrap, quantity.wrap, received.wrap);
+    editor.append(name.wrap);
+    if (operating) editor.append(received.wrap, unit.wrap, quantity.wrap);
+    else editor.append(quantity.wrap, received.wrap);
     form.append(editor);
     if (!operating) form.append(connectionState("pending", "기존 재고 수정은 연동 예정이에요."));
     form.append(footer);
@@ -1896,7 +1951,8 @@
       run(async () => {
         const value = quantity.input.valueAsNumber;
         if (!(value > 0)) throw new Error("수량은 0보다 크게 입력해 주세요. 재고를 없애려면 삭제를 선택해 주세요.");
-        await api.updateInventoryQuantity(item.id, value);
+        const nextUnit = unit.input.value !== item.unit ? unit.input.value : undefined;
+        await api.updateInventoryQuantity(item.id, value, nextUnit);
         closeDialog();
         inventoryMessage = `${item.displayName} 재고 수량을 변경했어요.`;
         await api.inventory();
@@ -1980,11 +2036,13 @@
     openDialog("재고 질문", note("로그인한 가구의 등록된 재고 수량과 보관일을 조회합니다."), form, answer);
   }
   function openInventoryForm() {
+    const operating = window.KINI_DB_CONTRACT === "lg_kini_v2";
+    const units = operating ? inventoryUnits : ['g', 'kg'];
     const form = node("form"),
       name = field("등록할 정확한 재료명"),
-      qty = field("측정 중량", { type: "number", min: 0.001, max: 1000000, step: "any" }),
-      unit = field("단위", { value: "g", options: [["g", "g"], ["kg", "kg"]] }),
-      confirm = checkbox("재료명·실제 중량을 확인했습니다"),
+      qty = field(operating ? "수량" : "측정 중량", { type: "number", min: 0.001, max: 1000000, step: "any" }),
+      unit = field("단위", { value: "g", options: units.map(value => [value, value]) }),
+      confirm = checkbox(operating ? "재료명·수량·단위를 확인했습니다" : "재료명·실제 중량을 확인했습니다"),
       save = button("입고 확정", () => {}, "primary");
     save.type = "submit";
     name.input.required = qty.input.required = confirm.input.required = true;
@@ -2139,7 +2197,7 @@
       const row = node("tr");
       const name = node("td", item.displayName, "item-name");
       const category = node("td", inventoryCategory(item.category) || "미제공");
-      const stockAmount = item.quantity_g == null
+      const stockAmount = window.KINI_DB_CONTRACT === "lg_kini_v2" ? storedInventoryAmount(item) : item.quantity_g == null
         ? (lgKini ? `${ingredientAmount(item.quantity, item.unit, " ")} · 중량 미확인` : "중량 미확인")
         : ingredientAmount(item.quantity_g, "g", " ");
       const quantity = node("td", stockAmount);

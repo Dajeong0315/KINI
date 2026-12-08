@@ -271,6 +271,39 @@ def test_manual_stock_in_creates_lot_and_journal_atomically(inventory_accounts, 
         assert db.execute("SELECT count(*) FROM kini_private.inventory_items WHERE ingredient_id='test:eggs'").fetchone()[0] == 2
     assert sorted((status, line['after']) for status, line in rows) == [('applied', 125), ('applied', 240)]
 
+    for amount, unit in [(4, '개'), (500, 'ml'), (.25, 'kg')]:
+        native = {'client_event_id': str(uuid4()), 'ingredient_id': 'test:eggs', 'quantity': amount, 'unit': unit}
+        added = client.post(path, headers=headers, json=native)
+        assert added.status_code == 200
+        assert client.post(path, headers=headers, json=native).json == added.json
+        lot = next(item for item in client.get('/api/data/inventory', headers=headers).json['items']
+                   if item['id'] == added.json['inventory_item_id'])
+        assert (lot['quantity'], lot['unit']) == (amount, unit)
+        assert lot['quantity_g'] == (250 if unit == 'kg' else None)
+
+    changed = {'quantity': 4, 'unit': '개', 'client_event_id': str(uuid4())}
+    edit = f'/api/data/inventory/items/{older}'
+    original = items[older]
+    assert client.put(edit + '/storage-class', headers=headers, json={'storage_class': 'long_term'}).status_code == 200
+    corrected = client.patch(edit, headers=headers, json=changed)
+    assert corrected.status_code == 200
+    assert client.patch(edit, headers=headers, json=changed).json == corrected.json
+    assert client.patch(edit, headers=headers, json={**changed, 'quantity': 5}).status_code == 409
+    replacement = corrected.json['inventory_item_id']
+    listed_after = {item['id']: item for item in client.get('/api/data/inventory', headers=headers).json['items']}
+    assert older not in listed_after and replacement != older
+    new_lot = listed_after[replacement]
+    assert (new_lot['quantity'], new_lot['unit'], new_lot['quantity_g']) == (4, '개', None)
+    assert (new_lot['fridge_id'], new_lot['received_at']) == (original['fridge_id'], original['received_at'])
+    assert new_lot['storage_class_override'] == 'long_term'
+    with psycopg.connect(dsn) as db:
+        rows = db.execute('''SELECT items FROM kini_private.inventory_events WHERE account_id=%s AND request_key=%s''',
+                          (ids[0], changed['client_event_id'])).fetchall()
+        assert len(rows) == 1
+        assert [(line['inventory_item_id'], line['unit'], line['before'], line['after']) for line in rows[0][0]] == [
+            (older, 'g', 240, 0), (replacement, '개', 0, 4),
+        ]
+
 def test_production_cooking_journal_and_meal_json_under_real_triggers(inventory_accounts, monkeypatch):
     """Catch the production failures hidden by the SQLite syntax shim."""
     import json

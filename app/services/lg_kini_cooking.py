@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 from .lg_kini_repository import uid,obj,number,nutrients,WEEK_NUTRIENTS,meal_snapshot
 
+UNMEASURED_KEY = '_unmeasured_recipe_ingredients'
+
 
 def digest(value):
     return sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
@@ -29,6 +31,8 @@ def session(repo,identifier):
     if not row: raise PermissionError()
     result=dict(row)
     result['id']=uid(result['id']); result['ingredients']=obj(result['ingredients'],list); result['recipe_ref']=obj(result['recipe_ref'])
+    ingredients = result['ingredients']
+    result['unmeasured_ingredients'] = obj(ingredients[0].get(UNMEASURED_KEY), list) if ingredients else []
     result['recipe_id']=result['recipe_ref']['id']; result['household_id']=repo.account_id
     result['planned_servings']=number(result['planned_servings'])
     result['request_id']=uid(result['recommendation_id']) if result['recommendation_id'] else None
@@ -48,11 +52,16 @@ def session(repo,identifier):
     return result
 
 
+def cooking_ingredient_lines(draft):
+    return [*draft['ingredients'], *draft.get('unmeasured_ingredients', [])]
+
+
 def cooking_nutrition(repo,draft):
     ingredients=repo.ingredients(); totals=dict.fromkeys(WEEK_NUTRIENTS,0.0)
     servings=draft.get('planned_servings')
-    if not servings or not draft['ingredients']: return dict.fromkeys(WEEK_NUTRIENTS)
-    for line in draft['ingredients']:
+    lines = cooking_ingredient_lines(draft)
+    if not servings or not lines: return dict.fromkeys(WEEK_NUTRIENTS)
+    for line in lines:
         row=ingredients.get(line.get('ingredient_id')); weight=number(line.get('quantity_g'))
         if not row or weight is None: return dict.fromkeys(WEEK_NUTRIENTS)
         facts,basis,unit=nutrients(row['nutrition'])
@@ -63,8 +72,21 @@ def cooking_nutrition(repo,draft):
     return {n:round(v,4) if v is not None else None for n,v in totals.items()}
 
 
+def missing_cooking_weights(ingredients):
+    return [{'line_index': index, 'name': line['name'],
+             'optional': bool(line.get('ingredient_id') and
+                              str(line.get('original_text') or '').rstrip(' .)').endswith(('적당량', '약간')))}
+            for index, line in enumerate(ingredients)
+            if line.get('quantity_g') is None]
+
+
+class CookingWeightError(ValueError):
+    pass
+
+
 def create(repo,data):
-    if set(data)-{'recommendation_request_id','recipe_id','confirmed'} or data.get('confirmed') is not True: raise ValueError()
+    if set(data)-{'recommendation_request_id','recipe_id','confirmed','missing_weights_g'} or data.get('confirmed') is not True:
+        raise ValueError()
     recommendation=repo.recommendation(data['recommendation_request_id'])
     if recommendation['status']!='completed': raise ValueError('추천을 다시 요청해 주세요.')
     candidate=next((c for c in recommendation['candidates'] if c.get('recipe_id')==data['recipe_id']),None)
@@ -79,12 +101,35 @@ def create(repo,data):
     if not release or ref['release_id']!=release['release_id'] or ref['version']!=str(release['version']): raise ValueError('레시피가 변경됐습니다.')
     people=repo.members(recommendation['participant_ids']); servings=len(people)
     if not people: raise ValueError()
-    scale=servings/candidate['servings'] if candidate.get('servings') else None
-    if scale is None or not candidate['ingredients'] or any(i.get('quantity_g') is None for i in candidate['ingredients']):
-        raise ValueError('레시피의 인분과 재료별 중량을 먼저 확인해 주세요.')
-    ingredients=[{'id':str(uuid4()),'ingredient_id':i['ingredient_id'],'name':i['name'],
-        'quantity':i['quantity_g']*scale,'unit':'g','quantity_g':i['quantity_g']*scale}
-        for i in candidate['ingredients']]
+    lines = candidate['ingredients']
+    recipe_servings = number(candidate.get('servings'))
+    if not recipe_servings or not lines:
+        raise CookingWeightError('레시피의 인분과 재료를 먼저 확인해 주세요.')
+    scale = servings / recipe_servings
+    missing = missing_cooking_weights(lines)
+    if any(not lines[line['line_index']].get('ingredient_id') for line in missing):
+        raise CookingWeightError('중량이 없는 재료의 식자재 연결을 먼저 확인해 주세요.')
+    entered = data.get('missing_weights_g', {})
+    required_keys = {str(line['line_index']) for line in missing if not line['optional']}
+    allowed_keys = {str(line['line_index']) for line in missing}
+    if not isinstance(entered, dict) or not required_keys <= entered.keys() <= allowed_keys:
+        raise CookingWeightError('레시피에 중량이 없는 재료의 이번 조리 사용량을 입력해 주세요.')
+    if any(type(value) not in (int, float) or not 0 <= value <= 10000 for value in entered.values()):
+        raise CookingWeightError('사용량은 0~10,000g 사이로 입력해 주세요.')
+    ingredients, unmeasured = [], []
+    for index, line in enumerate(lines):
+        grams = entered.get(str(index)) if line.get('quantity_g') is None else line['quantity_g'] * scale
+        if grams is None:
+            unmeasured.append({'ingredient_id': line['ingredient_id'], 'name': line['name'], 'quantity_g': None})
+            continue
+        ingredients.append({'id': str(uuid4()), 'ingredient_id': line['ingredient_id'], 'name': line['name'],
+                            'quantity': grams, 'unit': 'g', 'quantity_g': grams})
+    if not ingredients:
+        raise CookingWeightError('조리를 시작하려면 재료 한 가지 이상의 사용량을 입력해 주세요.')
+    if unmeasured:
+        # The DB validates every ingredient row as a numeric amount, so retain
+        # unmeasured lines separately inside the existing snapshot JSON.
+        ingredients[0][UNMEASURED_KEY] = unmeasured
     with repo.db:
         lock_account(repo)
         rows=repo.db.execute("SELECT id,recipe_ref FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=? AND status='active'",
@@ -155,10 +200,13 @@ def event_create(repo,data):
     return {'event_id':identifier,'status':'pending','requires_confirmation':True}
 
 
-def receive_inventory(repo, request_id, ingredient_id, grams, expiry_date):
+def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *, unit='g'):
+    amount = str(quantity.normalize())
+    # Preserve fingerprints for clients retrying the original quantity_g request.
+    quantity_key = {'quantity_g': amount} if unit == 'g' else {'quantity': amount, 'unit': unit}
     fingerprint = digest({
         'action': 'stock_in', 'ingredient_id': ingredient_id,
-        'quantity_g': str(grams.normalize()),
+        **quantity_key,
         'expiry_date': expiry_date.isoformat() if expiry_date else None,
     })
     with repo.db:
@@ -185,18 +233,18 @@ def receive_inventory(repo, request_id, ingredient_id, grams, expiry_date):
         repo.db.execute(
             """INSERT INTO kini_private.inventory_items
                    (id,account_id,ingredient_id,name,quantity,unit,expires_on,received_at,fridge_id)
-               VALUES (?,?,?,?,0,'g',?,CURRENT_TIMESTAMP,?)""",
-            (item_id, repo.account_id, ingredient_id, ingredient['name'], expiry_date, fridge_id),
+               VALUES (?,?,?,?,0,?,?,CURRENT_TIMESTAMP,?)""",
+            (item_id, repo.account_id, ingredient_id, ingredient['name'], unit, expiry_date, fridge_id),
         )
         event = repo.db.execute(
             """SELECT kini_private.apply_inventory_event(
                 ?::uuid,?::uuid,?,'stock_in','manual',NULL,
                 jsonb_build_array(jsonb_build_object(
-                    'id',?::text,'inventory_item_id',?::text,'ingredient_id',?::text,'unit','g',
+                    'id',?::text,'inventory_item_id',?::text,'ingredient_id',?::text,'unit',?::text,
                     'before',0,'after',?::numeric,'delta',?::numeric
                 ))
             ) AS event_id""",
-            (repo.account_id, request_id, fingerprint, str(uuid4()), item_id, ingredient_id, grams, grams),
+            (repo.account_id, request_id, fingerprint, str(uuid4()), item_id, ingredient_id, unit, quantity, quantity),
         ).fetchone()
         return {'status': 'applied', 'inventory_item_id': item_id, 'event_id': uid(event['event_id'])}
 
@@ -206,7 +254,7 @@ def lock_inventory_item(repo, item_id):
     # Match the inventory journal's lock order before reading the balance.
     repo.db.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))', (repo.account_id,))
     item = repo.db.execute(
-        '''SELECT quantity,unit FROM kini_private.inventory_items
+        '''SELECT quantity,unit,weight_info FROM kini_private.inventory_items
            WHERE account_id=? AND id=? FOR UPDATE''', (repo.account_id, item_id),
     ).fetchone()
     if not item:
@@ -238,14 +286,63 @@ def remove_inventory_item(repo, identifier):
         adjust_inventory_quantity(repo, item_id, item, 0, 'inventory_removal')
 
 
-def update_inventory_quantity(repo, identifier, quantity):
+def replace_inventory_unit(repo, item_id, item, quantity, unit, request_id, fingerprint):
+    # Move the balance to a new lot so applied events keep their original unit.
+    replacement = str(uuid4())
+    weight_info = {'status': 'unknown', 'grams': None}
+    capacity = obj(item['weight_info']).get('package_capacity')
+    if capacity is not None:
+        weight_info['package_capacity'] = capacity
+    repo.db.execute('''INSERT INTO kini_private.inventory_items
+            (id,account_id,ingredient_id,name,quantity,unit,weight_info,expires_on,
+             storage_location,received_at,opened_at,fridge_id)
+        SELECT ?,account_id,ingredient_id,name,0,?,?::jsonb,expires_on,
+             storage_location,received_at,opened_at,fridge_id
+        FROM kini_private.inventory_items WHERE account_id=? AND id=?''',
+        (replacement, unit, json.dumps(weight_info), repo.account_id, item_id))
+    repo.db.execute(
+        """SELECT kini_private.apply_inventory_event(
+            ?::uuid,?::uuid,?,'adjust','manual',NULL,
+            jsonb_build_array(
+                jsonb_build_object('id',?::text,'inventory_item_id',?::text,'unit',?::text,
+                    'before',?::numeric,'after',0,'delta',?::numeric,'reason','inventory_unit_correction'),
+                jsonb_build_object('id',?::text,'inventory_item_id',?::text,'unit',?::text,
+                    'before',0,'after',?::numeric,'delta',?::numeric,'reason','inventory_unit_correction')
+            ))""",
+        (repo.account_id, request_id, fingerprint,
+         str(uuid4()), item_id, item['unit'], item['quantity'], -item['quantity'],
+         str(uuid4()), replacement, unit, quantity, quantity),
+    )
+    settings = obj(repo.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',
+                                   (repo.account_id,)).fetchone()['settings'])
+    overrides = obj(settings.get('inventory_storage_classes'))
+    if item_id in overrides:
+        overrides[replacement] = overrides[item_id]
+        repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                        (json.dumps(settings), repo.account_id))
+    return replacement
+
+
+def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_id=None):
     item_id = uid(identifier)
     with repo.db:
         item = lock_inventory_item(repo, item_id)
+        if unit is not None and unit != item['unit']:
+            key = request_id or str(uuid4())
+            fingerprint = digest({'item': item_id, 'quantity': str(quantity.normalize()), 'unit': unit})
+            prior = repo.db.execute('''SELECT payload_hash,event_type,status,items FROM kini_private.inventory_events
+                WHERE account_id=? AND request_key=?''', (repo.account_id, key)).fetchone()
+            if prior:
+                if (prior['payload_hash'], prior['event_type'], prior['status']) == (fingerprint, 'adjust', 'applied'):
+                    return uid(obj(prior['items'], list)[1]['inventory_item_id'])
+                return None
+            if item['quantity'] > 0:
+                return replace_inventory_unit(repo, item_id, item, quantity, unit, key, fingerprint)
+            return None
         if item['quantity'] <= 0:
-            return False
+            return None
         adjust_inventory_quantity(repo, item_id, item, quantity, 'inventory_quantity_correction')
-        return True
+        return item_id
 
 
 def confirm_event(repo,identifier,data):
@@ -310,7 +407,7 @@ def complete(repo,identifier,data):
         if sum(i['servings'] for i in items)>draft['planned_servings']+1e-6:
             raise ValueError('섭취 합계가 조리한 인분보다 많습니다. 조리량을 확인해 주세요.')
         expected=defaultdict(float)
-        for line in draft['ingredients']:
+        for line in cooking_ingredient_lines(draft):
             grams=number(line.get('quantity_g'))
             if not line.get('ingredient_id') or grams is None: raise ValueError('조리 재료의 실제 사용 중량을 먼저 확인해 주세요.')
             expected[line['ingredient_id']]+=grams
@@ -351,16 +448,19 @@ def dialogue_context(repo,draft):
     r=next((r for r in repo.recipes() if r['id']==draft['recipe_id']),None)
     if not r: raise ValueError('현재 레시피를 다시 확인해 주세요.')
     recommendation=repo.recommendation(draft['request_id']); people=repo.members(recommendation['participant_ids'])
-    ingredients=[{'ingredient_id':i['ingredient_id'],'name':i['name'],'aliases':[i['name']]} for i in draft['ingredients'] if i.get('ingredient_id') and i.get('name')]
+    lines = cooking_ingredient_lines(draft)
+    ingredients=[{'ingredient_id':i['ingredient_id'],'name':i['name'],'aliases':[i['name']]} for i in lines if i.get('ingredient_id') and i.get('name')]
     units={i['ingredient_id']:[] for i in ingredients}
     for item in repo.inventory():
         if item.get('ingredient_id') in units and item['unit'] in {'개','모','통','봉','팩','장','알','송이','줄기','쪽'}:
             units[item['ingredient_id']].append(item['unit'])
     blocked=[i['ingredient_id'] for i in ingredients if any(known_food_conflict(repo.db,p,[i['name']],i['ingredient_id']) or p['constraints'] for p in people)]
     scale=draft['planned_servings']/r['servings'] if r['servings'] else None
-    expected={i['ingredient_id']:i['quantity_g']*scale for i in r['ingredients'] if scale and i['quantity_g'] is not None and i['ingredient_id']}
-    actual={i['ingredient_id']:i['quantity_g'] for i in draft['ingredients']}
-    changed=expected.keys()!=actual.keys() or any(actual[k] is None or abs(actual[k]-v)>1e-6 for k,v in expected.items())
+    expected={i['ingredient_id']:(i['quantity_g']*scale if i['quantity_g'] is not None else None)
+              for i in r['ingredients'] if scale and i['ingredient_id']}
+    actual={i['ingredient_id']:i['quantity_g'] for i in lines}
+    changed=expected.keys()!=actual.keys() or any(
+        actual[k]!=v and (actual[k] is None or v is None or abs(actual[k]-v)>1e-6) for k,v in expected.items())
     context={'session_id':draft['id'],'ingredients':ingredients,'blocked_ids':blocked,'allowed_units':units,
         'steps':r['steps'],'source':draft['recipe_ref'],'instructions_status':'linked','recipe_changed':changed}
     context['version']=digest([context,draft['revision'],draft['ingredients'],people,r['version']])

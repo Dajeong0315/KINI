@@ -665,10 +665,10 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
     inventory.locator('summary').click()
     inventory.get_by_role('button', name='두부찜 조리법 보기').click()
     dialog = page.get_by_role('dialog')
-    dialog.get_by_text(ingredients, exact=True).wait_for()
+    dialog.get_by_role('paragraph').filter(has_text=ingredients).wait_for()
     if extra_ingredients:
-        assert dialog.locator('.recipe-stock-details').locator('dt').all_text_contents() == ['부족한 재료', '원문 확인']
-        assert dialog.locator('.recipe-stock-details').locator('dd').all_text_contents() == ['우유 30g', '소금 약간']
+        assert dialog.locator('.recipe-stock-details').locator('dt').all_text_contents() == ['보유 재료', '부족한 재료', '원문 확인']
+        assert dialog.locator('.recipe-stock-details').locator('dd').all_text_contents() == ['두부 100g', '우유 30g', '소금 약간']
 
     start = dialog.get_by_role('button', name='조리 시작', exact=True)
     assert start.is_disabled()
@@ -681,7 +681,7 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
     cooking = page.locator('[data-view=cook]')
     assert cooking.get_by_role('heading', name='두부찜', exact=True).is_visible()
     materials = cooking.get_by_role('heading', name='사용할 재료', exact=True).locator('..')
-    assert materials.get_by_text('원문 인분 미제공', exact=True).is_visible()
+    assert materials.get_by_text('조리 기록 연결 대기', exact=True).is_visible()
     assert materials.get_by_text('식약처 제공 · 1인분 기준', exact=True).is_visible()
     assert materials.get_by_text('110 kcal', exact=True).is_visible()
     assert materials.get_by_text('2.1 g', exact=True).is_visible()
@@ -724,6 +724,131 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
          'recording': 'microphone capture', 'hasApiRequest': True},
     ]
     assert not writes
+
+
+@pytest.mark.parametrize('optional', [True, False])
+def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_page, optional):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': 820, 'height': 1180})
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    member = '10000000-0000-4000-8000-000000000002'
+    request_id = '10000000-0000-4000-8000-000000000003'
+    cooking_id = '10000000-0000-4000-8000-000000000004'
+    recipe_id = 'inventory-review-tofu'
+    recipe_name = '두부 채소볶음'
+    recipe = {'name': recipe_name, 'external_id': recipe_id, 'nutrition': {},
+              'ingredients_text': '두부 100g, 소금 적당량', 'steps': ['두부를 자른다.'],
+              'missing_cooking_weights': [{'line_index': 1, 'name': '소금', 'optional': optional}]}
+    result = {'status': 'recommendations_available', 'request_id': request_id,
+              'recommendations': [{'recipe_id': recipe_id, 'name': recipe_name}]}
+    writes = []
+    start_payloads = []
+    profile_updates = []
+    saved_reviews = []
+    replies = {
+        'auth/login': {'access_token': 'synthetic-token', 'household_id': account,
+                       'role': 'owner', 'expires_at': 4102444800},
+        f'households/{account}': {'id': account, 'name': '합성 가구',
+                                  'members': [{'id': member, 'name': '엄마', 'habitual_servings': None if optional else 1}]},
+        'data/inventory': {'items': []},
+        'data/inventory/recipes': {'catalog_available': True, 'needs_review': [],
+                                   'ready': [{**recipe, 'matched': [], 'missing': [],
+                                              'ambient': [], 'unverified': []}]},
+        f'data/catalog/recipes/{recipe_id}': {'item': recipe, 'cooking_available': True},
+        'recommendations': result,
+        f'recommendations/{request_id}': result,
+        'cooking-sessions': {'id': cooking_id, 'request_id': request_id, 'status': 'active',
+                             'menu_name': recipe_name, 'planned_servings': 1,
+                             'unmeasured_ingredients': [{'name': '소금', 'quantity_g': None}] if optional else []},
+    }
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path == f'cooking-sessions/{cooking_id}/dialogue':
+            body = route.request.post_data_json
+            action = body['action']
+            writes.append(action)
+            capture = body.get('state', {}).get('capture', {
+                'participant_ids': [member], 'changes': [], 'leftover_ratio': 0,
+            })
+            capture['phase'] = 'review' if action == 'complete' else 'cooking'
+            route.fulfill(json={'state': {'context_version': 'b' * 64 if profile_updates else 'a' * 64,
+                                          'capture': capture}})
+        elif path == f'households/{account}/members/{member}':
+            assert route.request.method == 'PATCH'
+            profile_updates.append(route.request.post_data_json)
+            route.fulfill(json={'id': member, 'name': '엄마', **profile_updates[-1]})
+        elif path == f'cooking-sessions/{cooking_id}/review':
+            saved_reviews.append(route.request.post_data_json)
+            route.fulfill(json={'status': 'cooking_saved', 'review': {
+                'estimation_label': '프로필 기준 추정 섭취량', 'portions': [],
+            }})
+        else:
+            if path in ('recommendations', 'cooking-sessions'):
+                writes.append(path)
+            if path == 'cooking-sessions':
+                start_payloads.append(route.request.post_data_json)
+            route.fulfill(status=401 if path == 'auth/session' else 200, json=replies.get(path, {}))
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(base + '/fridge#recommend')
+    sign_in(page)
+    page.get_by_role('checkbox', name='전체 선택').check()
+    page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).click()
+    page.get_by_role('button', name=f'{recipe_name} 조리법 보기').click()
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_role('checkbox', name='사용할 재료·분량과 알레르기 조건을 확인했습니다').check()
+    start = dialog.get_by_role('button', name='조리 시작')
+    if optional:
+        expect(dialog.get_by_role('spinbutton', name='소금 사용량 (g)')).to_be_hidden()
+        expect(start).to_be_enabled()
+    else:
+        expect(start).to_be_disabled()
+        dialog.get_by_role('spinbutton', name='소금 사용량 (g)').fill('1.25')
+    start.click()
+    page.wait_for_url(base + '/fridge#cook')
+    cooking = page.locator('[data-view=cook]')
+    expect(cooking.get_by_text('음성 서비스 연결 대기 중', exact=True)).to_have_count(0)
+    cooking.get_by_text('조리 순서', exact=True).click()
+    expect(cooking.get_by_text('두부를 자른다.', exact=True)).to_be_visible()
+    cooking.get_by_role('button', name='조리 완료', exact=True).click()
+    expect(cooking.get_by_role('heading', name='조리 종료 요약')).to_be_visible()
+    expect(cooking.get_by_role('button', name='확인하고 조리 기록 저장')).to_be_visible()
+    assert writes == ['recommendations', 'cooking-sessions', 'start', 'complete']
+    if optional:
+        expect(cooking.get_by_text('조리 시작 시 사용량 미입력 · 소금')).to_be_visible()
+        assert 'missing_weights_g' not in start_payloads[0]
+        warning = cooking.get_by_text('엄마의 평소 식사량을 입력하고 저장해 주세요.')
+        expect(warning).to_be_visible()
+        leftovers = cooking.get_by_role('spinbutton', name='남겨둘 음식 (%)')
+        leftovers.fill('25')
+        save_review = cooking.get_by_role('button', name='확인하고 조리 기록 저장')
+        save_review.click()
+        servings = cooking.get_by_role('spinbutton', name='엄마 평소 식사량 (인분)')
+        expect(servings).to_be_focused()
+        assert not saved_reviews
+        save_servings = cooking.get_by_role('button', name='엄마 평소 식사량 저장')
+        servings.fill('0')
+        save_servings.click()
+        assert not servings.evaluate('(input) => input.validity.valid')
+        assert not profile_updates
+        servings.fill('0.5')
+        save_servings.click()
+        expect(cooking.get_by_text('평소 0.5인분')).to_be_visible()
+        expect(warning).to_have_count(0)
+        expect(leftovers).to_have_value('25')
+        save_review.click()
+        expect(cooking.get_by_role('button', name='식사 완료', exact=True)).to_be_visible()
+        assert profile_updates == [{'habitual_servings': .5}]
+        assert len(saved_reviews) == 1
+        assert saved_reviews[0]['context_version'] == 'b' * 64
+        assert saved_reviews[0]['capture']['leftover_ratio'] == .25
+    else:
+        assert start_payloads[0]['missing_weights_g'] == {'1': 1.25}
 
 
 @pytest.mark.parametrize('viewport_width', [390, 1280])
@@ -1217,6 +1342,77 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
     add.wait_for(state='hidden')
 
 
+def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    stock = [
+        {'id': f'10000000-0000-4000-8000-00000000000{index}', 'name': name, 'unit': unit,
+         'quantity': quantity, 'quantity_g': grams, 'received_at': '2026-12-06'}
+        for index, (name, quantity, unit, grams) in enumerate([
+            ('달걀', 4, '개', 240), ('우유', 500, 'ml', None), ('당근', 500, 'g', 500),
+            ('물', .75, 'L', None),
+        ], 2)
+    ]
+    replies = {
+        'auth/login': {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800},
+        f'households/{account}': {'id': account, 'name': '합성 가구', 'members': []},
+        'inventory/normalize': {'ingredient': {'ingredient_id': 'ingredient:tofu'}, 'conversion': {'quantity_g': None}},
+    }
+    additions, edits = [], []
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path == 'data/inventory':
+            route.fulfill(json={'items': stock})
+        elif path == 'data/inventory/stock-in':
+            body = route.request.post_data_json
+            additions.append(body)
+            stock.append({'id': '10000000-0000-4000-8000-000000000008', 'name': '두부',
+                          'quantity': body['quantity'], 'unit': body['unit'], 'quantity_g': None})
+            route.fulfill(json={'status': 'applied', 'inventory_item_id': stock[-1]['id']})
+        elif route.request.method == 'PATCH':
+            body = route.request.post_data_json
+            edits.append(body)
+            item = next(item for item in stock if path.endswith('/' + item['id']))
+            item.update(quantity=body['quantity'], unit=body['unit'], quantity_g=None)
+            route.fulfill(json={'status': 'saved', 'inventory_item_id': item['id']})
+        else:
+            route.fulfill(status=401 if path == 'auth/session' else 200, json=replies.get(path, {}))
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(base + '/fridge#inventory')
+    sign_in(page)
+    page.get_by_role('button', name='상세보기', exact=True).click()
+    table = page.get_by_role('table', name='보유 식재료 목록')
+    for amount in ('4개', '500ml', '500g', '0.75L'):
+        expect(table.locator('td[data-label="수량"]', has_text=amount)).to_have_text(amount)
+
+    page.get_by_role('button', name='당근 수정', exact=True).click()
+    dialog = page.get_by_role('dialog')
+    assert dialog.locator('.scenario-field > span').all_text_contents() == ['식재료명', '보관일', '단위', '수량']
+    expect(dialog.get_by_label('단위', exact=True)).to_have_value('g')
+    dialog.get_by_label('수량', exact=True).fill('2.5')
+    dialog.get_by_label('단위', exact=True).select_option('개')
+    dialog.get_by_role('button', name='변경 저장').click()
+    expect(table.locator('td[data-label="수량"]', has_text='2.5개')).to_have_text('2.5개')
+    assert len(edits) == 1 and (edits[0]['quantity'], edits[0]['unit']) == (2.5, '개')
+    assert edits[0]['client_event_id']
+
+    page.get_by_role('button', name='+ 식재료 추가', exact=True).click()
+    dialog.get_by_label('등록할 정확한 재료명').fill('두부')
+    dialog.get_by_label('수량', exact=True).fill('2')
+    dialog.get_by_label('단위', exact=True).select_option('모')
+    dialog.get_by_role('checkbox', name='재료명·수량·단위를 확인했습니다').check()
+    dialog.get_by_role('button', name='입고 확정').click()
+    expect(table.locator('td[data-label="수량"]', has_text='2모')).to_have_text('2모')
+    assert len(additions) == 1 and (additions[0]['quantity'], additions[0]['unit']) == (2, '모')
+    assert 'quantity_g' not in additions[0]
+
+
 def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live, browser_page):
     base, _ = live
     page = browser_page
@@ -1250,7 +1446,7 @@ def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live,
     page.goto(base + '/fridge#inventory')
     sign_in(page)
     page.get_by_role('button', name='상세보기', exact=True).click()
-    row = page.get_by_role('row').filter(has_text='120 g')
+    row = page.get_by_role('row').filter(has_text='120g')
     remove = row.get_by_role('button', name='양배추 삭제', exact=True)
     dialog = page.get_by_role('dialog', name='식재료 삭제 확인')
     confirm = dialog.get_by_role('button', name='재고에서 삭제', exact=True)
@@ -1265,7 +1461,7 @@ def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live,
     confirm.click()
     row.wait_for(state='hidden')
     assert delete_calls == [f'data/inventory/items/{targets[0]}'] * 2
-    assert page.get_by_role('row').filter(has_text='40 g').is_visible()
+    assert page.get_by_role('row').filter(has_text='40g').is_visible()
     page.get_by_text('양배추 재고를 삭제했어요.').wait_for()
 
 
