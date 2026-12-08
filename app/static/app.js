@@ -865,9 +865,9 @@
     toggle.setAttribute("aria-pressed", String(Boolean(menuVoice.capture)));
     toggle.lastElementChild.textContent = menuVoice.capture
       ? `${menuVoice.label || "음성 준비 중"} · 중지` : "음성으로 메뉴 변경";
-    const status = $("#recommendation-status");
-    if (!status.hidden)
-      status.textContent = menuVoice.message || s.result?.message || messages[s.result?.status] || "";
+    const status = $("#menu-voice-status");
+    status.hidden = !menuVoice.message;
+    status.textContent = menuVoice.message;
     displayVoiceTranscript("menu-voice-transcript", menuVoice.transcript);
   }
 
@@ -972,27 +972,23 @@
   function recommendationResult(root) {
     root.replaceChildren();
     const hasRecommendations = s.result?.status === "recommendations_available";
-    const showNutritionDirections = Boolean(s.result?.weekly_nutrition_directions?.length);
     const notice = node("div", undefined, "recommendation-notice");
     root.append(notice);
     const status = node("div", undefined, "scenario-status");
     status.id = "recommendation-status";
     status.setAttribute("role", "status");
     status.dataset.state = s.result?.status || (busy ? "loading" : "neutral");
-    status.hidden = lgKini && hasRecommendations;
+    status.hidden = hasRecommendations;
     if (!status.hidden)
       status.textContent = s.result?.message || messages[s.result?.status] ||
         (busy ? "추천 요청을 처리하는 중입니다…" : "가족을 선택하면 맞춤 메뉴를 추천받을 수 있어요.");
     notice.append(status);
-    notice.hidden = status.hidden && !showNutritionDirections;
+    notice.hidden = status.hidden;
     if (!s.selected.length) return;
     if (!s.result) {
       Object.assign(recommendationConversation, { requestId: null, turns: [], question: "", draft: null });
       return;
     }
-    if (!lgKini) quality(notice, s.result);
-    if (showNutritionDirections)
-      notice.append(note(`지난주 ${s.result.weekly_memory?.window_start || "월요일"}~${s.result.weekly_memory?.window_end || "일요일"} 중 기록이 충분한 날의 영양 보완 방향을 반영했어요. 미기록 식사는 0으로 계산하지 않았고 프로필도 바꾸지 않았어요.`));
     recommendationRefinement(root);
     const review = s.result.allergy_review_candidates;
     const hasReview = lgKini && Array.isArray(review) && review.length > 0;
@@ -1014,7 +1010,11 @@
     voice.lastElementChild.setAttribute("aria-live", "polite");
     title.append(voice);
     const resultSection = hasRecommendations ? root : node("section", undefined, "card scenario-section");
-    resultSection.append(title);
+    const voiceStatus = node("p", undefined, "inline-warning");
+    voiceStatus.id = "menu-voice-status";
+    voiceStatus.setAttribute("role", "status");
+    voiceStatus.hidden = true;
+    resultSection.append(title, voiceStatus);
     if (showVoiceTranscript) resultSection.append(voiceTranscriptBox("menu-voice-transcript"));
     if (!hasRecommendations) root.append(resultSection);
     updateMenuVoice();
@@ -1024,24 +1024,17 @@
       resultSection.append(publicRecipeList(review, { allergyReview: true }));
       return;
     }
-    const layout = node("div", undefined, "menu-grid");
+    const layout = node("div", undefined, "recommendation-card-grid");
     for (const r of s.result.recommendations) {
       const card = node("article", undefined, "card recipe-option");
-      const reason = s.result.ai_explanation?.candidate_explanations?.find(item =>
-        r.catalog_recipe_id ? item.catalog_recipe_id === r.catalog_recipe_id : item.recipe_id === r.recipe_id)?.reason;
-      card.append(badge(r.cook_time_minutes == null ? "조리 시간 확인 필요" : `${r.cook_time_status==='estimated'?'약 ':''}${r.cook_time_minutes}분`,
-        r.cook_time_minutes == null ? "warning" : "positive"), node("h3", r.name));
-      if (reason) card.append(note(reason));
+      const cardHeading = node("div", undefined, "recommendation-card-heading");
+      cardHeading.append(node("h3", r.name),
+        badge(r.cook_time_minutes == null ? "조리 시간 확인 필요" : `${r.cook_time_status === "estimated" ? "약 " : ""}${r.cook_time_minutes}분`,
+          r.cook_time_minutes == null ? "warning" : "positive"));
+      card.append(cardHeading);
+      appendRecipePhoto(card, r, true);
       appendRecipePortionEstimate(card, r);
       nutrition(card, r.nutrition_per_serving);
-      if (r.catalog_recipe_id) {
-        card.append(note(`공개 DB 레시피 · 1인분 영양 기준 · ${conditions.purchase_allowed ? '부족한 재료 구매 가능' : '보유 재료만 사용'} 조건`));
-        if (r.matched_inventory_names?.length) {
-          const quantityNotice = lgKini ? "" : " (분량 확인 필요)";
-          card.append(note(`보유 재료와 일치: ${r.matched_inventory_names.map(formatIngredientName).join(", ")}${quantityNotice}`));
-        }
-        if (!lgKini) for (const warning of r.warnings || []) card.append(note(warning));
-      }
       if (!lgKini && r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
         stopMenuVoice();
@@ -1061,10 +1054,6 @@
       layout.append(card);
     }
     root.append(layout);
-    const info = node("details", undefined, "options reason-card");
-    info.append(node("summary", "추천 근거와 제외된 후보"), note(s.result.ai_explanation?.summary || s.result.explanation || "설명 미제공"));
-    for (const x of s.result.excluded || []) info.append(note(`${x.name}: ${(x.reasons || x.reason_codes || []).join(", ")}`));
-    root.append(info);
     const more = button("같은 조건으로 더 보기", () => requestRecommendation(true));
     more.disabled = busy || active();
     root.append(more);

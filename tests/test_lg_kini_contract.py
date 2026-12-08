@@ -367,10 +367,13 @@ def test_inventory_recipe_separates_cold_shortages_pantry_and_unknowns(http, db)
 
 def test_uuid_recommendation_round_trip_and_cross_account_denial(http,db):
     client,headers=http
+    image = 'https://www.foodsafetykorea.go.kr/upload/beans.jpg'
+    db.execute('UPDATE public.recipes SET image_url=?', (image.replace('https:', 'http:'),))
     response=client.post('/api/recommendations',json=request_conditions(required_ingredients=['콩']),headers=headers)
     assert response.status_code==201
     identifier=response.json['request_id']; assert str(__import__('uuid').UUID(identifier))==identifier
-    assert client.get('/api/recommendations/'+identifier,headers=headers).json['recommendations']
+    assert response.json['recommendations'][0]['image_url'] == image
+    assert client.get('/api/recommendations/'+identifier,headers=headers).json['recommendations'][0]['image_url'] == image
     row=db.execute('SELECT conditions FROM kini_private.recommendations').fetchone()
     assert 'profile_snapshot' not in row[0] and 'weekly_memory' not in row[0]
     assert client.post('/api/recommendations',json=request_conditions(household_id=OTHER),headers=headers).status_code==403

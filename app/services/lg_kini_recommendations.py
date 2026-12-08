@@ -7,6 +7,7 @@ import unicodedata
 
 from .lg_kini_repository import weekly_memory, recipe_key, number, obj, nutrients
 from .meal_reporting import kst_today
+from .public_catalog import _recipe_image_url
 from .recommendation_context import missing_required, storage_priority, candidate_memory, focus_score, featured_ingredient_evidence
 from .recipe_combinations import canonical
 
@@ -174,6 +175,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_sto
         if inventory['status']!='complete': warnings.append('인분·보유 중량 확인이 필요합니다.')
         candidates.append({'recipe_id':recipe['id'],'catalog_recipe_id':recipe['id'],'catalog_release_id':recipe['release_id'],
             'candidate_key':'catalog:'+recipe['id'],'recipe_ref':reference(recipe),'name':recipe['name'],
+            'image_url':_recipe_image_url(recipe['image_url']),
             'cook_time_minutes':minutes,'cook_time_status':recipe['cook_time_status'],
             'nutrition_per_serving':nutrition,'ingredients_text':recipe['ingredients_text'],
             'ingredients':recipe['ingredients'],'steps':recipe['steps'],'servings':recipe['servings'],
