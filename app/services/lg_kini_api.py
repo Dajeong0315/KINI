@@ -805,8 +805,11 @@ def inventory_recipes(repo,account):
 @api.post('/api/cooking-sessions')
 @scoped
 def cooking_create(repo,account):
-    from .lg_kini_cooking import create
-    return jsonify(create(repo,payload())),201
+    from .lg_kini_cooking import CookingWeightError, create
+    try:
+        return jsonify(create(repo,payload())),201
+    except CookingWeightError as error:
+        return jsonify(error=str(error), code='cooking_weight_confirmation_required'),400
 
 
 @api.get('/api/cooking-sessions/<uuid:session_id>')
@@ -1031,8 +1034,11 @@ from . import lg_kini_external_meals, lg_kini_readiness  # noqa: E402,F401
 @api.post('/api/cooking-sessions/<uuid:session_id>/review')
 @scoped
 def cooking_review_save(repo, account, session_id):
-    from .lg_kini_cooking_review import save_review
-    return jsonify(save_review(repo, session_id, payload()))
+    from .lg_kini_cooking_review import CookingReviewError, save_review
+    try:
+        return jsonify(save_review(repo, session_id, payload()))
+    except CookingReviewError as error:
+        return jsonify(error=str(error), code=error.code), error.status
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/eat')

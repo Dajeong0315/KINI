@@ -272,7 +272,11 @@
       return member;
     }
     async function updateMember(memberId, profile) {
-      unlocked();
+      const capture = state.cookingDialogue?.capture;
+      const settingServingsInReview = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' &&
+        capture?.phase === 'review' && capture.participant_ids.includes(memberId) &&
+        Object.keys(profile).length === 1 && Number.isFinite(profile.habitual_servings);
+      if (!settingServingsInReview) unlocked();
       const household = state.household;
       const member = await request(`/api/households/${household.id}/members/${memberId}`, profile, true, "PATCH");
       household.members = household.members.map(current => current.id === member.id ? member : current);
@@ -698,7 +702,7 @@
         throw e;
       }
     }
-    async function startCooking(recipeId, confirmed, c) {
+    async function startCooking(recipeId, confirmed, c, missingWeights = {}) {
       unlocked();
       if (!confirmed) throw new APIError("재료와 데이터 상태를 확인해 주세요.");
       if (
@@ -724,6 +728,7 @@
           ...(globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' ? {confirmed:true} : {meal_session_id: state.meal.session_id}),
           recommendation_request_id: state.result.request_id,
           recipe_id: recipeId,
+          ...(Object.keys(missingWeights).length ? {missing_weights_g:missingWeights} : {}),
         },
         true,
       );

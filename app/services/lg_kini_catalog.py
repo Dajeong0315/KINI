@@ -25,9 +25,11 @@ class LGPublicCatalog:
         item={'source':source,'kind':kind,'release_id':p['release_id'],'cache_version':p['version'],
             'external_id':external_id,'name':raw['name']}
         if kind=='recipe':
+            from .lg_kini_cooking import missing_cooking_weights
             r=recipe(raw,p['version']); basis=r['nutrition_basis']
             item.update(servings=r['servings'],cook_time_minutes=r['cook_time_minutes'],
                 cook_time_status=r['cook_time_status'],ingredients_text=r['ingredients_text'],steps=r['steps'],
+                missing_cooking_weights=missing_cooking_weights(r['ingredients']),
                 nutrition={k:{'amount':v,'basis_amount':basis['amount'],'basis_unit':basis['unit']}
                     for k,v in r['nutrition'].items()},image_url=_recipe_image_url(r['image_url']))
             for key in ('servings_status','estimated_weight_per_serving_g','weight_estimate_status','weight_estimate_confidence','weight_estimate_basis'):
@@ -60,6 +62,7 @@ class LGPublicCatalog:
 
 def family_context(db,recipe_id, *, draft=None):
     from .family_meals import NUTRIENTS,food_category
+    from .lg_kini_cooking import cooking_ingredient_lines
     catalog=LGPublicCatalog(); p=catalog.pointer(db,'mfds_recipe')
     if not p: raise ValueError('공개 레시피 출처 확인 필요')
     raw=db.execute('SELECT * FROM public.recipes WHERE id=? AND release_id=?',(recipe_id,p['release_id'])).fetchone()
@@ -69,7 +72,7 @@ def family_context(db,recipe_id, *, draft=None):
         values={k:(r['nutrition'][k]/basis['amount'] if r['nutrition'][k] is not None else None) for k in NUTRIENTS}
     ingredient_rows={row['id']:dict(row) for row in db.execute('SELECT * FROM public.ingredients')}
     entries=[]; gaps=[]; tags=['allergen_label_confirmation_required']
-    lines=draft['ingredients'] if draft else r['ingredients']
+    lines=cooking_ingredient_lines(draft) if draft else r['ingredients']
     servings=draft.get('planned_servings') if draft else r['servings']
     for index,line in enumerate(lines,1):
         iid=line.get('ingredient_id'); row=ingredient_rows.get(iid)

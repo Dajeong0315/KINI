@@ -127,6 +127,174 @@
 .menu-substitution-results > section > button { justify-self: start; }
 .cooking-instructions { padding-inline-start: 1.5em; line-height: 1.6; overflow-wrap: anywhere; }
 [data-view="cook"] .cooking-instructions { display: grid; gap: 10px; font-size: clamp(1rem, 1.8vw, 1.25rem); }
+.recipe-cooking-weights {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--gold-edge);
+  border-radius: 12px;
+  background: var(--warning-bg);
+}
+.recipe-optional-weights {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.recipe-optional-weights > summary { cursor: pointer; font-weight: 700; }
+.recipe-optional-weights > :not(summary) { margin-top: 10px; }
+.cooking-review {
+  display: grid;
+  gap: 16px;
+  container: cooking-review / inline-size;
+  padding-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.cooking-review-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 4px 0;
+}
+.cooking-review-heading h2 { flex: 1 1 auto; font-size: clamp(1.4rem, 2.4vw, 1.9rem); }
+.cooking-review-menu { color: var(--ink); font-weight: 700; }
+.cooking-review-servings { color: var(--muted); font-weight: 650; }
+.cooking-review-muted { color: var(--muted); }
+.cooking-review-status, .cooking-review-warnings {
+  padding: 13px 16px;
+  border: 1px solid var(--leaf-line);
+  border-radius: 14px;
+  background: var(--leaf-soft);
+  color: var(--leaf);
+}
+.cooking-review-status.cooking-review-error, .cooking-review-warnings {
+  background: var(--warning-bg);
+  border-color: var(--gold-edge);
+  color: var(--warning);
+}
+.cooking-review-warnings ul { padding-inline-start: 1.2em; margin-top: 8px; }
+.cooking-review-warnings li + li { margin-top: 4px; }
+.cooking-review-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.cooking-review-side { display: grid; gap: 16px; }
+.cooking-review-card {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+  padding: clamp(16px, 2.4cqi, 24px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+.cooking-review-card h3 { font-size: 1.15rem; }
+.cooking-review-list { display: grid; gap: 10px; list-style: none; padding: 0; }
+.cooking-review-change {
+  display: grid;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--canvas);
+}
+.cooking-review-row-heading, .cooking-review-ingredient {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.cooking-review-row-heading { justify-content: space-between; }
+.cooking-review-ingredient h4 { margin: 0; font-size: 1.05rem; line-height: 1.3; }
+.cooking-review-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 7px;
+  color: var(--brown);
+  background: var(--soft);
+  font-size: .87rem;
+  font-weight: 700;
+}
+.cooking-review-tag.tag-add { color: var(--leaf); background: var(--leaf-soft); }
+.cooking-review-tag.tag-exclude { color: var(--danger); background: var(--danger-bg); }
+.cooking-review-tag.tag-pending { color: var(--warning); background: var(--warning-bg); }
+.cooking-review-remove { min-height: 44px; color: var(--danger); padding: 6px 8px; font-size: .9rem; }
+.cooking-review-change-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .85fr) minmax(0, 1.35fr);
+  gap: 10px;
+}
+.cooking-review-change-fields.cooking-review-exclusion { grid-template-columns: minmax(0, 1fr); }
+.cooking-review-field { min-width: 0; display: grid; gap: 5px; color: var(--brown); font-weight: 700; }
+.cooking-review-field span { font-size: .92rem; }
+.cooking-review-field :is(input, select) {
+  min-height: 48px;
+  font-size: 1rem;
+  font-weight: 500;
+  scroll-margin-block: 18px 26px;
+}
+.cooking-review-members { display: grid; gap: 8px; }
+.cooking-review-member {
+  display: flex;
+  min-height: 54px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--canvas);
+  cursor: pointer;
+}
+.cooking-review-member:has(:checked) { background: var(--selected); border-color: var(--gold-edge); }
+.cooking-review-member input { flex: none; }
+.cooking-review-member-text { display: grid; gap: 1px; min-width: 0; }
+.cooking-review-member-text small, .cooking-review-portions small { color: var(--muted); }
+.cooking-review-serving-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  padding: 4px 0 8px;
+}
+.cooking-review-serving-form label { flex: 1 1 130px; }
+.cooking-review-serving-form button { min-height: 48px; }
+.cooking-review-portions li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.cooking-review-portions small { flex-basis: 100%; }
+.cooking-review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cooking-review-actions button, .cooking-review-composer button, .cooking-review-footer button { min-height: 48px; }
+.cooking-review-composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.cooking-review-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 15px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+.cooking-review-footer p { flex: 1 1 15rem; color: var(--muted); }
+.cooking-review-recipe { margin-top: 14px; }
+@container cooking-review (max-width: 720px) {
+  .cooking-review-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container cooking-review (max-width: 490px) {
+  .cooking-review-change-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cooking-review-change-fields > :last-child { grid-column: 1 / -1; }
+  .cooking-review-footer button { width: 100%; }
+}
 .public-recipe-list {
   --recipe-stock-label-width: 6.5rem;
   container: public-recipe-list / inline-size;

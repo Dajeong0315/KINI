@@ -541,6 +541,64 @@ def test_unmeasured_recipe_does_not_create_zero_filled_cooking_draft(http,db,mis
     assert db.execute('SELECT count(*) FROM kini_private.cooking_sessions').fetchone()[0]==0
 
 
+@pytest.mark.parametrize('salt_grams', [None, 1.25])
+def test_cooking_start_accepts_optional_recipe_weight(http, db, salt_grams):
+    client, headers = http
+    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+               ('ingredient:salt', '소금', 'seasoning', '{}', '{}', 'ambient'))
+    db.execute('UPDATE public.recipes SET ingredients=?', (json.dumps([
+        {'식자재ID': 'ingredient:bean', '이름': '콩', '중량_g': 200},
+        {'식자재ID': 'ingredient:salt', '이름': '소금', '원문': '소금 적당량'},
+    ]),))
+    detail = client.get('/api/data/catalog/recipes/recipe:beans', headers=headers)
+    assert detail.json['item']['missing_cooking_weights'] == [{'line_index': 1, 'name': '소금', 'optional': True}]
+    result = client.post('/api/recommendations', json=request_conditions(), headers=headers)
+    assert result.status_code == 201 and result.json['recommendations']
+    payload = {'recommendation_request_id': result.json['request_id'], 'recipe_id': 'recipe:beans', 'confirmed': True}
+    for weights in ({'0': 20, '1': 1.25}, {'1': -1}, {'1': '1.25'}):
+        invalid = client.post('/api/cooking-sessions', headers=headers, json={**payload, 'missing_weights_g': weights})
+        assert invalid.status_code == 400
+        assert invalid.json['code'] == 'cooking_weight_confirmation_required'
+    assert db.execute('SELECT count(*) FROM kini_private.cooking_sessions').fetchone()[0] == 0
+
+    if salt_grams is not None:
+        payload['missing_weights_g'] = {'1': salt_grams}
+    cooking = client.post('/api/cooking-sessions', headers=headers, json=payload)
+    assert cooking.status_code == 201
+    expected = [('콩', 100, 100, 'g')]
+    if salt_grams is not None:
+        expected.append(('소금', salt_grams, salt_grams, 'g'))
+    assert [(line['name'], line['quantity'], line['quantity_g'], line['unit'])
+            for line in cooking.json['ingredients']] == expected
+    if salt_grams is not None:
+        assert cooking.json['unmeasured_ingredients'] == []
+        return
+
+    unmeasured = {'ingredient_id': 'ingredient:salt', 'name': '소금', 'quantity_g': None}
+    assert cooking.json['unmeasured_ingredients'] == [unmeasured]
+    assert cooking.json['nutrition_per_serving']['sodium_mg'] is None
+    stock = str(uuid4())
+    db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit) VALUES (?,?,?,?,?,?)',
+               (stock, ACCOUNT, 'ingredient:salt', '소금', 100, 'g'))
+    assert client.patch(f'/api/households/{ACCOUNT}/members/{PERSON}', headers=headers,
+                        json={'habitual_servings': 1}).status_code == 200
+    path = f"/api/cooking-sessions/{cooking.json['id']}"
+    dialogue = {'purpose': 'change_tracking'}
+    state = client.post(path + '/dialogue', headers=headers,
+                        json={**dialogue, 'request_id': 'start', 'action': 'start'}).json['state']
+    state = client.post(path + '/dialogue', headers=headers,
+                        json={**dialogue, 'request_id': 'end', 'action': 'complete', 'state': state}).json['state']
+    saved = client.post(path + '/review', headers=headers, json={'confirmed': True, 'request_id': str(uuid4()),
+                        'context_version': state['context_version'], 'capture': state['capture']})
+    assert saved.status_code == 200
+    assert unmeasured in saved.json['review']['portions'][0]['ingredients']
+    assert any(line['ingredient_id'] == 'ingredient:salt' for line in saved.json['review']['inventory_pending'])
+    assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=?', (stock,)).fetchone()[0] == 100
+    eaten = client.post(path + '/eat', headers=headers, json={'confirmed': True, 'request_id': str(uuid4()),
+                        'eaten_at': '2026-12-08T12:00:00+09:00'})
+    assert eaten.status_code == 201
+
+
 def test_new_schema_cooking_outflow_and_intake_are_replay_safe(http,db):
     client,headers=http
     stock=str(uuid4())

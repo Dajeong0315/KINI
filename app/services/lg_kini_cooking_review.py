@@ -15,9 +15,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .cooking_capture import Capture
 from .lg_kini_repository import number, nutrients, obj, uid, WEEK_NUTRIENTS, meal_snapshot
-from .lg_kini_cooking import digest, session, lock_account, dialogue_context
+from .lg_kini_cooking import digest, session, lock_account, dialogue_context, cooking_ingredient_lines
 
 KEY = '_confirmed_cooking_review'
+
+
+class CookingReviewError(ValueError):
+    def __init__(self, code, message, status=400):
+        super().__init__(message)
+        self.code = code
+        self.status = status
 
 
 class ReviewInput(BaseModel):
@@ -51,12 +58,13 @@ def materialize(repo, draft, capture):
     people = sorted(repo.members(selected), key=lambda p: selected.index(p['id']))
     weights = {p['id']: number(p.get('habitual_servings')) for p in people}
     if any(v is None or not 0 < v <= 10 for v in weights.values()):
-        raise ValueError('가족 프로필에 평소 식사량을 먼저 저장해 주세요.')
+        raise CookingReviewError('cooking_review_servings_required',
+                                 '함께 먹는 가족의 평소 식사량을 먼저 저장해 주세요.')
     if capture.unresolved_ingredient or any(c.target_unknown or c.replacement_source_unknown for c in capture.changes):
         raise ValueError('확인하지 못한 재료·가족 대상을 먼저 수정해 주세요.')
     catalog = repo.ingredients()
     common = {}
-    for line in draft['ingredients']:
+    for line in cooking_ingredient_lines(draft):
         if not line.get('ingredient_id'):
             raise ValueError('레시피 재료 연결을 확인해 주세요.')
         key, g = line['ingredient_id'], number(line.get('quantity_g'))
@@ -197,7 +205,8 @@ def save_review(repo, identifier, data):
                 raise ValueError('이미 확인한 조리 기록입니다. 저장 결과를 조회해 주세요.')
             return {'status': 'cooking_saved', 'review': previous, 'replayed': True}
         if draft['status'] != 'active' or dialogue_context(repo, draft)['version'] != value.context_version:
-            raise ValueError('조리 내용이 변경됐습니다. 요약을 다시 확인해 주세요.')
+            raise CookingReviewError('cooking_review_context_changed',
+                                     '조리 내용이나 가족 정보가 바뀌었어요. 최신 조리안으로 요약을 다시 확인해 주세요.', 409)
         for change in value.capture.changes:
             change.planned = False
         review = materialize(repo, draft, value.capture)
