@@ -3417,7 +3417,15 @@
     const dislikes = field("비선호 음식 (쉼표 구분)", { value: savedDislikes.join(", ") });
     const physical = physicalProfileFields(member);
     const revised=window.KINI_DB_CONTRACT === 'lg_kini_v2';
-    const usual = field('평소 식사량 (인분)', {type:'number', min:0.1, max:10, step:'any', value:member.habitual_servings ?? ''});
+    const usual = field('평소 식사량 (인분)', {type:'number', min:0, max:10, step:'any', value:member.habitual_servings ?? 1});
+    usual.input.required = revised;
+    usual.input.addEventListener('input', () => {
+      usual.input.setCustomValidity(usual.input.valueAsNumber <= 0 ? '평소 식사량은 0 초과 10인분 이하로 입력해 주세요.' : '');
+    });
+    const usualHint = node('span', '기본은 1인분입니다. 평소 드시는 양에 맞게 0.5, 1.5 등으로 직접 설정해 주세요. (0 초과 10인분 이하)', 'data-note');
+    usualHint.id = `${usual.input.getAttribute('aria-labelledby')}-description`;
+    usual.input.setAttribute('aria-describedby', usualHint.id);
+    usual.wrap.append(usualHint);
     const likes=field('좋아하는 음식 (쉼표 구분)',{value:(member.preferences || []).filter(p=>p.kind==='like').map(p=>p.value).join(', ')});
     const goals=field('영양 목표 (쉼표 구분)',{value:(member.preferences || []).filter(p=>p.kind==='nutrition_goal').map(p=>p.value).join(', '),
       placeholder:'예: 식이섬유 섭취 확대, 단백질 관리'});

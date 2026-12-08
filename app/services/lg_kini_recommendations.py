@@ -10,6 +10,7 @@ from .meal_reporting import kst_today
 from .public_catalog import _recipe_image_url
 from .recommendation_context import missing_required, storage_priority, candidate_memory, focus_score, featured_ingredient_evidence
 from .recipe_combinations import canonical
+from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS
 
 
 ALLERGY_STATUS_UNKNOWN_REASON = "함께 먹을 가족의 알레르기 정보를 먼저 확인해 주세요."
@@ -58,7 +59,7 @@ def references_current(repo,candidates):
 
 
 def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
-    """Assume catalogued ambient ingredients are on hand; verify cold stock."""
+    """Assume ambient ingredients are on hand; verify refrigerated/frozen stock."""
     today=today or kst_today()
     quantities=defaultdict(float); matched=set(); ages=[]
     for item in stock:
@@ -75,11 +76,11 @@ def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
         iid,weight=ingredient['ingredient_id'],ingredient['quantity_g']
         if storage_catalog is not None:
             storage_type=storage_catalog.get(iid, {}).get('storage_type')
-            if (ingredient.get('mapping_status') in {'연결 확인 필요', '기존 연결 확인 필요'}
-                    or storage_type not in {'refrigerated','frozen','ambient'}):
+            if (ingredient.get('mapping_status') in UNCONFIRMED_LINKS
+                    or storage_type not in COLD_STORAGE_TYPES | {'ambient'}):
                 pending=True
                 continue
-            if storage_catalog.get(iid, {}).get('storage_type') == 'ambient':
+            if storage_type == 'ambient':
                 continue
         if iid: ids.add(iid)
         if not iid or weight is None or scale is None:
@@ -130,9 +131,7 @@ def mentioned_allergies(recipe, ingredients, terms):
     return [label for label, key in terms.items() if key and positive_match(label,searchable)]
 
 
-def recommend(repo, req, *, ranker=None, only_recipe_id=None, ignore_ambient_stock=False, include_allergy_review=False):
-    # Keep the older preview keyword compatible. FR-032-STORAGE-01 now applies
-    # the same catalogued-ambient policy to normal and preview recommendations.
+def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_review=False):
     from .ai.private_ranking import profile_goal_codes
     people=repo.members(req['participant_ids'])
     if not people: raise ValueError('참여자를 선택해 주세요.')

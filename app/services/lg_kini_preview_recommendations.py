@@ -40,7 +40,7 @@ def recommendations():
     repo = PreviewRepository(PostgresConnection(g.db), g.account["id"])
     try:
         result = recommend(repo, conditions, only_recipe_id=conditions["inventory_recipe_external_id"],
-                           ignore_ambient_stock=True, include_allergy_review=True)
+                           include_allergy_review=True)
     except PermissionError as error:
         raise ScopeError("이 가구의 식사 대상을 선택해 주세요.", 403) from error
 
