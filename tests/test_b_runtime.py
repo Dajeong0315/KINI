@@ -556,3 +556,19 @@ def test_deployed_account_onboarding_keeps_token_scopes_separate(store):
     household_headers = {'Authorization': 'Bearer ' + household_login.json['access_token']}
     assert client.get(f'/api/households/{hid}/members', headers=household_headers).status_code == 200
     assert client.get('/api/households/1', headers=household_headers).status_code == 403
+
+
+def test_pre_cooking_research_shares_inference_gate_but_cache_preview_remain_available(monkeypatch):
+    import app.b_runtime as runtime
+    monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
+    monkeypatch.setattr(runtime,'settings',lambda:('synthetic-fake','synthetic-sqlite',20))
+    path='/api/recommendations/10000000-0000-4000-8000-000000000099/pre-cooking-substitutions'
+    client=runtime.create_app().test_client()
+    def dispatch(operation,args,budget):
+        if args[0]=='POST' and b'suggest' in args[3]:
+            assert client.post(path,json={'stage':'verify'}).status_code==503
+            assert client.post(path,json={'stage':'cache'}).status_code==200
+            assert client.post(path+'/preview',json={}).status_code==200
+        return {'status':'synthetic'},200
+    monkeypatch.setattr(runtime,'bounded',dispatch)
+    assert client.post(path,json={'stage':'suggest'}).status_code==200

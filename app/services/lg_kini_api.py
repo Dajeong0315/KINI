@@ -270,9 +270,8 @@ def publish_recommendation(repo,conditions, *, request_key=None):
             result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
     # Recheck public release immediately before publishing; never persist a
     # raw profile, history, weekly memory or a model prompt in conditions JSON.
-    current=repo.release()
-    if not current or any(c['recipe_ref']['release_id']!=current['release_id'] or c['recipe_ref']['version']!=str(current['version'])
-        for c in result.get('recommendations',[])):
+    from .lg_kini_recommendations import references_current
+    if not references_current(repo,result.get('recommendations',[])):
         result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
     result.pop('profile_snapshot',None); result.pop('weekly_memory',None)
     return repo.save_recommendation(conditions,result,request_key=request_key)
@@ -281,10 +280,10 @@ def publish_recommendation(repo,conditions, *, request_key=None):
 @api.get('/api/recommendations/<uuid:request_id>')
 @scoped
 def recommendation_get(repo,account,request_id):
-    row=repo.recommendation(request_id); release=repo.release()
+    row=repo.recommendation(request_id)
     candidates=row['candidates']
-    stale=not release or any(c.get('recipe_ref',{}).get('release_id')!=release['release_id'] or
-        c.get('recipe_ref',{}).get('version')!=str(release['version']) for c in candidates)
+    from .lg_kini_recommendations import references_current
+    stale=not references_current(repo,candidates)
     result={**row['conditions'].get('_outcome',{}),'request_id':row['id'],'participant_ids':row['participant_ids'],
         'recommendations':[] if stale else candidates}
     if stale: result['status']='stale_unvalidated'
@@ -826,6 +825,43 @@ def cooking_create(repo,account):
         return jsonify(error=str(error), code='cooking_weight_confirmation_required'),400
 
 
+@api.post('/api/recommendations/<uuid:request_id>/pre-cooking-substitutions')
+@scoped
+def pre_cooking_candidates(repo, account, request_id):
+    from .pre_cooking_substitutions import candidates
+    from .recommendation_api import meal_planning_dependencies
+    data = payload()
+    if set(data) - {'recipe_id', 'source_ingredient_id', 'stage', 'work_token', 'planned_servings', 'preparation_token'}:
+        raise ValueError()
+    return jsonify(candidates(repo, str(request_id), data['recipe_id'], data['source_ingredient_id'],
+        stage=data.get('stage', 'cache'), work_token=data.get('work_token'), servings=data.get('planned_servings'),
+        dependencies=meal_planning_dependencies, cache=current_app.config.get('B_PRE_COOKING_CACHE'),
+        search=current_app.config.get('B_PUBLIC_FOOD_SEARCH'), preparation_token=data.get('preparation_token')))
+
+
+@api.post('/api/recommendations/<uuid:request_id>/pre-cooking-substitutions/preview')
+@scoped
+def pre_cooking_preview(repo, account, request_id):
+    from .pre_cooking_substitutions import preview
+    data = payload()
+    if set(data) - {'recipe_id', 'selection_token', 'planned_servings', 'preparation_token', 'alternative_preparation_token'}: raise ValueError()
+    return jsonify(preview(repo, str(request_id), data['recipe_id'], data['selection_token'],
+        servings=data.get('planned_servings'), cache=current_app.config.get('B_PRE_COOKING_CACHE'),
+        preparation_token=data.get('preparation_token'), alternative_preparation_token=data.get('alternative_preparation_token')))
+
+
+@api.post('/api/recommendations/<uuid:request_id>/preparation')
+@scoped
+def pre_cooking_preparation(repo, account, request_id):
+    from .pre_cooking_preparation import endpoint
+    from .substitution_search import PublicEvidenceCache
+    data = payload()
+    if set(data) - {'recipe_id','action','target','selection_token','preparation_token','confirmation','line_index','ingredient_id'}:
+        raise ValueError()
+    cache = current_app.config.get('B_PRE_COOKING_CACHE')
+    return jsonify(endpoint(repo, str(request_id), cache=cache if cache is not None else PublicEvidenceCache(), **data))
+
+
 @api.get('/api/cooking-sessions/<uuid:session_id>')
 @scoped
 def cooking_get(repo,account,session_id):
@@ -877,8 +913,10 @@ def event_reject(repo,account,event_id):
 def instructions(repo,account,recipe_id):
     r=next((r for r in repo.recipes() if r['id']==recipe_id),None)
     if not r: raise ValueError()
+    from .lg_kini_recommendations import reference
+    ref=reference(r)
     return jsonify(recipe_id=recipe_id,status='linked' if r['steps'] else 'unavailable',steps=r['steps'],
-        available=bool(r['steps']),source='mfds_recipe',external_id=r['id'],release_id=r['release_id'])
+        available=bool(r['steps']),source=ref['source'],external_id=r['id'],release_id=ref['release_id'])
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/dialogue')

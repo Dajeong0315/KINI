@@ -144,13 +144,40 @@ def test_revised_ids_basis_and_fiber_are_preserved(db):
     ({'purchase_allowed':False},'구매 불가'),
 ])
 def test_required_ingredients_and_hard_constraints_precede_ranker(db,change,reason):
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated'")
     result=recommend(Repository(db,ACCOUNT),request_conditions(**change),ranker=rules)
     assert result['recommendations']==[]
     assert any(reason in why for row in result['excluded'] for why in row['reasons'])
 
 
-@pytest.mark.parametrize('status,allergies', [('unknown', []), ('declared', ['땅콩'])])
-def test_unconfirmed_or_declared_allergy_keeps_the_confirmation_guard(db,status,allergies):
+@pytest.mark.parametrize('storage_type,expected',[
+    ('ambient','complete'),('refrigerated','purchase_required'),
+    ('frozen','purchase_required'),('unknown','unverified'),(None,'unverified'),
+])
+def test_recommendation_uses_catalog_storage_without_inventory(db,storage_type,expected):
+    db.execute('UPDATE public.ingredients SET storage_type=?',(storage_type,))
+    repo=Repository(db,ACCOUNT)
+    result=recommend(repo,request_conditions(),ranker=rules)
+    assert result['recommendations'][0]['stock_status']==expected
+    result=recommend(repo,request_conditions(purchase_allowed=False),ranker=rules)
+    assert bool(result['recommendations'])==(expected=='complete')
+
+
+def test_storage_policy_keeps_mapping_and_refrigerated_quantity_checks(db):
+    repo=Repository(db,ACCOUNT)
+    recipe=repo.recipes()[0]
+    recipe['ingredients'][0]['mapping_status']='연결 확인 필요'
+    assert stock_for(recipe,[],1,storage_catalog=repo.ingredients())['status']=='unverified'
+    recipe['ingredients'][0]['mapping_status']='이름 일치'
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated'")
+    stock=[{'ingredient_id':'ingredient:bean','quantity':99,'unit':'g','weight_info':{}}]
+    assert stock_for(recipe,stock,1,storage_catalog=repo.ingredients())['status']=='purchase_required'
+    stock[0]['quantity']=100
+    assert stock_for(recipe,stock,1,storage_catalog=repo.ingredients())['status']=='complete'
+
+
+@pytest.mark.parametrize('status,allergies', [('unknown', [])])
+def test_unconfirmed_allergy_keeps_the_confirmation_guard(db,status,allergies):
     db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',(status,json.dumps(allergies)))
     result=recommend(Repository(db,ACCOUNT),request_conditions(),ranker=rules)
     assert result['recommendations']==[]
@@ -158,16 +185,20 @@ def test_unconfirmed_or_declared_allergy_keeps_the_confirmation_guard(db,status,
         for row in result['excluded'] for reason in row['reasons'])
 
 
-def test_preview_allergy_review_remains_unconfirmed_and_excludes_positive_matches(db):
+@pytest.mark.parametrize('preview',[False,True])
+def test_known_allergy_preserves_safe_menu_and_blocks_only_conflicting_start(db,preview):
     db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',('declared',json.dumps(['땅콩'])))
-    result=recommend(Repository(db,ACCOUNT),request_conditions(),include_allergy_review=True)
-    assert result['status']=='no_safe_recommendation' and result['recommendations']==[]
+    result=recommend(Repository(db,ACCOUNT),request_conditions(),include_allergy_review=preview,ranker=rules)
+    assert result['status']=='recommendations_available'
     assert result['requires_confirmation'] is True
-    assert result['allergy_review_candidates'][0]['external_id']=='recipe:beans'
+    assert result['allergy_review_candidates']==[]
+    assert result['recommendations'][0]['can_start_cooking'] is True
+    assert result['recommendations'][0]['allergen_conflicts']==[]
     db.execute('UPDATE public.recipes SET ingredients_text=?',('콩과 땅콩',))
-    conflict=recommend(Repository(db,ACCOUNT),request_conditions(),include_allergy_review=True)
-    assert conflict['recommendations']==[] and conflict['allergy_review_candidates']==[]
-    assert conflict['excluded'][0]['allergen_conflicts']==['땅콩']
+    conflict=recommend(Repository(db,ACCOUNT),request_conditions(),include_allergy_review=preview,ranker=rules)
+    assert conflict['recommendations'][0]['can_start_cooking'] is False
+    assert conflict['recommendations'][0]['allergen_conflicts']==['땅콩']
+    assert conflict['allergy_review_candidates']==[]
 
 
 def test_legacy_synthetic_mode_cannot_start_real_external_ranking(db,monkeypatch):

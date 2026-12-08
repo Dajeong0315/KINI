@@ -28,7 +28,8 @@ DISH_TERMS = {'pasta':('파스타','pasta','spaghetti'),'fried_rice':('볶음밥
     'mixed_rice':('비빔밥','bibimbap'),'rice':('밥','rice'),'stew':('찌개','stew'),
     'noodles':('국수','우동','라면','noodles'),'soup':('국','탕','수프','soup'),
     'salad':('샐러드','salad'),'stir_fry':('볶음','stir fry'),'grill':('구이','grilled'),
-    'kimchi':('김치','kimchi')}
+    'kimchi':('김치','kimchi'),'dumpling':('만두','dumpling','dumplings'),
+    'pancake':('전','부침개','pancake','pancakes'),'braise':('조림','braised','braise')}
 # Culinary search aliases only: never a food/nutrient identity mapping.
 FOOD_TERMS = {'두부면':('두부면','tofu noodles','tofu noodle'),
     '토마토':('토마토','tomato','tomatoes'),'닭가슴살':('닭가슴살','chicken breast'),
@@ -172,6 +173,52 @@ def approved_url(value):
 class TavilyPublicFoodSearch:
     def __init__(self, cache=None):
         self.cache = cache
+
+    def replacement_evidence(self, recipe_title, source_term, target_term, inspector, *, evidence_kind='overview',retained_term=None):
+        """Public culinary terms only; reuse the existing budget/timeout transport."""
+        from .integrations.cache import CacheUnavailable
+        from .recipe_combinations import family
+        from .culinary_terms import terms as culinary_terms
+        if evidence_kind not in {'overview','same_dish','retained_core','direct_substitution','texture'}:
+            raise SearchUnavailable('invalid_public_food')
+        terms = [recipe_title, source_term, target_term]+([retained_term] if retained_term else [])
+        if any(not isinstance(t, str) or not 1 <= len(t) <= 120 or
+               not re.fullmatch(r'[가-힣A-Za-z0-9\s,()·/\-\[\].]+', t) for t in terms):
+            raise SearchUnavailable('invalid_public_food')
+        payload = {'schema_version': 'public-replacement-search-v1', 'public_food_terms': terms}
+        # This server method accepts public culinary terms only. Namespace the
+        # deterministic name heuristic (e.g. 오징어); the required inspector
+        # below still receives the unmodified terms before any search transport.
+        if _contains_forbidden({**payload,'public_food_terms':['public_food:'+t for t in terms]}):
+            raise SearchUnavailable('invalid_public_food')
+        cache = self.cache if self.cache is not None else PublicEvidenceCache()
+        dish=family(recipe_title)
+        dish_term=DISH_TERMS.get(dish,(recipe_title,))[-1]
+        def english(term):return next((t for t in culinary_terms(term) if t.isascii()),term)
+        a,b=english(source_term),english(target_term)
+        suffix={'overview':'recipe ingredients cooking method','same_dish':'recipe ingredients',
+                'retained_core':'recipe ingredients','direct_substitution':'replace substitute instead of',
+                'texture':'similar texture comparable texture'}[evidence_kind]
+        # Actual alternative recipes need the target food, not co-use of the
+        # allergenic source. Search both only for explicit comparison evidence.
+        comparison=evidence_kind in {'direct_substitution','texture'}
+        query=' '.join([dish_term,*([a] if comparison else []),b,
+                        *([english(retained_term)] if retained_term else []),suffix])
+        key = 'kini:v1:public:replacement-evidence:' + hashlib.sha256(query.encode()).hexdigest()
+        try:
+            found = json.loads(cache.get(key) or 'null')
+        except (ValueError, TypeError, CacheUnavailable): found = None
+        if not (isinstance(found, dict) and isinstance(found.get('sources'), list) and len(found['sources']) <= 5
+                and all(isinstance(s, dict) and set(s) == {'url', 'title', 'snippet'} and approved_recipe_url(s['url'])
+                        and isinstance(s['title'], str) and len(s['title']) <= 200
+                        and isinstance(s['snippet'], str) and len(s['snippet']) <= 6000 for s in found['sources'])):
+            try: allowed = inspector.inspect(payload)
+            except Exception: raise SearchUnavailable('privacy_inspection_unavailable') from None
+            if allowed is not True: raise SearchUnavailable('privacy_inspection_rejected')
+            found = self._search(query, recipe_evidence=True)
+            try: cache.set(key, json.dumps(found, ensure_ascii=False).encode(), 86400)
+            except CacheUnavailable: pass
+        return found
 
     def verify_combination(self,dish,target,anchor,inspector,*,cache_only=False):
         from .integrations.cache import CacheUnavailable
