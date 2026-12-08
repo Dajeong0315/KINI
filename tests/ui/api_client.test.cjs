@@ -84,13 +84,15 @@ test('capture command keeps one session and saves neither raw speech nor meals',
   const {api}=client((path,options)=>{
     if (identity(path)) return identity(path);
     requests.push(JSON.parse(options.body));
-    return response({state:{mode:'reviewing',cooking_session_id:7,context_version:'a'.repeat(64),capture:{phase:'review',changes:[]}},
+    return response({state:{mode:'reviewing',cooking_session_id:7,context_version:'a'.repeat(64),capture:{phase:'review',changes:[]},
+      conversation_context:{pending_question:{kind:'quantity',ingredient_id:'salt',member_id:null},recent_turns:[]}},
       answer:'종료 요약',audio:{listen:true},ingredient_labels:{}});
   });
   await api.login('synthetic','synthetic-password',1);api.state.cooking={id:7,status:'active'};
   await api.cookingCommand('start');await api.cookingCommand('complete');
   assert.equal(requests[0].purpose,'change_tracking');
   assert.equal(requests[1].state.cooking_session_id,7);
+  assert.equal(requests[1].state.conversation_context.pending_question.ingredient_id,'salt');
   assert.equal(requests[1].action,'complete');
   assert.equal(api.state.cooking.status,'active');
   api.clearSession();assert.equal(api.state.cookingDialogue,null);

@@ -40,7 +40,8 @@ def test_changes_acknowledge_questions_do_not_mutate_and_amount_waits(context):
     assert changed['answer']=='알았어.' and changed['state']['capture']['changes'][0]['quantity'] is None
     assert changed['reason_code'] is None
     question=next_turn(context,changed,'설탕 넣어도 돼?')
-    assert question['answer'] and question['state']==changed['state']
+    assert question['answer'] and question['state']['capture']==changed['state']['capture']
+    assert question['state']['conversation_context']['recent_turns'][-2]['text']=='설탕 넣어도 돼?'
     silent=next_turn(context,question,action='silence')
     assert silent['answer']=='' and silent['state']['mode']=='listening'
 
@@ -59,14 +60,15 @@ def test_planned_use_summary_correction_and_explicit_confirmation(context):
     assert not result['state']['capture']['changes'][0]['planned']
 
 
-def test_unknown_ingredient_asks_now_safety_warns_now_and_no_raw_text(context):
+def test_unknown_ingredient_asks_now_safety_warns_now_and_no_raw_text_in_capture(context):
     start=turn(context)
     missing=next_turn(context,start,'들깨 넣었어')
     assert missing['reason_code']=='ingredient_required'
     blocked=next_turn(context,start,'땅콩 넣을게')
     assert blocked['reason_code']=='safety_confirmation_required'
     assert blocked['state']['capture']['changes']==[]
-    assert '땅콩 넣을게' not in json.dumps(blocked['state'],ensure_ascii=False)
+    assert '땅콩 넣을게' not in json.dumps(blocked['state']['capture'],ensure_ascii=False)
+    assert len(blocked['state']['conversation_context']['recent_turns'])<=6
 
 
 def test_pause_silence_connection_gap_and_review_quantity_reply(context):
@@ -231,7 +233,7 @@ def test_weighted_portions_leftover_and_personal_exclusion(db):
 def test_suggestions_and_question_shaped_completion_do_not_change_state(context,text):
     start=turn(context)
     result=next_turn(context,start,text)
-    assert result['state']==start['state'] and result['effect']=='none'
+    assert result['state']['capture']==start['state']['capture'] and result['effect']=='none'
 
 
 def test_question_shaped_save_is_never_confirmation(context):

@@ -1,0 +1,331 @@
+"""Synthetic memory/semantic contract checks. Never call an actual model or DB."""
+from copy import deepcopy
+import json
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+import requests
+
+from app.services.cooking_dialogue import DialogueRequest, advance
+from app.services.cooking_context import CookingContext
+from app.services import cooking_context_ai as ai
+from test_lg_kini_contract import db, http
+
+
+@pytest.fixture
+def context():
+    return {'session_id':17,'version':'a'*64,'ingredients':[
+        {'ingredient_id':1,'name':'소금','aliases':['소금']},
+        {'ingredient_id':2,'name':'설탕','aliases':['설탕']},
+        {'ingredient_id':3,'name':'땅콩','aliases':['땅콩']},
+        {'ingredient_id':4,'name':'달걀','aliases':['달걀']}],
+        'blocked_ids':[3],'participants':[{'id':9,'name':'민수','profile':{'private_marker':'not_for_model'}}],
+        'steps':[],'source':{},'recipe_changed':False}
+
+
+def turn(ctx, previous=None, text='', action='utterance', interpret=None):
+    return advance(ctx,DialogueRequest(request_id='context-test',purpose='change_tracking',
+        action=action if previous else 'start',text=text if previous and action=='utterance' else '',
+        state=previous['state'] if previous else None),interpret_capture=interpret)
+
+
+def test_bare_quantity_answers_one_question_at_a_time_and_does_not_overwrite_later(context):
+    r=turn(context)
+    r=turn(context,r,'소금 더 넣었어')
+    r=turn(context,r,'설탕 더 넣었어')
+    r=turn(context,r,action='complete')
+    assert r['state']['conversation_context']['pending_question']['ingredient_id']==1
+    r=turn(context,r,'2g')
+    assert r['state']['capture']['changes'][0]['quantity']==2
+    assert r['state']['capture']['changes'][0]['operation']=='add'
+    assert r['state']['conversation_context']['pending_question']['ingredient_id']==2
+    assert '설탕' in r['answer']
+    r=turn(context,r,'3g')
+    assert r['state']['capture']['changes'][1]['quantity']==3
+    assert r['state']['conversation_context']['pending_question'] is None
+    before=deepcopy(r['state']['capture'])
+    assert turn(context,r,'4g')['state']['capture']==before
+
+
+def test_question_does_not_consume_pending_and_unknown_amount_advances_queue(context):
+    r=turn(context,turn(context),'소금 더 넣었어')
+    r=turn(context,r,action='complete')
+    r=turn(context,r,'설탕 넣어도 돼?')
+    assert r['state']['conversation_context']['pending_question']['ingredient_id']==1
+    r=turn(context,r,'모르겠어')
+    assert r['state']['capture']['changes'][0]['quantity'] is None
+    assert r['state']['conversation_context']['pending_question'] is None
+    r=turn(context,r,action='complete')
+    assert '얼마나 사용했어' not in r['answer']
+
+
+def test_followup_family_target_and_review_amount(context):
+    r=turn(context,turn(context),'아이 것에는 소금 더 넣었어')
+    r=turn(context,r,action='complete')
+    assert r['state']['conversation_context']['pending_question']['kind']=='member'
+    r=turn(context,r,'민수')
+    assert r['state']['capture']['changes'][0]['member_id']==9
+    assert r['state']['conversation_context']['pending_question']['kind']=='quantity'
+    r=turn(context,r,'한 작은술')
+    c=r['state']['capture']['changes'][0]
+    assert c['quantity']==1 and c['unit']=='작은술' and c['member_id']==9
+
+
+def test_replacement_source_answer_is_not_a_second_use(context):
+    context['base_ingredients']=[context['ingredients'][0]]
+    r=turn(context,turn(context),'설탕으로 바꿔 넣을게')
+    r=turn(context,r,action='complete')
+    assert r['state']['conversation_context']['pending_question']['kind']=='replacement_source'
+    r=turn(context,r,'소금')
+    c=r['state']['capture']['changes'][0]
+    assert c['ingredient_id']==2 and c['replacement_source_id']==1 and not c['replacement_source_unknown']
+    assert len(r['state']['capture']['changes'])==1
+    r=turn(context,r,'2g')
+    assert r['state']['capture']['changes'][0]['quantity']==2
+    assert any('소금 대신' in row for row in r['review_rows'])
+
+
+def test_pending_answer_does_not_clear_a_separate_unresolved_utterance(context):
+    r=turn(context,turn(context),'소금 더 넣었어')
+    r=turn(context,r,action='complete')
+    r=turn(context,r,'없는재료 넣었어')
+    assert r['state']['capture']['unresolved_ingredient']
+    r=turn(context,r,'3g')
+    assert r['state']['capture']['unresolved_ingredient']
+    assert turn(context,r,'맞아 저장해')['effect']=='none'
+
+
+def test_local_pronoun_correction_and_cancel_keep_operation(context):
+    r=turn(context,turn(context),'소금 2g 더 넣었어')
+    r=turn(context,r,'그거 3g으로 고쳐줘')
+    c=r['state']['capture']['changes'][0]
+    assert c['quantity']==3 and c['operation']=='add'
+    r=turn(context,r,'그건 취소해')
+    assert r['state']['capture']['changes']==[]
+
+
+def test_bare_number_or_vague_quantity_asks_unit_without_inventing_grams(context):
+    r=turn(context,turn(context),'소금 더 넣었어')
+    r=turn(context,r,action='complete')
+    for reply in ['3','조금']:
+        checked=turn(context,r,reply)
+        assert '숫자와 단위' in checked['answer'] and checked['effect']=='none'
+        assert checked['state']['capture']['changes'][0]['quantity'] is None
+        assert checked['state']['conversation_context']['pending_question']['ingredient_id']==1
+
+
+def test_manual_quantity_edit_invalidates_pending_pointer_on_server(context):
+    r=turn(context,turn(context),'소금 더 넣었어')
+    r=turn(context,r,action='complete')
+    r['state']['capture']['changes'][0].update(quantity=7,unit='g')
+    checked=turn(context,r,'3g')
+    assert checked['state']['capture']['changes'][0]['quantity']==7
+    assert checked['state']['conversation_context']['pending_question'] is None
+
+
+def test_reviewed_egg_alias_does_not_merge_two_catalog_ids(context):
+    r=turn(context,turn(context),'계란 두 알 넣었어')
+    assert r['state']['capture']['changes'][0]['ingredient_id']==4
+    duplicate=deepcopy(context)
+    duplicate['ingredients'].append({'ingredient_id':5,'name':'계란','aliases':['계란']})
+    r=turn(duplicate,turn(duplicate),'계란 두 알 넣었어')
+    assert r['state']['capture']['changes'][0]['ingredient_id']==5
+
+
+def test_memory_is_bounded_and_cleared_on_confirmation_and_end(context):
+    r=turn(context)
+    for n in range(8):r=turn(context,r,f'소금 {n+1}g 넣었어')
+    assert len(r['state']['conversation_context']['recent_turns'])==6
+    ended=turn(context,r,action='end')
+    assert ended['state']['conversation_context'] is None
+    r=turn(context,r,action='complete')
+    r=turn(context,r,'맞아 저장해')
+    assert r['effect']=='save_cooking_review' and r['state']['conversation_context'] is None
+    assert 'recent_turns' not in json.dumps(r['state']['capture'])
+
+
+def test_untrusted_memory_rejects_unknown_family_and_extra_fields(context):
+    r=turn(context)
+    r['state']['conversation_context']['last_target']={'ingredient_id':1,'member_id':999}
+    with pytest.raises(ValueError,match='Unknown dialogue memory'):turn(context,r,'그거 3g으로 고쳐줘')
+    with pytest.raises(ValidationError):CookingContext.model_validate({'confirmed':True})
+    with pytest.raises(ValidationError):CookingContext.model_validate({'recent_turns':[{'role':'user','text':'x'}]*7})
+
+
+def mock_model(monkeypatch, decision):
+    monkeypatch.setenv('KINI_COOKING_LOCAL_AI','1')
+    monkeypatch.setenv('OLLAMA_BASE_URL','http://127.0.0.1:11434')
+    calls=[]
+    def post(url,**kwargs):
+        calls.append(kwargs)
+        assert url=='http://127.0.0.1:11434/api/chat'
+        assert kwargs['timeout']==(1,6) and not kwargs['allow_redirects']
+        assert kwargs['proxies']=={'http':'','https':'','all':''}
+        assert 'not_for_model' not in json.dumps(kwargs['json'])
+        return SimpleNamespace(status_code=200,json=lambda:{'done':True,'message':{'content':json.dumps(decision)}})
+    monkeypatch.setattr(ai.requests,'post',post)
+    return calls
+
+
+def test_compound_semantic_changes_are_grounded_and_atomic(context,monkeypatch):
+    calls=mock_model(monkeypatch,{'intent':'record','changes':[
+        {'ingredient_ref':'i0','operation':'set','quantity_text':'2g'},
+        {'ingredient_ref':'i1','operation':'set','quantity_text':'3g'}]})
+    r=turn(context,turn(context),'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    assert len(calls)==1
+    assert [(c['ingredient_id'],c['quantity']) for c in r['state']['capture']['changes']]==[(1,2),(2,3)]
+    assert r['answer']=='알았어.'
+
+
+def test_llm_can_connect_pronoun_to_last_target_and_explicit_family(context,monkeypatch):
+    calls=mock_model(monkeypatch,{'intent':'correct','changes':[
+        {'ingredient_ref':'i0','member_ref':'p0','operation':'set','quantity_text':'3g'}]})
+    r=turn(context,turn(context),'민수 것에 소금 2g 넣었어')
+    r=turn(context,r,'아까 그거 민수 것은 3g으로 수정해줘',interpret=ai.understand_capture)
+    assert len(calls)==1
+    assert r['state']['capture']['changes'][0]['quantity']==3
+    payload=json.loads(calls[0]['json']['messages'][1]['content'])
+    assert payload['last_target']['ingredient_ref']=='i0' and payload['recent_turns']
+
+
+def test_semantic_correction_replaces_old_record_instead_of_adding_twice(context,monkeypatch):
+    mock_model(monkeypatch,{'intent':'correct','changes':[
+        {'ingredient_ref':'i1','correction_source_ref':'i0','operation':'add','quantity_text':'3g'}]})
+    r=turn(context,turn(context),'소금 2g 더 넣었어')
+    r=turn(context,r,'아까 소금 2g이라고 했는데 설탕 3g 추가한 거야',interpret=ai.understand_capture)
+    changes=r['state']['capture']['changes']
+    assert len(changes)==1 and changes[0]['ingredient_id']==2 and changes[0]['quantity']==3
+
+
+def test_local_retarget_moves_common_change_to_named_person(context,monkeypatch):
+    mock_model(monkeypatch,{'intent':'correct','changes':[
+        {'ingredient_ref':'i0','member_ref':'p0','operation':'add'}]})
+    r=turn(context,turn(context),'소금 2g 더 넣었어')
+    r=turn(context,r,'아까 그거 민수 것에만 넣은 거야',interpret=ai.understand_capture)
+    changes=r['state']['capture']['changes']
+    assert len(changes)==1 and changes[0]['member_id']==9 and changes[0]['quantity']==2
+
+
+def test_unmapped_family_role_is_never_guessed(context,monkeypatch):
+    mock_model(monkeypatch,{'intent':'correct','changes':[
+        {'ingredient_ref':'i0','member_ref':'p0','operation':'set','quantity_text':'3g'}]})
+    r=turn(context,turn(context),'소금 2g 넣었어')
+    r=turn(context,r,'그거 엄마 것은 3g으로 수정해줘',interpret=ai.understand_capture)
+    assert r['effect']=='none' and r['state']['capture']['changes'][0]['member_id'] is None
+
+
+@pytest.mark.parametrize('decision',[
+    {'intent':'execute_sql','changes':[]},
+    {'intent':'record','confirmed':True,'changes':[]},
+    {'intent':'record','changes':[{'ingredient_ref':'i99','operation':'set','quantity_text':'2g'}]},
+    {'intent':'record','changes':[{'ingredient_ref':'i0','operation':'set','quantity_text':'999g'}]},
+    {'intent':'record','changes':[{'ingredient_ref':'i0','operation':'set','quantity_text':'3g'}]},
+    {'intent':'record','changes':[{'ingredient_ref':'i0','member_ref':'p0','operation':'set','quantity_text':'2g'}]},
+    {'intent':'record','changes':[{'ingredient_ref':'i0','operation':'exclude'}]},
+    {'intent':'record','changes':[],'needs_clarification':True},
+])
+def test_bad_or_ungrounded_model_result_never_mutates_draft(context,monkeypatch,decision):
+    mock_model(monkeypatch,decision)
+    start=turn(context)
+    r=turn(context,start,'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    assert r['state']['capture']['changes']==[] and r['effect']=='none'
+    assert r['state']['capture']['unresolved_ingredient']
+
+
+def test_model_quantity_substring_cannot_change_twelve_grams_to_two(context,monkeypatch):
+    mock_model(monkeypatch,{'intent':'record','changes':[
+        {'ingredient_ref':'i0','operation':'set','quantity_text':'2g'}]})
+    r=turn(context,turn(context),'아까 소금 12g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    assert not r['state']['capture']['changes']
+
+
+@pytest.mark.parametrize('utterance',['계란 열두 알 넣었어','계란 한 알 반 넣었어'])
+def test_unsupported_korean_compound_quantity_is_not_silently_truncated(context,utterance):
+    r=turn(context,turn(context),utterance)
+    assert r['state']['capture']['changes'][0]['quantity'] is None
+
+
+def test_simple_and_pending_answers_do_not_call_llm(context):
+    def forbidden(*args):pytest.fail('Clear literal/pending answer must use rules')
+    r=turn(context,turn(context),'소금 더 넣었어',interpret=forbidden)
+    r=turn(context,r,action='complete',interpret=forbidden)
+    r=turn(context,r,'3g',interpret=forbidden)
+    assert r['state']['capture']['changes'][0]['quantity']==3
+
+
+def test_unsafe_compound_warns_before_model(context):
+    def forbidden(*args):pytest.fail('Safety cannot be delegated to model')
+    r=turn(context,turn(context),'소금 2g 넣고 땅콩 3g 넣었어',interpret=forbidden)
+    assert r['reason_code']=='safety_confirmation_required' and not r['state']['capture']['changes']
+
+
+@pytest.mark.parametrize('base',['https://example.com','http://example.com','http://127.0.0.1:11434/path','http://user:pw@127.0.0.1:11434'])
+def test_context_model_never_sends_off_loopback(context,monkeypatch,base):
+    monkeypatch.setenv('KINI_COOKING_LOCAL_AI','1');monkeypatch.setenv('OLLAMA_BASE_URL',base)
+    monkeypatch.setattr(ai.requests,'post',lambda *a,**k:pytest.fail('Off-server call'))
+    r=turn(context,turn(context),'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    assert not r['state']['capture']['changes']
+
+
+def test_timeout_has_no_retry_and_keeps_previous_changes(context,monkeypatch):
+    monkeypatch.setenv('KINI_COOKING_LOCAL_AI','1');monkeypatch.setenv('OLLAMA_BASE_URL','http://127.0.0.1:11434')
+    calls=[]
+    def post(*a,**k):calls.append(1);raise requests.Timeout()
+    monkeypatch.setattr(ai.requests,'post',post)
+    r=turn(context,turn(context),'소금 2g 넣었어')
+    original=deepcopy(r['state']['capture']['changes'])
+    r=turn(context,r,'그거 민수 것에만 사용했어',interpret=ai.understand_capture)
+    assert r['state']['capture']['changes']==original and calls==[1]
+
+
+def test_model_cannot_apply_only_one_of_multiple_explicit_ingredients(context,monkeypatch):
+    mock_model(monkeypatch,{'intent':'record','changes':[
+        {'ingredient_ref':'i0','operation':'set','quantity_text':'2g'}]})
+    r=turn(context,turn(context),'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    assert not r['state']['capture']['changes']
+    assert r['reason_code']=='context_required'
+
+
+def test_model_cannot_replace_prior_extra_amount_with_set(context,monkeypatch):
+    mock_model(monkeypatch,{'intent':'record','changes':[
+        {'ingredient_ref':'i0','operation':'set','quantity_text':'3g'}]})
+    r=turn(context,turn(context),'소금 2g 더 넣었어')
+    before=deepcopy(r['state']['capture']['changes'])
+    r=turn(context,r,'아까 그거 3g 더 넣었어',interpret=ai.understand_capture)
+    assert r['state']['capture']['changes']==before
+    assert r['reason_code']=='context_required'
+
+
+def test_context_model_has_bounded_generation_and_input(context,monkeypatch):
+    calls=mock_model(monkeypatch,{'intent':'unknown','changes':[],'needs_clarification':True})
+    r=turn(context,turn(context),'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    assert calls[0]['json']['options']=={'temperature':0,'num_ctx':4096,'num_predict':220}
+    state=DialogueRequest(request_id='bounded',purpose='change_tracking',action='utterance',text='소금',state=r['state']).state
+    count=len(calls)
+    assert ai.understand_capture('소금 '+('긴 문맥 '*1500),context,state) is None
+    assert len(calls)==count
+
+
+def test_http_pending_roundtrip_and_confirmed_snapshot_exclude_raw_context(http,db,monkeypatch):
+    from uuid import uuid4
+    from test_cooking_interview import seed_cooking
+    from app.services import lg_kini_cooking_review
+    client,headers=http;cooking=seed_cooking(db,client,headers)
+    path=f"/api/cooking-sessions/{cooking['id']}"
+    def post(body):
+        response=client.post(path+'/dialogue',headers=headers,json={'request_id':str(uuid4()),'purpose':'change_tracking',**body})
+        assert response.status_code==200
+        return response.json['state']
+    state=post({'action':'start'})
+    state=post({'action':'utterance','text':'콩 좀 더 넣었어','state':state})
+    state=post({'action':'complete','state':state})
+    assert state['conversation_context']['pending_question']['kind']=='quantity'
+    state=post({'action':'utterance','text':'3g','state':state})
+    assert state['capture']['changes'][0]['quantity']==3
+    monkeypatch.setattr(lg_kini_cooking_review,'deduct_known_usage',lambda *a:([],[]))
+    response=client.post(path+'/review',headers=headers,json={'request_id':str(uuid4()),'confirmed':True,
+        'context_version':state['context_version'],'capture':state['capture']})
+    assert response.status_code==200
+    stored=db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?',(cooking['id'],)).fetchone()[0]
+    assert 'recent_turns' not in stored and 'pending_question' not in stored and '콩 좀 더 넣었어' not in stored
