@@ -162,6 +162,23 @@ def resolve_followup(text, capture, memory, context):
             memory.pending_question = None
             return '고쳤어.'
         return None
+    # An explicit total replaces the extra amount; a bare correction without
+    # "total" keeps its existing basis. Only the unique most recent target is
+    # eligible, and another pending question must never redirect this answer.
+    total_surface = text
+    for item in explicit:
+        for alias in sorted(item.get('aliases', [item['name']]), key=len, reverse=True):
+            total_surface = total_surface.replace(alias, '')
+    total_surface = re.sub(r'[\s,.!?。！？]', '', QUANTITY_PATTERN.sub('', total_surface))
+    if (change.operation != 'exclude' and memory.last_target and key(change) == key(memory.last_target)
+            and (pending is None or pending.kind == 'quantity')
+            and re.fullmatch(r'(?:아니(?:요)?(?:그게아니라)?)?(?:그거|그건|아까거|방금거)?(?:은|는|을|를)?총(?:으로|로)?(?:이야|야|이에요|예요|요|고쳐|고쳐줘|정정해|정정해줘|수정해줘)?', total_surface)):
+        n, unit = quantity(text)
+        if n is not None:
+            change.operation, change.quantity, change.unit = 'set', n, unit
+            memory.quantity_skipped = [t for t in memory.quantity_skipped if key(t) != key(change)]
+            memory.pending_question = None
+            return '총사용량으로 고쳤어.'
     if memory.last_target and re.fullmatch(r'(?:그거|그건|방금것|방금기록|그기록)(?:은|을)?(?:취소해|취소해줘|지워|지워줘)', compact):
         capture.changes = [c for c in capture.changes if c is not change]
         memory.last_target = memory.pending_question = None

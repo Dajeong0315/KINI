@@ -41,7 +41,7 @@ def test_pending_voice_context_screen_edit_and_saved_review(http, db, monkeypatc
         page.evaluate("window.api=KINIAPI.createClient();window.state=api.state")
         page.evaluate("api.login('synthetic','synthetic-password')")
         page.evaluate('c=>{state.cooking=c;state.selected=state.household.members.map(p=>p.id)}',cooking)
-        page.evaluate("window.createCookingVoice=()=>({start(){},stop(){}})")
+        page.evaluate("window.createCookingVoice=config=>{window.voiceConfig=config;return {start(){},stop(){}}}")
         page.add_script_tag(path=str(Path('app/static/cooking_review.js').resolve()))
         page.evaluate("KiniCookingReviewUI.mount(document.querySelector('#root'),{api,state,isCurrent:()=>true,onProfile:()=>{}})")
         def say(text):
@@ -58,6 +58,17 @@ def test_pending_voice_context_screen_edit_and_saved_review(http, db, monkeypatc
         expect(page.get_by_role('spinbutton',name='콩 사용량')).to_have_value('3')
         say('그거 4g으로 고쳐줘')
         expect(page.get_by_role('spinbutton',name='콩 사용량')).to_have_value('4')
+        say('아니 총 50g이야')
+        expect(page.get_by_role('spinbutton',name='콩 사용량')).to_have_value('50')
+        assert page.evaluate('state.cookingDialogue.capture.changes[0].operation') == 'set'
+        # A microphone failure is injected, not a hardware microphone test.
+        # The existing capture stays intact and reconnecting does not write it.
+        expect(page.get_by_role('button',name='음성 입력 중지',exact=True)).to_be_visible()
+        page.evaluate("voiceConfig.onError(new DOMException('', 'RecordingTooLongError'))")
+        expect(page.get_by_text('짧게 나눠 다시 말씀해 주세요.',exact=False)).to_be_visible()
+        assert page.evaluate('state.cookingDialogue.capture.missing_segments') == 1
+        expect(page.get_by_role('spinbutton',name='콩 사용량')).to_have_value('50')
+        assert not writes
         page.get_by_role('spinbutton',name='콩 사용량').fill('5')
         assert page.evaluate('state.cookingDialogue.conversation_context') is None
         say('그거 6g으로 고쳐줘')

@@ -48,7 +48,7 @@
     host?.querySelectorAll('.cooking-review-grid input[type="number"]')
       .forEach(input => { input.readOnly = locked; });
   }
-  function gap() {
+  function gap(error) {
     if (!current()) return;
     if (!voice && !interrupted) return;
     voice?.stop(); voice = null;
@@ -56,7 +56,9 @@
     const capture = options.state.cookingDialogue?.capture;
     if (!interrupted && capture) capture.missing_segments = Math.min(10000, capture.missing_segments + 1);
     interrupted = true;
-    status = '음성 수신이 중단됐어요. 기존 기록은 유지했어요. 연결·권한을 확인해 주세요.';
+    status = error?.name === 'RecordingTooLongError'
+      ? '말씀이 길어 음성 입력을 멈췄어요. 잘린 내용은 반영하지 않았어요. 짧게 나눠 다시 말씀해 주세요.'
+      : '음성 수신이 중단됐어요. 기존 기록은 유지했어요. 연결·권한을 확인해 주세요.';
     reply = ''; tone(); draw();
   }
   async function act(work) {
