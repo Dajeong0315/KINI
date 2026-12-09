@@ -153,10 +153,14 @@
         meal_type: c.meal_type || "dinner",
       };
     }
-    function setDialogueConsent(allowed) {
+    async function setDialogueConsent(allowed) {
       if (typeof allowed!=='boolean') throw new APIError('대화 처리 동의를 확인해 주세요.');
-      state.externalDialogueConsent=allowed;
-      if (!allowed) sessionEpoch++;
+      const value = await request('/api/account/dialogue-consent', {granted: allowed}, true, 'PUT');
+      if (typeof value.external_dialogue_consent !== 'boolean')
+        throw new APIError('대화 처리 동의 상태를 확인해 주세요.');
+      state.externalDialogueConsent=value.external_dialogue_consent;
+      if (!allowed) state.recommendationConversation=null;
+      return value;
     }
     function clearSession() {
       state.externalDialogueConsent=false;
@@ -256,6 +260,7 @@
       }
       owner = nextOwner;
       state.household = household;
+      state.externalDialogueConsent = Boolean(household.external_dialogue_consent);
       state.recentMeals = { status: "idle", records: [] };
       state.inventoryRecipes = { status: "idle" };
     }

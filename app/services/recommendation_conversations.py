@@ -46,9 +46,8 @@ def normalized_request(data):
             or not isinstance(result['text'], str) or not 0 < len(result['text'].strip()) <= 1000
             or ((result['action'] == 'confirm') != bool(result['confirmed_turn_id']))):
         raise ValueError('발화 요청 형식을 확인해 주세요.')
-    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai':
-        if result['action']=='refine' and data.get('external_dialogue_consent') is not True: raise ConversationError('dialogue_consent_required',403)
-        if data.get('external_dialogue_consent') is True: result['external_dialogue_consent']=True
+    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and data.get('external_dialogue_consent') is True:
+        result['external_dialogue_consent']=True
     result['text'] = result['text'].strip()
     # Control actions are explicit commands, never an arbitrary text interpreted
     # as consent merely because a caller supplied action=confirm.
@@ -67,6 +66,11 @@ class Conversations:
     def __init__(self, repo, model, *, parser=None, execute=None):
         self.repo, self.db, self.account = repo, repo.db, repo.account_id
         self.model, self.parser, self.execute = model, parser, execute
+
+    def has_dialogue_consent(self):
+        from .lg_kini_api import dialogue_consent
+        row = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account,)).fetchone()
+        return dialogue_consent(dict(row) if row else {})
 
     def session(self, session_id, *, lock=False):
         row = self.db.execute('SELECT * FROM kini_private.conversation_sessions '
@@ -147,6 +151,11 @@ class Conversations:
         # invoking a model. A concurrent request must win with the same revision.
         with self.db:
             session = self.session(sid, lock=True)
+            if (os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local') == 'openai'
+                    and data['action'] == 'refine'
+                    and not (data.get('external_dialogue_consent') is True or self.has_dialogue_consent())):
+                raise ConversationError('dialogue_consent_required', 403)
+            effective_consent = data.get('external_dialogue_consent') is True or self.has_dialogue_consent()
             old = self.read_turn(sid, data['turn_id'])
             if old:
                 if old['payload_hash'] != digest:
@@ -190,7 +199,7 @@ class Conversations:
                         proposal_ready=bool(last and last['decision_status']=='proposed' and last['interpretation_status']=='success'),
                         awaiting_clarification=bool(last and last['interpretation_status']!='success'),
                         parser=self.parser,model=self.model,audit=audit,
-                        external_dialogue_consent=data.get('external_dialogue_consent',False))
+                        external_dialogue_consent=effective_consent)
                     semantic=result.get('action')
                     if semantic in {'confirm','cancel','end'}:
                         action=semantic

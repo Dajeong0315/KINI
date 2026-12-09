@@ -133,7 +133,7 @@ def identity(db,token=None):
     except (BadSignature,SignatureExpired,ValueError,KeyError,TypeError):
         raise AuthenticationError('다시 로그인해 주세요.') from None
     db.set_lg_scope(account_id=account_id)
-    row=db.execute('SELECT id,household_name,auth_version,active FROM kini_private.accounts WHERE id=?',(account_id,)).fetchone()
+    row=db.execute('SELECT id,household_name,settings,auth_version,active FROM kini_private.accounts WHERE id=?',(account_id,)).fetchone()
     if not row or not row['active'] or claims.get('auth_version')!=row['auth_version']:
         raise AuthenticationError('다시 로그인해 주세요.')
     return dict(row)
@@ -221,7 +221,38 @@ def member_profile_view(person):
 def household(repo,account):
     return {'id':repo.account_id,'name':account['household_name'],
         'activity_level_supported':True, 'nutrition_profile_supported':True,
+        'external_dialogue_consent': dialogue_consent(account),
         'members':[member_profile_view(person) for person in repo.members()]}
+
+
+DIALOGUE_CONSENT_VERSION = 'openai-dialogue-v1'
+
+
+def dialogue_consent(account):
+    settings = obj(account.get('settings'))
+    value = settings.get('external_dialogue_consent')
+    return isinstance(value, dict) and value.get('decision') == 'granted' and value.get('version') == DIALOGUE_CONSENT_VERSION
+
+
+@api.put('/api/account/dialogue-consent')
+@scoped
+def dialogue_consent_update(repo, account):
+    data = payload()
+    if set(data) != {'granted'} or type(data['granted']) is not bool:
+        raise ValueError('동의 변경 형식을 확인해 주세요.')
+    settings = obj(account.get('settings'))
+    if data['granted']:
+        from datetime import datetime, timezone
+        settings['external_dialogue_consent'] = {
+            'decision': 'granted', 'version': DIALOGUE_CONSENT_VERSION,
+            'decided_at': datetime.now(timezone.utc).isoformat(),
+        }
+    else:
+        settings.pop('external_dialogue_consent', None)
+    with repo.db:
+        repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                        (json.dumps(settings, ensure_ascii=False), repo.account_id))
+    return jsonify(external_dialogue_consent=data['granted'])
 
 
 @api.get('/api/households')
@@ -306,7 +337,8 @@ def refine_recommendation(repo,account):
     data=payload()
     if set(data)-{'request_id','text','prior_turns','pending_conditions','prior_answers','awaiting_clarification','external_dialogue_consent'}: raise ValueError()
     source=repo.recommendation(data['request_id'])
-    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and data.get('external_dialogue_consent') is not True:
+    effective_consent = data.get('external_dialogue_consent') is True or dialogue_consent(account)
+    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and not effective_consent:
         return jsonify(code='dialogue_consent_required',error='대화 텍스트의 OpenAI 전달 안내를 확인하고 동의해 주세요.'),403
     stored={k:v for k,v in source['conditions'].items() if k in Conditions.model_fields}
     conditions=pending_base(stored,data.get('pending_conditions'),model=Conditions)
@@ -316,7 +348,7 @@ def refine_recommendation(repo,account):
             prior_answers=data.get('prior_answers',[]),source_conditions=stored,
             proposal_ready=data.get('pending_conditions') is not None,
             awaiting_clarification=data.get('awaiting_clarification',False),
-            external_dialogue_consent=data.get('external_dialogue_consent',False))
+            external_dialogue_consent=effective_consent)
     except Exception:
         return jsonify(status='refinement_unavailable',message='조건 해석이 지연되고 있어요. 기존 조건은 유지됩니다. 다시 말씀해 주세요.'),503
     return jsonify(source_request_id=source['id'],**result)

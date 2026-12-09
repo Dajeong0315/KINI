@@ -430,6 +430,20 @@ def test_recipe_portion_predictions_reach_api_without_changing_nutrition(http,db
     assert any('재검토' in reason for entry in result['excluded'] for reason in entry['reasons'])
 
 
+def test_dialogue_consent_is_account_scoped_and_reversible(http,db):
+    client,headers=http
+    assert client.get(f'/api/households/{ACCOUNT}',headers=headers).json['external_dialogue_consent'] is False
+    granted=client.put('/api/account/dialogue-consent',headers=headers,json={'granted':True})
+    assert granted.status_code==200 and granted.json['external_dialogue_consent'] is True
+    household=client.get(f'/api/households/{ACCOUNT}',headers=headers).json
+    assert household['external_dialogue_consent'] is True
+    stored=json.loads(db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',(ACCOUNT,)).fetchone()['settings'])
+    assert stored['external_dialogue_consent']['version']=='openai-dialogue-v1'
+    revoked=client.put('/api/account/dialogue-consent',headers=headers,json={'granted':False})
+    assert revoked.status_code==200 and revoked.json['external_dialogue_consent'] is False
+    assert client.get(f'/api/households/{ACCOUNT}',headers=headers).json['external_dialogue_consent'] is False
+
+
 def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
     client, headers = http
     url = '/static/images/ingredients/bean.webp'
