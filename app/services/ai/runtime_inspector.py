@@ -26,9 +26,14 @@ class OllamaPrivacyInspector:
         models=response.json().get('models')
         if not isinstance(models,list):raise ValueError('invalid inspector readiness')
         names={self.model,self.model+':latest'}
-        loaded=any(isinstance(model,dict) and (model.get('name') in names or model.get('model') in names) for model in models)
+        active=next((model for model in models if isinstance(model,dict) and (model.get('name') in names or model.get('model') in names)),None)
+        loaded=active is not None
         self.was_loaded=loaded
-        if not loaded:
+        # Another local feature may keep these weights resident with a different
+        # context. Restore runtime options WITHOUT user input before the 8s
+        # policy-prefill window, just as for a model that is not yet loaded.
+        changed_context=loaded and active.get('context_length') not in (None,2048)
+        if not loaded or changed_context:
             # Load weights with NO user data before starting the inspection's
             # own bounded generation. Loading is not a privacy approval.
             warm=session.post(self.url+'/api/generate',json={'model':self.model,'stream':False,'keep_alive':-1,'options':{'num_thread':self.threads,'num_ctx':2048}},timeout=(1,self.timeout),allow_redirects=False)

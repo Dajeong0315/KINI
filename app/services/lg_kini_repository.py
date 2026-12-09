@@ -278,7 +278,7 @@ class Repository:
         candidates = [{**c,'id':c.get('id') or str(uuid4()),'rank':rank}
             for rank,c in enumerate([*recommended,*result.get('allergy_review_candidates',[])],1)]
         conditions = {**conditions, '_outcome':{k:result[k] for k in
-            ('status','rules_version','ranking_source','warnings','ai_status','message','requires_confirmation') if k in result}}
+            ('status','rules_version','ranking_source','warnings','ai_status','message','requires_confirmation','ai_error_code','processing_stage') if k in result}}
         with self.db:
             self.db.execute('''INSERT INTO kini_private.recommendations
                 (id,account_id,request_key,participant_ids,conditions,candidates,status,completed_at)

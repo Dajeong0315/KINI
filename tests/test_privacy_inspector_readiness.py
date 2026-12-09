@@ -30,13 +30,14 @@ def test_readiness_does_not_count_as_privacy_approval(monkeypatch,loaded):
     assert 'not-for-warmup' in calls[-1]['prompt']
 
 
-def test_failed_readiness_never_sends_inspection_input(monkeypatch):
+@pytest.mark.parametrize('models',[[],[{'name':'synthetic-model','context_length':4096}]])
+def test_failed_readiness_never_sends_inspection_input(monkeypatch,models):
     monkeypatch.setenv('OLLAMA_MODEL','synthetic-model')
     calls=[]
     class Response:
         status_code=200
         def raise_for_status(self):pass
-        def json(self):return {'models':[],'done':False}
+        def json(self):return {'models':models,'done':False}
     class Session:
         def __enter__(self):return self
         def __exit__(self,*args):pass
@@ -180,3 +181,31 @@ def test_readiness_restoration_failure_is_not_ready(monkeypatch):
         def prime(self):raise RuntimeError('synthetic-prime-failed')
     monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector',Inspector)
     with pytest.raises(RuntimeError):runtime.inspect_readiness()
+
+
+@pytest.mark.parametrize('context,restore',[(2048,False),(None,False),(4096,True)])
+def test_loaded_model_runtime_context_is_restored_before_policy_prefill(monkeypatch,context,restore):
+    monkeypatch.setenv('OLLAMA_MODEL','synthetic-model')
+    calls=[]
+    class Response:
+        status_code=200
+        def __init__(self,value):self.value=value
+        def raise_for_status(self):pass
+        def json(self):return self.value
+    class Session:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def get(self,*args,**kwargs):return Response({'models':[{'name':'synthetic-model','context_length':context}]})
+        def post(self,url,json,**kwargs):
+            calls.append((json,kwargs['timeout']))
+            return Response({'done':True,'response':'false','prompt_eval_count':100})
+    monkeypatch.setattr('app.services.ai.runtime_inspector.requests.Session',Session)
+    inspector=OllamaPrivacyInspector(timeout=15);inspector.prime()
+    assert len(calls)==(2 if restore else 1)
+    if restore:
+        assert 'prompt' not in calls[0][0] and 'system' not in calls[0][0]
+        assert calls[0][1]==(1,15)
+        assert calls[0][0]['options']['num_ctx']==2048
+        assert calls[0][0]['options']['num_thread']==inspector.threads
+    assert calls[-1][1]==(1,8)
+    assert inspector.inspect({'synthetic_private_fact':'must still be inspected'}) is False
