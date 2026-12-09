@@ -621,10 +621,11 @@
       const context = voiceState?.source_request_id === requestId ? voiceState :
         { source_request_id: requestId, mode: 'active', prior_turns: [], pending_conditions: null };
       const reply = async (answer, next = context, refinement, extra = {}) => {
-        const result = {answer,state:next,refinement,...extra,audio:{listen:next.mode!=='ended',local_text:true}};
+        const {speechText=answer,...payload}=extra;
+        const result = {answer,state:next,refinement,...payload,audio:{listen:next.mode!=='ended',local_text:true}};
         onStage?.('preparing_audio');
         try {
-          const voice = await request('/api/recommendations/speech', {request_id:requestId,text:answer}, true, undefined, {signal});
+          const voice = await request('/api/recommendations/speech', {request_id:requestId,text:speechText}, true, undefined, {signal});
           ensureCurrent();
           if (voice.source_request_id!==requestId || voice.mime_type!=='audio/wav' || typeof voice.audio_base64!=='string' ||
               !voice.audio_base64.length || voice.audio_base64.length>4000000)
@@ -690,7 +691,9 @@
         c.featured_ingredients?.length ? `${c.featured_ingredients.join(', ')} 중심 요리` : '',
         c.excluded_ingredients?.length ? `${c.excluded_ingredients.join(', ')} 제외` : '',
         ...(c.nutrition_focus || []).map(key => focus[key])].filter(Boolean);
-      return reply(`${details.join(', ')}로 이해했어요. 수정한 조건으로 다시 추천해드릴까요?`, next, refinement);
+      return reply(`${details.join(', ')}로 이해했어요. 수정한 조건으로 다시 추천해드릴까요?`, next, refinement,
+        refinement.changed_fields?.length===1 && refinement.changed_fields[0]==='cook_time_limit_minutes'
+          ? {speechText:`조리 시간은 ${c.cook_time_limit_minutes}분 이내예요. 이 조건으로 다시 추천할까요?`} : {});
     }
 
     async function recommend(c, more = false, { recipeExternalId } = {}) {

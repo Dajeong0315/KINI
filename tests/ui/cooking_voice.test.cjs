@@ -306,3 +306,37 @@ test('long silence and repeated turns do not close the session or accumulate tim
   assert.equal(h.timeouts.size,0);
   assert.equal(h.track.onmute,null);
 });
+
+
+test('non-interruptible menu guidance cannot record speaker echo and resumes listening after audio',async()=>{
+  let calls=0;
+  const h=harness([],async()=>{calls++;return {answer:'20분으로 바꿀까요?',state:{mode:'active'},
+    speech:new ArrayBuffer(8),audio:{listen:true}};},{allowInterruption:false});
+  await h.voice.start();await h.record();
+  for(let i=0;i<30;i++)h.tick(35,true);
+  h.tick(750,false);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,1);assert.equal(h.audioStopped||0,0);assert.equal(h.intervals.size,0);
+  h.sources[0].onended();assert.equal(h.intervals.size,1);
+  h.voice.stop();
+});
+
+test('speech generation failure keeps the proposal and permits the next spoken turn with a visible warning',async()=>{
+  const turns=[],draft={cook_time_limit_minutes:20};
+  const h=harness([],async turn=>{turns.push(turn);return {answer:'20분으로 바꿀까요?',
+    state:{mode:'active',pending_conditions:draft},audio:{listen:true,local_text:true},speechUnavailable:true};});
+  await h.voice.start();await h.record();
+  assert.equal(h.error,undefined);assert.equal(h.stopped,0);assert.equal(h.intervals.size,1);
+  assert.match(h.status.at(-1)[0],/소리를 재생하지 못/);
+  await h.record();assert.equal(turns[1].state.pending_conditions,draft);
+  h.voice.stop();
+});
+
+test('invalid server audio uses only local Korean fallback and never reexecutes the turn',async()=>{
+  let calls=0;
+  const local={lang:'ko-KR',localService:true};
+  const h=harness([local],async()=>{calls++;h.context.decodeAudioData=async()=>{throw Error('decode');};
+    return {answer:'20분으로 바꿀까요?',state:{mode:'active'},speech:new ArrayBuffer(8),audio:{listen:true}};});
+  await h.voice.start();await h.record();
+  assert.equal(calls,1);assert.equal(h.spoken.length,1);assert.equal(h.spoken[0].voice,local);
+  assert.equal(h.error,undefined);h.voice.stop();
+});

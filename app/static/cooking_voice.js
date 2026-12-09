@@ -157,6 +157,13 @@
       if (allowInterruption && shouldListen) listen();
     }
 
+    function audioUnavailable(shouldListen) {
+      // A valid proposal/result remains usable even without an installed local
+      // voice. Never label a text fallback as successful audible playback.
+      afterPlayback(shouldListen);
+      if (isActive()) onStatus("안내 소리를 재생하지 못했어요. 화면의 변경안을 확인하고 말씀해 주세요.", answer);
+    }
+
     function speakLocal(shouldListen) {
       // Only OS/browser voices explicitly marked local. Never use a remote
       // speech service as an implicit fallback for private condition dialogue.
@@ -256,9 +263,16 @@
           }
           afterPlayback(shouldListen);
         }
-        else if (reply.speech) await play(reply.speech, shouldListen);
+        else if (reply.speech) {
+          try { await play(reply.speech, shouldListen); }
+          catch (error) {
+            if (!isActive()) return;
+            if (context.state !== 'running') throw error;
+            if (!speakLocal(shouldListen)) audioUnavailable(shouldListen);
+          }
+        }
         else if (reply.audio?.local_text && speakLocal(shouldListen)) return;
-        else if (reply.speechUnavailable) fail(new Error('Speech synthesis failed.'), 'preparing_audio');
+        else if (reply.speechUnavailable) audioUnavailable(shouldListen);
         else afterPlayback(shouldListen);
       } catch (error) {
         fail(stage === 'playing_audio' ? new DOMException('Audio playback failed.', 'AudioPlaybackError') : error, stage);

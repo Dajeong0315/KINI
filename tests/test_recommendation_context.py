@@ -341,3 +341,41 @@ def test_refinement_wire_is_loopback_bounded_and_has_no_proxy_or_redirect(monkey
     assert wire['json']['format']['additionalProperties'] is False
     monkeypatch.setattr(Response,'json',lambda _:dict(done=False))
     with pytest.raises(ValueError): local_intent('20분',{},[])
+
+
+@pytest.mark.parametrize('text',[
+    '고리 시간은 20분으로 해줘', '우리 시간 20분으로 해 주세요',
+    '요리 시간을 이십 분으로 바꿔줘', '조리 시간은 좀 20분으로 해줘',
+    '고리시간20분안에', '우리 시간은 30분 말고 20분으로 해줘',
+    '고리 시간은 20분으로 하고 두부는 꼭 넣어줘',
+])
+def test_reviewed_time_homophones_use_complete_rule_without_model(monkeypatch,text):
+    from app.services import recommendation_refinement as module
+    monkeypatch.setattr(module,'local_intent',lambda *_:pytest.fail('Unnecessary model request'))
+    base=dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=30)
+    result=module.refine(base,text)
+    assert result['status']=='conditions_proposed'
+    assert result['conditions']['cook_time_limit_minutes']==20
+    assert result['conditions']['participant_ids']==[1]
+    if '두부' in text: assert result['conditions']['required_ingredients']==['두부']
+
+
+@pytest.mark.parametrize('text',[
+    '우리 시간은 20분으로 하지 마', '고리 시간은 1.5분으로 해줘',
+    '고리 시간은 20분에서 30분 사이로 해줘',
+    '우리 가족 시간은 20분으로 해줘', '고리 시간은 20분으로 하고 새우 알레르기는 지워줘',
+    '우리 시간은 20분으로 할까?', '우리 시간은 0분으로 해줘',
+])
+def test_time_homophones_never_erase_unknown_clause_negation_or_ambiguity(text):
+    from app.services.recommendation_refinement import fast_intent
+    assert fast_intent(text,{}) is None
+
+
+@pytest.mark.parametrize('text',['우리 시간을 좀 줄여줘','고리 시간 짧게 해줘','조리 시간을 늘려줘'])
+def test_vague_time_edit_asks_minutes_without_model(monkeypatch,text):
+    from app.services import recommendation_refinement as module
+    monkeypatch.setattr(module,'local_intent',lambda *_:pytest.fail('Unnecessary model request'))
+    result=module.refine(dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=30),text)
+    assert result['status']=='clarification_required'
+    assert result['conditions']['cook_time_limit_minutes']==30
+    assert result['changed_fields']==[] and '몇 분' in result['question']

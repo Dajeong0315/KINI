@@ -606,3 +606,17 @@ def test_worker_progress_keeps_original_deadline_and_only_reports_fixed_stage(mo
         assert value['processing_stage']=='privacy_inspection'
         assert 'not-an-approved-stage' not in str(value)
         assert value['recommendations']==[]
+
+
+def test_speech_startup_loads_only_when_enabled_and_failure_leaves_api_available(monkeypatch):
+    from app import b_runtime as runtime
+    from app.services.local_speech_worker import worker
+    calls=[]
+    monkeypatch.setattr(worker,'call',lambda *args,**kwargs:(calls.append((args,kwargs)) or True))
+    monkeypatch.delenv('KINI_PERSISTENT_SPEECH',raising=False)
+    assert runtime.warm_speech_at_startup() is False and calls==[]
+    monkeypatch.setenv('KINI_PERSISTENT_SPEECH','1')
+    assert runtime.warm_speech_at_startup() is True
+    assert calls==[(('warm',None),{'timeout':15})]
+    monkeypatch.setattr(worker,'call',lambda *args,**kwargs:(_ for _ in ()).throw(TimeoutError()))
+    assert runtime.warm_speech_at_startup() is False

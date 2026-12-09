@@ -62,6 +62,7 @@ def _load_model():
                 device=device,
                 compute_type=compute_type,
                 local_files_only=True,
+                cpu_threads=max(1,min(2,os.cpu_count() or 1)),
             )
             _model_key = key
             return _model
