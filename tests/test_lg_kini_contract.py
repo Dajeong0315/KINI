@@ -284,12 +284,16 @@ def test_failed_ranking_with_review_candidates_stays_failed_on_saved_lookup(http
     repo=Repository(db,ACCOUNT)
     result=recommend(repo,request_conditions(),ranker=rules)
     assert result['requires_confirmation'] and result['warnings']
-    result['status']='api_error'
+    result.update(status='api_error',ai_error_code='inspector_read_timeout',processing_stage='privacy_inspection',provider_body='synthetic-provider-detail-must-not-be-stored')
     saved=repo.save_recommendation(request_conditions(),result)
     assert repo.recommendation(saved['request_id'])['status']=='failed'
     client,headers=http
     restored=client.get('/api/recommendations/'+saved['request_id'],headers=headers).json
     assert restored['status']=='api_error' and restored['recommendations']==[]
+
+    assert restored['ai_error_code']=='inspector_read_timeout'
+    assert restored['processing_stage']=='privacy_inspection'
+    assert 'provider_body' not in repo.recommendation(saved['request_id'])['conditions']['_outcome']
 
 
 def test_legacy_synthetic_mode_cannot_start_real_external_ranking(db,monkeypatch):
