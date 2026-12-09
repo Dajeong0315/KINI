@@ -274,18 +274,20 @@ class Repository:
     def save_recommendation(self, conditions, result, *, request_key=None):
         """Called only by an explicit HTTP write, never during schema inspection."""
         identifier = str(uuid4())
+        recommended=result.get('recommendations',[])
         candidates = [{**c,'id':c.get('id') or str(uuid4()),'rank':rank}
-            for rank,c in enumerate(result.get('recommendations',[]),1)]
+            for rank,c in enumerate([*recommended,*result.get('allergy_review_candidates',[])],1)]
         conditions = {**conditions, '_outcome':{k:result[k] for k in
-            ('status','rules_version','ranking_source','warnings','ai_status') if k in result}}
+            ('status','rules_version','ranking_source','warnings','ai_status','message','requires_confirmation') if k in result}}
         with self.db:
             self.db.execute('''INSERT INTO kini_private.recommendations
                 (id,account_id,request_key,participant_ids,conditions,candidates,status,completed_at)
                 VALUES (?,?,?,?::jsonb,?::jsonb,?::jsonb,?,CURRENT_TIMESTAMP)''',
                 (identifier,self.account_id,uid(request_key) if request_key else str(uuid4()),json.dumps(conditions['participant_ids']),
                  json.dumps(conditions,ensure_ascii=False),json.dumps(candidates,ensure_ascii=False),
-                 'completed' if result.get('status') == 'recommendations_available' else 'failed'))
-        return {**result,'request_id':identifier,'recommendations':candidates}
+                 'completed' if result.get('status') in {'recommendations_available','no_safe_recommendation'} and candidates else 'failed'))
+        return {**result,'request_id':identifier,'recommendations':candidates[:len(recommended)],
+            'allergy_review_candidates':candidates[len(recommended):]}
 
 
 def weekly_memory(repo, people, *, today=None):

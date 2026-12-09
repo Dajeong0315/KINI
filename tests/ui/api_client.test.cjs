@@ -1259,6 +1259,20 @@ test('a failure after pre-cooking preparation preserves the earlier confirmed pr
   assert.equal(api.state.preCooking,previous);assert.equal(api.state.cooking,null);
 });
 
+test('review-only menus require replacement confirmation and survive saved recommendation lookup',async()=>{
+  const review={...structuredClone(success),status:'no_safe_recommendation',recommendations:[],
+    allergy_review_candidates:[{recipe_id:2,name:'conflicting menu',can_start_cooking:false}]};
+  const {api,calls}=client(path=>identity(path)||response(path==='/api/cooking-sessions'
+    ? {id:'isolated-session',status:'active'} : review),{KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+  api.state.result=review;api.state.picked=2;
+  await assert.rejects(()=>api.startCooking(2,true,{}),/알레르기 충돌/);
+  assert.equal(calls.some(c=>c.path==='/api/cooking-sessions'),false);
+  await api.startCooking(2,true,{},'replacement-confirmed');
+  assert.equal(calls.filter(c=>c.path==='/api/cooking-sessions').length,1);
+  assert.equal(calls.at(-1).body.confirmation_token,'replacement-confirmed');
+});
+
 test('source and alternative portion confirmations propagate separately and do not create a session',async()=>{
   const {api,calls}=client((path,options)=>{
     const auth=identity(path);if(auth)return auth;

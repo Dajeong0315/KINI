@@ -572,3 +572,36 @@ def test_pre_cooking_research_shares_inference_gate_but_cache_preview_remain_ava
         return {'status':'synthetic'},200
     monkeypatch.setattr(runtime,'bounded',dispatch)
     assert client.post(path,json={'stage':'suggest'}).status_code==200
+
+
+@pytest.mark.parametrize('final',[False,True])
+def test_worker_progress_keeps_original_deadline_and_only_reports_fixed_stage(monkeypatch,final):
+    import app.b_runtime as runtime
+    messages=[('recommendation_stage','candidate_loading'),
+              ('recommendation_stage','privacy_inspection'),
+              ('recommendation_stage','not-an-approved-stage')]
+    expected=({'status':'recommendations_available'},201,[])
+    if final: messages.append(expected)
+    waits=[]
+    class Pipe:
+        def poll(self,seconds):waits.append(seconds);return bool(messages)
+        def recv(self):return messages.pop(0)
+        def close(self):pass
+    class Process:
+        pid=None
+        def start(self):pass
+    class Context:
+        def Pipe(self,**kwargs):return Pipe(),Pipe()
+        def Process(self,**kwargs):return Process()
+    ticks=iter(i/10 for i in range(30))
+    monkeypatch.setattr(runtime.time,'monotonic',lambda:next(ticks))
+    monkeypatch.setattr(runtime.mp,'get_context',lambda kind:Context())
+    result=runtime.bounded('http',None,2)
+    assert all(a>=b for a,b in zip(waits,waits[1:])) and max(waits)<2
+    if final:assert result==expected
+    else:
+        value,status=result
+        assert status==504 and value['ai_error_code']=='deadline_exceeded'
+        assert value['processing_stage']=='privacy_inspection'
+        assert 'not-an-approved-stage' not in str(value)
+        assert value['recommendations']==[]
