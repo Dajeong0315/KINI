@@ -16,6 +16,7 @@
   const query = new URLSearchParams(location.search);
   const sharedRecipeId = query.get('recipe');
   const showVoiceTranscript = query.get("voice_test") === "1";
+  let showDemoLogin = query.get("demo_login") === "1";
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
   const inventoryDefaults = { query: "", category: "all", categoryOpen: false, storageOrder: "default", page: 1, layout: "compact" };
   const inventoryView = { ...inventoryDefaults };
@@ -23,7 +24,7 @@
     ["vegetable", "채소"], ["grain", "곡류"], ["protein", "단백질 식재료"], ["seasoning", "조미료"],
   ]);
   const mealLabels = { breakfast: "아침", lunch: "점심", dinner: "저녁", snack: "간식", external: "외식" };
-  let fieldId = 0, busy = false, restoringSession = true,
+  let fieldId = 0, busy = false, restoringSession = !showDemoLogin,
     inventoryRecipeLookupStarted = false,
     errorMessage = "",
     errorStatus = 0,
@@ -238,7 +239,10 @@
     }
   }
   function screenUrl(device, view) {
-    return `/${device}${showVoiceTranscript ? "?voice_test=1" : ""}#${view}`;
+    const params = new URLSearchParams();
+    if (showVoiceTranscript) params.set("voice_test", "1");
+    if (showDemoLogin) params.set("demo_login", "1");
+    return `/${device}${params.size ? `?${params}` : ""}#${view}`;
   }
 
   function go(name, { historyEntry = true } = {}) {
@@ -307,6 +311,7 @@
             password.input.value,
             lgKini ? undefined : Number(household.input.value),
           );
+          showDemoLogin = false;
           if (previousHousehold !== s.household.id) {
             resetScreenContext();
             existingOutflows = "";
@@ -3842,13 +3847,15 @@
   current = location.hash.slice(1);
   if (!views.some(view => view.dataset.view === current)) current = "home";
   render();
-  run(async () => {
-    try {
-      if (await api.restoreSession()) await loadSignedInData();
-    } finally {
-      restoringSession = false;
-    }
-  });
+  if (restoringSession) {
+    run(async () => {
+      try {
+        if (await api.restoreSession()) await loadSignedInData();
+      } finally {
+        restoringSession = false;
+      }
+    });
+  }
   setInterval(() => {
     if (s.session && Date.now() >= s.session.expiresAt) {
       api.clearSession();

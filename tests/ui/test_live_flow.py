@@ -86,6 +86,50 @@ def request_recommend(page):
     page.locator('body[aria-busy=false]').wait_for()
 
 
+def test_thinq_demo_menu_opens_kini_login_even_with_existing_session(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.goto(base + '/mobile')
+    sign_in(page)
+    home_heading = page.get_by_role('heading', name='오늘은 무엇을 먹을까요?', exact=True)
+    expect(home_heading).to_be_visible()
+
+    demo_url = base + '/thinq'
+    page.goto(demo_url)
+    expect(page.get_by_role('heading', name='wonjoon 홈', exact=True)).to_be_visible()
+    page.get_by_role('link', name='메뉴', exact=True).click()
+    expect(page).to_have_url(demo_url + '#menu')
+    menu_list = page.get_by_role('region', name='메뉴 목록')
+    assert menu_list.evaluate('(list) => list.scrollHeight > list.clientHeight')
+    page.get_by_role('link', name='홈', exact=True).click()
+    expect(page).to_have_url(demo_url + '#home')
+    page.get_by_role('link', name='메뉴', exact=True).click()
+    page.get_by_role('link', name='제품 및 앱 활용', exact=True).click()
+    login_name = page.get_by_label('로그인 이름')
+    expect(login_name).to_be_visible()
+    page.reload()
+    expect(login_name).to_be_visible()
+
+    page.goto(demo_url + '#menu')
+    page.get_by_role('link', name='ThinQ Recipe', exact=True).click()
+    expect(login_name).to_be_visible()
+    page.goto(demo_url + '#menu')
+    kini_entry = page.get_by_role('link', name='ThinQ KINI', exact=True)
+    page.wait_for_function('''() => {
+      const logo = document.querySelector('.kini-entry img');
+      return logo.complete && logo.naturalWidth > 0;
+    }''')
+    kini_entry.click()
+    expect(login_name).to_be_visible()
+    sign_in(page)
+    expect(home_heading).to_be_visible()
+    expect(page).to_have_url(base + '/mobile#home')
+    page.reload()
+    expect(home_heading).to_be_visible()
+
+
 def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_copy(live, browser_page):
     from playwright.sync_api import expect
 

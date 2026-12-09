@@ -1,0 +1,240 @@
+:root {
+  color-scheme: light;
+  background: #24262b;
+}
+
+body {
+  margin: 0;
+}
+
+.phone {
+  /* One unit corresponds to one pixel in the 1206 × 2622 reference captures. */
+  container-type: inline-size;
+  inline-size: 100%;
+  block-size: 100dvh;
+  margin-inline: auto;
+}
+
+@media (min-width: 560px) {
+  .phone {
+    inline-size: min(100%, calc(100dvh * 1206 / 2622));
+  }
+}
+
+.screen {
+  --pixel: calc(100cqw / 1206);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  block-size: 100%;
+  background: #eff0f4;
+}
+
+.home {
+  background: #d9e9ed;
+}
+
+.menu,
+.phone:has(#menu:target) .home {
+  display: none;
+}
+
+.menu:target {
+  display: grid;
+}
+
+.capture {
+  block-size: calc(var(--height) * var(--pixel));
+  background-image: var(--image);
+  background-size: 100cqw auto;
+  background-position: left calc(var(--offset, 0) * -1 * var(--pixel));
+  background-repeat: no-repeat;
+}
+
+.header {
+  --height: 348;
+}
+
+.home .capture {
+  --image: url("home.jpg");
+}
+
+.home .header {
+  position: relative;
+}
+
+/* Blend an empty strip of the capture over the original home name. */
+.home .header::before {
+  position: absolute;
+  content: "";
+  inset-inline-start: calc(26 * var(--pixel));
+  inset-block-start: calc(200 * var(--pixel));
+  inline-size: calc(475 * var(--pixel));
+  block-size: calc(100 * var(--pixel));
+  background: var(--image) no-repeat calc(-26 * var(--pixel)) calc(-124 * var(--pixel)) / 100cqw auto;
+  mask-image:
+    linear-gradient(to right, transparent, #000 6%, #000 94%, transparent),
+    linear-gradient(to bottom, transparent, #000 20%, #000 83%, transparent);
+  mask-composite: intersect;
+}
+
+.home-name {
+  position: absolute;
+  inset-inline-start: calc(60 * var(--pixel));
+  inset-block-start: calc(212 * var(--pixel));
+  display: flex;
+  align-items: center;
+  gap: calc(38 * var(--pixel));
+  block-size: calc(76 * var(--pixel));
+  margin: 0;
+  color: #141516;
+  font: 700 calc(60 * var(--pixel)) / 1.15 Arial, "Malgun Gothic", sans-serif;
+  letter-spacing: calc(-1.5 * var(--pixel));
+}
+
+.home-name::after {
+  content: "";
+  inline-size: calc(23 * var(--pixel));
+  block-size: calc(23 * var(--pixel));
+  border: solid #5d6879;
+  border-width: 0 calc(5 * var(--pixel)) calc(5 * var(--pixel)) 0;
+  border-radius: calc(3 * var(--pixel));
+  transform: translateY(calc(-6 * var(--pixel))) rotate(45deg);
+}
+
+.home-content {
+  --height: 2025;
+  --offset: 348;
+}
+
+.scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.menu-apps,
+.bottom-bar {
+  position: relative;
+}
+
+/* The three menu slices meet where the original captures overlap. */
+.menu .header,
+.menu-top {
+  --image: url("menu-top.jpg");
+}
+
+.menu-top {
+  --height: 1732;
+  --offset: 348;
+}
+
+.menu-middle {
+  --height: 732;
+  --offset: 386;
+}
+
+.menu-middle-tail {
+  --height: 1006;
+  --offset: 1154;
+}
+
+.menu-middle,
+.menu-middle-tail {
+  --image: url("menu-middle.jpg");
+}
+
+.menu-apps-extension {
+  margin-inline: calc(60 * var(--pixel));
+  padding-block-start: calc(36 * var(--pixel));
+  border-radius: 0 0 calc(30 * var(--pixel)) calc(30 * var(--pixel));
+  background: #fff;
+}
+
+.kini-entry {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(34 * var(--pixel));
+  min-block-size: calc(172 * var(--pixel));
+  padding-inline: calc(54 * var(--pixel));
+  border-radius: inherit;
+  color: #141516;
+  font: 400 calc(50 * var(--pixel)) / 1.2 Arial, sans-serif;
+  text-decoration: none;
+}
+
+.kini-entry::before {
+  position: absolute;
+  content: "";
+  inset: 0 calc(60 * var(--pixel)) auto calc(168 * var(--pixel));
+  block-size: max(1px, calc(3 * var(--pixel)));
+  background: #e1e3e8;
+}
+
+.kini-entry img {
+  inline-size: calc(96 * var(--pixel));
+  block-size: auto;
+  margin-inline: calc(-8 * var(--pixel));
+}
+
+.menu-bottom {
+  --height: 667;
+  --offset: 1706;
+}
+
+.menu-bottom,
+.menu .bottom-bar {
+  --image: url("menu-bottom.jpg");
+}
+
+.bottom-bar {
+  --height: 249;
+  --offset: 2373;
+}
+
+.entry,
+.tab {
+  position: absolute;
+  border-radius: calc(32 * var(--pixel));
+}
+
+.entry:focus-visible,
+.kini-entry:focus-visible,
+.tab:focus-visible,
+.scroll:focus-visible {
+  outline: 3px solid #524ba7;
+  outline-offset: -3px;
+}
+
+.entry {
+  inset-inline: calc(60 * var(--pixel));
+}
+
+.product-entry {
+  inset-block-start: calc(-27 * var(--pixel));
+  block-size: max(44px, calc(112 * var(--pixel)));
+}
+
+.recipe-entry {
+  inset-block-start: calc(596 * var(--pixel));
+  block-size: calc(172 * var(--pixel));
+}
+
+.tab {
+  inset-block-start: calc(12 * var(--pixel));
+  block-size: calc(155 * var(--pixel));
+  inline-size: calc(290 * var(--pixel));
+  border-radius: calc(90 * var(--pixel));
+}
+
+.home-tab {
+  inset-inline-start: calc(76 * var(--pixel));
+}
+
+.menu-tab {
+  inset-inline-end: calc(76 * var(--pixel));
+}
