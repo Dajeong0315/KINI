@@ -475,3 +475,23 @@ def test_decimal_inventory_balance_matches_postgres_json_constraint(http,db,monk
     events,pending=deduct_known_usage(Repository(db,ACCOUNT),cooking['id'],
         {'usage':[{'ingredient_id':'ingredient:bean','quantity_g':.1}]},str(uuid4()))
     assert events==[event] and not pending
+
+
+@pytest.mark.parametrize('expiry,balance', [('2000-01-01', 100), (None, 0), (None, -1)])
+def test_auto_deduction_never_uses_expired_or_nonpositive_stock(http, db, monkeypatch, expiry, balance):
+    from app.services.lg_kini_cooking_review import deduct_known_usage
+    client, headers = http
+    cooking = seed_cooking(db, client, headers)
+    db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,expires_on) '
+               'VALUES (?,?,?,?,?,?,?)', (str(uuid4()), ACCOUNT, 'ingredient:bean', '콩', balance, 'g', expiry))
+    original = db.execute
+    def execute(sql, params=()):
+        if 'pg_advisory_xact_lock' in sql:
+            return original('SELECT 1')
+        if 'apply_inventory_event' in sql:
+            raise AssertionError('unusable stock must remain unchanged')
+        return original(sql, params)
+    monkeypatch.setattr(db, 'execute', execute)
+    events, pending = deduct_known_usage(Repository(db, ACCOUNT), cooking['id'],
+        {'usage': [{'ingredient_id': 'ingredient:bean', 'quantity_g': 1}]}, str(uuid4()))
+    assert not events and pending[0]['reason'] == 'usage_or_stock_quantity_unconfirmed'

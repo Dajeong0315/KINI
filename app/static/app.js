@@ -2391,22 +2391,26 @@
   }
   function manualStockOut(item) {
     const form = node("form");
-    const quantity = field("출고 중량 (g)", { type: "number", min: 0.001, max: item.quantity_g, step: "any" });
-    const confirmed = checkbox("출고할 식재료와 중량을 확인했어요");
+    const native = window.KINI_DB_CONTRACT === 'lg_kini_v2';
+    const unit = native ? item.unit : 'g';
+    const balance = native ? item.quantity : item.quantity_g;
+    const quantity = field(`출고 수량 (${unit})`, { type: "number", min: 0.000001, max: balance, step: "any" });
+    const confirmed = checkbox("출고할 식재료와 수량을 확인했어요");
     const save = button("출고 확정", () => {}, "primary");
     save.type = "submit";
     quantity.input.required = confirmed.input.required = true;
     form.append(quantity.wrap, confirmed.wrap, save);
     form.onsubmit = (event) => {
       event.preventDefault();
+      if (!form.reportValidity() || !confirmed.input.checked) return;
       run(async () => {
-        await api.takeStockOut(item, Number(quantity.input.value));
+        await api.takeStockOut(item, Number(quantity.input.value), native ? unit : undefined);
         closeDialog();
         inventoryMessage = "출고를 반영했어요.";
         await api.inventory();
       });
     };
-    openDialog(`${formatIngredientName(item.name)} 출고`, note(`현재 ${ingredientAmount(item.quantity_g, "g", " ")}`), form);
+    openDialog(`${formatIngredientName(item.name)} 출고`, note(`현재 ${ingredientAmount(balance, unit, " ")}`), form);
   }
   function openVisionConfirmation(event, ingredient) {
     const draft = api.visionConfirmation(event.event_id);
@@ -2560,7 +2564,8 @@
           control.disabled = busy || active() || s.session.role === "viewer";
         manage.append(control);
       }
-      if (lgKini && item.unit === "g" && item.ingredient_id && item.quantity_g > 0)
+      if (item.ingredient_id && (window.KINI_DB_CONTRACT === 'lg_kini_v2' ? item.quantity > 0
+          : lgKini && item.unit === 'g' && item.quantity_g > 0))
         manage.append(button("출고", () => manualStockOut(item), "text-button"));
       actions.append(manage);
       const cells = [name, category, quantity, storage, actions];
