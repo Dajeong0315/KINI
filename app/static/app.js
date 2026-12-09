@@ -75,7 +75,9 @@
   }
   const note = (t) => node("p", t, "data-note");
   const ingredientNumber = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
-  const inventoryNumber = new Intl.NumberFormat("ko-KR", { maximumSignificantDigits: 21 });
+  const displayNumber = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 1 });
+  const signedNumber = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 1, signDisplay: "exceptZero" });
+  const formatAmount = (amount, unit) => amount == null ? "미제공" : `${displayNumber.format(amount)} ${unit}`;
   const inventoryUnits = ['g', 'kg', 'ml', 'L', '개', '알', '팩', '봉', '통', '병', '모', '장', '줄기', '송이', '쪽'];
   const smallerIngredientUnits = { kg: "g", L: "mL", l: "mL" };
   function ingredientAmount(value, unit = "g", separator = "") {
@@ -90,7 +92,10 @@
     return ingredientNumber.format(value) + suffix;
   }
   function storedInventoryAmount(item) {
-    return Number.isFinite(item.quantity) ? inventoryNumber.format(item.quantity) + (item.unit || '') : "수량 미확인";
+    if (!Number.isFinite(item.quantity)) return "수량 미확인";
+    const unit = item.unit || "";
+    const amount = displayNumber.format(item.quantity);
+    return amount === "0" && item.quantity > 0 ? `0.1${unit} 미만` : amount + unit;
   }
   const connectionLabels = {
     pending: "연동 예정", insufficient: "데이터 부족", empty: "데이터 없음",
@@ -185,7 +190,8 @@
     ["sodium_mg", "나트륨", "mg"],
   ];
   const mainNutrients = reportNutrients.filter(([key]) => ["energy_kcal", "protein_g", "sodium_mg"].includes(key));
-  function nutrition(root, n, metrics = mainNutrients, format = (amount, unit) => `${amount} ${unit}`) {
+  const unconfirmedRecipeNutrition = "식품·분량 확인 전 참고 영양값입니다. 실제 변경안 확인 후 다시 계산합니다.";
+  function nutrition(root, n, metrics = mainNutrients, format = formatAmount) {
     if (!n) {
       root.append(note("영양 정보 미제공"));
       return;
@@ -454,7 +460,7 @@
       const when = [record.meal_date, mealLabels[record.meal_type]].filter(Boolean).join(" · ");
       summary.append(node("h3", record.recipe_name || "식사"), note(when));
       for (const item of record.items) {
-        const amount = item.servings == null ? "섭취량 미기록" : `${item.servings}인분`;
+        const amount = item.servings == null ? "섭취량 미기록" : `${displayNumber.format(item.servings)}인분`;
         summary.append(note(record.meal_type === "external" ? item.member_name : `${item.member_name} · ${amount}`));
       }
       row.append(summary);
@@ -669,11 +675,11 @@
     const servings = item.servings;
     if (typeof servings === "number" && Number.isFinite(servings) && servings > 0) {
       const estimated = ["estimated", "needs_review"].includes(item.servings_status);
-      root.append(note(`전체 ${estimated ? "약 " : ""}${servings}인분${item.servings_status === "needs_review" ? " · 분량 확인 필요" : ""}`));
+      root.append(note(`전체 ${estimated ? "약 " : ""}${displayNumber.format(servings)}인분${item.servings_status === "needs_review" ? " · 분량 확인 필요" : ""}`));
     }
     const grams = item.estimated_weight_per_serving_g;
     if (item.weight_estimate_status === "estimated" && typeof grams === "number" && Number.isFinite(grams) && grams > 0) {
-      root.append(note(`1인분 예상 중량 약 ${grams.toLocaleString("ko-KR")}g`));
+      root.append(note(`1인분 예상 중량 약 ${displayNumber.format(grams)}g`));
       root.append(note(item.weight_estimate_basis === "menu_type_assumption"
         ? "메뉴 유형 기준 예측이에요. 실제 재료량과 조리 후 무게는 달라질 수 있어요."
         : "실측값이 아닌 예측값이에요. 재료와 조리 방법에 따라 달라질 수 있어요."));
@@ -841,12 +847,12 @@
       return;
     }
     const basis = ({ basis_amount, basis_unit }) =>
-      `${basis_amount}${basis_unit === "serving" ? "인분" : ` ${basis_unit}`} 기준`;
-    const bases = new Set(rows.map(basis));
-    const sharedBasis = bases.size === 1;
+      `${displayNumber.format(basis_amount)}${basis_unit === "serving" ? "인분" : ` ${basis_unit}`} 기준`;
+    const sharedBasis = rows.every(row => row.basis_amount === rows[0].basis_amount &&
+      row.basis_unit === rows[0].basis_unit);
     root.append(note(sharedBasis ? `식약처 제공 · ${basis(rows[0])}` : "식약처 제공"));
     nutrition(root, facts, metrics, (row, unit) =>
-      sharedBasis ? `${row.amount} ${unit}` : `${row.amount} ${unit} · ${basis(row)}`);
+      sharedBasis ? formatAmount(row.amount, unit) : `${formatAmount(row.amount, unit)} · ${basis(row)}`);
   }
 
   function voiceTranscriptBox(id) {
@@ -1042,7 +1048,7 @@
       appendRecipePortionEstimate(card, r);
       nutrition(card, r.nutrition_per_serving);
       if(r.can_start_cooking===false)card.append(note('알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.'));
-      if(r.nutrition_status==='unconfirmed_reference_scenario')card.append(note('식품·분량 확인 전 참고 영양값입니다. 실제 변경안 확인 후 다시 계산합니다.'));
+      if (r.nutrition_status === "unconfirmed_reference_scenario") card.append(note(unconfirmedRecipeNutrition));
       if (!lgKini && r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
         stopMenuVoice();
@@ -1168,6 +1174,7 @@
 
   function recipe(root, inDialog = false) {
     const r = selectedRecipe();
+    const revised = globalThis.KINI_DB_CONTRACT === "lg_kini_v2";
     if (!inDialog) heading(root, r?.name || "추천 메뉴를 먼저 선택하세요", "조리 시작 전 재료·품질을 확인하세요.");
     if (!r) {
       root.append(button("추천으로 이동", () => go("recommend")));
@@ -1183,19 +1190,28 @@
     const renderNutrition = (confirmedFacts, servings) => {
       const facts = confirmedFacts ?? r.nutrition_per_serving;
       nutritionSummary.replaceChildren(note(confirmedFacts ? "확정한 조리안 · 1인분 영양" : "원본 레시피 · 1인분 영양"));
-      nutrition(nutritionSummary, facts, mainNutrients, (amount, unit) => `${reportNumber.format(amount)} ${unit}`);
+      nutrition(nutritionSummary, facts, mainNutrients);
       if (confirmedFacts && servings > 1) {
         const totals = mainNutrients.map(([key, label, unit]) =>
-          `${label} ${facts[key] == null ? "미제공" : `${reportNumber.format(facts[key] * servings)} ${unit}`}`);
-        nutritionSummary.append(note([`전체 ${reportNumber.format(servings)}인분`, ...totals].join(" · ")));
+          `${label} ${formatAmount(facts[key] == null ? null : facts[key] * servings, unit)}`);
+        nutritionSummary.append(note([`전체 ${displayNumber.format(servings)}인분`, ...totals].join(" · ")));
       }
     };
     const savedPreparation = s.preCooking?.recipeId === r.recipe_id ? s.preCooking : null;
     renderNutrition(savedPreparation?.nutritionPerServing, savedPreparation?.preparationConfirmation?.planned_servings);
     p.append(nutritionSummary);
-    if (globalThis.KINI_DB_CONTRACT !== "lg_kini_v2") mealAssistance(p, {recipe_id:r.recipe_id});
+    if (!revised) mealAssistance(p, {recipe_id:r.recipe_id});
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
-    quality(p, r);
+    if (revised) {
+      if (r.nutrition_status === "unconfirmed_reference_scenario") p.append(note(unconfirmedRecipeNutrition));
+      const hasAllergies = s.household?.members?.some(member =>
+        s.selected.includes(member.id) && Array.isArray(member.allergies) &&
+        member.allergies.some(allergy => typeof allergy === "string" && allergy.trim()));
+      if (hasAllergies && r.can_start_cooking !== false)
+        p.append(note("실제 사용할 제품의 알레르기 성분표와 교차접촉 표시를 확인해 주세요."));
+    } else {
+      quality(p, r);
+    }
     const stepsButton = button("조리 순서 확인", async () => {
       const view = current;
       let result;
@@ -1225,8 +1241,8 @@
       preCookingReplacement(p, r, inDialog);
       return;
     }
-    const preparationReady=globalThis.KINI_DB_CONTRACT !== 'lg_kini_v2' || Boolean(s.preCooking?.recipeId===r.recipe_id && s.preCooking.preparationToken);
-    if(globalThis.KINI_DB_CONTRACT==='lg_kini_v2') {
+    const preparationReady = !revised || Boolean(s.preCooking?.recipeId === r.recipe_id && s.preCooking.preparationToken);
+    if (revised) {
       const preparation=node('div');
       p.append(button('재료·인분 확인하기',()=>run(async()=>{
         await showRecipePreparation(preparation, r.recipe_id, {onConfirm: result => {
@@ -1406,7 +1422,7 @@
   }
   function showConfirmedReplacement(candidates,recipe,plan,inDialog) {
               const detail=node("div");
-              detail.append(node("h3","변경된 재료와 조리법"),note(`${plan.planned_servings}인분`));
+              detail.append(node("h3","변경된 재료와 조리법"),note(`${displayNumber.format(plan.planned_servings)}인분`));
               for(const row of plan.ingredients) detail.append(note(`${row.name} · ${ingredientAmount(row.quantity_g)}`));
               detail.append(recipeStepList(plan.steps));
               const confirmed=checkbox("변경된 재료·분량·조리법과 실제 제품 성분을 확인했습니다");
@@ -1475,10 +1491,10 @@
         const instruction = action.delta_g > 0 ? '더 담기' : '덜 사용하기';
         return `${ingredientName} ${ingredientAmount(Math.abs(action.delta_g))} ${instruction}`;
       }
-      if (Number.isFinite(action.portion_multiplier)) return `${action.portion_multiplier}인분 담기`;
+      if (Number.isFinite(action.portion_multiplier)) return `${displayNumber.format(action.portion_multiplier)}인분 담기`;
     }
     const quantity = action.delta_g == null ? '' : ` ${action.delta_g > 0 ? '+' : ''}${ingredientAmount(action.delta_g)}`;
-    const portion = action.portion_multiplier == null ? '' : ` · 기준 1인분의 ${action.portion_multiplier}배`;
+    const portion = action.portion_multiplier == null ? '' : ` · 기준 1인분의 ${displayNumber.format(action.portion_multiplier)}배`;
     return `${action.label}${ingredientName ? ' · ' + ingredientName : ''}${quantity}${portion}`;
   }
 
@@ -1486,7 +1502,7 @@
     const changedMetrics = nutrients.filter(([key]) => Number.isFinite(changes?.[key]) && changes[key] !== 0);
     if (!changedMetrics.length) return;
     card.append(note('예상 영양 변화'));
-    nutrition(card, changes, changedMetrics, (amount, unit) => `${amount > 0 ? '+' : ''}${amount} ${unit}`);
+    nutrition(card, changes, changedMetrics, (amount, unit) => `${signedNumber.format(amount)} ${unit}`);
   }
 
   function mealAssistance(root, reference) {
@@ -1851,7 +1867,7 @@
       renderPublicCookingIngredients(p, guide);
       return;
     }
-    p.append(badge(c.planned_servings == null ? "계획 인분 미제공" : `계획 ${c.planned_servings}인분`, "positive"));
+    p.append(badge(c.planned_servings == null ? "계획 인분 미제공" : `계획 ${displayNumber.format(c.planned_servings)}인분`, "positive"));
     quality(p, c);
     for (const advice of r?.cooking_guidance || []) p.append(note(advice.message));
     p.append(note("서버 계산 1인분 영양"));
@@ -1894,8 +1910,11 @@
           choicesPanel.append(note(choices.message));
           for (const candidate of choices.candidates || []) {
             const card = node("section"), delta = candidate.nutrition_change_per_serving;
+            const summary = reportNutrients
+              .filter(([key]) => ["protein_g", "carbohydrate_g", "sodium_mg"].includes(key))
+              .map(([key, label, unit]) => `${label} ${delta[key] == null ? "미제공" : signedNumber.format(delta[key]) + unit}`);
             card.append(node("h4", `${formatIngredientName(candidate.name)} · 총 ${ingredientAmount(candidate.quantity_g)}`),
-              note(`대체 후 1인분 변화: 단백질 ${delta.protein_g > 0 ? "+" : ""}${delta.protein_g}g, 탄수화물 ${delta.carbohydrate_g > 0 ? "+" : ""}${delta.carbohydrate_g}g, 나트륨 ${delta.sodium_mg > 0 ? "+" : ""}${delta.sodium_mg}mg`),
+              note(`대체 후 1인분 변화: ${summary.join(", ")}`),
               note("검토된 조리 용도와 분량의 후보입니다. 제품 성분과 알레르기 표시를 확인하세요. 당류는 영양정보 반영 대기입니다."));
             const detail = node("details");
             detail.append(node("summary", "같은 100g 기준으로 비교"), node("p", "기존 재료"));
@@ -1973,7 +1992,7 @@
     }
     const p = panel(root, "사용량과 섭취량 확인");
     const planned = s.cooking.planned_servings;
-    p.append(badge(planned == null ? "계획 인분 미제공" : `계획 ${planned}인분`, "positive"),
+    p.append(badge(planned == null ? "계획 인분 미제공" : `계획 ${displayNumber.format(planned)}인분`, "positive"),
       node("h3", "이번 조리에 사용한 총량"));
     for (const i of s.cooking.ingredients)
       p.append(
@@ -2206,7 +2225,7 @@
           perUnit.input.value===cap.per_unit && source.input.value===cap.source;
         if (capacity.input.value.trim() && !sameSavedCapacity) body.package_capacity=packageInput();
         const result=await api.previewUsage(item.id,body), c=result.conversion;
-        output.replaceChildren(note(`입력한 사용량: ${c.original_quantity}${c.original_unit}`));
+        output.replaceChildren(note(`입력한 사용량: ${displayNumber.format(c.original_quantity)}${c.original_unit}`));
         if (c.quantity!=null) output.append(note(`${c.quantity_status==='EXACT'?'':'약 '}${ingredientAmount(c.quantity, c.unit)} · ${
           {EXACT:'확인된 수량',USER_ESTIMATED:'사용자 추정량',SYSTEM_ESTIMATED:'일반 환산표 추정량'}[c.quantity_status]}`));
         if (c.warning) output.append(note(c.warning));
@@ -2663,8 +2682,6 @@
       return reloadReports();
     });
   }
-  const reportNumber = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
-
   function intakeTrack(amount, maximum, minimum = null) {
     const track = node("span", undefined, "nutrition-track");
     track.setAttribute("aria-hidden", "true");
@@ -2685,21 +2702,21 @@
     const energy = report.nutrition_totals.energy_kcal;
     const hasEnergy = stored && Number.isFinite(energy);
     const hasTarget = Number.isFinite(target) && target > 0;
-    const goal = hasTarget ? `목표 ${reportNumber.format(target)} kcal` : "목표 미설정";
+    const goal = hasTarget ? `목표 ${formatAmount(target, "kcal")}` : "목표 미설정";
     let value;
     if (!stored) {
       value = hasTarget ? `저장된 식사 없음 · ${goal}` : "저장된 식사 없음";
     } else if (!hasEnergy) {
       value = `열량 미제공 · ${goal}`;
     } else if (!hasTarget) {
-      value = `${reportNumber.format(energy)} kcal · ${goal}`;
+      value = `${formatAmount(energy, "kcal")} · ${goal}`;
     } else if (!comparable) {
-      value = `${reportNumber.format(energy)} kcal · 일부 열량 미제공`;
+      value = `${formatAmount(energy, "kcal")} · 일부 열량 미제공`;
     } else {
       const ratio = energy / target;
       const comparison = energy > target
-        ? `${reportNumber.format(energy - target)} kcal 초과` : `${Math.round(ratio * 100)}%`;
-      value = `${reportNumber.format(energy)} / ${reportNumber.format(target)} kcal · ${comparison}`;
+        ? `${formatAmount(energy - target, "kcal")} 초과` : `${Math.round(ratio * 100)}%`;
+      value = `${displayNumber.format(energy)} / ${formatAmount(target, "kcal")} · ${comparison}`;
     }
     row.append(label, intakeTrack(hasEnergy && comparable ? energy : null, target), node("span", value, "energy-value"));
     return row;
@@ -2742,7 +2759,7 @@
       const body = node("tbody"), row = node("tr"), name = node("th", label), criterion = node("td");
       name.scope = "row";
       const consumed = totals?.[key];
-      const intake = node("td", consumed == null ? (totals ? "미제공" : "—") : `${reportNumber.format(consumed)} ${unit}`);
+      const intake = node("td", totals ? formatAmount(consumed, unit) : "—");
       const target = (comparison ? comparison.targets : person.targets)?.[key];
       const range = (comparison ? comparison.target_ranges : person.target_ranges)?.[key];
       const source = person.target_sources?.[key];
@@ -2752,8 +2769,8 @@
       body.append(row);
       if (maximum > 0) {
         const amount = range
-          ? `${reportNumber.format(minimum)}–${reportNumber.format(maximum)}`
-          : reportNumber.format(maximum);
+          ? `${displayNumber.format(minimum)}–${displayNumber.format(maximum)}`
+          : displayNumber.format(maximum);
         const rangeLabel = key === "protein_g" ? "계획 범위" : "적정 범위";
         const kind = range ? rangeLabel : {
           sodium_mg: "관리 기준",
@@ -2850,7 +2867,7 @@
         const comparisonLabel = member.meal_comparison && state === "below" ? ["기준 미만", "warning"] : undefined;
         cell.append(badge(...(energyLabel ?? comparisonLabel ?? balanceLabels[state] ?? balanceLabels.partial)));
         const amount = member.nutrition_totals[key];
-        if (member.meal_record_count && amount != null) cell.append(note(`${amount} ${unit}`));
+        if (member.meal_record_count && amount != null) cell.append(note(formatAmount(amount, unit)));
         row.append(cell);
       }
       tbody.append(row);
@@ -2875,7 +2892,7 @@
     card.append(node("h3", candidate.name));
     if (candidate.data_quality === "demo_data") card.append(badge("예시 데이터"));
     const { protein_g, sodium_mg } = candidate.nutrition_per_serving;
-    card.append(note(`1인분 단백질 ${protein_g} g · 나트륨 ${sodium_mg} mg`));
+    card.append(note(`1인분 단백질 ${formatAmount(protein_g, "g")} · 나트륨 ${formatAmount(sodium_mg, "mg")}`));
   }
 
   function familyMealCaption(record) {
@@ -2892,7 +2909,7 @@
       for (const item of record.items) {
         const portion = item.portion;
         const amount = portion
-          ? `${portion.amount}${portion.unit === "ml" ? "mL" : portion.unit}${portion.source === "estimated" ? " (추정)" : ""}`
+          ? `${displayNumber.format(portion.amount)}${portion.unit === "ml" ? "mL" : portion.unit}${portion.source === "estimated" ? " (추정)" : ""}`
           : "먹은 양 미기록";
         detail.append(note(`${item.member_name} · ${amount}`));
       }
@@ -2912,7 +2929,7 @@
       confirmed_cooking_plan_adjusted: "확정한 조리안 영양값에 재료 변경 반영",
     };
     for (const item of record.items) {
-      const serving = item.servings == null ? "섭취량 미기록" : `${item.servings}인분`;
+      const serving = item.servings == null ? "섭취량 미기록" : `${displayNumber.format(item.servings)}인분`;
       const basis = nutritionSourceNotes[item.estimate?.nutrition_source];
       detail.append(note([item.member_name, serving, basis].filter(Boolean).join(" · ")));
     }
@@ -3096,8 +3113,8 @@
               return amount ? `${person.name} ${amount.amount}${unit()}${amount.source === "estimated" ? " (추정)" : ""}`
                 : `${person.name} 양 미기록`;
             }).join(" · ");
-        const kcal = reportNumber.format(food.nutrition.energy_kcal * totalAmount / food.basis_amount);
-        estimate.textContent = `${quantities} · 열량 추정 합계 ${kcal} kcal`;
+        const kcal = food.nutrition.energy_kcal * totalAmount / food.basis_amount;
+        estimate.textContent = `${quantities} · 열량 추정 합계 ${formatAmount(kcal, "kcal")}`;
       }
     }
 
@@ -3167,7 +3184,7 @@
         candidates.input.append(empty);
         for (const [index, item] of options.entries()) {
           const label = [item.name, item.category,
-            `${item.basis_amount}${item.basis_unit === "ml" ? "mL" : item.basis_unit}당 ${item.nutrition.energy_kcal} kcal`];
+            `${displayNumber.format(item.basis_amount)}${item.basis_unit === "ml" ? "mL" : item.basis_unit}당 ${formatAmount(item.nutrition.energy_kcal, "kcal")}`];
           const option = node("option", label.filter(Boolean).join(" · "));
           option.value = String(index);
           candidates.input.append(option);
@@ -3177,7 +3194,7 @@
         candidates.wrap.hidden = !reply.nutrition_storage_available || options.length === 0 || (options.length === 1 && !!food);
         status.textContent = !options.length ? "식품 영양 DB에서 이 메뉴를 찾지 못했어요."
           : !reply.nutrition_storage_available ? "외식 영양 저장소가 준비되면 먹은 양을 저장할 수 있어요."
-          : food ? `영양 기준 · ${food.name} · ${food.basis_amount}${unit()}당 ${food.nutrition.energy_kcal} kcal`
+          : food ? `영양 기준 · ${food.name} · ${displayNumber.format(food.basis_amount)}${unit()}당 ${formatAmount(food.nutrition.energy_kcal, "kcal")}`
           : "먹은 음식과 가까운 영양 기준을 선택해 주세요.";
         if (food && !suggested) amounts.open = true;
         showAmounts();
@@ -3380,8 +3397,8 @@
         const item = needs.nutrients[key];
         if (!item) continue;
         const source = { kdri_table: "연령·성별 기준표", kdri_formula: "개인 프로필 계산", configured: "설정된 목표", demo: "데모값", kini_amdr_planning: "개인 목표에 따른 계획 범위" }[item.target_source] || "근거 미확인";
-        const amount = item.remaining_range ? `${item.remaining_range.min}~${item.remaining_range.max} ${unit}` :
-          item.remaining == null ? "확인할 기록 또는 목표가 부족해요" : `${item.remaining} ${unit}`;
+        const amount = item.remaining_range ? `${displayNumber.format(item.remaining_range.min)}~${formatAmount(item.remaining_range.max, unit)}` :
+          item.remaining == null ? "확인할 기록 또는 목표가 부족해요" : formatAmount(item.remaining, unit);
         const kind = key === 'sodium_mg' ? '남은 관리 예산' : item.target_range ? '기록 기준 남은 계획 범위' : '기록 기준 보완 필요량';
         supplement.append(note(`${label} ${kind}: ${amount} · ${source}`));
       }
@@ -3550,7 +3567,7 @@
           for (const [name, label, unit] of reportNutrients) {
             const amount = goals.targets[name], bounds = goals.target_ranges[name];
             if (amount == null && !bounds) continue;
-            const value = bounds ? `${reportNumber.format(bounds.min)}–${reportNumber.format(bounds.max)}` : reportNumber.format(amount);
+            const value = bounds ? `${displayNumber.format(bounds.min)}–${displayNumber.format(bounds.max)}` : displayNumber.format(amount);
             const item = node("div");
             item.append(node("dt", label), node("dd", `${value} ${unit}`));
             grid.append(item);
@@ -3642,8 +3659,8 @@
       const preferences = member.preferences || [];
       const constraints = member.constraints || [];
       details.append(
-        node("dt", "키"), node("dd", member.height_cm == null ? "미입력" : `${member.height_cm} cm`),
-        node("dt", "몸무게"), node("dd", member.weight_kg == null ? "미입력" : `${member.weight_kg} kg`),
+        node("dt", "키"), node("dd", member.height_cm == null ? "미입력" : formatAmount(member.height_cm, "cm")),
+        node("dt", "몸무게"), node("dd", member.weight_kg == null ? "미입력" : formatAmount(member.weight_kg, "kg")),
       );
       if (s.household.activity_level_supported === true) {
         const activityName = activityLevels[member.activity_level]?.[0] || "미설정";
@@ -3658,7 +3675,7 @@
       details.append(
         node("dt", "알레르기"), node("dd", allergySummary),
         node("dt", "건강 및 식단"), node("dd", constraints.map(condition => condition.kind === "meal_sodium_max_mg"
-          ? `한 끼 나트륨 최대 ${condition.value} mg` : condition.kind === "excluded_ingredient" ? `제외 재료 ${condition.value}` : "설정 있음").join(" · ") || "미설정"),
+          ? `한 끼 나트륨 최대 ${formatAmount(condition.value, "mg")}` : condition.kind === "excluded_ingredient" ? `제외 재료 ${condition.value}` : "설정 있음").join(" · ") || "미설정"),
         node("dt", "음식 취향"), node("dd", preferences.map(option => `${option.kind === "dislike" ? "비선호 " : ""}${preferenceLabels[option.value] || option.value}`).join(" · ") || "미설정"),
       );
       const actions = node("div", undefined, "button-row");

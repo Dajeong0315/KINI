@@ -814,7 +814,11 @@
       const result=await request(`/api/recommendations/${scope.requestId}/preparation`,{
         recipe_id:recipeId,...body,
         ...(target === 'alternative' && state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken
-          ? {preparation_token:state.preCooking.preparationToken}: {})},true);
+          ? {preparation_token:state.preCooking.preparationToken}: {})},true).catch(error => {
+        if (error.code === 'deadline_exceeded' || error.code === 'request_timeout')
+          throw new APIError('재료·인분 확인 시간이 초과됐어요. 다시 시도해 주세요.', error.status, {code: error.code});
+        throw error;
+      });
       scope.check();
       if (body.action === 'confirm' && result.status === 'preparation_confirmed' && target === 'source') {
         const confirmation = body.confirmation;
@@ -1103,6 +1107,10 @@
         state.cookingDialogue = result.state;
         state.cookingIngredientLabels = result.ingredient_labels || {};
         return result;
+      } catch (error) {
+        if (error.code === 'deadline_exceeded' || error.code === 'request_timeout')
+          throw new APIError('조리 화면의 응답 시간이 초과됐어요. 다시 눌러 주세요.', error.status, {code:error.code});
+        throw error;
       } finally { dialogueBusy = false; }
     }
     async function saveCookingReview() {

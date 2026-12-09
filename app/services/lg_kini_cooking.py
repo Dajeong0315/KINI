@@ -547,7 +547,7 @@ def complete(repo,identifier,data):
     return {'record_id':sorted(record_ids)[0],'record_ids':sorted(record_ids),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
 
 
-def dialogue_context(repo,draft):
+def dialogue_context(repo,draft,*,ingredient_catalog=None):
     from .family_meals import known_food_conflict
     r=next((r for r in repo.recipes() if r['id']==draft['recipe_id']),None)
     if not r: raise ValueError('현재 레시피를 다시 확인해 주세요.')
@@ -555,7 +555,9 @@ def dialogue_context(repo,draft):
     lines = cooking_ingredient_lines(draft)
     ingredients=[{'ingredient_id':i['ingredient_id'],'name':i['name'],'aliases':[i['name']]} for i in lines if i.get('ingredient_id') and i.get('name')]
     units={i['ingredient_id']:[] for i in ingredients}
-    for item in repo.inventory():
+    if ingredient_catalog is None:
+        ingredient_catalog = repo.ingredients(include_images=False)
+    for item in repo.inventory(ingredient_catalog=ingredient_catalog):
         if item.get('ingredient_id') in units and item['unit'] in {'개','모','통','봉','팩','장','알','송이','줄기','쪽'}:
             units[item['ingredient_id']].append(item['unit'])
     blocked=[i['ingredient_id'] for i in ingredients if any(known_food_conflict(repo.db,p,[i['name']],i['ingredient_id']) or p['constraints'] for p in people)]

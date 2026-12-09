@@ -443,7 +443,15 @@ def test_preparation_snapshot_ignores_catalog_image_bytes(setup, db):
     db.execute('ALTER TABLE public.ingredients ADD COLUMN image_bytes BLOB')
     ingredient = 'ingredient:rice'
     db.execute('UPDATE public.ingredients SET image_bytes=? WHERE id=?', (b'first image', ingredient))
-    _, first = preparation(setup)
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        _, first = preparation(setup)
+    finally:
+        db.connection.set_trace_callback(None)
+    assert [query for query in queries if 'FROM public.ingredients ORDER BY id' in query] == [
+        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients ORDER BY id',
+    ]
 
     db.execute('UPDATE public.ingredients SET image_bytes=? WHERE id=?', (b'replacement image', ingredient))
     _, second = preparation(setup)

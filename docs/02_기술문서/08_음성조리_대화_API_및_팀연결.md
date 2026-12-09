@@ -74,6 +74,8 @@
 
 응답은 기존 `answer/state/audio`와 `review_rows/ingredient_labels/requires_confirmation`을 반환한다. `complete`는 `effect: "review_usage"`, 명시 확인은 `effect: "save_cooking_review"`이며 **둘 다 대화 endpoint 자체의 저장 성공이 아니다**(`persisted:false`). 질문·제안은 변경 초안(capture)을 변경하지 않고, 변경에는 짧게 답한다. 최근 발화 문맥은 API-CINT-CONTEXT-01에 따라 갱신할 수 있다. 알레르기 판단은 `known_food_conflict` 로컬 규칙을 사용한다. 답변 근거가 부족하면 조리법 확인을 안내하며, guidance의 LLM은 기존 승인 단계 선택 범위를 사용하고, change_tracking의 추가 의미 해석은 AI-CINT-CONTEXT-02의 제한을 따른다.
 
+변경 기록 대화의 재고 단위와 재료 이름은 사진을 제외한 동일한 재료 카탈로그를 참조한다. 조리 화면에서 대화 요청이 시간 초과되면 다시 시도할 수 있도록 안내하고, 마지막으로 받은 변경 초안은 유지한다.
+
 ## API-CINT-IMPL-02 · 조리 요약 저장
 
 상위: UC-CINT-01-C/F/G, AI-CINT-09~10, NFR-032. `POST /api/cooking-sessions/{uuid}/review`:
@@ -356,7 +358,7 @@ state는 **브라우저 메모리의 미확정 초안**이다. 신뢰할 수 있
 | API-PREP-05 | 후보 API에 선택 `preparation_token`; preview에 선택 `preparation_token`, `alternative_preparation_token` | 미확정이면 `preparation_required`, `source_preparation`/`alternative_preparation`. 확인 완료일 때만 최종 구성·알레르기·조건·영양을 재검증해 confirmation token 발급. |
 | API-PREP-06 | 기존 조리 생성: `recommendation_request_id`, `recipe_id`, `confirmed:true`, `preparation_token` 또는 `confirmation_token` 하나 | 전자는 원본 메뉴 시작, 후자는 검증된 대체안 시작. 두 토큰 동시 입력 거부. 프로필/레시피/재고/release 변경 무효화. 동일 토큰 재요청은 기존 세션 반환. |
 
-API-PREP-02의 확인 스냅샷에는 식자재 연결과 영양값을 포함하며, 식자재 사진의 바이너리 데이터는 제외한다.
+API-PREP-02의 확인 스냅샷은 식자재 연결과 영양값을 포함한다. 식자재 조회는 사진 원본을 읽는 대신 판단에 필요한 항목을 읽어 같은 요청의 재고 판정에 재사용한다. 재료·인분 요청이 제한 시간을 넘으면 해당 단계의 재시도 안내를 표시한다.
 
 API-PREP-02에서 원본 확인 화면을 다시 열면 현재 데이터로 새 확인 양식을 만든다. 화면은 이전 인분을 표시하고 스냅샷이 일치하면 이전 사용량과 식품 선택을 복원한다. 다시 확인하면 새 토큰이 발급되며, 대체안 검증과 조리 시작에는 유효한 확인 토큰을 사용한다.
 
