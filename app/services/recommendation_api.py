@@ -31,7 +31,7 @@ api=Blueprint('recommendations',__name__)
 def postgres_supported_routes():
     # Do not expose private tables through legacy routes whose PostgreSQL
     # persistence/authorization has not been migrated and verified yet.
-    supported = {'privacy_capabilities', 'demo', 'get_members', 'create_recommendation',
+    supported = {'privacy_capabilities', 'demo', 'get_members', 'create_recommendation', 'dialogue_consent_update',
                  'get_recommendation', 'add_feedback', 'data_releases', 'data_release', 'data_quality_summary',
                  'create_session', 'cooking_create', 'cooking_get', 'cooking_change', 'cooking_complete',
                  'inventory_normalize', 'ingredient_search', 'cooking_question',
@@ -531,13 +531,20 @@ def refine_recommendation():
             return jsonify(error='추천 요청을 찾을 수 없습니다.'), 404
         authorize(db, token.strip(), household_id=row['household_id'])
         conditions = pending_base(json.loads(row['request_json']), obj.pending_conditions)
-    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and not obj.external_dialogue_consent:
+    stored_consent = False
+    if os.getenv('KINI_DB_CONTRACT') == 'lg_kini_v2':
+        from .lg_kini_api import dialogue_consent
+        with closing(open_db()) as consent_db:
+            account_row = consent_db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (row['household_id'],)).fetchone()
+        stored_consent = dialogue_consent(dict(account_row) if account_row else {})
+    effective_consent = obj.external_dialogue_consent or stored_consent
+    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and not effective_consent:
         return jsonify(code='dialogue_consent_required',error='대화 텍스트의 OpenAI 전달 안내를 확인하고 동의해 주세요.'),403
     try:
         result = refine(conditions, obj.text, prior_turns=obj.prior_turns,
             parser=current_app.config.get('B_REFINEMENT_PARSER'),prior_answers=obj.prior_answers,
             source_conditions=json.loads(row['request_json']),proposal_ready=obj.pending_conditions is not None,
-            awaiting_clarification=obj.awaiting_clarification,external_dialogue_consent=obj.external_dialogue_consent)
+            awaiting_clarification=obj.awaiting_clarification,external_dialogue_consent=effective_consent)
     except Exception:
         return jsonify(status='refinement_unavailable',
             message='조건을 해석하지 못했습니다. 기존 메뉴와 조건은 유지됩니다. 다시 말하거나 추천 조건을 직접 수정해 주세요.'), 503

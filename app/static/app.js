@@ -959,7 +959,7 @@
       return;
     }
     if (window.KINI_EXTERNAL_DIALOGUE && !s.externalDialogueConsent) {
-      menuVoice.message='아래 대화 텍스트 전달 안내를 확인하고 동의해 주세요.';updateMenuVoice();return;
+      menuVoice.message='가족 관리의 AI 문맥 해석 동의를 먼저 설정해 주세요.';updateMenuVoice();return;
     }
     const transport = window.KiniMenuVoiceApi;
     menuVoice.message = "";
@@ -1137,10 +1137,9 @@
     const box = panel(root, "KINI와 이야기하며 메뉴 바꾸기");
     if (window.KINI_EXTERNAL_DIALOGUE) {
       box.append(note('말씀하거나 입력한 문장, 최근 대화와 추천 조건을 OpenAI에 전달해 의도를 해석합니다. 원본 음성과 DB의 가족 프로필은 첨부하지 않지만, 직접 말씀한 개인정보는 텍스트에 포함될 수 있어요.'));
-      const consent=checkbox('대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다');
-      consent.input.checked=s.externalDialogueConsent;
-      consent.input.onchange=()=>{stopMenuVoice({preserveDialogue:true});api.setDialogueConsent(consent.input.checked);render();};
-      box.append(consent.wrap);
+      box.append(note(s.externalDialogueConsent
+        ? '프로필에서 저장한 AI 문맥 해석 동의를 사용합니다.'
+        : '사용하려면 가족 관리에서 AI 문맥 해석 동의를 먼저 설정해 주세요.'));
     }
     if (window.KINI_VOICE_TEXT_STORAGE) {
       box.append(note('대화 저장을 시작하면 입력·인식 문장, KINI 답변과 조건 변경안이 30일 보관됩니다. 원본 음성은 저장하지 않아요. 대화 삭제는 확정 추천을 삭제하지 않으며, 새로고침하면 미확정 변경안은 자동 복구되지 않아요.'));
@@ -3792,6 +3791,20 @@
     const add = button("+ 구성원 추가", openMemberForm, "primary");
     add.disabled = busy || active() || s.session.role === "viewer";
     heading(root, "가족 관리", `${s.household.name}의 구성원과 식사 조건을 확인하세요.`, add);
+    if (window.KINI_EXTERNAL_DIALOGUE) {
+      const privacy = panel(root, "AI 문맥 해석 동의");
+      privacy.append(note("음성 인식 결과의 텍스트만 OpenAI에 보내 조리 조건을 해석합니다. 원본 음성과 가족 프로필은 보내지 않으며, 직접 말한 문장에 개인정보가 들어가면 그 텍스트는 전송될 수 있어요."));
+      const consent = checkbox("대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다");
+      consent.input.checked = Boolean(s.externalDialogueConsent);
+      consent.input.disabled = busy || active() || s.session.role === "viewer";
+      consent.input.onchange = () => run(async () => {
+        const granted = consent.input.checked;
+        await api.setDialogueConsent(granted);
+        familyMessage = granted ? "AI 문맥 해석 동의를 저장했습니다." : "AI 문맥 해석 동의를 철회했습니다.";
+      });
+      privacy.append(consent.wrap, note("프로필에서 한 번 설정하면 추천할 때마다 다시 묻지 않습니다. 언제든 이 화면에서 철회할 수 있습니다."));
+      root.append(privacy);
+    }
     if (familyMessage) {
       const message = node("p", familyMessage, "inline-success");
       message.setAttribute("role", "status");

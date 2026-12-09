@@ -85,6 +85,12 @@ def local_intent(text, conditions, prior_turns, context=None):
     if provider=='openai':
         if context.get('external_dialogue_consent') is not True:
             raise PermissionError('dialogue_consent_required')
+        from .ai.dialogue_privacy import sanitize
+        data['text'] = sanitize(data['text'])
+        data['dialogue'] = [
+            {'user': sanitize(turn['user']), 'assistant': sanitize(turn['assistant']) if turn['assistant'] else ''}
+            for turn in data['dialogue']
+        ]
         from .ai.langchain_ranker import LangChainRanker
         parsed,_=LangChainRanker()._invoke(data,RefinementIntent,DIALOGUE_POLICY,
             max_output_tokens=1536,timeout_seconds=15,
