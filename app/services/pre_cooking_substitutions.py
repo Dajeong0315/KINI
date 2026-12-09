@@ -130,13 +130,13 @@ def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, 
     if not count or not 0 < count <= 80: raise ValueError('조리 인분을 확인해 주세요.')
     if not allow_pending and not preparation_token and (not recipe['servings'] or not recipe['ingredients'] or recipe.get('servings_status') in {'estimated', 'needs_review'}):
         raise ValueError('확인된 레시피 인분과 중량이 필요합니다.')
-    ingredients = repo.ingredients()
+    ingredients = repo.ingredients(include_images=False)
     if not allow_pending and not preparation_token and any(i.get('ingredient_id') not in ingredients or i.get('quantity_g') is None for i in recipe['ingredients']):
         raise ValueError('재료별 식품 연결과 실제 중량을 먼저 확인해 주세요.')
-    stock = repo.inventory()
+    stock = repo.inventory(ingredient_catalog=ingredients)
     scope = fingerprint([repo.account_id, request_id, recipe, people, count,
                          recommendation['conditions'], ingredients, stock, repo.release(), policy_version()])
-    ctx = {'recommendation': recommendation, 'recipe': recipe, 'raw_recipe':recipe, 'people': people,
+    ctx = {'recommendation': recommendation, 'candidate': candidate, 'recipe': recipe, 'raw_recipe':recipe, 'people': people,
            'servings': count, 'ingredients': ingredients, 'stock': stock, 'scope': scope, 'base_scope': scope, 'recipes': recipes,
            'preparation_token': preparation_token, 'allow_pending': allow_pending}
     from .pre_cooking_preparation import propose, apply_token, name_index
@@ -182,16 +182,19 @@ def validate_final(repo, ctx, recipe):
     if not conditions.get('purchase_allowed') and stock_for(
             recipe, ctx['stock'], ctx['servings'], storage_catalog=ctx['ingredients'])['status'] != 'complete':
         raise ValueError('구매 불가 조건을 충족하지 못합니다. 재고 또는 추천 조건을 확인해 주세요.')
-    from .lg_kini_cooking import cooking_nutrition
+    from .lg_kini_cooking import CookingWeightError
+    from .pre_cooking_preparation import prepared_nutrition_per_serving
     scaled = [{**i, 'quantity_g': i['quantity_g'] * ctx['servings'] / recipe['servings']} for i in recipe['ingredients']]
-    nutrition, _ = cooking_nutrition(
-        repo, {'ingredients': scaled, 'planned_servings': ctx['servings']}, ingredient_catalog=catalog)
-    if any(nutrition[n] is None for n in WEEK_NUTRIENTS[:5]):
+    nutrition = prepared_nutrition_per_serving(repo, recipe, ctx['ingredients'])
+    pending = {n for n in WEEK_NUTRIENTS[:5] if nutrition[n] is None}
+    if pending and not (recipe.get('_water_sodium_unknown') and pending == {'sodium_mg'}):
         raise ValueError('영양 DB와 확인된 분량으로 계산할 수 없습니다.')
     for p in ctx['people']:
         for c in p['constraints']:
             if c['kind'] == 'excluded_ingredient': continue
             limit = number(c.get('value'))
+            if c['kind'] == 'meal_sodium_max_mg' and nutrition['sodium_mg'] is None:
+                raise CookingWeightError('물의 나트륨 값이 없어 등록한 나트륨 제한을 확인할 수 없어요.')
             if c['kind'] != 'meal_sodium_max_mg' or not limit or nutrition['sodium_mg'] > limit:
                 raise ValueError('변경안이 등록된 영양 제한을 충족하지 못합니다.')
     from .recipe_adaptation import check_composition
@@ -730,7 +733,7 @@ def effective_steps(draft):
 
 
 def effective_catalog(repo, draft):
-    catalog = dict(repo.ingredients())
+    catalog = repo.ingredients(include_images=False)
     plan = stored_plan(draft)
     if plan:
         for iid,snapshot in plan.get('food_catalog_snapshots',{}).items():

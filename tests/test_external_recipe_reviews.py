@@ -61,7 +61,9 @@ def test_reviewed_external_recipe_uses_same_preview_start_and_replay_guards(setu
     assert started.json['steps']==plan.json['steps']
     assert client.post('/api/cooking-sessions',json=body,headers=headers).json['id']==started.json['id']
     from app.services.pre_cooking_substitutions import stored_plan
-    evidence=stored_plan(started.json)['evidence']
+    ingredients = json.loads(db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?',
+                                        (started.json['id'],)).fetchone()[0])
+    evidence = stored_plan({'ingredients': ingredients})['evidence']
     assert evidence['assessment_origin']=='human_reviewed'
     assert evidence['portion_method_evidence']['recipe_ref']['source']=='human_reviewed_external_recipe'
 

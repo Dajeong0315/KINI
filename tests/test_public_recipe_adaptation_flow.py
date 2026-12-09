@@ -35,8 +35,9 @@ def public_case(http,db,monkeypatch):
     db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',('declared',json.dumps(['새우'])))
     result=client.post('/api/recommendations',json=request_conditions(),headers=headers)
     assert result.status_code==201,result.json
-    assert result.json.get('status')=='recommendations_available',result.json
-    assert result.json['recommendations'][0]['nutrition_status']=='unconfirmed_reference_scenario'
+    assert result.json.get('status')=='no_safe_recommendation',result.json
+    assert result.json['recommendations']==[]
+    assert result.json['allergy_review_candidates'][0]['nutrition_status']=='unconfirmed_reference_scenario'
     rid=result.json['request_id'];source_id=facts['source']['id']
     ctx=feature.context(Repository(db,ACCOUNT),rid,source_id,allow_pending=True)
     items=feature.variants(Repository(db,ACCOUNT),ctx,'ingredient:cocktail-shrimp','오징어')
@@ -54,7 +55,7 @@ def public_case(http,db,monkeypatch):
 def test_reviewed_public_reference_is_honest_and_rechecked(public_case,db,monkeypatch):
     client,headers,rid,cache,facts=public_case
     result=client.get('/api/recommendations/'+rid,headers=headers)
-    assert result.json['recommendations'][0]['recipe_ref']['source']=='reviewed_public_recipe'
+    assert result.json['allergy_review_candidates'][0]['recipe_ref']['source']=='reviewed_public_recipe'
     changed=deepcopy(facts['source']);changed['_reviewed_public_reference']['version']='changed-manifest'
     monkeypatch.setattr(Repository,'recipes',lambda repo:[changed])
     assert client.get('/api/recommendations/'+rid,headers=headers).json['status']=='stale_unvalidated'

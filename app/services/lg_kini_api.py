@@ -263,20 +263,23 @@ def recommendations(repo,account):
 
 def publish_recommendation(repo,conditions, *, request_key=None):
     from .lg_kini_recommendations import recommend
+    from .recommendation_progress import report
     result=recommend(repo,conditions,only_recipe_id=conditions.get('inventory_recipe_external_id'))
-    chosen=result.get('recommendations',[])
+    chosen=[*result.get('recommendations',[]),*result.get('allergy_review_candidates',[])]
     if chosen:
+        report('candidate_revalidation')
         fresh=recommend(repo,conditions,only_recipe_id=[c['catalog_recipe_id'] for c in chosen],ranker=lambda req,value:value)
-        by_id={c['catalog_recipe_id']:c for c in fresh['recommendations']}
+        by_id={c['catalog_recipe_id']:c for c in [*fresh['recommendations'],*fresh.get('allergy_review_candidates',[])]}
         if any(c['catalog_recipe_id'] not in by_id or any(c.get(k)!=by_id[c['catalog_recipe_id']].get(k)
-            for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status')) for c in chosen):
-            result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
+            for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status','can_start_cooking','allergen_conflicts')) for c in chosen):
+            result.update(status='stale_unvalidated',recommendations=[],allergy_review_candidates=[],requires_confirmation=True)
     # Recheck public release immediately before publishing; never persist a
     # raw profile, history, weekly memory or a model prompt in conditions JSON.
     from .lg_kini_recommendations import references_current
-    if not references_current(repo,result.get('recommendations',[])):
-        result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
+    if not references_current(repo,[*result.get('recommendations',[]),*result.get('allergy_review_candidates',[])]):
+        result.update(status='stale_unvalidated',recommendations=[],allergy_review_candidates=[],requires_confirmation=True)
     result.pop('profile_snapshot',None); result.pop('weekly_memory',None)
+    report('saving_recommendation')
     return repo.save_recommendation(conditions,result,request_key=request_key)
 
 
@@ -288,8 +291,11 @@ def recommendation_get(repo,account,request_id):
     from .lg_kini_recommendations import references_current
     stale=not references_current(repo,candidates)
     result={**row['conditions'].get('_outcome',{}),'request_id':row['id'],'participant_ids':row['participant_ids'],
-        'recommendations':[] if stale else candidates}
+        'recommendations':[] if stale else [c for c in candidates if c.get('can_start_cooking') is not False],
+        'allergy_review_candidates':[] if stale else [c for c in candidates if c.get('can_start_cooking') is False]}
     if stale: result['status']='stale_unvalidated'
+    elif result.get('status')=='recommendations_available' and not result['recommendations'] and result['allergy_review_candidates']:
+        result['status']='no_safe_recommendation'
     return jsonify(result)
 
 
@@ -783,11 +789,11 @@ def inventory_recipes(repo,account):
     from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, match_catalog_recipe_stock
     from .lg_kini_recommendations import verified_grams
 
-    catalog = repo.ingredients()
+    catalog = repo.ingredients(include_images=False)
     available = defaultdict(Decimal)
     unknown_weight = set()
     today = kst_today()
-    for lot in repo.inventory():
+    for lot in repo.inventory(ingredient_catalog=catalog):
         if lot['storage_type'] not in COLD_STORAGE_TYPES or (
             lot['expires_on'] and date.fromisoformat(str(lot['expires_on'])) < today
         ):
@@ -820,12 +826,23 @@ def inventory_recipes(repo,account):
     return jsonify(catalog_available=bool(recipes), ready=ready[:10], needs_review=review[:10])
 
 
+def cooking_response(result, status=200):
+    from .pre_cooking_substitutions import META
+    ingredients = []
+    for line in result['ingredients']:
+        plan = line.get(META)
+        if isinstance(plan, dict) and 'evidence' in plan:
+            line = {**line, META: {key: value for key, value in plan.items() if key != 'evidence'}}
+        ingredients.append(line)
+    return jsonify({**result, 'ingredients': ingredients}), status
+
+
 @api.post('/api/cooking-sessions')
 @scoped
 def cooking_create(repo,account):
     from .lg_kini_cooking import CookingWeightError, create
     try:
-        return jsonify(create(repo,payload())),201
+        return cooking_response(create(repo,payload()), 201)
     except CookingWeightError as error:
         return jsonify(error=str(error), code='cooking_weight_confirmation_required'),400
 
@@ -872,21 +889,21 @@ def pre_cooking_preparation(repo, account, request_id):
 @scoped
 def cooking_get(repo,account,session_id):
     from .lg_kini_cooking import session
-    return jsonify(session(repo,session_id))
+    return cooking_response(session(repo,session_id))
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/ingredients')
 @scoped
 def cooking_change(repo,account,session_id):
     from .lg_kini_cooking import change
-    return jsonify(change(repo,session_id,payload()))
+    return cooking_response(change(repo,session_id,payload()))
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/complete')
 @scoped
 def cooking_complete(repo,account,session_id):
     from .lg_kini_cooking import complete
-    return jsonify(complete(repo,session_id,payload())),201
+    return cooking_response(complete(repo,session_id,payload()), 201)
 
 
 @api.post('/api/data/inventory/events')
@@ -936,13 +953,14 @@ def cooking_dialogue(repo,account,session_id):
     if draft.get('cooking_review'):
         return jsonify(error='조리 요약을 이미 저장했어요. 식사 완료를 알려 주세요.',code='cooking_review_saved'),409
     value=CookingDialogueInput.model_validate(payload())
-    context = dialogue_context(repo, draft)
+    ingredient_catalog = repo.ingredients(include_images=False)
+    context = dialogue_context(repo, draft, ingredient_catalog=ingredient_catalog)
     if value.purpose == 'change_tracking':
         from .family_meals import known_food_conflict
         recommendation = repo.recommendation(draft['request_id'])
         people = repo.members(recommendation['participant_ids'])
         context['base_ingredients'] = list(context['ingredients'])
-        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in repo.ingredients().values()]
+        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in ingredient_catalog.values()]
         context['participants'] = people
         context['blocked_ids'] = []
         context['safety_check'] = lambda ingredient: any(known_food_conflict(repo.db, p, [ingredient['name']], ingredient['ingredient_id']) for p in people)
@@ -1064,7 +1082,7 @@ def apply_substitution(repo,account,session_id):
         repo.db.execute('''UPDATE kini_private.cooking_sessions SET ingredients=?::jsonb,revision=revision+1,
             updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',
             (json.dumps(choice['_ingredients']),repo.account_id,uid(session_id)))
-    return jsonify(session(repo,session_id))
+    return cooking_response(session(repo,session_id))
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/substitutions/evidence')

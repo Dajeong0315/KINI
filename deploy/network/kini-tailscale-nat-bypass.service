@@ -1,0 +1,13 @@
+[Unit]
+Description=KINI scoped Tailscale hard-NAT relay fallback
+After=tailscaled.service
+PartOf=tailscaled.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /etc/kini-network/tailscale-nat-bypass.py apply
+ExecStop=/usr/bin/python3 /etc/kini-network/tailscale-nat-bypass.py rollback
+
+[Install]
+WantedBy=tailscaled.service

@@ -209,11 +209,19 @@ class Repository:
         return [recipe(r,release['version']) for r in self.db.execute(
             'SELECT * FROM public.recipes WHERE release_id=? ORDER BY id', (release['release_id'],))]
 
-    def ingredients(self):
-        return {r['id']:dict(r) for r in self.db.execute('SELECT * FROM public.ingredients ORDER BY id')}
+    def ingredients(self, *, include_images=True):
+        fields = '*' if include_images else 'id,name,category,nutrition,details,storage_type'
+        rows = self.db.execute(f'SELECT {fields} FROM public.ingredients ORDER BY id')
+        return {row['id']: dict(row) for row in rows}
 
-    def inventory(self):
-        ingredients = self.ingredients()
+    def inventory(self, *, ingredient_catalog=None):
+        if ingredient_catalog is None:
+            ingredient_catalog = {row['id']: dict(row) for row in self.db.execute('''
+                SELECT * FROM public.ingredients WHERE id IN (
+                    SELECT ingredient_id FROM kini_private.inventory_items
+                    WHERE account_id=? AND quantity>0
+                )
+            ''', (self.account_id,))}
         account = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)).fetchone()
         overrides = obj(obj(account['settings']).get('inventory_storage_classes')) if account else {}
         stock = []
@@ -226,7 +234,7 @@ class Repository:
                 if item.get(key) is not None: item[key]=item[key].isoformat() if hasattr(item[key],'isoformat') else str(item[key])
             item['quantity']=number(item['quantity'])
             info = obj(item.get('weight_info'))
-            ingredient = ingredients.get(item.get('ingredient_id'), {})
+            ingredient = ingredient_catalog.get(item.get('ingredient_id'), {})
             item['quantity_g'] = number(info.get('grams')) if info.get('status') in {'known','measured','confirmed'} else None
             if item['unit'] in {'g','kg'} and info.get('status')!='estimated':
                 item['quantity_g'] = number(item['quantity'])*(1000 if item['unit']=='kg' else 1) if number(item['quantity']) is not None else None
@@ -266,18 +274,20 @@ class Repository:
     def save_recommendation(self, conditions, result, *, request_key=None):
         """Called only by an explicit HTTP write, never during schema inspection."""
         identifier = str(uuid4())
+        recommended=result.get('recommendations',[])
         candidates = [{**c,'id':c.get('id') or str(uuid4()),'rank':rank}
-            for rank,c in enumerate(result.get('recommendations',[]),1)]
+            for rank,c in enumerate([*recommended,*result.get('allergy_review_candidates',[])],1)]
         conditions = {**conditions, '_outcome':{k:result[k] for k in
-            ('status','rules_version','ranking_source','warnings','ai_status') if k in result}}
+            ('status','rules_version','ranking_source','warnings','ai_status','message','requires_confirmation','ai_error_code','processing_stage') if k in result}}
         with self.db:
             self.db.execute('''INSERT INTO kini_private.recommendations
                 (id,account_id,request_key,participant_ids,conditions,candidates,status,completed_at)
                 VALUES (?,?,?,?::jsonb,?::jsonb,?::jsonb,?,CURRENT_TIMESTAMP)''',
                 (identifier,self.account_id,uid(request_key) if request_key else str(uuid4()),json.dumps(conditions['participant_ids']),
                  json.dumps(conditions,ensure_ascii=False),json.dumps(candidates,ensure_ascii=False),
-                 'completed' if result.get('status') == 'recommendations_available' else 'failed'))
-        return {**result,'request_id':identifier,'recommendations':candidates}
+                 'completed' if result.get('status') in {'recommendations_available','no_safe_recommendation'} and candidates else 'failed'))
+        return {**result,'request_id':identifier,'recommendations':candidates[:len(recommended)],
+            'allergy_review_candidates':candidates[len(recommended):]}
 
 
 def weekly_memory(repo, people, *, today=None):

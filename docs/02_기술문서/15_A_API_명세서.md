@@ -1,5 +1,9 @@
 # A 데이터 플랫폼 API 명세서
 
+## API-RECOMMEND-SPLIT-01 · LG_KINI 추천 응답 분리 (2026-12-09)
+
+상위 FR-029-SPLIT-01, SCR-RECOMMEND-SPLIT-01. LG_KINI `POST /api/recommendations`와 `GET /api/recommendations/<request_id>`는 일반 후보를 `recommendations`, 충돌 후보를 `allergy_review_candidates`로 반환한다. 일반 후보만 기존 AI 순위 입력 최대4개·최종 최대3개에 포함하고 검토 후보는 같은 하드 조건 검증 후 최대4개로 제한한다. 검토 목록은 `can_start_cooking=false`·`allergen_conflicts`를 유지하며 일반 후보와 중복하지 않는다. 일반 후보가 없으면 `status=no_safe_recommendation`이며 검토 목록만 남을 수 있다. 이 경우에도 확인된 대체안의 준비·미리보기·확인 토큰 흐름은 가능하며 원본 조리 요청은 거부한다. GET은 저장 목록을 같은 기준으로 분리하고 공개 release가 달라지면 두 목록을 모두 비운다. AI 실패는 일반 추천 성공으로 바꾸지 않는다. API 외부 호출·timeout·자동 재시도 정책 변경은 없다.
+
 - 버전: v1 / 작성일: 2026-11-25 / 담당: A
 - 기준 코드: `app/services/data_status_api.py`, `inventory_events.py`, `local_identity.py`
 - 범위: 로컬 데이터 상태·인식 이벤트·재고 API 및 A 내부 연동 인터페이스

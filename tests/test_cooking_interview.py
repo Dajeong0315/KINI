@@ -131,6 +131,37 @@ def seed_cooking(db, client, headers):
     return cooking.json
 
 
+def test_cooking_completion_opens_review_without_reading_ingredient_photos(http, db):
+    client, headers = http
+    cooking = seed_cooking(db, client, headers)
+    path = f"/api/cooking-sessions/{cooking['id']}/dialogue"
+    db.execute('ALTER TABLE public.ingredients ADD COLUMN image_bytes BLOB')
+    db.execute('UPDATE public.ingredients SET image_bytes=?', (b'ingredient photo',))
+    db.connection.commit()
+    started = client.post(path, headers=headers, json={
+        'request_id': 'start', 'purpose': 'change_tracking', 'action': 'start',
+    })
+    assert started.status_code == 200
+    state = started.json['state']
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        completed = client.post(path, headers=headers, json={
+            'request_id': 'complete', 'purpose': 'change_tracking', 'action': 'complete', 'state': state,
+        })
+    finally:
+        db.connection.set_trace_callback(None)
+    assert completed.status_code == 200
+    assert [query for query in queries if 'FROM public.ingredients ORDER BY id' in query] == [
+        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients ORDER BY id',
+    ]
+    assert completed.json['state']['capture']['phase'] == 'review'
+    assert completed.json['state']['capture']['participant_ids'] == [PERSON]
+    assert completed.json['state']['context_version'] == state['context_version']
+    assert completed.json['effect'] == 'review_usage'
+    assert completed.json['persisted'] is False
+
+
 def test_profile_amount_validation_and_preservation(http,db):
     client,headers=http
     before=dict(db.execute('SELECT * FROM kini_private.members WHERE id=?',(PERSON,)).fetchone())

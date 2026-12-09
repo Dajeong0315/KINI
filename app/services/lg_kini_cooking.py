@@ -180,6 +180,8 @@ def create(repo,data):
     if recommendation['status']!='completed': raise ValueError('추천을 다시 요청해 주세요.')
     candidate=next((c for c in recommendation['candidates'] if c.get('recipe_id')==data['recipe_id']),None)
     if candidate is None: raise ValueError()
+    if candidate.get('can_start_cooking') is False:
+        raise ValueError('알레르기 충돌 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.')
     from .lg_kini_recommendations import recommend
     current=recommend(repo,recommendation['conditions'],only_recipe_id=candidate['catalog_recipe_id'],ranker=lambda req,result:result)
     if not current['recommendations']: raise ValueError('프로필 또는 안전 조건이 변경됐습니다. 다시 추천해 주세요.')
@@ -547,7 +549,7 @@ def complete(repo,identifier,data):
     return {'record_id':sorted(record_ids)[0],'record_ids':sorted(record_ids),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
 
 
-def dialogue_context(repo,draft):
+def dialogue_context(repo,draft,*,ingredient_catalog=None):
     from .family_meals import known_food_conflict
     r=next((r for r in repo.recipes() if r['id']==draft['recipe_id']),None)
     if not r: raise ValueError('현재 레시피를 다시 확인해 주세요.')
@@ -555,7 +557,9 @@ def dialogue_context(repo,draft):
     lines = cooking_ingredient_lines(draft)
     ingredients=[{'ingredient_id':i['ingredient_id'],'name':i['name'],'aliases':[i['name']]} for i in lines if i.get('ingredient_id') and i.get('name')]
     units={i['ingredient_id']:[] for i in ingredients}
-    for item in repo.inventory():
+    if ingredient_catalog is None:
+        ingredient_catalog = repo.ingredients(include_images=False)
+    for item in repo.inventory(ingredient_catalog=ingredient_catalog):
         if item.get('ingredient_id') in units and item['unit'] in {'개','모','통','봉','팩','장','알','송이','줄기','쪽'}:
             units[item['ingredient_id']].append(item['unit'])
     blocked=[i['ingredient_id'] for i in ingredients if any(known_food_conflict(repo.db,p,[i['name']],i['ingredient_id']) or p['constraints'] for p in people)]

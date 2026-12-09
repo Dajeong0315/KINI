@@ -13,3 +13,10 @@ capture_output = False
 limit_request_line = 2048
 limit_request_fields = 32
 limit_request_field_size = 4096
+
+
+def post_worker_init(worker):
+    # The worker does not serve requests until its constant local policy/schema
+    # is ready. Failure aborts boot; this never calls OpenAI or reads profiles.
+    from app.b_runtime import prime_inspector_at_startup
+    prime_inspector_at_startup()

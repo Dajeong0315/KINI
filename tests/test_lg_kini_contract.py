@@ -231,9 +231,69 @@ def test_known_allergy_preserves_safe_menu_and_blocks_only_conflicting_start(db,
     assert result['recommendations'][0]['allergen_conflicts']==[]
     db.execute('UPDATE public.recipes SET ingredients_text=?',('콩과 땅콩',))
     conflict=recommend(Repository(db,ACCOUNT),request_conditions(),include_allergy_review=preview,ranker=rules)
-    assert conflict['recommendations'][0]['can_start_cooking'] is False
-    assert conflict['recommendations'][0]['allergen_conflicts']==['땅콩']
-    assert conflict['allergy_review_candidates']==[]
+    assert conflict['status']=='no_safe_recommendation'
+    assert conflict['recommendations']==[]
+    assert conflict['allergy_review_candidates'][0]['can_start_cooking'] is False
+    assert conflict['allergy_review_candidates'][0]['allergen_conflicts']==['땅콩']
+
+
+def test_conflicting_shortlist_cannot_hide_eligible_menus_from_ranker(db):
+    db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',('declared',json.dumps(['땅콩'])))
+    for index in range(4):
+        db.execute('''INSERT INTO public.recipes SELECT ?,release_id,?,? ,category,nutrition,ingredients,cooking,
+            servings,estimated_cook_time_minutes,cooking_steps,'콩, 땅콩',image_url
+            FROM public.recipes WHERE id='recipe:beans' ''',
+            (f'recipe:a{index}',f'conflict-{index}',f'충돌 메뉴 {index}'))
+    calls=[]
+    def ranker(req,result):
+        calls.append(result)
+        assert [c['recipe_id'] for c in result['recommendations']]==['recipe:beans']
+        assert all(c['can_start_cooking'] is False for c in result['allergy_review_candidates'])
+        return rules(req,result)
+    result=recommend(Repository(db,ACCOUNT),request_conditions(),ranker=ranker)
+    assert len(calls)==1 and len(result['allergy_review_candidates'])==4
+    assert not {c['recipe_id'] for c in result['recommendations']} & {c['recipe_id'] for c in result['allergy_review_candidates']}
+
+
+def test_review_only_is_persisted_and_restored_without_ranking_or_original_start(http,db,monkeypatch):
+    db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',('declared',json.dumps(['땅콩'])))
+    db.execute("UPDATE public.recipes SET ingredients_text='콩, 땅콩'")
+    result=recommend(Repository(db,ACCOUNT),request_conditions(),ranker=lambda *_:pytest.fail('No ranker for review-only menus'))
+    assert result['recommendations']==[] and result['allergy_review_candidates']
+    client,headers=http
+    response=client.post('/api/recommendations',json=request_conditions(),headers=headers)
+    assert response.status_code==201,response.json
+    saved=response.json
+    assert saved['status']=='no_safe_recommendation' and saved['recommendations']==[]
+    restored=client.get('/api/recommendations/'+saved['request_id'],headers=headers).json
+    assert restored['allergy_review_candidates']==saved['allergy_review_candidates']
+    assert restored['recommendations']==[] and restored['status']=='no_safe_recommendation'
+    stored=Repository(db,ACCOUNT).recommendation(saved['request_id'])
+    assert stored['status']=='completed' and len(stored['candidates'])==1
+    from app.services.pre_cooking_substitutions import context
+    assert context(Repository(db,ACCOUNT),saved['request_id'],'recipe:beans',allow_pending=True)['recipe']['id']=='recipe:beans'
+    denied=client.post('/api/cooking-sessions',json={'recommendation_request_id':saved['request_id'],
+        'recipe_id':'recipe:beans','confirmed':True},headers=headers)
+    assert denied.status_code==400
+    assert db.execute('SELECT COUNT(*) FROM kini_private.cooking_sessions').fetchone()[0]==0
+
+
+def test_failed_ranking_with_review_candidates_stays_failed_on_saved_lookup(http,db):
+    db.execute('UPDATE kini_private.members SET allergy_status=?,allergies=?',('declared',json.dumps(['땅콩'])))
+    db.execute("UPDATE public.recipes SET ingredients_text='콩, 땅콩'")
+    repo=Repository(db,ACCOUNT)
+    result=recommend(repo,request_conditions(),ranker=rules)
+    assert result['requires_confirmation'] and result['warnings']
+    result.update(status='api_error',ai_error_code='inspector_read_timeout',processing_stage='privacy_inspection',provider_body='synthetic-provider-detail-must-not-be-stored')
+    saved=repo.save_recommendation(request_conditions(),result)
+    assert repo.recommendation(saved['request_id'])['status']=='failed'
+    client,headers=http
+    restored=client.get('/api/recommendations/'+saved['request_id'],headers=headers).json
+    assert restored['status']=='api_error' and restored['recommendations']==[]
+
+    assert restored['ai_error_code']=='inspector_read_timeout'
+    assert restored['processing_stage']=='privacy_inspection'
+    assert 'provider_body' not in repo.recommendation(saved['request_id'])['conditions']['_outcome']
 
 
 def test_legacy_synthetic_mode_cannot_start_real_external_ranking(db,monkeypatch):
@@ -382,7 +442,15 @@ def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
         (lot, ACCOUNT, 'ingredient:bean', '재고에 표시할 별도 이름', 100, 'g', '{}'),
     )
     db.connection.commit()
-    item = client.get('/api/data/inventory', headers=headers).json['items'][0]
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        item = client.get('/api/data/inventory', headers=headers).json['items'][0]
+    finally:
+        db.connection.set_trace_callback(None)
+    catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
+    assert len(catalog_queries) == 1
+    assert 'WHERE id IN' in catalog_queries[0] and 'WHERE account_id=' in catalog_queries[0]
     assert (item['id'], item['image_url']) == (lot, url)
     candidate = client.get('/api/ingredients/search', query_string={'q': '콩'}, headers=headers).json['ingredients'][0]
     assert (candidate['ingredient_id'], candidate['image_url']) == ('ingredient:bean', url)
@@ -446,6 +514,24 @@ def test_uuid_recommendation_round_trip_and_cross_account_denial(http,db):
     assert client.get('/api/households/'+OTHER,headers=headers).status_code==403
     db.execute('UPDATE kini_private.recommendations SET account_id=?',(OTHER,))
     assert client.get('/api/recommendations/'+identifier,headers=headers).status_code==403
+
+
+def test_recommendation_reads_only_needed_ingredient_fields_once_per_pass(http, db):
+    client, headers = http
+    db.execute('ALTER TABLE public.ingredients ADD COLUMN image_bytes BLOB')
+    db.execute('UPDATE public.ingredients SET image_bytes=?', (b'synthetic photo',))
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        response = client.post('/api/recommendations', json=request_conditions(), headers=headers)
+    finally:
+        db.connection.set_trace_callback(None)
+    assert response.status_code == 201 and response.json['recommendations'], response.json
+    catalog_queries = [query for query in queries if 'FROM public.ingredients ORDER BY id' in query]
+    # Initial ranking and fresh validation each use one catalog read.
+    assert catalog_queries == [
+        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients ORDER BY id',
+    ] * 2
 
 
 def test_logout_invalidates_previous_bearer(http):
@@ -974,3 +1060,21 @@ def test_native_single_current_rating_needs_no_retired_threshold(db):
     assert weekly_memory(Repository(db,OTHER),[],today=date(2026,12,3))['preference_scores']=={}
     db.execute("UPDATE kini_private.meals SET feedback='{}'")
     assert weekly_memory(repo,repo.members(),today=date(2026,12,3))['preference_scores'][key]['points']==0
+
+
+@pytest.mark.parametrize('phrase,accepted',[
+    ('아니, 지금 좋아, 이대로 진행해줘',True),
+    ('아니요 지금 좋아요 이대로 진행해주세요',True),
+    ('지금 좋아, 그대로 추천해줘',True),
+    ('아니, 지금 좋아, 이대로 진행하지 마',False),
+    ('아니, 지금 좋아, 이대로 추천하지 마',False),
+    ('좋아 하지만 아직 추천하지 마',False),
+    ('이대로 진행해줘 아니 추천하지 마',False),
+])
+def test_saved_conversation_requires_explicit_affirmative_action(phrase,accepted):
+    from app.services.recommendation_conversations import normalized_request
+    body={'turn_id':str(uuid4()),'base_revision':1,'action':'confirm','text':phrase,
+          'input_mode':'voice','confirmed_turn_id':str(uuid4())}
+    if accepted:assert normalized_request(body)['action']=='confirm'
+    else:
+        with pytest.raises(ValueError):normalized_request(body)
