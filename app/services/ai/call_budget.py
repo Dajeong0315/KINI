@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 
 
-def reserve(input_bytes, output_tokens, model):
+def reserve(input_bytes, output_tokens, model, service_tier='default'):
     from .openai_client import OpenAIClientError, OpenAIBudgetExceeded
     try:
         path = Path(os.environ['KINI_OPENAI_BUDGET_FILE'])
@@ -22,6 +22,13 @@ def reserve(input_bytes, output_tokens, model):
         # https://developers.openai.com/api/docs/models/gpt-6.2-sol
         rates={'gpt-6-luna':(Decimal('0.10'),Decimal('0.50')),
                'gpt-6.2-sol':(Decimal('2.00'),Decimal('10.00'))}
+        if service_tier=='ultrafast' and model=='gpt-6.2-sol':
+            # Reviewed pricing 2026-12-09: 3x through Feb 28, 6x from Mar 1 (Pacific).
+            from datetime import datetime, timezone
+            factor=3 if datetime.now(timezone.utc)<datetime(2027,3,1,8,tzinfo=timezone.utc) else 6
+            rates[model]=tuple(rate*factor for rate in rates[model])
+        elif service_tier!='default':
+            raise ValueError
         if model not in rates or not path.is_absolute():
             raise ValueError
         if mode == 'limited' and (not 1 <= maximum <= 300 or not usd.is_finite() or usd <= 0):

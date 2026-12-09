@@ -166,7 +166,7 @@ class LangChainRanker:
         return self._invoke(payload, SubstitutionSelection, instructions)
 
     def _invoke(self, payload, output_model, instructions, *, max_output_tokens=768,timeout_seconds=15,
-                model=None):
+                model=None, service_tier='default'):
         assert_no_external_tracing()
         from langchain_openai import ChatOpenAI
         from langchain_core.prompts import ChatPromptTemplate
@@ -178,6 +178,8 @@ class LangChainRanker:
         model = model or os.environ['OPENAI_RECOMMENDATION_MODEL']
         if model not in {'gpt-6-luna','gpt-6.2-sol'}:
             raise OpenAIClientError('Ranking model has no reviewed budget price')
+        if service_tier not in {'default','ultrafast'} or (service_tier=='ultrafast' and model!='gpt-6.2-sol'):
+            raise OpenAIClientError('Unreviewed model processing tier')
         # Escape JSON Schema's braces by binding the prompt as a message value.
         prompt = ChatPromptTemplate.from_messages([('system', '{policy}'), ('human', '{facts}')])
         schema = output_model.model_json_schema()
@@ -192,16 +194,18 @@ class LangChainRanker:
                 llm = ChatOpenAI(model=model, api_key=os.environ['OPENAI_API_KEY'],
                     base_url='https://api.openai.com/v1', use_responses_api=True,
                     timeout=timeout_seconds, max_retries=0, max_tokens=max_output_tokens, reasoning={'effort': 'low' if model=='gpt-6.2-sol' else 'none'},
-                    store=False, service_tier='default', http_client=http)
+                    store=False, service_tier=service_tier, http_client=http)
                 structured = llm.with_structured_output(schema, method='json_schema', strict=True, include_raw=True)
                 # Reserve before invoking the SDK. SDK and chain retries are off.
-                reserve(len(estimate) + 1024, max_output_tokens, model)
+                if service_tier=='default': reserve(len(estimate) + 1024, max_output_tokens, model)
+                else: reserve(len(estimate) + 1024, max_output_tokens, model, service_tier)
                 with tracing_context(enabled=False):
                     output = (prompt | structured).invoke({'policy': instructions,
                         'facts': json.dumps(payload, ensure_ascii=True)}, config={'callbacks': []})
             selection = parsed_selection(output,output_model,max_output_tokens)
             return selection, {'latency_ms': (time.monotonic() - started) * 1000,
-                               'usage': output['raw'].usage_metadata,'schema_hash':schema_hash}
+                               'usage': output['raw'].usage_metadata,'schema_hash':schema_hash,
+                               'service_tier':(getattr(output['raw'],'response_metadata',{}) or {}).get('service_tier')}
         except OpenAIClientError:
             raise
         except (APITimeoutError,httpx.TimeoutException):

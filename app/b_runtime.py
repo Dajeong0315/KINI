@@ -176,6 +176,12 @@ def inspect_readiness():
         inspector.prime()
 
 
+def warm_recommendation_dialogue_at_startup():
+    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai':
+        from app.services.recommendation_dialogue_worker import worker
+        worker.call(timeout=25)
+
+
 def internal_app(mode):
     # Imports are lazy; no audio/video models are loaded for this text service.
     from app.services import recommendation_api as api
@@ -470,6 +476,18 @@ def create_app():
         if needs_gate and not gate.acquire(blocking=False):
             return jsonify(failure('busy')), 503
         try:
+            if request.path=='/api/recommendations/refine' and os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai':
+                from app.services.recommendation_dialogue_worker import worker
+                try:
+                    result=worker.call((request.method,request.path,query,body,
+                        request.headers.get('Authorization',''),request.headers.get('Cookie',''),
+                        request.is_secure or request.headers.get('X-Forwarded-Proto')=='https',
+                        request.content_type or 'application/json'),timeout=min(budget,20))
+                    response=jsonify(result[0]);response.status_code=result[1]
+                    for cookie in result[2]: response.headers.add('Set-Cookie',cookie)
+                    return response
+                except TimeoutError: return jsonify(failure('deadline_exceeded')),504
+                except RuntimeError: return jsonify(failure('dependency_unavailable')),503
             if os.getenv('KINI_PERSISTENT_SPEECH')=='1' and request.path in {VOICE_TRANSCRIBE_PATH,VOICE_SPEECH_PATH}:
                 import base64
                 from app.services.local_speech_worker import worker

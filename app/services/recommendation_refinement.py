@@ -88,7 +88,7 @@ def local_intent(text, conditions, prior_turns, context=None):
         from .ai.langchain_ranker import LangChainRanker
         parsed,_=LangChainRanker()._invoke(data,RefinementIntent,DIALOGUE_POLICY,
             max_output_tokens=1536,timeout_seconds=15,
-            model=os.getenv('KINI_RECOMMENDATION_DIALOGUE_MODEL','gpt-6.2-sol'))
+            model=os.getenv('KINI_RECOMMENDATION_DIALOGUE_MODEL','gpt-6.2-sol'),service_tier='ultrafast')
         return RefinementIntent.model_validate(parsed)
     if provider!='local': raise ValueError('dialogue_provider_unavailable')
     schema=RefinementIntent.model_json_schema()

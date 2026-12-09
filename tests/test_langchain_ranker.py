@@ -85,7 +85,8 @@ def test_sdk_responses_schema_and_minimal_payload(monkeypatch, substitution):
     assert len(requests) == len(reservations) == 1
 
 
-def test_context_dialogue_uses_explicit_reviewed_model_low_reasoning_and_no_storage(monkeypatch):
+@pytest.mark.parametrize('tier',['default','ultrafast'])
+def test_context_dialogue_uses_explicit_reviewed_model_low_reasoning_and_no_storage(monkeypatch,tier):
     pytest.importorskip('langchain_openai')
     import httpx
     from app.services.ai.langchain_ranker import LangChainRanker
@@ -98,11 +99,13 @@ def test_context_dialogue_uses_explicit_reviewed_model_low_reasoning_and_no_stor
     def send(client,request,**kwargs):
         body=json.loads(request.content);calls.append(body)
         assert body['model']=='gpt-6.2-sol' and body['reasoning']['effort']=='low' and body['store'] is False
+        assert body['service_tier']==tier
         return httpx.Response(200,request=request,json={'id':'resp_synthetic','object':'response','status':'completed',
             'created_at':1,'model':'gpt-6.2-sol','output':[{'id':'msg_synthetic','type':'message','role':'assistant','status':'completed',
             'content':[{'type':'output_text','text':json.dumps({'action':'confirm','clarification':'none'}),'annotations':[]}]}],
             'usage':{'input_tokens':100,'output_tokens':40,'total_tokens':140}})
     monkeypatch.setattr(httpx.Client,'send',send)
-    output,_=LangChainRanker()._invoke({'synthetic':True},RefinementIntent,'Interpret this test.',model='gpt-6.2-sol',max_output_tokens=1536)
+    output,_=LangChainRanker()._invoke({'synthetic':True},RefinementIntent,'Interpret this test.',model='gpt-6.2-sol',max_output_tokens=1536,service_tier=tier)
     assert output['action']=='confirm' and len(calls)==len(reservations)==1
-    assert reservations[0][-1]=='gpt-6.2-sol'
+    assert reservations[0][2]=='gpt-6.2-sol'
+    if tier=='ultrafast':assert reservations[0][3]=='ultrafast'
