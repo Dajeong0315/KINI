@@ -206,3 +206,22 @@ def test_reviewed_dialogue_model_preserves_ledger_and_uses_its_own_price(budget)
     reserve(1000,100,'gpt-6.2-sol')
     with sqlite3.connect(budget) as db: after=db.execute('SELECT calls,reserved_usd FROM budget').fetchone()
     assert after[0]==before[0]+1 and Decimal(after[1])-Decimal(before[1])==Decimal('0.003')
+
+
+@pytest.mark.parametrize('after,factor',[(False,3),(True,6)])
+def test_ultrafast_reserves_reviewed_price_at_pacific_transition(budget,monkeypatch,after,factor):
+    import datetime
+    from decimal import Decimal
+    real=datetime.datetime
+    class Clock(real):
+        @classmethod
+        def now(cls,tz=None):return real(2027,3,1,8 if after else 7,59,tzinfo=datetime.timezone.utc)
+    monkeypatch.setattr(datetime,'datetime',Clock)
+    reserve(1000,100,'gpt-6.2-sol','ultrafast')
+    with sqlite3.connect(budget) as db:calls,used=db.execute('SELECT calls,reserved_usd FROM budget').fetchone()
+    assert calls==1 and Decimal(used)==Decimal('0.003')*factor
+
+
+@pytest.mark.parametrize('model,tier',[('gpt-6-luna','ultrafast'),('gpt-6.2-sol','typo')])
+def test_unreviewed_processing_tier_never_reserves(budget,model,tier):
+    with pytest.raises(OpenAIClientError):reserve(1000,100,model,tier)
