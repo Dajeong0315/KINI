@@ -49,7 +49,7 @@
     featured_ingredients: [],
     nutrition_focus: [],
   };
-  const recommendationConversation = { requestId: null, turns: [], question: "", draft: null, awaitingClarification:false };
+  const recommendationConversation = { requestId: null, turns: [], answers: [], question: "", draft: null, awaitingClarification:false };
   const preferenceLabels = {
     protein_management: "단백질 관리",
     weight_management: "체중 관리",
@@ -256,7 +256,7 @@
     const next = resolveView(name);
     if (current !== next) {
       if (current === "recommend")
-        Object.assign(recommendationConversation, { requestId: null, turns: [], question: "", draft: null });
+        Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null });
       if (current === "cook") stopCookingVoice();
       if (current === "recommend") {
         stopMenuVoice();
@@ -929,7 +929,7 @@
   }
 
   function stopMenuVoice({ preserveDialogue = false, preserveTranscript = false } = {}) {
-    if (!preserveDialogue) recommendationConversation.turns = [];
+    if (!preserveDialogue) { recommendationConversation.turns=[]; recommendationConversation.answers=[]; }
     if (!menuVoice.capture && !menuVoice.message && !menuVoice.transcript) return;
     menuVoice.capture?.stop();
     Object.assign(menuVoice, { capture: null, label: "", message: "" });
@@ -955,8 +955,11 @@
 
   function toggleMenuVoice() {
     if (menuVoice.capture) {
-      stopMenuVoice();
+      stopMenuVoice({preserveDialogue:true,preserveTranscript:true});
       return;
+    }
+    if (window.KINI_EXTERNAL_DIALOGUE && !s.externalDialogueConsent) {
+      menuVoice.message='아래 대화 텍스트 전달 안내를 확인하고 동의해 주세요.';updateMenuVoice();return;
     }
     const transport = window.KiniMenuVoiceApi;
     menuVoice.message = "";
@@ -968,8 +971,9 @@
       allowInterruption: false,
       async transport(turn) {
         const state = turn.state || {source_request_id:s.result?.request_id,
-          prior_turns:[...recommendationConversation.turns],pending_conditions:recommendationConversation.draft,
-          awaiting_clarification:recommendationConversation.awaitingClarification};
+          prior_turns:[...recommendationConversation.turns],prior_answers:[...(recommendationConversation.answers||[])],pending_conditions:recommendationConversation.draft,
+          awaiting_clarification:recommendationConversation.awaitingClarification,
+          confirmation_offered:recommendationConversation.confirmationOffered};
         const reply = await api.recommendByVoice(transport, conditions, {...turn,state});
         if (reply.recommendation && !turn.signal.aborted) {
           const next = reply.conditions;
@@ -991,7 +995,8 @@
         } else if (reply.refinement && !turn.signal.aborted) {
           Object.assign(recommendationConversation, {requestId:s.result.request_id,
             question:reply.answer || reply.refinement.question || reply.refinement.message,
-            turns:reply.state?.prior_turns || [],
+            turns:reply.state?.prior_turns || [],answers:reply.state?.prior_answers || [],
+            confirmationOffered:reply.state?.confirmation_offered!==false,
             draft:reply.state?.pending_conditions || null,awaitingClarification:reply.state?.awaiting_clarification===true});
           render();
         }
@@ -1044,7 +1049,7 @@
     notice.hidden = status.hidden;
     if (!s.selected.length) return;
     if (!s.result) {
-      Object.assign(recommendationConversation, { requestId: null, turns: [], question: "", draft: null });
+      Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null });
       return;
     }
     recommendationRefinement(root);
@@ -1128,8 +1133,15 @@
     if (!s.result?.request_id) return;
     const conversation = recommendationConversation;
     if (conversation.requestId !== s.result.request_id)
-      Object.assign(conversation, { requestId: s.result.request_id, turns: [], question: "", draft: null,awaitingClarification:false });
+      Object.assign(conversation, { requestId: s.result.request_id, turns: [], answers: [], question: "", draft: null,awaitingClarification:false });
     const box = panel(root, "KINI와 이야기하며 메뉴 바꾸기");
+    if (window.KINI_EXTERNAL_DIALOGUE) {
+      box.append(note('말씀하거나 입력한 문장, 최근 대화와 추천 조건을 OpenAI에 전달해 의도를 해석합니다. 원본 음성과 DB의 가족 프로필은 첨부하지 않지만, 직접 말씀한 개인정보는 텍스트에 포함될 수 있어요.'));
+      const consent=checkbox('대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다');
+      consent.input.checked=s.externalDialogueConsent;
+      consent.input.onchange=()=>{stopMenuVoice({preserveDialogue:true});api.setDialogueConsent(consent.input.checked);render();};
+      box.append(consent.wrap);
+    }
     if (window.KINI_VOICE_TEXT_STORAGE) {
       box.append(note('대화 저장을 시작하면 입력·인식 문장, KINI 답변과 조건 변경안이 30일 보관됩니다. 원본 음성은 저장하지 않아요. 대화 삭제는 확정 추천을 삭제하지 않으며, 새로고침하면 미확정 변경안은 자동 복구되지 않아요.'));
       const stored=s.recommendationConversation;
@@ -1137,7 +1149,7 @@
         const start=button('대화 기록 저장 시작',()=>run(async()=>{
           stopMenuVoice();
           await api.startRecommendationConversation();
-          Object.assign(conversation,{draft:null,turns:[],question:'새 저장 대화를 시작했어요.',awaitingClarification:false});
+          Object.assign(conversation,{draft:null,turns:[],answers:[],question:'새 저장 대화를 시작했어요.',awaitingClarification:false});
         }));
         start.disabled=busy||active();box.append(start);
       } else box.append(note(stored.pending ? '발화 저장·처리 결과 미확인: 자동 재실행하지 않습니다.' : '대화 기록 저장 중'));
@@ -1177,7 +1189,7 @@
         old.append(button('이 대화 기록 삭제',()=>run(()=>api.deleteRecommendationConversation(history.session_id))));
       }
     }
-    box.append(note(conversation.question || "위의 마이크를 누르고 말씀해 주세요. 제가 이해한 조건을 읽어드릴게요. 안내 중에도 말을 끊고 고칠 수 있어요."));
+    box.append(note(conversation.question || "위의 마이크를 누르고 말씀해 주세요. 제가 이해한 조건을 읽어드릴게요. 안내가 끝나 듣는 중으로 바뀌면 말씀해 주세요."));
     const fallback = node('details');
     fallback.append(node('summary','직접 입력해서 바꾸기'));
     const text = field("바꾸고 싶은 점", { value: "", placeholder: "예: 20분 안에, 두부는 꼭 넣고 식이섬유가 많은 메뉴로" });
@@ -1186,13 +1198,25 @@
       stopMenuVoice({preserveDialogue:true});
       if (!text.input.value.trim()) throw Error("바꾸고 싶은 점을 입력해 주세요.");
       const utterance = text.input.value.trim();
-      const reply = await api.refineRecommendation(utterance, conversation.turns,{pendingConditions:conversation.draft});
+      const reply = await api.refineRecommendation(utterance, conversation.turns,{pendingConditions:conversation.draft,
+        priorAnswers:conversation.answers||[],awaitingClarification:conversation.awaitingClarification,applyConfirmation:true});
+      if (reply.recommendation) {
+        for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus'])
+          conditions[key]=reply.conditions[key];
+        Object.assign(conversation,{requestId:s.result.request_id,turns:[],answers:[],draft:null,question:'확인한 조건으로 다시 추천했어요.',awaitingClarification:false});
+        return;
+      }
+      if (reply.action==='cancel') {
+        Object.assign(conversation,{turns:[],answers:[],draft:null,question:reply.question,awaitingClarification:false});return;
+      }
+      conversation.answers=[...(conversation.answers||[]),String(reply.question||reply.message||'').slice(0,500)].slice(-4);
       conversation.turns = [...conversation.turns, utterance].slice(-4);
       conversation.question = reply.question || reply.message;
       conversation.draft = reply.status === "conditions_proposed" ? reply.conditions : conversation.draft;
       conversation.awaitingClarification = reply.status === 'clarification_required';
+      conversation.confirmationOffered=reply.status==='conditions_proposed' && reply.action!=='hold';
     }));
-    text.input.disabled = ask.disabled = busy || active();
+    text.input.disabled = ask.disabled = busy || active() || Boolean(window.KINI_EXTERNAL_DIALOGUE && !s.externalDialogueConsent);
     fallback.append(text.wrap,ask);
     box.append(fallback);
     if (conversation.draft) {
@@ -1207,7 +1231,7 @@
           const reply=await api.confirmRecommendationConversation();
           for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus'])
             conditions[key]=reply.conditions[key];
-          Object.assign(conversation,{draft:null,turns:[],question:'확인한 조건으로 메뉴를 다시 추천했어요.'});
+          Object.assign(conversation,{draft:null,turns:[],answers:[],question:'확인한 조건으로 메뉴를 다시 추천했어요.'});
         });
         for (const key of ["cook_time_limit_minutes", "purchase_allowed", "required_ingredients", "excluded_ingredients", "nutrition_focus"])
           conditions[key] = draft[key];
@@ -3863,7 +3887,7 @@
   function render() {
     inventoryResizeObserver.disconnect();
     if (!s.session)
-      Object.assign(recommendationConversation, { requestId: null, turns: [], question: "", draft: null });
+      Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null });
     profileOptionsOpen = $("#profile-options")?.open ?? profileOptionsOpen;
     const shell = $("#app-shell");
     const main = $("#main-content");

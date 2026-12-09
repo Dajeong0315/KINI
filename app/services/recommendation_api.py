@@ -1,4 +1,5 @@
-﻿from contextlib import closing
+import os
+from contextlib import closing
 from datetime import datetime
 import json, sqlite3, tempfile, os
 from uuid import uuid4
@@ -530,9 +531,13 @@ def refine_recommendation():
             return jsonify(error='추천 요청을 찾을 수 없습니다.'), 404
         authorize(db, token.strip(), household_id=row['household_id'])
         conditions = pending_base(json.loads(row['request_json']), obj.pending_conditions)
+    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and not obj.external_dialogue_consent:
+        return jsonify(code='dialogue_consent_required',error='대화 텍스트의 OpenAI 전달 안내를 확인하고 동의해 주세요.'),403
     try:
         result = refine(conditions, obj.text, prior_turns=obj.prior_turns,
-            parser=current_app.config.get('B_REFINEMENT_PARSER'))
+            parser=current_app.config.get('B_REFINEMENT_PARSER'),prior_answers=obj.prior_answers,
+            source_conditions=json.loads(row['request_json']),proposal_ready=obj.pending_conditions is not None,
+            awaiting_clarification=obj.awaiting_clarification,external_dialogue_consent=obj.external_dialogue_consent)
     except Exception:
         return jsonify(status='refinement_unavailable',
             message='조건을 해석하지 못했습니다. 기존 메뉴와 조건은 유지됩니다. 다시 말하거나 추천 조건을 직접 수정해 주세요.'), 503

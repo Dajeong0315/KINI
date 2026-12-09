@@ -1373,3 +1373,78 @@ test('time-only edits retain full visible conditions but synthesize a shorter an
   assert.ok(spoken.length<reply.answer.length);assert.match(reply.answer,/구매 허용/);
   assert.equal(reply.state.pending_conditions.cook_time_limit_minutes,20);
 });
+
+
+test('voice passes assistant context and applies a semantic confirmation exactly once',async()=>{
+  let text='좀 더 짧게 하고 싶어',recCalls=0,refineCalls=0;
+  const draft={meal_type:'dinner',cook_time_limit_minutes:20,purchase_allowed:true,required_ingredients:[],excluded_ingredients:[],nutrition_focus:[]};
+  const {api,calls}=await signedInClient((path,options)=>{
+    if(path.startsWith('/api/recommendations/transcribe?'))return response({source_request_id:1,transcript:text});
+    if(path==='/api/recommendations/speech')return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    if(path==='/api/recommendations/refine'){
+      const body=JSON.parse(options.body);refineCalls++;
+      if(refineCalls===2){assert.match(body.prior_answers[0],/20분/);assert.equal(body.pending_conditions.cook_time_limit_minutes,20);return response({source_request_id:1,action:'confirm',status:'conditions_proposed',conditions:draft});}
+      return response({source_request_id:1,status:'conditions_proposed',conditions:draft,changed_fields:['cook_time_limit_minutes']});
+    }
+    return response({...success,request_id:++recCalls,participant_ids:[3,4]});
+  });
+  await api.recommend({});const previous=api.state.result;
+  const turn={recording:new Blob(['audio']),signal:new AbortController().signal};
+  const first=await api.recommendByVoice(undefined,{},turn);
+  assert.equal(api.state.result,previous);assert.equal(recCalls,1);
+  text='아 됐고 방금 얘기한 걸로 그냥 가자';
+  const confirmed=await api.recommendByVoice(undefined,{}, {...turn,state:first.state});
+  assert.equal(recCalls,2);assert.equal(refineCalls,2);assert.equal(confirmed.conditions.cook_time_limit_minutes,20);
+  assert.equal(confirmed.audio.listen,false);
+});
+
+test('text semantic confirmation stores a new result only after valid recommendation success',async()=>{
+  let recCalls=0,fail=true;
+  const draft={meal_type:'dinner',cook_time_limit_minutes:20,purchase_allowed:true};
+  const {api}=await signedInClient(path=>{
+    if(path==='/api/recommendations/refine')return response({source_request_id:1,action:'confirm',status:'conditions_proposed',conditions:draft});
+    recCalls++;return recCalls>1&&fail ? response({status:'api_error',recommendations:[]}) : response({...success,request_id:recCalls,participant_ids:[3,4]});
+  });
+  await api.recommend({});const previous=api.state.result;
+  const options={pendingConditions:draft,priorAnswers:['20분으로 바꿀까요?'],applyConfirmation:true};
+  await assert.rejects(api.refineRecommendation('방금 걸로 가자',[],options));assert.equal(api.state.result,previous);
+  fail=false;const result=await api.refineRecommendation('방금 걸로 가자',[],options);
+  assert.equal(result.conditions.cook_time_limit_minutes,20);assert.equal(api.state.result,result.recommendation);
+});
+
+
+test('cloud dialogue consent is explicit, sent on the turn, and cleared on logout',async()=>{
+  const {api,calls}=client((path,options)=>{
+    if(identity(path))return identity(path);
+    if(path==='/api/recommendations/refine'){
+      assert.equal(JSON.parse(options.body).external_dialogue_consent,true);
+      return response({source_request_id:1,status:'clarification_required',question:'몇 분으로 할까요?'});
+    }
+    return response({...success,request_id:1,participant_ids:[3]});
+  },{KINI_EXTERNAL_DIALOGUE:true});
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);await api.recommend({});
+  await assert.rejects(api.refineRecommendation('좀 짧게 해봐'),error=>error.status===403);
+  assert.equal(calls.filter(c=>c.path==='/api/recommendations/refine').length,0);
+  api.setDialogueConsent(true);await api.refineRecommendation('좀 짧게 해봐');
+  api.clearSession();assert.equal(api.state.externalDialogueConsent,false);
+});
+
+
+test('acknowledging a held proposal after controller restoration never invokes fast confirmation',async()=>{
+  let text='아니 아직 다시 추천하지 마',recommendations=0,refinements=0;
+  const draft={meal_type:'dinner',cook_time_limit_minutes:20,purchase_allowed:true};
+  const {api}=await signedInClient(path=>{
+    if(path.startsWith('/api/recommendations/transcribe?'))return response({source_request_id:1,transcript:text});
+    if(path==='/api/recommendations/speech')return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    if(path==='/api/recommendations/refine'){refinements++;return response({source_request_id:1,action:'hold',status:'conditions_proposed',conditions:draft,message:'기존 변경안을 유지할게요.'});}
+    return response({...success,request_id:++recommendations,participant_ids:[3,4]});
+  });
+  await api.recommend({});
+  const turn={recording:new Blob(['audio']),signal:new AbortController().signal,
+    state:{source_request_id:1,pending_conditions:draft,prior_turns:[],prior_answers:[]}};
+  const held=await api.recommendByVoice(undefined,{},turn);
+  assert.equal(held.state.confirmation_offered,false);assert.match(held.state.prior_answers[0],/유지/);
+  text='응';const restored=JSON.parse(JSON.stringify(held.state));
+  const acknowledged=await api.recommendByVoice(undefined,{}, {...turn,state:restored});
+  assert.equal(refinements,1);assert.equal(recommendations,1);assert.equal(acknowledged.state.confirmation_offered,false);
+});

@@ -235,3 +235,10 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 **ENV-ADAPT-CS-BROWSER-20261209-01 · 터널을 거치지 않는 전체 브라우저 검수** — 상위 ENV-ADAPT-CS-20261209-01~02, API-ADAPT-PRODUCT-20261209-02. 대상은 전용 임시PG/합성가족/공개snapshot이며 Codex가 실행·정리하고 데이터 담당이 영구연결 여부를 관리한다. 2026-12-09 Windows→Tailscale→SSH 경로에서 TCP연결 뒤 SSH banner 시간초과도 관찰했다. 레시피 API만의 지연으로 단정하지 않는다. 브라우저를 임시앱과 같은 서버에서 실행해 화면·API를 모두 loopback으로 연결하고 SSH는 실행지시·증거회수에만 사용한다. 원격 제어가 끊겨도 검수 자식프로세스가 독립적으로 끝나도록 로그/PID를 먼저 보존한다. 서비스 timeout을 늘리거나 API결과를 대신 저장하는 복구로 브라우저 성공을 만들지 않는다.
 
 **ENV-ADAPT-CS-BROWSER-20261209-02 · 준비/성공/실패 기준과 승인 예산** — 상위 ENV-ADAPT-CS-BROWSER-20261209-01. 새 임시경로에만 Playwright/Chromium Headless Shell/필요 공유라이브러리·한글폰트를 준비하고 OS패키지 설치/운영서비스 변경은 하지 않는다. `PYTHONPATH`, `PLAYWRIGHT_BROWSERS_PATH`, `LD_LIBRARY_PATH`, `FONTCONFIG_FILE`은 해당 검수프로세스에만 지정한다. 브라우저 smoke와 loopback 정적파일/상태/DB응답을 유료호출 전에 검사한다. `scripts/verify_adaptation_rehearsal.py --base-url http://127.0.0.1:<test-port> --out <test-output> --require-live-model --browser-through-meal --require-product-reference clearspring-brown-rice-miso-soup-4x15g`로 시작·review·eat 최초쓰기 모두 UI클릭에서 발생함을 요구한다. API중복검사는 UI로 저장한 동일 요청만 재전송한다. 화면/요청별 시간·상태/실제DB/모델호출·재현횟수가 모두 근거다. 실패 시 로그·화면을 보존하고 유료실행을 자동 재시작하지 않는다. 사용자의 이번 한도증액 요청에 따라 기존원장 누적값15회/USD0.0333753은 유지하고 검수프로세스 상한만20→25회/USD0.05→0.07로 제한했다. 목적은 Clearspring 전체브라우저검수이며 추가상한5회/USD0.02, 실행별모델상한1이다. 운영예산/설정은 변경하지 않는다.
+
+
+### ENV-REC-CONTEXT-20261209 — 대화 해석 제공자와 전달 동의
+상위 AI-REC-CONTEXT-20261209. 기본 `KINI_RECOMMENDATION_DIALOGUE_PROVIDER=local`은 로컬 처리다. `openai`는 대화 텍스트 전달 범위에 대한 승인 후 설정하고, 각 요청의 명시적 동의를 요구한다. 설정만으로 원문을 자동 전달하지 않는다. `KINI_RECOMMENDATION_DIALOGUE_MODEL` 기본값은gpt-6.2-sol이며 기본 추천의 `OPENAI_RECOMMENDATION_MODEL=gpt-6-luna`와 분리한다. 모델 가격/low reasoning 계약은 공식 문서를 확인했고 기존 예산 원장을 그대로 사용한다. provider/model을 숨겨서 바꾸거나 미승인 외부 fallback을 사용하지 않는다. DB URL/키/권한/텍스트 저장·보관 플래그는 변경하지 않는다. 현재 운영 활성화·실기 검수는[확인 필요]이며 승인 회신 대기다. 실제 적용은 deploy 기준 안내의 백업/후보/회귀/전환/롤백 절차로 한다.
+
+
+**DEC-REC-CONTEXT-APPROVED-20261209** — 상위 AI-REC-CONTEXT-20261209. 사용자가 OpenAI 맥락 해석과 운영 배포를 승인했다. 원본 음성·DB 가족 프로필은 전송하지 않고, 현재 발화/최근 대화 텍스트는 화면에서 전달 동의를 받은 경우에만 처리한다. 기존 승인 대기 기록은 당시 상태로 보존하며 운영 검증 결과는 후속 기록으로 남긴다. 새로운 사람 결정은 없다.

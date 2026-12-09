@@ -400,6 +400,8 @@ def create_app():
         from app.services.lg_kini_repository import enabled
         if enabled():
             page=page.replace('<head>','<head><script>window.KINI_DB_CONTRACT="lg_kini_v2";</script>',1)
+            if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai':
+                page=page.replace('<head>','<head><script>window.KINI_EXTERNAL_DIALOGUE=true;</script>',1)
             from app.services.recommendation_conversations import enabled as voice_storage_enabled
             if voice_storage_enabled():
                 page=page.replace('<head>','<head><script>window.KINI_VOICE_TEXT_STORAGE=true;</script>',1)
