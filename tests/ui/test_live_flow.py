@@ -73,12 +73,11 @@ def open_recommend(page, base, name='browser-owner', *, from_home=False, token=N
         token = sign_in(page, name)
     members = page.request.get(base + '/api/households/1', headers={'Authorization': f'Bearer {token}'}).json()['members']
     member = next(m for m in members if m['id'] == 3)
+    entry = '.home-recommendation-link' if from_home else '[data-view-link=recommend]'
+    page.locator(entry).click()
     page.get_by_role('button', name=member['name'], exact=True).click()
     if from_home:
-        page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).click()
-        page.locator('body[aria-busy=false]').wait_for()
-    else:
-        page.locator('[data-view-link=recommend]').click()
+        request_recommend(page)
 
 
 def request_recommend(page):
@@ -128,6 +127,60 @@ def test_thinq_demo_menu_opens_kini_login_even_with_existing_session(live, brows
     expect(page).to_have_url(base + '/mobile#home')
     page.reload()
     expect(home_heading).to_be_visible()
+
+
+def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    recipe = {'external_id': 'tomato', 'name': '토마토 수프', 'image_url': '/static/images/ingredients/tomato.webp'}
+    catalog_requests = []
+    page.on('request', lambda request: catalog_requests.append(request.url)
+            if request.url.split('?', 1)[0] == base + '/api/data/catalog/recipes' else None)
+    page.route('**/api/data/inventory/recipes', lambda route: route.fulfill(json={
+        'catalog_available': True,
+        'ready': [{**recipe, 'matched': [], 'missing': [], 'unverified': []}],
+        'needs_review': [],
+    }))
+    page.route('**/api/data/catalog/recipes/tomato', lambda route: route.fulfill(json={'item': {
+        **recipe, 'ingredients_text': '토마토 80g', 'steps': ['토마토를 썰어요.', '재료를 끓여요.'],
+    }}))
+    page.goto(base + '/mobile')
+    sign_in(page)
+    expect(page.locator('.home-recommendation-link')).to_contain_text('메뉴 추천')
+    expect(page.get_by_role('heading', name='오늘은 누가 식사하나요?')).to_have_count(0)
+    header = page.get_by_role('banner')
+    expect(header.get_by_role('button', name='메뉴', exact=True)).to_have_count(0)
+    expect(header.get_by_role('button', name='가족 관리', exact=True)).to_be_visible()
+    navigation = page.get_by_role('navigation', name='주요 메뉴')
+    expect(navigation.get_by_role('button')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
+    navigation.get_by_role('button', name='메뉴 추천', exact=True).click()
+    expect(page).to_have_url(base + '/mobile#recommend')
+    expect(page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True)).to_be_visible()
+    expect(page.get_by_label('조리 제한 시간 (분)')).to_be_visible()
+    expect(page.get_by_text('레시피 찾기', exact=True)).to_have_count(0)
+    page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).click()
+    page.get_by_role('button', name='토마토 수프 조리법 보기').click()
+    detail = page.get_by_role('dialog', name='토마토 수프')
+    expect(detail.get_by_text('토마토 80g')).to_be_visible()
+    assert detail.evaluate('(dialog) => dialog.clientWidth === innerWidth && dialog.clientHeight === innerHeight')
+    expect(detail.get_by_role('listitem')).to_have_text(['토마토를 썰어요.', '재료를 끓여요.'])
+    detail.get_by_role('button', name='닫기').click()
+    expect(detail).to_be_hidden()
+    assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+    page.get_by_role('button', name='냉장고 버전').click()
+    expect(page).to_have_url(base + '/fridge#recommend')
+    expect(navigation.get_by_role('button')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
+    expect(page.get_by_role('button', name='메뉴', exact=True)).to_have_count(0)
+    expect(page.get_by_label('조리 제한 시간 (분)')).to_be_visible()
+    expect(page.get_by_role('button', name='토마토 수프 조리법 보기')).to_be_visible()
+    assert catalog_requests == []
+    navigation.get_by_role('button', name='홈', exact=True).click()
+    expect(page.get_by_role('heading', name='오늘은 누가 식사하나요?')).to_have_count(0)
+    page.locator('.home-recommendation-link').click()
+    expect(page).to_have_url(base + '/fridge#recommend')
+    expect(page.get_by_role('heading', name='식사 대상')).to_be_visible()
 
 
 def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_copy(live, browser_page):
@@ -389,7 +442,7 @@ def test_home_is_usable_while_inventory_and_recent_meals_are_loading(live, brows
     ):
         sign_in(page)
     expect(page.get_by_role('heading', name='오늘은 무엇을 먹을까요?', exact=True)).to_be_visible()
-    expect(page.locator('.home-summary .member').first).to_be_enabled()
+    expect(page.locator('.home-recommendation-link')).to_be_enabled()
     expect(page.get_by_text('재고를 확인하고 있어요.', exact=True)).to_be_visible()
     expect(page.get_by_text('저장된 식사 기록을 확인하고 있어요.', exact=True)).to_be_visible()
     assert not any(url.endswith(('/api/data-releases', '/api/data-quality/summary')) for url in requested)
@@ -1214,12 +1267,12 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     page.goto(base + '/mobile')
     page.get_by_label('가구 ID').fill(str(household_id))
     sign_in(page, credentials['login_name'], credentials['password'])
-    page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).wait_for()
-    assert page.locator('[data-view=home] .member').count() == 2
-    assert '새 구성원 하나' in page.locator('[data-view=home]').inner_text()
-    assert '새 구성원 둘' in page.locator('[data-view=home]').inner_text()
     expect(page.get_by_text('등록된 식재료가 없어요.', exact=True)).to_be_visible()
     expect(page.get_by_text('최근 7일간 저장된 식사 기록이 없어요.', exact=True)).to_be_visible()
+    page.locator('.home-recommendation-link').click()
+    expect(page.locator('[data-view=recommend] .member')).to_have_count(2)
+    for name in ('새 구성원 하나', '새 구성원 둘'):
+        expect(page.get_by_role('button', name=name, exact=True)).to_be_visible()
     page.locator('#household-settings').click()
     page.get_by_role('button', name='+ 구성원 추가', exact=True).click()
     page.get_by_label('가족 호칭', exact=True).fill('첫째')
@@ -1266,8 +1319,10 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     assert page.get_by_role('button', name='삭제 확인', exact=True).is_disabled()
     page.get_by_role('button', name='닫기', exact=True).first.click()
     page.locator('[data-view-link=home]').last.click()
+    page.locator('.home-recommendation-link').click()
     assert page.get_by_role('button', name='둘째', exact=True).get_attribute('aria-pressed') == 'false'
     page.get_by_role('button', name='둘째', exact=True).click()
+    page.locator('[data-view-link=home]').last.click()
     page.locator('[data-view-link=recommend]').click()
     assert page.get_by_role('button', name='둘째', exact=True).get_attribute('aria-pressed') == 'true'
     select_all = page.get_by_role('checkbox', name='전체 선택', exact=True)
@@ -1815,11 +1870,14 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
     page.set_viewport_size({'width':1280,'height':960})
     page.goto(base+'/'+device)
     sign_in(page)
-    page.get_by_role('button',name='맞춤 메뉴 추천받기',exact=True).wait_for()
+    home_entry = page.locator('.home-recommendation-link')
+    home_entry.wait_for()
     assert page.locator('#app-shell').get_attribute('data-device')==device
     assert page.locator('[data-view=home] .ai-answer:visible').count() == 0
-    columns = page.locator('.home-summary').evaluate('(n)=>getComputedStyle(n).gridTemplateColumns.split(" ").length')
-    assert columns == (1 if device == 'mobile' else 2)
+    page.wait_for_function('''count => {
+      const grid = document.querySelector('.home-summary');
+      return grid && getComputedStyle(grid).gridTemplateColumns.match(/[0-9.]+px/g)?.length === count;
+    }''', arg=1 if device == 'mobile' else 2)
     nav = page.get_by_role('navigation', name='주요 메뉴')
     assert nav.evaluate('(n)=>getComputedStyle(n).position') == ('fixed' if device == 'mobile' else 'sticky')
     header = page.get_by_role('banner')
@@ -1836,7 +1894,7 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
         if device == 'fridge' and 700 <= width <= 1100 and height >= width:
             assert nav.evaluate('(n)=>getComputedStyle(n).position') == 'fixed'
-            assert nav.bounding_box()['y'] + nav.bounding_box()['height'] == pytest.approx(height)
+            assert nav.bounding_box()['y'] + nav.bounding_box()['height'] == pytest.approx(height - 12)
             assert page.locator('.home-summary').evaluate('(n)=>getComputedStyle(n).gridTemplateColumns.split(" ").length') == 1
             page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
             assert header.bounding_box()['y'] == pytest.approx(0)
@@ -1849,8 +1907,9 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
     page.screenshot(path=f'output/ui/separate-{device}-desktop.png',full_page=True)
     page.set_viewport_size({'width':390,'height':844})
     if device == 'mobile':
+        page.set_viewport_size({'width':390,'height':680})
         before = nav.bounding_box()
-        assert before['y'] + before['height'] == pytest.approx(844)
+        assert 0 < 680 - (before['y'] + before['height']) <= 24
         page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
         assert page.evaluate('window.scrollY') > 0
         assert header.bounding_box()['y'] == pytest.approx(0)
@@ -1858,16 +1917,17 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
         last_card = page.locator('[data-view=home] > :last-child')
         assert last_card.bounding_box()['y'] + last_card.bounding_box()['height'] <= before['y']
         page.evaluate('window.scrollTo(0, 0)')
+        page.set_viewport_size({'width':390,'height':844})
     page.screenshot(path=f'output/ui/separate-{device}-narrow.png',full_page=True)
     page.reload()
-    page.get_by_role('button',name='맞춤 메뉴 추천받기',exact=True).wait_for()
+    home_entry.wait_for()
     assert page.locator('#app-shell').get_attribute('data-device')==device
     # Switching layouts retains the in-memory household selection and active workflow.
-    first=page.locator('[data-view=home] .member').first
-    first.click()
-    selected=page.locator('[data-view=home] .member[aria-pressed=true]').count()
+    home_entry.click()
+    page.locator('[data-view=recommend] .member').first.click()
+    selected=page.locator('[data-view=recommend] .member[aria-pressed=true]').count()
+    assert selected == 1
     other='mobile' if device=='fridge' else 'fridge'
-    page.locator('button[data-view-link=recommend]').click()
     page.set_viewport_size({'width':1280,'height':960})
     switcher = page.get_by_role('group', name='화면 버전')
     assert switcher.locator(f'[data-device-choice={device}]').get_attribute('aria-pressed') == 'true'
@@ -1878,10 +1938,10 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
     assert header.bounding_box()['x'] == pytest.approx(layout.bounding_box()['x'])
     assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == selected
     page.go_back()
-    switcher.locator(f'[data-device-choice={device}][aria-pressed="true"]').wait_for()
+    switcher.locator(f'[data-device-choice={device}][aria-pressed="true"]').wait_for(state='attached')
     assert page.url.endswith(f'/{device}#recommend')
     page.go_forward()
-    switcher.locator(f'[data-device-choice={other}][aria-pressed="true"]').wait_for()
+    switcher.locator(f'[data-device-choice={other}][aria-pressed="true"]').wait_for(state='attached')
     assert page.url.endswith(f'/{other}#recommend')
     page.locator('#household-settings').click()
     logout = page.get_by_role('button', name='로그아웃', exact=True)
@@ -1896,6 +1956,8 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
 
 @pytest.mark.parametrize('width,height', [(1280, 800), (1024, 768), (820, 1180), (390, 844)])
 def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page, width, height):
+    from playwright.sync_api import expect
+
     base, _ = live
     page = browser_page
     output = Path('output/ui')
@@ -1915,10 +1977,10 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
     page.goto(base + '/fridge')
     sign_in(page)
     storage_list = page.locator('[data-view=home] .storage-list')
-    assert storage_list.locator('.badge').all_text_contents() == ['보관 7일', '오늘 보관']
+    expect(storage_list.locator('.badge')).to_have_text(['보관 7일', '오늘 보관'])
     assert not page.get_by_text('소비기한', exact=False).is_visible()
     assert not page.get_by_text('KINI가 궁금해요', exact=True).is_visible()
-    assert page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).is_disabled()
+    expect(page.locator('.home-recommendation-link')).to_be_enabled()
     nav = page.get_by_role('navigation', name='주요 메뉴')
     assert nav.get_by_role('button').count() == 4
     portrait_tablet = 700 <= width <= 1100 and height >= width
@@ -1987,6 +2049,7 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
             assert page.get_by_role('table').get_by_text('기록 없음', exact=True).count() > 0
             assert page.get_by_role('heading', name='가족 맞춤 영양 보완 메뉴', exact=True).count() == 0
         elif screen == 'recommend':
+            assert page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).is_disabled()
             stock = page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).locator('..')
             assert stock.locator('summary').is_visible() and stock.get_attribute('open') is None
             assert page.locator('.recipe-option').count() == 0

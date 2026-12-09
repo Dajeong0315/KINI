@@ -1,0 +1,178 @@
+/* Compact app layout and full-screen recipe details. */
+:root[data-device="mobile"] {
+  --app-gutter: clamp(14px, 4.8vw, 24px);
+  --bottom-nav-height: calc(82px + var(--nav-safe-area));
+  scroll-padding-block-end: var(--bottom-nav-height);
+  scroll-padding-block-start: 70px;
+}
+
+.app-shell[data-device="mobile"] {
+  width: min(100%, var(--mobile-width));
+  margin-inline: auto;
+}
+
+:root[data-device="mobile"] :is(.topbar, .content) {
+  padding-inline: var(--app-gutter);
+}
+
+.app-shell[data-device="mobile"] .topbar {
+  gap: 4px;
+  min-height: 62px;
+}
+
+.app-shell[data-device="mobile"] .wordmark img { width: clamp(60px, 19vw, 82px); }
+.app-shell[data-device="mobile"] .header-actions { gap: 3px; flex-wrap: nowrap; }
+.app-shell[data-device="mobile"] #device-switcher {
+  border: 0;
+  gap: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.app-shell[data-device="mobile"] #device-switcher [data-device-choice="mobile"] { display: none; }
+.app-shell[data-device="mobile"] #device-switcher button {
+  background: #fff9;
+  color: var(--muted);
+  min-height: 44px;
+  font-size: .77rem;
+  font-weight: 600;
+  padding-inline: 9px;
+  border-radius: 10px;
+}
+
+.app-shell[data-device="mobile"] #household-settings {
+  display: inline-flex;
+  justify-content: center;
+  width: 44px;
+  min-height: 44px;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0;
+}
+
+.app-shell[data-device="mobile"] #household-settings[aria-current="page"] { color: var(--accent-text); }
+
+.app-shell[data-device="mobile"] .sidebar {
+  position: fixed;
+  z-index: 2;
+  inset: auto 0 calc(12px + var(--nav-safe-area));
+  width: min(calc(100% - 2 * var(--app-gutter)), calc(var(--mobile-width) - 2 * var(--app-gutter)));
+  height: 64px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 4px;
+  border-radius: 36px;
+}
+
+.app-shell[data-device="mobile"] .sidebar .nav-item {
+  display: flex;
+  justify-content: center;
+  flex-direction: column;
+  min-height: 0;
+  gap: 3px;
+  padding: 2px;
+  color: var(--muted);
+  font-size: .72rem;
+  font-weight: 600;
+  border: 0;
+  border-radius: 30px;
+}
+
+.app-shell[data-device="mobile"] .content { padding-top: 19px; }
+.app-shell[data-device="mobile"]:not(.signed-in) .content { padding-bottom: 26px; }
+:root[data-device="mobile"] h1 { font-size: clamp(1.4rem, 6vw, 1.7rem); }
+:root[data-device="mobile"] h2 { font-size: 1.125rem; }
+:root[data-device="mobile"] h3 { font-size: 1rem; }
+:root[data-device="mobile"] .heading-row { margin-bottom: 0; }
+:root[data-device="mobile"] .heading-row .data-note { font-size: .875rem; }
+:root[data-device="mobile"] .card { padding: 16px; gap: 11px; }
+:root[data-device="mobile"] .member { min-height: 44px; }
+
+:root[data-device="mobile"] .recommendation-card-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+:root[data-device="mobile"] .recommendation-card-grid .recipe-option { padding: 11px; gap: 8px; }
+:root[data-device="mobile"] .recommendation-card-grid .public-recipe-photo {
+  order: -1;
+  aspect-ratio: 1.15;
+  height: auto;
+  object-fit: cover;
+  border-radius: 9px;
+}
+
+:root[data-device="mobile"] .recipe-option .nutrient-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root[data-device="mobile"] .recipe-option > button { align-self: stretch; }
+:root[data-device="mobile"] .recipe-option .data-note { font-size: .79rem; }
+
+:root[data-device="mobile"] .report-picker {
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding: 4px;
+  margin: -4px;
+}
+
+:root[data-device="mobile"] .report-picker button { flex: none; }
+:root[data-device="mobile"] .family-balance-scroll { max-width: 100%; }
+:root[data-device="mobile"] .scenario-dialog:has(> .dialog-body > .recipe-detail) {
+  position: fixed;
+  inset: 0;
+  width: min(100%, var(--mobile-width));
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+  background: var(--canvas);
+}
+
+:root[data-device="mobile"] .scenario-dialog:has(> .dialog-body > .recipe-detail) .dialog-heading {
+  justify-content: flex-start;
+  padding-inline: 8px var(--app-gutter);
+  background: var(--canvas);
+}
+
+:root[data-device="mobile"] .scenario-dialog:has(> .dialog-body > .recipe-detail) .dialog-body {
+  padding-inline: var(--app-gutter);
+}
+
+:root[data-device="mobile"] .dialog-body:has(> .recipe-detail > .public-recipe-photo:first-child) { padding-block-start: 0; }
+
+:root[data-device="mobile"] .scenario-dialog:has(> .dialog-body > .recipe-detail) #dialog-close {
+  order: -1;
+  font-size: 0;
+  color: var(--muted);
+}
+
+:root[data-device="mobile"] .scenario-dialog:has(> .dialog-body > .recipe-detail) #dialog-close::before {
+  content: "←";
+  font-size: 1.5rem;
+}
+
+:root[data-device="mobile"] .recipe-detail > .public-recipe-photo {
+  width: 100%;
+  aspect-ratio: 1.2;
+  max-height: 420px;
+  object-fit: cover;
+}
+
+:root[data-device="mobile"] .scenario-dialog .recipe-detail > .public-recipe-photo {
+  width: calc(100% + 2 * var(--app-gutter));
+  margin-inline: calc(-1 * var(--app-gutter));
+  border-radius: 0;
+}
+
+:root[data-device="mobile"] .recipe-detail > h3 + .data-note,
+:root[data-device="mobile"] .recipe-detail .cooking-instructions li {
+  background: var(--paper);
+}
+
+@container device-layout (max-width: 355px) {
+  :root[data-device="mobile"] .recommendation-card-grid { grid-template-columns: minmax(0, 1fr); }
+}

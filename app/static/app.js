@@ -18,6 +18,7 @@
   const showVoiceTranscript = query.get("voice_test") === "1";
   let showDemoLogin = query.get("demo_login") === "1";
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
+  const isMobile = () => $("#app-shell").dataset.device === "mobile";
   const inventoryDefaults = { query: "", category: "all", categoryOpen: false, storageOrder: "default", page: 1, layout: "compact" };
   const inventoryView = { ...inventoryDefaults };
   const inventoryCategoryLabels = new Map([
@@ -246,8 +247,13 @@
     return `/${device}${params.size ? `?${params}` : ""}#${view}`;
   }
 
+  function resolveView(name) {
+    if (name === "catalog") return "recommend";
+    return views.some(view => view.dataset.view === name) ? name : "home";
+  }
+
   function go(name, { historyEntry = true } = {}) {
-    const next = views.some((v) => v.dataset.view === name) ? name : "home";
+    const next = resolveView(name);
     if (current !== next) {
       if (current === "recommend")
         Object.assign(recommendationConversation, { requestId: null, turns: [], question: "", draft: null });
@@ -500,24 +506,27 @@
     root.append(list);
   }
   function home(root) {
-    heading(root, "오늘은 무엇을 먹을까요?", "식사할 가족을 선택하고 냉장고 상태를 확인해 보세요.");
+    heading(root, "오늘은 무엇을 먹을까요?", "냉장고 속 재료와 최근 식사 기록을 확인해 보세요.");
+    const browse = button("", () => go("recommend"), "home-recommendation-link");
+    const image = node("img");
+    image.src = "/static/images/ingredients/tomato.webp";
+    image.alt = "";
+    const copy = node("span", undefined, "home-recommendation-copy");
+    copy.append(node("strong", "메뉴 추천"), node("span", "우리 가족과 냉장고 재료에 맞는 메뉴를 확인해 보세요."));
+    const arrow = node("span", "›", "home-recommendation-arrow");
+    arrow.setAttribute("aria-hidden", "true");
+    browse.append(image, copy, arrow);
+    root.append(browse);
+    if (active() || hasStandaloneGuide()) root.append(button("진행 중인 조리 보기", () => go("cook")));
 
     const grid = node("div", undefined, "grid-two home-summary");
     root.append(grid);
-    const family = panel(grid, "오늘은 누가 식사하나요?");
-    family.append(note("함께 식사할 가족을 모두 선택해 주세요."), memberPicker());
-    const start = button("맞춤 메뉴 추천받기", () => {
-      go("recommend");
-      requestRecommendation(false);
-    }, "primary");
-    start.disabled = busy || active() || !s.selected.length;
-    family.append(note(`${s.selected.length}명 선택`), start);
-    if (active() || hasStandaloneGuide()) family.append(button("진행 중인 조리 보기", () => go("cook")));
     const storage = panel(grid, "오래 보관한 재료");
     storageOverview(storage);
     storage.append(button("식재료 확인", () => go("inventory")));
 
-    const purchases = panel(root, "KINI 맞춤 구매 제안");
+    const purchases = panel(grid, "KINI 맞춤 구매 제안");
+    purchases.classList.add("purchase-suggestions");
     purchases.append(note("최근 30일 확정 출고 이력이 있고 등록된 잔량이 0g인 식재료를 사용 빈도순으로 제안해요."),
       button("구매 제안 확인", () => run(() => api.purchaseSuggestions())));
     if (s.purchases) {
@@ -540,6 +549,7 @@
       return pending;
     });
   }
+
   function recommendation(root) {
     heading(root, "메뉴 추천", "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요.");
     const picker = panel(root, "식사 대상");
@@ -1219,6 +1229,7 @@
       root.append(button("추천으로 이동", () => go("recommend")));
       return;
     }
+    if (isMobile()) appendRecipePhoto(root, r, true);
     const p = panel(root, "이번 참여자 기준 필요량");
     for (const i of r.inventory_usage || [])
       p.append(
@@ -3375,7 +3386,7 @@
       filter.append(choice);
     }
     root.append(filter);
-    const period = node("div", undefined, "button-row");
+    const period = node("div", undefined, "button-row report-period");
     period.setAttribute("aria-label", "영양 조회 기간");
     for (const [key, label] of [["today", "오늘"], ["week", "최근 7일"]]) {
       const choice = button(label, () => run(() => { reportPeriod = key; return reloadReports(); }), "filter");
@@ -3793,6 +3804,7 @@
     const main = $("#main-content");
     const root = views.find(view => view.dataset.view === current);
     const section = root.dataset.parentView || current;
+    shell.classList.toggle("signed-in", Boolean(s.session));
     history.replaceState(null, "", screenUrl(shell.dataset.device, current));
     document.title = `KINI · ${screenNames[section]}`;
     main.setAttribute("aria-label", screenNames[section]);
@@ -3849,10 +3861,13 @@
     $("#main-content").focus();
   };
   const handleLocation = () => {
+    const previousDevice = $("#app-shell").dataset.device;
     if (location.pathname === "/mobile" || location.pathname === "/fridge") {
       setDevice(location.pathname.slice(1));
     }
-    if (location.hash.slice(1) !== current) go(location.hash.slice(1), { historyEntry: false });
+    const view = location.hash.slice(1);
+    if (view !== current) go(view, { historyEntry: false });
+    else if (previousDevice !== $("#app-shell").dataset.device) render();
   };
   window.addEventListener("hashchange", handleLocation);
   window.addEventListener("popstate", handleLocation);
@@ -3887,13 +3902,13 @@
     if (busy || !device || device === $("#app-shell").dataset.device) return;
     setDevice(device);
     history.pushState(null, "", screenUrl(device, current));
+    render();
   });
   const explicit = ["/fridge", "/mobile"].includes(location.pathname)
     ? location.pathname.slice(1)
     : null;
   setDevice(explicit || (window.matchMedia("(max-width:660px)").matches ? "mobile" : "fridge"));
-  current = location.hash.slice(1);
-  if (!views.some(view => view.dataset.view === current)) current = "home";
+  current = resolveView(location.hash.slice(1));
   render();
   if (restoringSession) {
     run(async () => {

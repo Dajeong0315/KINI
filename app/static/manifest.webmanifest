@@ -3,7 +3,7 @@
   "short_name": "KINI",
   "start_url": "/mobile",
   "display": "standalone",
-  "background_color": "#faf5ea",
-  "theme_color": "#fffdf8",
+  "background_color": "#eef0f4",
+  "theme_color": "#eef0f4",
   "lang": "ko-KR"
 }
