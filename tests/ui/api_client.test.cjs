@@ -1221,9 +1221,13 @@ test('source and alternative portion confirmations propagate separately and do n
   await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
   api.state.result=structuredClone(success);api.state.picked=2;
   await api.recipePreparation(2,{action:'confirm',confirmation:{confirmed:true}});
+  await api.recipePreparation(2,{action:'inspect'});
+  assert.equal(calls.at(-1).body.preparation_token,undefined);
+  assert.equal(api.state.preCooking.preparationToken,'source-portions');
   await api.preCookingCandidates(2,'source');
   assert.equal(calls.at(-1).body.preparation_token,'source-portions');
   await api.recipePreparation(2,{action:'confirm',target:'alternative',selection_token:'choice'});
+  assert.equal(calls.at(-1).body.preparation_token,'source-portions');
   assert.equal(api.state.preCooking.preparationToken,'source-portions');
   const result=await api.preCookingPreview(2,'choice','alt-portions');
   assert.equal(result.status,'preparation_required');

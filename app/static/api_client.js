@@ -760,7 +760,8 @@
     function clearPreCooking(keepPreparation = false) {
       const previous=state.preCooking;
       preCookingEpoch++;
-      state.preCooking=keepPreparation && previous ? {recipeId:previous.recipeId,preparationToken:previous.preparationToken} : null;
+      state.preCooking=keepPreparation && previous ? {recipeId:previous.recipeId,preparationToken:previous.preparationToken,
+        preparationConfirmation:previous.preparationConfirmation, nutritionPerServing:previous.nutritionPerServing} : null;
     }
     function preCookingScope(recipeId) {
       if (!state.result?.request_id || state.picked !== recipeId)
@@ -809,12 +810,21 @@
     }
     async function recipePreparation(recipeId, body = {}) {
       const scope=preCookingScope(recipeId);
+      const target = body.target || 'source';
       const result=await request(`/api/recommendations/${scope.requestId}/preparation`,{
         recipe_id:recipeId,...body,
-        ...(state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken ? {preparation_token:state.preCooking.preparationToken}: {})},true);
+        ...(target === 'alternative' && state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken
+          ? {preparation_token:state.preCooking.preparationToken}: {})},true);
       scope.check();
-      if(result.status==='preparation_confirmed' && (body.target || 'source')==='source')
-        state.preCooking={...state.preCooking,recipeId,preparationToken:result.preparation_token,preview:null};
+      if (body.action === 'confirm' && result.status === 'preparation_confirmed' && target === 'source') {
+        const confirmation = body.confirmation;
+        const lines = confirmation.lines?.map(line => ({
+          ...line, foodName: result.recipe?.ingredients?.[line.line_index]?.nutrition_reference?.name,
+        }));
+        state.preCooking = {recipeId, preparationToken: result.preparation_token,
+          preparationConfirmation: {...confirmation, lines}, nutritionPerServing: result.nutrition_per_serving,
+          preview: null};
+      }
       return result;
     }
     async function changeIngredient(ingredient, quantity) {
