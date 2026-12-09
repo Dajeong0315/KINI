@@ -170,17 +170,33 @@ def test_one_required_match_is_returned_without_inventing_three(rules,monkeypatc
         result=enrich_with_ai({**REQUEST,'required_ingredients':['두부']},rules)
     assert result['status']=='recommendations_available' and len(result['recommendations'])==1
 
-def test_inspection_frames_are_small_and_lossless(rules):
+@pytest.mark.parametrize('count', [4, 7, 24])
+def test_inspection_frames_are_small_and_lossless(rules, count):
     frames=[]
     class RecordingInspector:
         def inspect(self,payload):frames.append(payload);return True
-    rules['recommendations']=[{**deepcopy(rules['recommendations'][0]),'recipe_id':i} for i in range(7)]
+    rules['recommendations']=[{**deepcopy(rules['recommendations'][0]),'recipe_id':i} for i in range(count)]
     payload=prepare_payload(REQUEST,rules,RecordingInspector())
-    batches=frames[1:]
-    assert all(1<=len(frame['candidate_rows'])<=2 for frame in batches)
+    batches=frames
+    assert all(1<=len(frame['candidate_rows'])<=4 for frame in batches)
     assert sum(len(frame['candidate_rows']) for frame in batches)==len(payload['candidates'])
+    assert len(frames)==(count+3)//4
+    assert {k:frames[0][k] for k in payload if k!='candidates'}=={k:v for k,v in payload.items() if k!='candidates'}
     columns=batches[0]['candidate_columns']
     expected=[[*(candidate[k] for k in columns if not k.startswith('nutrition_per_serving.')),
                *(candidate['nutrition_per_serving'][k.split('.')[1]] for k in columns if k.startswith('nutrition_per_serving.'))]
               for candidate in payload['candidates']]
     assert [row for frame in batches for row in frame['candidate_rows']]==expected
+
+
+def test_normal_four_candidate_request_is_inspected_once_and_denial_stops_ranking(rules):
+    frames=[]
+    class Deny:
+        def inspect(self,frame):
+            frames.append(frame)
+            return False
+    rules['recommendations']=[deepcopy(rules['recommendations'][0]) for _ in range(4)]
+    with pytest.raises(ValueError,match='required_inspector_rejected'):
+        prepare_payload(REQUEST,rules,Deny())
+    assert len(frames)==1 and len(frames[0]['candidate_rows'])==4
+    assert frames[0]['participant_context'][0]['participant_code']=='person_1'
