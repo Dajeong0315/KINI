@@ -998,8 +998,9 @@ def test_menu_voice_failures_keep_visible_recommendations_and_draft(live, browse
     assert initial
 
     def speak():
-        page.get_by_role('button', name='음성으로 메뉴 변경', exact=True).click()
-        page.get_by_role('button', name='듣는 중 · 중지', exact=True).wait_for()
+        if page.locator('#menu-voice-toggle').get_attribute('aria-pressed')!='true':
+            page.get_by_role('button', name='음성으로 메뉴 변경', exact=True).click()
+        page.locator('#menu-voice-toggle[aria-pressed=true]').wait_for()
         page.evaluate('''() => { window.testCookingVoice.speaking = true;
           setTimeout(() => { window.testCookingVoice.speaking = false; }, 180); }''')
 
@@ -1024,7 +1025,8 @@ def test_menu_voice_failures_keep_visible_recommendations_and_draft(live, browse
     }))
     page.route('**/api/recommendations/speech', lambda route: route.fulfill(status=503, json={'error': 'unavailable'}))
     speak()
-    page.get_by_text('안내 소리를 준비하지 못했어요. 화면에서 변경 조건을 확인해 주세요.', exact=True).wait_for()
+    from playwright.sync_api import expect
+    expect(page.locator('#menu-voice-toggle')).to_contain_text('안내 소리를 재생하지 못했어요. 화면의 변경안을 확인하고 말씀해 주세요.')
     page.get_by_role('button', name='이 조건으로 다시 추천', exact=True).wait_for()
     assert results.all_text_contents() == initial
     page.unroute(refinements)
