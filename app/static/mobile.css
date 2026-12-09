@@ -40,7 +40,7 @@
   border-radius: 10px;
 }
 
-.app-shell[data-device="mobile"] #household-settings {
+.app-shell[data-device="mobile"].signed-in #household-settings {
   display: inline-flex;
   justify-content: center;
   width: 44px;
@@ -55,7 +55,7 @@
 
 .app-shell[data-device="mobile"] #household-settings[aria-current="page"] { color: var(--accent-text); }
 
-.app-shell[data-device="mobile"] .sidebar {
+.app-shell[data-device="mobile"].signed-in .sidebar {
   position: fixed;
   z-index: 2;
   inset: auto 0 calc(12px + var(--nav-safe-area));

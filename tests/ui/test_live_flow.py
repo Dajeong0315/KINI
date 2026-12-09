@@ -129,6 +129,34 @@ def test_thinq_demo_menu_opens_kini_login_even_with_existing_session(live, brows
     expect(home_heading).to_be_visible()
 
 
+def test_mobile_hides_household_navigation_until_sign_in(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.goto(base + '/mobile')
+    login = page.get_by_role('button', name='로그인', exact=True)
+    family = page.locator('#household-settings')
+    navigation = page.locator('.sidebar')
+    expect(login).to_be_visible()
+    expect(family).to_be_hidden()
+    expect(navigation).to_be_hidden()
+    fridge_switch = page.get_by_role('button', name='냉장고 버전', exact=True)
+    expect(fridge_switch).to_be_visible()
+    expect(fridge_switch).to_be_enabled()
+
+    sign_in(page)
+    expect(family).to_be_visible()
+    expect(navigation).to_be_visible()
+    family.click()
+    expect(page).to_have_url(base + '/mobile#profile')
+    page.locator('#profile-options summary').click()
+    page.get_by_role('button', name='로그아웃', exact=True).click()
+    expect(login).to_be_visible()
+    expect(family).to_be_hidden()
+    expect(navigation).to_be_hidden()
+
+
 def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
     from playwright.sync_api import expect
 
