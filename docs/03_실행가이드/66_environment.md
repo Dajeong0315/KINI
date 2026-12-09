@@ -242,3 +242,6 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 
 **DEC-REC-CONTEXT-APPROVED-20261209** — 상위 AI-REC-CONTEXT-20261209. 사용자가 OpenAI 맥락 해석과 운영 배포를 승인했다. 원본 음성·DB 가족 프로필은 전송하지 않고, 현재 발화/최근 대화 텍스트는 화면에서 전달 동의를 받은 경우에만 처리한다. 기존 승인 대기 기록은 당시 상태로 보존하며 운영 검증 결과는 후속 기록으로 남긴다. 새로운 사람 결정은 없다.
+
+
+**ENV-REC-CONTEXT-ACTIVE-20261209** — 상위 ENV-REC-CONTEXT-20261209, DEC-REC-CONTEXT-APPROVED-20261209. 확인 2026-12-09, 담당 전다정. 사용자 승인 후 운영 provider=openai를 `/etc/systemd/system/kini-b.service.d/95-recommendation-dialogue-openai.conf`의 Environment로 활성화했다. runtime.env와 기존 보호 설정은 유지했다. 현재 해석 gpt-6.2-sol/low, 추천 gpt-6-luna, 예산 unlimited/누적 원장 유지, 음성 텍스트 저장·보관 비활성 실효값 확인. 원본 음성·DB 가족 프로필은 맥락 해석 payload에 첨부하지 않으며 현재/최근 대화 텍스트는 화면 동의와 요청의 bool true가 모두 있어야 전달한다. 새로고침은 재동의를 요구한다. 실행·성공 확인·실패 대응은 [배포 기준](../../deploy/README.md), 검증 범위는 [69번](69_시연_및_검수.md)을 따른다. 이후 460e932 경계 수정 배포에서 설정을 재변경하지 않았다.
