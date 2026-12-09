@@ -325,7 +325,8 @@ def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,b
     assert len(writes)==2  # No microphone, model, session creation or execution on reload.
 
 
-def test_family_allergy_summary_distinguishes_confirmed_none_from_unknown(live,browser_page):
+@pytest.mark.parametrize('device', ['mobile', 'fridge'])
+def test_family_allergy_summary_distinguishes_confirmed_none_from_unknown(live,browser_page,device):
     base,_=live
     page=browser_page
     def allergy_states(route):
@@ -336,10 +337,38 @@ def test_family_allergy_summary_distinguishes_confirmed_none_from_unknown(live,b
         body['members'][1].update(allergies=[],allergy_status='unknown')
         route.fulfill(response=response,json=body)
     page.route('**/api/households/1',allergy_states)
-    page.goto(base+'/mobile#profile')
+    page.goto(f'{base}/{device}#profile')
     sign_in(page)
-    page.get_by_text('없다고 확인했어요',exact=True).wait_for()
+    page.get_by_text('없음',exact=True).wait_for()
     assert page.get_by_text('아직 확인하지 않았어요',exact=True).is_visible()
+
+
+@pytest.mark.parametrize(('device', 'width'), [('mobile', 390), ('fridge', 1280)])
+def test_family_card_shows_profile_summary_in_header(live, browser_page, device, width):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': width, 'height': 850})
+
+    def profile_values(route):
+        response = route.fetch()
+        household = response.json()
+        household['nutrition_profile_supported'] = True
+        household['members'][0].update(name='시연 첫째', age=39, reference_sex='male', height_cm=177, weight_kg=74)
+        household['members'][1].update(name='시연 둘째', age=67, reference_sex=None, height_cm=None, weight_kg=None)
+        route.fulfill(response=response, json=household)
+
+    page.route('**/api/households/1', profile_values)
+    page.goto(f'{base}/{device}#profile')
+    sign_in(page)
+    cards = page.locator('.family-grid')
+    for name, summary in [('시연 첫째', ['만 39세 · 남성', '177 cm · 74 kg']), ('시연 둘째', ['만 67세 · 미정'])]:
+        header = cards.locator('.family-card-heading').filter(has=page.get_by_role('heading', name=name, exact=True))
+        expect(header.locator('.family-card-summary p')).to_have_text(summary)
+    expect(cards.get_by_text('영양 기준 성별', exact=True)).to_have_count(0)
+    expect(cards.get_by_text('키', exact=True)).to_have_count(0)
+    expect(cards.get_by_text('몸무게', exact=True)).to_have_count(0)
 
 
 @pytest.mark.parametrize('mode', ['lg_kini_v2', 'lg_kini_preview'])
@@ -1120,8 +1149,8 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     assert page.locator('[data-view=home] .member').count() == 2
     assert '새 구성원 하나' in page.locator('[data-view=home]').inner_text()
     assert '새 구성원 둘' in page.locator('[data-view=home]').inner_text()
-    assert page.locator('[data-view=home] .home-summary [data-status="empty"]').is_visible()
-    assert page.get_by_text('최근 7일간 저장된 식사 기록이 없어요.', exact=True).is_visible()
+    expect(page.get_by_text('등록된 식재료가 없어요.', exact=True)).to_be_visible()
+    expect(page.get_by_text('최근 7일간 저장된 식사 기록이 없어요.', exact=True)).to_be_visible()
     page.locator('#household-settings').click()
     page.get_by_role('button', name='+ 구성원 추가', exact=True).click()
     page.get_by_label('가족 호칭', exact=True).fill('첫째')
@@ -1131,6 +1160,9 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     page.get_by_label('알레르기 (쉼표 구분)').fill('새우')
     dialog = page.get_by_role('dialog')
     fields = dialog.locator('form > .scenario-controls')
+    field_labels = fields.locator(':scope > .scenario-field > span:first-child')
+    upper_fields = ['가족 호칭', '나이', '키 (cm, 선택)', '몸무게 (kg, 선택)', '영양 기준 성별 (선택)']
+    assert field_labels.all_text_contents()[:5] == upper_fields
     columns = fields.evaluate('(grid) => getComputedStyle(grid).gridTemplateColumns')
     assert len(columns.split()) == 2
     assert dialog.get_by_role('radio', name='잘 모르겠어요', exact=True).is_checked()
@@ -1144,6 +1176,7 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     assert '새우' in page.locator('[data-view=profile]').inner_text()
     page.get_by_role('button', name='첫째 정보 수정', exact=True).click()
     dialog = page.get_by_role('dialog')
+    assert field_labels.all_text_contents()[:5] == upper_fields
     assert fields.evaluate('(grid) => getComputedStyle(grid).gridTemplateColumns') == columns
     assert dialog.get_by_label('가족 호칭', exact=True).input_value() == '첫째'
     assert dialog.get_by_label('알레르기').input_value() == '새우'
@@ -1159,7 +1192,7 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     with page.expect_response(lambda r: r.request.method == 'PATCH') as updated:
         dialog.get_by_role('button', name='저장', exact=True).click()
     assert updated.value.status == 200
-    page.get_by_text('48.2 kg', exact=True).wait_for()
+    page.get_by_text('153.5 cm · 48.2 kg', exact=True).wait_for()
     page.get_by_role('button', name='둘째 삭제', exact=True).click()
     assert page.get_by_role('button', name='삭제 확인', exact=True).is_disabled()
     page.get_by_role('button', name='닫기', exact=True).first.click()
@@ -1185,8 +1218,7 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     page.reload()
     page.get_by_label('가구 ID').fill(str(household_id))
     sign_in(page, credentials['login_name'], credentials['password'])
-    page.get_by_text('153.5 cm', exact=True).wait_for()
-    assert page.get_by_text('48.2 kg', exact=True).is_visible()
+    page.get_by_text('153.5 cm · 48.2 kg', exact=True).wait_for()
     assert page.get_by_text('활동적', exact=True).is_visible()
     page.get_by_role('button', name='둘째 정보 수정', exact=True).click()
     assert dialog.get_by_label('나이', exact=True).input_value() == '13'
