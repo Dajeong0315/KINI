@@ -29,8 +29,8 @@ def test_safe_menu_and_conflicting_menu_keep_distinct_controls(ui_server,device,
         page.on('pageerror',lambda error:errors.append(str(error)))
         page.route('**/static/api_client.js',lambda route:route.fulfill(body=script,content_type='text/javascript'))
         page.goto(ui_server+'/'+device+'#recommend');page.locator('body[aria-busy=false]').wait_for()
-        page.get_by_text('알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.',exact=True).wait_for()
         review=page.locator('[data-testid="allergy-review-section"]')
+        review.get_by_text('알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.',exact=True).first.wait_for()
         assert review.get_by_role('heading',name='대체 검토용 메뉴').is_visible()
         assert review.get_by_role('button',name='합성 새우볶음밥 조리법 확인').is_visible()
         assert review.get_by_role('button',name='합성 닭고기볶음밥 조리법 확인').count()==0
@@ -44,9 +44,12 @@ def test_safe_menu_and_conflicting_menu_keep_distinct_controls(ui_server,device,
             page.get_by_role('button',name='합성 닭고기볶음밥 조리법 확인').click()
             assert modal.get_by_role('button',name='조리 시작',exact=True).is_visible()
             assert modal.get_by_role('button',name='재료·인분 확인하기').is_visible()
+            assert modal.get_by_text('실제 사용할 제품의 알레르기 성분표와 교차접촉 표시를 확인해 주세요.', exact=True).is_visible()
             assert modal.get_by_role('button',name='재료를 대체하기').count()==0
             modal.get_by_role('button',name='닫기',exact=True).click()
         page.get_by_role('button',name='합성 새우볶음밥 조리법 확인').click()
+        assert modal.get_by_text('참여 가족의 알레르기와 충돌하는 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.',
+                                 exact=True).is_visible()
         assert modal.get_by_role('button',name='재료를 대체하기',exact=True).is_enabled()
         assert modal.get_by_role('button',name='다른 메뉴 선택하기',exact=True).is_enabled()
         assert modal.get_by_role('button',name='조리 시작',exact=True).count()==0

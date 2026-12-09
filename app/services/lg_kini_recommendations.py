@@ -137,7 +137,9 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     if not people: raise ValueError('참여자를 선택해 주세요.')
     allergies = {label: allergy_key(label) for person in people for label in person['allergies']
                  if isinstance(label, str)}
-    stock,ingredients,recipes=repo.inventory(),repo.ingredients(),repo.recipes()
+    ingredients = repo.ingredients(include_images=False)
+    stock = repo.inventory(ingredient_catalog=ingredients)
+    recipes = repo.recipes()
     memory=weekly_memory(repo,people)
     candidates,excluded=[],[]
     for recipe in recipes:

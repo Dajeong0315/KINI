@@ -20,7 +20,7 @@ class PreviewRepository(Repository):
             return None
         return {"release_id": str(active["release_id"]), "version": str(active["cache_version"]), "source": source}
 
-    def inventory(self):
+    def inventory(self, *, ingredient_catalog=None):
         rows = inventory_rows()
         for row in rows:
             row["quantity"] = number(row["quantity"])

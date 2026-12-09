@@ -322,11 +322,12 @@ def test_production_cooking_journal_and_meal_json_under_real_triggers(inventory_
         db.execute("INSERT INTO sources.source_records(release_id,external_id,kind,payload_json) VALUES (%s,'flow','recipe','{}')",(release,))
         db.execute("INSERT INTO sources.active_data_releases(source_code,release_id) VALUES ('mfds_recipe',%s)",(release,))
         facts=json.dumps({'기준량':100,'기준단위':'g','열량_kcal':100,'단백질_g':10,'탄수화물_g':10,'지방_g':2,'나트륨_mg':20,'당류_g':1,'식이섬유_g':5})
-        db.execute("INSERT INTO public.ingredients(id,name,category,nutrition) VALUES (%s,'Flow beans','protein',%s)",(ingredient,facts))
+        db.execute("INSERT INTO public.ingredients(id,name,category,nutrition,storage_type) "
+                   "VALUES (%s,'Flow beans','protein',%s,'refrigerated')", (ingredient, facts))
         nutrition=json.dumps({'기준량':1,'기준단위':'serving','열량_kcal':100,'단백질_g':10,'탄수화물_g':10,'지방_g':2,'나트륨_mg':20,'당류_g':1,'식이섬유_g':5})
         db.execute("""INSERT INTO public.recipes(id,name,category,release_id,external_id,servings,estimated_cook_time_minutes,nutrition,ingredients,cooking_steps)
             VALUES ('test:flow-recipe','Synthetic flow recipe','main',%s,'flow',1,20,%s,%s,'["Cook beans"]')""",
-            (release,nutrition,json.dumps([{'식자재ID':ingredient,'이름':'Flow beans','중량_g':100}])))
+            (release,nutrition,json.dumps([{'식자재ID':ingredient,'이름':'Flow beans','중량_g':100,'연결상태':'이름 일치'}])))
     monkeypatch.setenv('KINI_SESSION_SECRET','isolated-flow-regression-secret-at-least-32')
     monkeypatch.setenv('KINI_B_AI_MODE','rules-only')
     monkeypatch.setattr(lg_kini_api,'open_db',connect)
@@ -340,7 +341,7 @@ def test_production_cooking_journal_and_meal_json_under_real_triggers(inventory_
     assert stocked.status_code==200
     stock=stocked.json['inventory_item_id']
     rec=client.post('/api/recommendations',headers=headers,json={'household_id':str(account),'participant_ids':[str(member)],'meal_type':'dinner','purchase_allowed':False})
-    assert rec.status_code==201 and rec.json['recommendations']
+    assert rec.status_code==201 and rec.json['recommendations'], rec.json
     candidate=rec.json['recommendations'][0]
     cooking=client.post('/api/cooking-sessions',headers=headers,json={'confirmed':True,'recommendation_request_id':rec.json['request_id'],'recipe_id':candidate['recipe_id']})
     assert cooking.status_code==201
@@ -371,3 +372,35 @@ def test_production_cooking_journal_and_meal_json_under_real_triggers(inventory_
         assert db.execute('SELECT count(*) FROM kini_private.meals WHERE account_id=%s',(account,)).fetchone()[0]==2
         event=db.execute('SELECT cooking_session_id,items FROM kini_private.inventory_events WHERE id=%s',(eid,)).fetchone()
         assert str(event[0])==sid and event[1][0]['delta']==-100
+
+    from test_pre_cooking_substitutions import Cache
+    from app.services.pre_cooking_substitutions import META
+
+    app.config['B_PRE_COOKING_CACHE'] = Cache()
+    rec = client.post('/api/recommendations', headers=headers, json={'household_id': str(account),
+        'participant_ids': [str(member)], 'meal_type': 'dinner', 'purchase_allowed': True})
+    assert rec.status_code == 201, rec.json
+    request_id = rec.json['request_id']
+    chosen = {'recipe_id': 'test:flow-recipe'}
+    path = f'/api/recommendations/{request_id}/preparation'
+    opened = client.post(path, headers=headers, json={**chosen, 'action': 'inspect'})
+    assert opened.status_code == 200, opened.json
+    prepared = client.post(path, headers=headers, json={**chosen, 'action': 'confirm', 'confirmation': {
+        'snapshot': opened.json['preparation']['snapshot'], 'confirmed': True,
+        'recipe_servings': 1.0, 'planned_servings': 1.0,
+        'lines': [{'line_index': 0, 'ingredient_id': ingredient, 'quantity_g': 120.0}],
+    }})
+    assert prepared.status_code == 200, prepared.json
+    assert prepared.json['nutrition_per_serving']['energy_kcal'] == 120
+    started = client.post('/api/cooking-sessions', headers=headers, json={**chosen, 'confirmed': True,
+        'recommendation_request_id': request_id, 'preparation_token': prepared.json['preparation_token']})
+    assert started.status_code == 201, started.json
+    assert started.json['nutrition_per_serving'] == prepared.json['nutrition_per_serving']
+    assert 'evidence' not in started.json['ingredients'][0][META]
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as db:
+        conditions, selected = db.execute('SELECT conditions,selected_candidate_id FROM kini_private.recommendations WHERE id=%s',
+                                          (request_id,)).fetchone()
+        assert '_pre_cooking_evidence' not in conditions and selected is not None
+        plan = db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=%s',
+                          (started.json['id'],)).fetchone()[0][0][META]
+        assert plan['evidence']['kind'] == 'confirmed_original'

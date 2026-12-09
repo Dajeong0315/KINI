@@ -5,9 +5,10 @@ const vm = require('node:vm');
 
 function harness(voices, transport = async () => ({answer:'어떤 재료를 넣을까요?',state:{mode:'active'},audio:{listen:true,local_text:true}}), options={}) {
   const h={clock:0,speaking:false,status:[],spoken:[],stopped:0,cancelled:0,intervals:new Map(),timeouts:new Map()};
+  h.track={stop(){h.stopped++;}};
   let id=0;
   const context={AbortController,Blob,DOMException,
-    navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop(){h.stopped++;}}],getAudioTracks:()=>[{}]})}},
+    navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[h.track],getAudioTracks:()=>[h.track]})}},
     performance:{now:()=>h.clock},
     setInterval:fn=>{const n=++id;h.intervals.set(n,fn);return n;},clearInterval:n=>h.intervals.delete(n),
     setTimeout:(fn,delay)=>{const n=++id;h.timeouts.set(n,{fn,delay});return n;},clearTimeout:n=>h.timeouts.delete(n),
@@ -228,4 +229,80 @@ test('an adapter can show the transcript before its answer and cannot update it 
   resolve({ transcript: '늦은 문장', state: { mode: 'active' }, audio: { listen: true } });
   await new Promise(done => setImmediate(done));
   assert.deepEqual(transcripts, ['20분으로']);
+});
+
+test('muted microphone stops capture and reports the gap without submitting audio',async()=>{
+  let calls=0;
+  const h=harness([],async()=>{calls++;return {state:{mode:'active'},audio:{listen:true}};});
+  await h.voice.start();
+  h.tick(35,true);
+  assert.equal(typeof h.track.onmute,'function');
+  h.track.onmute();
+  h.tick(1000,false);
+  assert.equal(calls,0);
+  assert.equal(h.stopped,1);
+  assert.equal(h.failedStage,'capturing_audio');
+  assert.equal(h.intervals.size,0);
+  assert.equal(h.context.state,'closed');
+});
+
+test('a recording cut off by the duration limit cannot apply a partial instruction',async()=>{
+  let calls=0;
+  const h=harness([],async()=>{calls++;return {state:{mode:'active'},audio:{listen:true}};});
+  await h.voice.start();
+  h.tick(35,true);
+  h.tick(9000,true);
+  await new Promise(done=>setImmediate(done));
+  assert.equal(calls,0);
+  assert.equal(h.error?.name,'RecordingTooLongError');
+  assert.equal(h.failedStage,'capturing_audio');
+  assert.equal(h.stopped,1);
+});
+
+test('interrupting the final review chunk cannot clear the next turn deadline',async()=>{
+  let calls=0, pending;
+  const h=harness([],async turn=>{
+    calls++;
+    if(calls===2) {pending=turn;return new Promise(()=>{});}
+    return {answer:'요약',state:{mode:'reviewing'},audio:{listen:true},
+      speechTexts:['요약'],synthesize:async()=>new ArrayBuffer(8)};
+  },{allowInterruption:true});
+  await h.voice.start();await h.record();
+  // Complete the interrupted recording in the same task, before the old
+  // playback promise/finally gets its microtask. Android can queue these events.
+  for(let i=0;i<4;i++)h.tick(35,true);
+  h.tick(750,false);
+  await new Promise(done=>setImmediate(done));
+  assert.equal(calls,2);
+  assert.equal(h.timeouts.size,1);
+  [...h.timeouts.values()][0].fn();
+  assert.equal(pending.signal.aborted,true);
+  assert.equal(h.error?.name,'TimeoutError');
+});
+
+test('an unavailable track at acquisition cannot start an API turn',async()=>{
+  let calls=0;
+  const h=harness([],async()=>{calls++;},{listenImmediately:false});
+  h.track.muted=true;
+  await h.voice.start();
+  assert.equal(calls,0);
+  assert.equal(h.stopped,1);
+  assert.equal(h.error?.name,'NotReadableError');
+});
+
+test('long silence and repeated turns do not close the session or accumulate timers',async()=>{
+  let calls=0;
+  const h=harness([],async()=>{calls++;return {state:{mode:'active'},audio:{listen:true}};});
+  await h.voice.start();
+  h.tick(3600000,false); // simulated elapsed time, not an actual one-hour test
+  assert.equal(calls,0);
+  assert.equal(h.stopped,0);
+  for(let i=0;i<100;i++)await h.record();
+  assert.equal(calls,100);
+  assert.equal(h.intervals.size,1);
+  assert.equal(h.timeouts.size,0);
+  h.voice.stop();
+  assert.equal(h.intervals.size,0);
+  assert.equal(h.timeouts.size,0);
+  assert.equal(h.track.onmute,null);
 });

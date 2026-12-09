@@ -156,8 +156,14 @@ def test_research_preview_start_and_replay_use_one_consistent_plan(setup,db):
     outbound=json.dumps(planner.payloads+inspector.payloads,ensure_ascii=False)
     assert all(private not in outbound for private in (ACCOUNT,PERSON,'Synthetic profile','allergies','participant_ids'))
     assert search.calls==[('새우볶음밥','새우','닭고기')]
-    evidence=json.loads(db.execute('SELECT conditions FROM kini_private.recommendations WHERE id=?',(rid,)).fetchone()[0])['_pre_cooking_evidence']
+    ingredients = json.loads(db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?',
+                                        (created.json['id'],)).fetchone()[0])
+    evidence = ingredients[0][subject.META]['evidence']
     assert evidence['verified_claims'] and evidence['popularity']=='not_measured'
+    assert 'evidence' not in created.json['ingredients'][0][subject.META]
+    assert 'evidence' not in replay.json['ingredients'][0][subject.META]
+    loaded = client.get('/api/cooking-sessions/' + created.json['id'], headers=headers)
+    assert 'evidence' not in loaded.json['ingredients'][0][subject.META]
 
 
 def test_confirmed_alternative_nutrition_survives_review_and_meal_save(setup, db):
@@ -332,7 +338,9 @@ def test_actual_alternative_recipe_can_start_without_direct_or_equal_texture_cla
     response=client.post('/api/cooking-sessions',json={'recommendation_request_id':rid,
         'recipe_id':'recipe:shrimp','confirmed':True,'confirmation_token':plan['confirmation_token']},headers=headers)
     assert response.status_code==201,response.json
-    proof=json.loads(db.execute('SELECT conditions FROM kini_private.recommendations WHERE id=?',(rid,)).fetchone()[0])['_pre_cooking_evidence']
+    ingredients = json.loads(db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?',
+                                        (response.json['id'],)).fetchone()[0])
+    proof = ingredients[0][subject.META]['evidence']
     assert proof['application_basis']=='verified_alternative_recipe'
     assert not proof['comparison_evidence']['direct_substitution_verified']
     assert not proof['comparison_evidence']['texture_similarity_verified']
@@ -432,6 +440,29 @@ def preparation(setup, *, target='source', selection=None):
     return path,body
 
 
+def test_preparation_snapshot_ignores_catalog_image_bytes(setup, db):
+    db.execute('ALTER TABLE public.ingredients ADD COLUMN image_bytes BLOB')
+    ingredient = 'ingredient:rice'
+    db.execute('UPDATE public.ingredients SET image_bytes=? WHERE id=?', (b'first image', ingredient))
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        _, first = preparation(setup)
+    finally:
+        db.connection.set_trace_callback(None)
+    assert [query for query in queries if 'FROM public.ingredients ORDER BY id' in query] == [
+        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients ORDER BY id',
+    ]
+
+    db.execute('UPDATE public.ingredients SET image_bytes=? WHERE id=?', (b'replacement image', ingredient))
+    _, second = preparation(setup)
+    assert second['confirmation']['snapshot'] == first['confirmation']['snapshot']
+
+    db.execute('UPDATE public.ingredients SET nutrition=? WHERE id=?', (json.dumps({'열량_kcal': 120}), ingredient))
+    _, third = preparation(setup)
+    assert third['confirmation']['snapshot'] != first['confirmation']['snapshot']
+
+
 def test_explicit_preparation_resolves_exact_name_and_estimated_servings_without_master_write(setup,db):
     client,headers,rid,*_=setup
     source=json.loads(db.execute("SELECT ingredients FROM public.recipes WHERE id='recipe:shrimp'").fetchone()[0])
@@ -515,6 +546,94 @@ def test_unknown_food_nutrition_cannot_be_confirmed_as_zero(setup,db,monkeypatch
     assert client.post(path,json=body,headers=headers).status_code==400
 
 
+def test_original_proportions_use_published_nutrition_when_one_ingredient_is_incomplete(setup, db, monkeypatch):
+    from app.services import pre_cooking_preparation as prep
+
+    client, headers, rid, *_ = setup
+    db.execute('UPDATE public.ingredients SET nutrition=? WHERE id=?',
+               (json.dumps({'기준량': 100, '기준단위': 'g', '열량_kcal': 100}), 'ingredient:rice'))
+    monkeypatch.setattr(prep, 'food_options', lambda repo, row: [])
+    path = f'/api/recommendations/{rid}/preparation'
+    request = {'recipe_id': 'recipe:chicken'}
+    form = client.post(path, json={**request, 'action': 'inspect'}, headers=headers).json['preparation']
+    assert form['published_nutrition_available']
+    rice = next(row for row in form['lines'] if row['ingredient_id'] == 'ingredient:rice')
+    assert rice['ingredient_options'][0]['nutrition_selection_required']
+    lines = [{'line_index': row['line_index'], 'ingredient_id': row['ingredient_id'],
+              'quantity_g': row['quantity_g'] * 4 / form['recipe_servings']} for row in form['lines']]
+    confirmation = {'confirmed': True, 'snapshot': form['snapshot'], 'recipe_servings': 4.0,
+                    'planned_servings': 4.0, 'lines': lines}
+    body = {**request, 'action': 'confirm', 'confirmation': confirmation}
+    changed = deepcopy(body)
+    changed['confirmation']['lines'][rice['line_index']]['quantity_g'] += 1
+    assert client.post(path, json=changed, headers=headers).status_code == 400
+
+    result = client.post(path, json=body, headers=headers)
+    assert result.status_code == 200, result.json
+    assert result.json['nutrition_per_serving']['energy_kcal'] == 200
+    assert result.json['nutrition_per_serving']['sodium_mg'] == 50
+    started = client.post('/api/cooking-sessions', headers=headers, json={
+        **request, 'recommendation_request_id': rid, 'confirmed': True,
+        'preparation_token': result.json['preparation_token'],
+    })
+    assert started.status_code == 201, started.json
+    assert started.json['planned_servings'] == 4
+    assert started.json['nutrition_per_serving']['energy_kcal'] == 200
+    assert started.json['nutrition_per_serving']['sodium_mg'] == 50
+
+
+@pytest.mark.parametrize('water_grams, sodium_limit, expected_sodium', [
+    (20, None, 51), (30, None, None), (30, 100, None),
+])
+def test_plain_water_does_not_require_food_selection_when_changing_recipe_amounts(
+        setup, db, water_grams, sodium_limit, expected_sodium):
+    client, headers, *_ = setup
+    water = 'ingredient:water'
+    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)', (water, '물', 'other', json.dumps({
+        '기준량': 100, '기준단위': 'g', '기준형태': '무첨가 물',
+        '열량_kcal': 0, '단백질_g': 0, '탄수화물_g': 0, '지방_g': 0,
+    }), '{}', 'ambient'))
+    rows = json.loads(db.execute('SELECT ingredients FROM public.recipes WHERE id=?',
+                                 ('recipe:chicken',)).fetchone()[0])
+    rows.append({'식자재ID': water, '이름': '물', '중량_g': 20})
+    db.execute('UPDATE public.recipes SET ingredients=? WHERE id=?', (json.dumps(rows), 'recipe:chicken'))
+    if sodium_limit is not None:
+        db.execute('UPDATE kini_private.members SET preferences=? WHERE id=?', (json.dumps({
+            'health_constraints': [{'kind': 'meal_sodium_max_mg', 'value': sodium_limit}],
+        }), PERSON))
+    reply = client.post('/api/recommendations', json=request_conditions(), headers=headers)
+    assert reply.status_code == 201, reply.json
+    rid = reply.json['request_id']
+    path = f'/api/recommendations/{rid}/preparation'
+    request = {'recipe_id': 'recipe:chicken'}
+    form = client.post(path, json={**request, 'action': 'inspect'}, headers=headers).json['preparation']
+    water_row = next(row for row in form['lines'] if row['ingredient_id'] == water)
+    assert water_row['ingredient_options'][0]['use_recipe_water_nutrition']
+    lines = [{'line_index': row['line_index'], 'ingredient_id': row['ingredient_id'],
+              'quantity_g': row['quantity_g']} for row in form['lines']]
+    next(line for line in lines if line['ingredient_id'] == 'ingredient:rice')['quantity_g'] += 20
+    lines[water_row['line_index']]['quantity_g'] = water_grams
+    result = client.post(path, headers=headers, json={**request, 'action': 'confirm', 'confirmation': {
+        'confirmed': True, 'snapshot': form['snapshot'], 'recipe_servings': 2.0, 'planned_servings': 2.0,
+        'lines': lines,
+    }})
+    assert result.status_code == 200, result.json
+    assert result.json['nutrition_per_serving']['energy_kcal'] == 210
+    assert result.json['nutrition_per_serving']['sodium_mg'] == expected_sodium
+    started = client.post('/api/cooking-sessions', headers=headers, json={
+        **request, 'recommendation_request_id': rid, 'confirmed': True,
+        'preparation_token': result.json['preparation_token'],
+    })
+    if sodium_limit is not None:
+        assert started.status_code == 400, started.json
+        assert '물의 나트륨 값' in started.json['error']
+        return
+    assert started.status_code == 201, started.json
+    assert started.json['nutrition_per_serving']['energy_kcal'] == 210
+    assert started.json['nutrition_per_serving']['sodium_mg'] == expected_sodium
+    assert next(row for row in started.json['ingredients'] if row['ingredient_id'] == water)['quantity_g'] == water_grams
+
+
 def test_confirmed_food_variant_supplies_range_nutrition_but_does_not_clear_allergy(setup,db,monkeypatch):
     from app.services import pre_cooking_preparation as prep
     db.execute('UPDATE public.ingredients SET nutrition=? WHERE id=?',(json.dumps({'상태':'종류별 참고 범위'}),'ingredient:shrimp'))
@@ -534,7 +653,7 @@ def test_confirmed_food_variant_supplies_range_nutrition_but_does_not_clear_alle
 
 
 def test_prepared_conflict_free_original_starts_once_and_keeps_food_snapshot(setup):
-    client,headers,rid,*_=setup
+    client,headers,rid,cache,*_=setup
     path='/api/recommendations/'+rid+'/preparation'
     form=client.post(path,json={'recipe_id':'recipe:chicken','action':'inspect'},headers=headers).json['preparation']
     body={'recipe_id':'recipe:chicken','action':'confirm','confirmation':{'confirmed':True,'snapshot':form['snapshot'],
@@ -542,6 +661,16 @@ def test_prepared_conflict_free_original_starts_once_and_keeps_food_snapshot(set
         'quantity_g':float(r['quantity_g'])} for r in form['lines']]}}
     result=client.post(path,json=body,headers=headers)
     assert result.status_code==200,result.json
+    previous_token = result.json['preparation_token']
+    cache.values.clear()
+    reopened = client.post(path, headers=headers, json={
+        'recipe_id': 'recipe:chicken', 'action': 'inspect', 'preparation_token': previous_token,
+    })
+    assert reopened.status_code == 200, reopened.json
+    assert reopened.json['preparation']['snapshot'] == form['snapshot']
+    result = client.post(path, headers=headers, json={**body, 'preparation_token': previous_token})
+    assert result.status_code == 200, result.json
+    assert result.json['preparation_token'] != previous_token
     request={'recipe_id':'recipe:chicken','recommendation_request_id':rid,'confirmed':True,'preparation_token':result.json['preparation_token']}
     created=client.post('/api/cooking-sessions',json=request,headers=headers)
     assert created.status_code==201,created.json

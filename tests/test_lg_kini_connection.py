@@ -338,11 +338,15 @@ def test_lg_kini_tables_and_stock_transactions(monkeypatch):
     assert client.post("/api/recommendations", json={**conditions, "cook_time_limit_minutes": 10},
                        headers=auth).json["recommendations"] == []
     review = client.post("/api/recommendations", json=member_conditions, headers=auth).json
-    assert review["recommendations"] == [] and review["requires_confirmation"] is True
-    assert [row["external_id"] for row in review["allergy_review_candidates"]] == [recipe_id]
-    assert review["allergy_excluded_count"] == 1
-    assert review["excluded"][0]["catalog_recipe_id"] == allergen_recipe_id
-    assert review["excluded"][0]["allergen_conflicts"] == ["새우"]
+    # Current contract preserves safe menus and blocks only conflicting starts.
+    # This must match test_known_allergy_preserves_safe_menu_and_blocks_only_conflicting_start.
+    assert review["requires_confirmation"] is True
+    assert review["allergy_review_candidates"] == []
+    reviewed = {row["catalog_recipe_id"]: row for row in review["recommendations"]}
+    assert reviewed[recipe_id]["can_start_cooking"] is True
+    assert reviewed[recipe_id]["allergen_conflicts"] == []
+    assert reviewed[allergen_recipe_id]["can_start_cooking"] is False
+    assert reviewed[allergen_recipe_id]["allergen_conflicts"] == ["새우"]
 
     other = app.test_client()
     other_login = other.post("/api/auth/login", json={"login_name": name + "-other", "password": "isolated-test-only"})
@@ -437,3 +441,23 @@ def test_lg_kini_tables_and_stock_transactions(monkeypatch):
         assert db.execute(
             "SELECT count(*) FROM kini_private.inventory_events WHERE account_id=%s", (account_a,),
         ).fetchone()[0] == 2
+
+    # Two simultaneous confirmations must deduct a fresh event exactly once.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    concurrent_event = client.post(events, json={**staged, "client_event_id": str(uuid4()), "action": "stock_out"}, headers=auth)
+    assert concurrent_event.status_code == 200
+    confirm_url = f"{events}/{concurrent_event.json['event_id']}/confirm"
+    confirmed_body = {"ingredient_id": ingredient, "inventory_item_id": stock_id, "quantity_g": 5}
+    barrier = Barrier(2)
+    def confirm_once(_):
+        with app.test_client() as parallel_client:
+            barrier.wait(timeout=10)
+            response = parallel_client.post(confirm_url, json=confirmed_body, headers=auth)
+            return response.status_code, response.json
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(confirm_once, range(2)))
+    assert [status for status, _ in results] == [200, 200]
+    assert results[0][1] == results[1][1]
+    final_stock = client.get("/api/data/inventory", headers=auth).json["items"]
+    assert [row["quantity_g"] for row in final_stock] == [55]

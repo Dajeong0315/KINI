@@ -276,6 +276,34 @@ test('cooking questions use transient dialogue state and clear it on logout', as
   assert.equal(api.state.cookingDialogue,null);
 });
 
+test('cooking completion timeouts keep the dialogue draft available for retry', async () => {
+  let first = true;
+  const {api,calls} = client(path => {
+    if (identity(path)) return identity(path);
+    if (path === '/api/cooking-sessions/17/dialogue') {
+      if (first) {
+        first = false;
+        return response({ai_error_code:'deadline_exceeded', message:'추천 처리 시간이 초과됐습니다.'}, 504);
+      }
+      return response({state:{capture:{phase:'review', changes:[]}}});
+    }
+    return response({});
+  });
+  await api.login('synthetic','synthetic-password',1);
+  api.state.cooking = {id:17,status:'active'};
+  const draft = {capture:{phase:'cooking', changes:[]}};
+  api.state.cookingDialogue = draft;
+  await assert.rejects(api.cookingCommand('complete'), {
+    message:'조리 화면의 응답 시간이 초과됐어요. 다시 눌러 주세요.',
+    status:504,
+    code:'deadline_exceeded',
+  });
+  assert.equal(api.state.cookingDialogue, draft);
+  await api.cookingCommand('complete');
+  assert.deepEqual(calls.at(-1).body.state, draft);
+  assert.equal(api.state.cookingDialogue.capture.phase, 'review');
+});
+
 test('purchase, daily needs and inventory questions use the household token and clear on logout', async () => {
   const {api,calls}=client(path => identity(path) || response({items:[],members:[],basis:'recorded_intake_only'}));
   await api.login('synthetic','synthetic-password',1);
@@ -1235,13 +1263,31 @@ test('source and alternative portion confirmations propagate separately and do n
   await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
   api.state.result=structuredClone(success);api.state.picked=2;
   await api.recipePreparation(2,{action:'confirm',confirmation:{confirmed:true}});
+  await api.recipePreparation(2,{action:'inspect'});
+  assert.equal(calls.at(-1).body.preparation_token,undefined);
+  assert.equal(api.state.preCooking.preparationToken,'source-portions');
   await api.preCookingCandidates(2,'source');
   assert.equal(calls.at(-1).body.preparation_token,'source-portions');
   await api.recipePreparation(2,{action:'confirm',target:'alternative',selection_token:'choice'});
+  assert.equal(calls.at(-1).body.preparation_token,'source-portions');
   assert.equal(api.state.preCooking.preparationToken,'source-portions');
   const result=await api.preCookingPreview(2,'choice','alt-portions');
   assert.equal(result.status,'preparation_required');
   assert.equal(calls.at(-1).body.preparation_token,'source-portions');
   assert.equal(calls.at(-1).body.alternative_preparation_token,'alt-portions');
   assert.equal(calls.some(c=>c.path==='/api/cooking-sessions'),false);
+});
+
+test('preparation timeout names the affected step and retains the previous confirmation',async()=>{
+  const {api}=client((path)=>identity(path)||response({
+    message:'추천 처리 시간이 초과됐습니다.',
+    ai_error_code:'deadline_exceeded',
+  },504));
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+  api.state.result=structuredClone(success);api.state.picked=2;
+  const saved={recipeId:2,preparationToken:'source-portions'};
+  api.state.preCooking=saved;
+  await assert.rejects(()=>api.recipePreparation(2,{action:'inspect'}), error=>
+    error.status===504 && error.code==='deadline_exceeded' && /재료·인분 확인 시간/.test(error.message));
+  assert.equal(api.state.preCooking,saved);
 });

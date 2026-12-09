@@ -3,6 +3,7 @@ Run: python -m pip install playwright; python -m pytest tests/ui/test_live_flow.
 """
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 import json
 from pathlib import Path
 from threading import Thread
@@ -97,6 +98,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     request_id = '10000000-0000-4000-8000-000000000003'
     menu = ['식혜 팥빙수', '수삼당근정과', '잡곡강정']
     warning = 'DB에 등록된 추정 조리 시간입니다.'
+    serving_warning = '재료량 기반 추정 인분입니다.'
     result = {
         'status': 'recommendations_available', 'request_id': request_id, 'participant_ids': [member],
         'requires_confirmation': True, 'data_quality': 'confirmation_required', 'warnings': [warning],
@@ -105,7 +107,8 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
             {'recipe_id': f'recipe:{index}', 'catalog_recipe_id': f'recipe:{index}', 'name': name,
              'cook_time_minutes': 15, 'cook_time_status': 'estimated', 'servings': 1,
              'image_url': f'https://www.foodsafetykorea.go.kr/upload/recipe-{index}.png',
-             'warnings': [warning], 'requires_confirmation': True,
+             'warnings': [warning, serving_warning], 'requires_confirmation': True,
+             'data_quality': 'confirmation_required',
              'nutrition_per_serving': {'energy_kcal': 136, 'protein_g': 3.6, 'sodium_mg': 5}}
             for index, name in enumerate(menu)
         ],
@@ -115,11 +118,39 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         f'households/{account}': {'id': account, 'name': '합성 가구', 'members': [{'id': member, 'name': '엄마'}]},
         'recommendations': result,
         f'recommendations/{request_id}': result,
-        'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['팥을 삶는다.']},
+        'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['1. 팥을 삶는다.', '2) 팥을 으깬다.']},
     }
 
+    inspection_count = 0
+
     def synthetic_api(route):
+        nonlocal inspection_count
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path == f'recommendations/{request_id}/preparation':
+            payload = route.request.post_data_json
+            action = payload['action']
+            if payload.get('preparation_token'):
+                route.fulfill(status=400, json={'error': '요청 항목과 조건을 확인해 주세요.'})
+                return
+            if action == 'inspect':
+                inspection_count += 1
+                route.fulfill(json={'status': 'preparation_required', 'preparation': {
+                    'snapshot': 'synthetic-snapshot', 'recipe_servings': 1,
+                    'planned_servings': 2 if inspection_count == 1 else 1,
+                    'published_nutrition_available': True,
+                    'lines': [{'line_index': 0, 'name': '물', 'ingredient_id': 'ingredient:water',
+                               'quantity_g': 10, 'ingredient_options': [
+                                   {'ingredient_id': 'ingredient:water', 'name': '물',
+                                    'nutrition_selection_required': True,
+                                    'use_recipe_water_nutrition': True}]}],
+                }})
+            else:
+                count = payload['confirmation']['planned_servings']
+                route.fulfill(json={'status': 'preparation_confirmed', 'preparation_token': 'synthetic-confirmation',
+                                    'planned_servings': count, 'nutrition_per_serving': {
+                                        'energy_kcal': 142 if count == 3 else 136, 'protein_g': 3.6, 'sodium_mg': 5,
+                                    }})
+            return
         route.fulfill(status=401 if path == 'auth/session' else 200, json=replies.get(path, {}))
 
     page.route('**/api/**', synthetic_api)
@@ -145,8 +176,62 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     assert grid.locator('article').evaluate_all(
         '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 3
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
-    page.get_by_role('dialog').get_by_role('button', name='조리 순서 확인').click()
-    expect(page.get_by_role('dialog').get_by_text('팥을 삶는다.', exact=True)).to_be_visible()
+    detail = page.get_by_role('dialog', name='식혜 팥빙수', exact=True)
+    for text in (warning, serving_warning, '추가 확인 필요', '사용자 확인 필요'):
+        expect(detail.get_by_text(text, exact=True)).to_have_count(0)
+    confirmed = detail.get_by_role('checkbox', name='실제 재료·분량 및 데이터 품질을 확인했습니다')
+    confirmed.check()
+    steps_button = detail.get_by_role('button', name='조리 순서 확인')
+    steps = page.get_by_role('dialog', name='조리 순서', exact=True)
+    steps_button.click()
+    expect(steps.get_by_role('listitem')).to_have_text(['팥을 삶는다.', '팥을 으깬다.'])
+    steps.get_by_role('button', name='닫기').click()
+    expect(steps).to_be_hidden()
+    expect(detail).to_be_visible()
+    expect(confirmed).to_be_checked()
+    expect(steps_button).to_be_focused()
+
+    steps_button.click()
+    expect(steps).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(steps).to_be_hidden()
+    expect(detail).to_be_visible()
+    expect(steps_button).to_be_focused()
+
+    detail.get_by_role('button', name='재료·인분 확인하기').click()
+    water = detail.get_by_role('spinbutton', name='물 전체 사용량(g)')
+    expect(water).to_have_value('20')
+    food_choice = detail.get_by_role('button', name='실제 식품 영양 항목 선택')
+    expect(food_choice).to_be_hidden()
+    water.fill('21')
+    expect(food_choice).to_be_hidden()
+    water.fill('20')
+    expect(food_choice).to_be_hidden()
+    detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다').check()
+    with page.expect_request(lambda request: request.url.endswith('/preparation')
+                             and request.post_data_json['action'] == 'confirm') as submitted:
+        detail.get_by_role('button', name='이 재료와 분량으로 확인').click()
+    body = submitted.value.post_data_json['confirmation']
+    assert body['lines'] == [{'line_index': 0, 'ingredient_id': 'ingredient:water', 'quantity_g': 20}]
+    start = detail.get_by_role('button', name='조리 시작', exact=True)
+    expect(start).to_be_enabled()
+    expect(detail.get_by_text('전체 2인분 · 열량 272 kcal · 단백질 7.2 g · 나트륨 10 mg')).to_be_visible()
+
+    detail.get_by_role('button', name='재료·인분 확인하기').click()
+    servings = detail.get_by_role('spinbutton', name='이번 재료량으로 조리할 인분')
+    expect(servings).to_have_value('2')
+    expect(water).to_have_value('20')
+    expect(start).to_be_disabled()
+    servings.fill('3')
+    water.fill('30')
+    detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다').check()
+    with page.expect_request(lambda request: request.url.endswith('/preparation')
+                             and request.post_data_json['action'] == 'confirm') as submitted:
+        detail.get_by_role('button', name='이 재료와 분량으로 확인').click()
+    assert submitted.value.post_data_json['confirmation']['planned_servings'] == 3
+    expect(start).to_be_enabled()
+    expect(detail.get_by_text('142 kcal', exact=True)).to_be_visible()
+    expect(detail.get_by_text('전체 3인분 · 열량 426 kcal · 단백질 10.8 g · 나트륨 15 mg')).to_be_visible()
 
 
 def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,browser_page):
@@ -330,6 +415,52 @@ def test_reports_failure_retry_and_expired_session_do_not_show_old_totals(live,b
     sign_in(page)
     page.get_by_role('heading',name='최근 가족 식사 기록',exact=True).wait_for()
     assert page.locator('[data-view=report] [data-status=empty]').first.is_visible()
+
+
+@pytest.mark.parametrize('device', ['fridge', 'mobile'])
+def test_family_report_rounds_displayed_portions_and_nutrition(live, browser_page, device):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    member = '10000000-0000-4000-8000-000000000002'
+    nutrition = {'energy_kcal': 93.33333333333333, 'protein_g': 2.072,
+                 'carbohydrate_g': 23.301666666666666, 'fat_g': 0.2693333333333333, 'sodium_mg': 0}
+    entry = {'record_id': '10000000-0000-4000-8000-000000000003', 'recipe_name': '수삼당근정과',
+             'meal_type': 'dinner', 'meal_date': '2026-12-09', 'nutrition_totals': nutrition,
+             'items': [{'member_name': '엄마', 'servings': 2 / 3}]}
+    responses = {
+        'auth/login': {'access_token': 'synthetic-token', 'household_id': account,
+                       'role': 'owner', 'expires_at': 4102444800},
+        f'households/{account}': {'id': account, 'members': [{'id': member, 'name': '엄마'}]},
+        'meal-records': {'household_id': account, 'records': [entry], 'offset': 0, 'has_more': False},
+        'reports/nutrition': {
+            'household_id': account, 'start_date': '2026-12-03', 'end_date': '2026-12-09',
+            'period': 'week', 'meal_record_count': 1, 'nutrition_totals': nutrition,
+            'members': [{'member_id': member, 'member_name': '엄마', 'meal_record_count': 1,
+                         'nutrition_totals': nutrition, 'nutrition_balance': {'energy_kcal': 'below'}}],
+        },
+    }
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(f'{base}/{device}#report')
+    sign_in(page)
+    balance = page.get_by_role('region', name='구성원별 영양 상태 표')
+    expect(balance.get_by_text('목표 미만')).to_be_visible()
+    amounts = ['93.3 kcal', '2.1 g', '23.3 g', '0.3 g', '0 mg']
+    for amount in amounts:
+        expect(balance.get_by_text(amount, exact=True)).to_be_visible()
+
+    page.get_by_role('button', name='수삼당근정과').click()
+    detail = page.get_by_role('dialog')
+    expect(detail.get_by_text('엄마 · 0.7인분', exact=True)).to_be_visible()
+    expect(detail.locator('.nutrient-grid dd')).to_have_text(amounts)
 
 
 def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, browser_page):
@@ -1137,7 +1268,8 @@ def test_real_api_cooking_and_saved_nutrition(live, browser_page, tmp_path, monk
     recent.wait_for()
     family_summary = report.get_by_role('table')
     protein_row = family_summary.get_by_role('row').filter(has_text='단백질')
-    assert protein_row.get_by_text(f'{protein:g} g', exact=True).is_visible()
+    shown_protein = Decimal(str(protein)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP).normalize()
+    assert protein_row.get_by_text(f'{shown_protein:f} g', exact=True).is_visible()
     assert protein_row.get_by_text('기록 더 필요', exact=True).is_visible()
     badge_tops = protein_row.locator('.badge').evaluate_all('badges => badges.map(badge => badge.getBoundingClientRect().top)')
     assert max(badge_tops) - min(badge_tops) < 0.5
@@ -1154,7 +1286,7 @@ def test_real_api_cooking_and_saved_nutrition(live, browser_page, tmp_path, monk
     member_summary = report.locator('section').filter(
         has=page.get_by_role('heading', name=f'{member_name}의 최근 영양 현황', exact=True),
     )
-    assert member_summary.get_by_text(f'{protein:g} g', exact=True).is_visible()
+    assert member_summary.get_by_text(f'{shown_protein:f} g', exact=True).is_visible()
     page.get_by_role('link', name='KINI 홈', exact=True).click()
     home_records = page.locator('[data-view=home] .receipts')
     home_records.get_by_role('heading', name=recipe_name, exact=True).wait_for()
@@ -1452,18 +1584,21 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
     sign_in(page)
     page.get_by_role('button', name='상세보기', exact=True).click()
     table = page.get_by_role('table', name='보유 식재료 목록')
-    for amount in ('4개', '500ml', '500g', '0.75L'):
+    for amount in ('4개', '500ml', '500g', '0.8L'):
         expect(table.locator('td[data-label="수량"]', has_text=amount)).to_have_text(amount)
 
-    page.get_by_role('button', name='당근 수정', exact=True).click()
     dialog = page.get_by_role('dialog')
+    page.get_by_role('button', name='물 수정', exact=True).click()
+    expect(dialog.get_by_label('수량', exact=True)).to_have_value('0.75')
+    dialog.get_by_role('button', name='취소', exact=True).click()
+    page.get_by_role('button', name='당근 수정', exact=True).click()
     assert dialog.locator('.scenario-field > span').all_text_contents() == ['식재료명', '보관일', '단위', '수량']
     expect(dialog.get_by_label('단위', exact=True)).to_have_value('g')
-    dialog.get_by_label('수량', exact=True).fill('2.5')
+    dialog.get_by_label('수량', exact=True).fill('2.555')
     dialog.get_by_label('단위', exact=True).select_option('개')
     dialog.get_by_role('button', name='변경 저장').click()
-    expect(table.locator('td[data-label="수량"]', has_text='2.5개')).to_have_text('2.5개')
-    assert len(edits) == 1 and (edits[0]['quantity'], edits[0]['unit']) == (2.5, '개')
+    expect(table.locator('td[data-label="수량"]', has_text='2.6개')).to_have_text('2.6개')
+    assert len(edits) == 1 and (edits[0]['quantity'], edits[0]['unit']) == (2.555, '개')
     assert edits[0]['client_event_id']
 
     page.get_by_role('button', name='+ 식재료 추가', exact=True).click()

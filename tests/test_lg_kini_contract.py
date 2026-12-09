@@ -504,6 +504,24 @@ def test_uuid_recommendation_round_trip_and_cross_account_denial(http,db):
     assert client.get('/api/recommendations/'+identifier,headers=headers).status_code==403
 
 
+def test_recommendation_reads_only_needed_ingredient_fields_once_per_pass(http, db):
+    client, headers = http
+    db.execute('ALTER TABLE public.ingredients ADD COLUMN image_bytes BLOB')
+    db.execute('UPDATE public.ingredients SET image_bytes=?', (b'synthetic photo',))
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        response = client.post('/api/recommendations', json=request_conditions(), headers=headers)
+    finally:
+        db.connection.set_trace_callback(None)
+    assert response.status_code == 201 and response.json['recommendations'], response.json
+    catalog_queries = [query for query in queries if 'FROM public.ingredients ORDER BY id' in query]
+    # Initial ranking and fresh validation each use one catalog read.
+    assert catalog_queries == [
+        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients ORDER BY id',
+    ] * 2
+
+
 def test_logout_invalidates_previous_bearer(http):
     client,headers=http
     assert client.get('/api/members',headers=headers).status_code==200

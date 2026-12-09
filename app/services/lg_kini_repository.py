@@ -209,11 +209,13 @@ class Repository:
         return [recipe(r,release['version']) for r in self.db.execute(
             'SELECT * FROM public.recipes WHERE release_id=? ORDER BY id', (release['release_id'],))]
 
-    def ingredients(self):
-        return {r['id']:dict(r) for r in self.db.execute('SELECT * FROM public.ingredients ORDER BY id')}
+    def ingredients(self, *, include_images=True):
+        fields = '*' if include_images else 'id,name,category,nutrition,details,storage_type'
+        rows = self.db.execute(f'SELECT {fields} FROM public.ingredients ORDER BY id')
+        return {row['id']: dict(row) for row in rows}
 
-    def inventory(self):
-        ingredients = self.ingredients()
+    def inventory(self, *, ingredient_catalog=None):
+        ingredients = self.ingredients() if ingredient_catalog is None else ingredient_catalog
         account = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)).fetchone()
         overrides = obj(obj(account['settings']).get('inventory_storage_classes')) if account else {}
         stock = []
