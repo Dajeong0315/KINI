@@ -239,3 +239,6 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 ### ENV-REC-CONTEXT-20261209 — 대화 해석 제공자와 전달 동의
 상위 AI-REC-CONTEXT-20261209. 기본 `KINI_RECOMMENDATION_DIALOGUE_PROVIDER=local`은 로컬 처리다. `openai`는 대화 텍스트 전달 범위에 대한 승인 후 설정하고, 각 요청의 명시적 동의를 요구한다. 설정만으로 원문을 자동 전달하지 않는다. `KINI_RECOMMENDATION_DIALOGUE_MODEL` 기본값은gpt-6.2-sol이며 기본 추천의 `OPENAI_RECOMMENDATION_MODEL=gpt-6-luna`와 분리한다. 모델 가격/low reasoning 계약은 공식 문서를 확인했고 기존 예산 원장을 그대로 사용한다. provider/model을 숨겨서 바꾸거나 미승인 외부 fallback을 사용하지 않는다. DB URL/키/권한/텍스트 저장·보관 플래그는 변경하지 않는다. 현재 운영 활성화·실기 검수는[확인 필요]이며 승인 회신 대기다. 실제 적용은 deploy 기준 안내의 백업/후보/회귀/전환/롤백 절차로 한다.
+
+
+**DEC-REC-CONTEXT-APPROVED-20261209** — 상위 AI-REC-CONTEXT-20261209. 사용자가 OpenAI 맥락 해석과 운영 배포를 승인했다. 원본 음성·DB 가족 프로필은 전송하지 않고, 현재 발화/최근 대화 텍스트는 화면에서 전달 동의를 받은 경우에만 처리한다. 기존 승인 대기 기록은 당시 상태로 보존하며 운영 검증 결과는 후속 기록으로 남긴다. 새로운 사람 결정은 없다.
