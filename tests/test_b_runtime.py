@@ -558,7 +558,7 @@ def test_deployed_account_onboarding_keeps_token_scopes_separate(store):
     assert client.get('/api/households/1', headers=household_headers).status_code == 403
 
 
-def test_pre_cooking_research_shares_inference_gate_but_cache_preview_remain_available(monkeypatch):
+def test_pre_cooking_research_and_ai_preview_share_gate_but_cache_remains_available(monkeypatch):
     import app.b_runtime as runtime
     monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
     monkeypatch.setattr(runtime,'settings',lambda:('synthetic-fake','synthetic-sqlite',20))
@@ -568,7 +568,8 @@ def test_pre_cooking_research_shares_inference_gate_but_cache_preview_remain_ava
         if args[0]=='POST' and b'suggest' in args[3]:
             assert client.post(path,json={'stage':'verify'}).status_code==503
             assert client.post(path,json={'stage':'cache'}).status_code==200
-            assert client.post(path+'/preview',json={}).status_code==200
+            assert client.post(path+'/preview',json={}).status_code==503
+            assert client.post(path,json={'stage':'adapt'}).status_code==503
         return {'status':'synthetic'},200
     monkeypatch.setattr(runtime,'bounded',dispatch)
     assert client.post(path,json={'stage':'suggest'}).status_code==200

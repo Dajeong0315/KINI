@@ -17,13 +17,13 @@ class PublicCulinaryPayload(PublicRecipe):
     schema_version: Literal['pre-cooking-public-v1']
     source_term: PublicTerm
     available_replacements: list[PublicTerm] = Field(max_length=24)
-    source_role: Literal['solid_protein','vegetable','staple','fruit','seasoning','liquid_sauce','binder','dough','finished_noodle','unknown']='unknown'
+    source_role: Literal['solid_protein','vegetable','staple','fruit','seasoning','liquid_sauce','blended_body','binder','dough','finished_noodle','unknown']='unknown'
     replacement_roles: list['PublicRole'] = Field(default_factory=list,max_length=24)
 
 
 class PublicRole(StrictModel):
     candidate_code: str=Field(pattern=r'^replacement_[1-9][0-9]*$')
-    role: Literal['solid_protein','vegetable','staple','fruit','seasoning','liquid_sauce','binder','dough','finished_noodle','unknown']
+    role: Literal['solid_protein','vegetable','staple','fruit','seasoning','liquid_sauce','blended_body','binder','dough','finished_noodle','unknown']
     basis: Literal['recipe_context_inferred']='recipe_context_inferred'
 
 

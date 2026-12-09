@@ -108,14 +108,7 @@ def test_actual_public_recipe_candidate_preview_and_isolated_start(public_case,d
     alternative_token=confirm_portions(public_case,target='alternative',selection=selection,source_token=source_token)
     plan=client.post(route+'/preview',json={'recipe_id':source_id,'selection_token':selection,
         'preparation_token':source_token,'alternative_preparation_token':alternative_token},headers=headers)
-    assert plan.status_code==200 and plan.json['status']=='substitution_preview',plan.json
+    # The public reference contains an oyster sauce without a verified product
+    # composition. Historical portion approval cannot establish allergy clearance.
+    assert plan.status_code==400 and plan.json['code']=='composition_unknown',plan.json
     assert db.execute('SELECT count(*) FROM kini_private.cooking_sessions').fetchone()[0]==0
-    if extra_conflict:db.execute('UPDATE kini_private.members SET allergies=?',(json.dumps(['새우',extra_conflict]),))
-    body={'recommendation_request_id':rid,'recipe_id':source_id,'confirmed':True,'confirmation_token':plan.json['confirmation_token']}
-    started=client.post('/api/cooking-sessions',json=body,headers=headers)
-    assert started.status_code==(400 if extra_conflict else 201),started.json
-    if not extra_conflict:
-        assert started.json['steps']==plan.json['steps']
-        assert started.json['nutrition_per_serving']==plan.json['nutrition_per_serving']
-        assert client.post('/api/cooking-sessions',json=body,headers=headers).json['id']==started.json['id']
-    assert db.execute('SELECT count(*) FROM kini_private.cooking_sessions').fetchone()[0]==(0 if extra_conflict else 1)

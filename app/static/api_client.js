@@ -771,20 +771,20 @@
           throw new APIError('가족 또는 메뉴가 바뀌었습니다. 다시 조회해 주세요.',409);
       }};
     }
-    async function preCookingCandidates(recipeId, sourceId) {
+    async function preCookingCandidates(recipeId, sourceId, {foodChoices={},resume=null}={}) {
       unlocked();
       preCookingEpoch++;
       const scope=preCookingScope(recipeId), path=`/api/recommendations/${scope.requestId}/pre-cooking-substitutions`;
       let stage='cache',workToken;
       // Up to three leads; each evidence/inspection/assessment is bounded by
       // the existing server deadline. Advancing stages never retries a provider.
-      for (let turn=0;turn<12;turn++) {
-        const result=await request(path,{recipe_id:recipeId,source_ingredient_id:sourceId,stage,
+      for (let turn=0;turn<16;turn++) {
+        const result=await request(path,{recipe_id:recipeId,source_ingredient_id:sourceId,stage,food_choices:foodChoices,
           ...(state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken ? {preparation_token:state.preCooking.preparationToken}: {}),
           ...(workToken ? {work_token:workToken}: {})},true);
         scope.check();
         if (result.status==='substitution_unavailable') throw new APIError(result.message,503,{code:result.reason_code});
-        if (!['research_required','substitutions_available','no_verified_substitution'].includes(result.status) || !Array.isArray(result.candidates))
+        if (!['research_required','substitutions_available','no_verified_substitution','food_identity_required'].includes(result.status) || !Array.isArray(result.candidates))
           throw new APIError('대체 재료 응답을 확인해 주세요.');
         if (result.status!=='research_required') {
           state.preCooking={...state.preCooking,recipeId,sourceId,result,preview:null};
@@ -794,14 +794,20 @@
       }
       throw new APIError('대체 근거 확인 범위를 초과했습니다. 다시 조회해 주세요.');
     }
-    async function preCookingPreview(recipeId, selectionToken, alternativePreparationToken = null) {
+    async function preCookingPreview(recipeId, selectionToken, alternativePreparationToken = null, foodChoices={}) {
       const scope=preCookingScope(recipeId);
-      const result=await request(`/api/recommendations/${scope.requestId}/pre-cooking-substitutions/preview`,
-        {recipe_id:recipeId,selection_token:selectionToken,
+      let stage='inspect',result;
+      for(let turn=0;turn<16;turn++) {
+        result=await request(`/api/recommendations/${scope.requestId}/pre-cooking-substitutions/preview`,
+        {recipe_id:recipeId,selection_token:selectionToken,food_choices:foodChoices,stage,
           ...(state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken ? {preparation_token:state.preCooking.preparationToken}: {}),
           ...(alternativePreparationToken ? {alternative_preparation_token:alternativePreparationToken}: {})},true);
+        scope.check();
+        if(!['recipe_inspection_pending','recipe_inspection_ready'].includes(result.status))break;
+        stage=result.next_stage;
+      }
       scope.check();
-      if (result.status==='preparation_required') return result;
+      if (['preparation_required','food_identity_required'].includes(result.status)) return result;
       if (result.status!=='substitution_preview' || !Array.isArray(result.ingredients) || !Array.isArray(result.steps) || !result.confirmation_token)
         throw new APIError('변경 재료와 조리법을 다시 확인해 주세요.');
       state.preCooking={...state.preCooking,recipeId,preview:result};

@@ -355,3 +355,28 @@ state는 **브라우저 메모리의 미확정 초안**이다. 신뢰할 수 있
 **AI-PREP-RECIPE-02 · 검색 구분** — 상위 AI-PREP-RECIPE-01. overview/same_dish/retained_core는 대체 재료 중심으로 실제 레시피를 검색한다. 새우와 오징어를 동시에 넣도록 검색하지 않는다. direct_substitution/texture 비교 검색에만 두 재료를 함께 사용한다. 검색 결과 개수나 순위를 사용 빈도로 저장하지 않는다. 실제 반영 전 전체 레시피 출처·분량·식품 정체성을 검토한다.
 
 **API-PREP-MERGE-01 · 최신 main 호출 호환 (2026-12-08)** — 상위 API-PRE-SUB-02~05, FR-032-STORAGE-01. 조리 시작 클라이언트의 기존 네 번째 중량 객체는 missing_weights_g로, 대체 확인 문자열은 confirmation_token으로 전송하며 서로 혼합하지 않는다. 명시 중량 객체가 있으면 이전 preparation_token을 자동 병합하지 않는다. 서버는 토큰 경로를 별도 검증하고 일반 조리의 누락 중량 입력·미계량 재료 기록·음성 문맥을 보존한다. 대체안은 전체 분량·제한·영양 검사를 통과한 스냅샷만 적용한다. 구버전 미리보기의 ignore_ambient_stock 키워드는 호환 인자로 유지하며 현재 확정된 상온 재료 정책을 일반/미리보기/대체 검증에 동일하게 적용한다.
+
+
+## API-PRE-SUB-06~08 · AI 변경안 계약
+
+상위 FR-029-SUB-10~14. 2026-12-08 Codex 구현, 전다정 검토 대상.
+
+**API-ADAPT-FOOD-01 · 실제 식품 확인(2026-12-09)** — 상위 API-PRE-SUB-06~08. 후보/preview의 `food_identity_required`는 재료별 `clarifications`(ingredient_id/name/question/options)를 반환한다. 사용자는 종류·제품 code만 `food_choices`로 선택하며 g/조리법은 AI가 작성한다. 원본 단계에만 나온 물도 작성 전에 확인한다. 등록된 USDA 수돗물/무첨가 생수 참조를 구분하며 임의 영양값 입력을 받지 않는다. 제조사 소스/육수의 전체 기원 미확인과 혼입 표시를 통과로 취급하지 않는다.
+
+**API-ADAPT-INSPECT-01 · 분할 개인정보 검사** — 상위 API-PRE-SUB-06, NFR-PREP-01. preview의 `stage=inspect`는 요청당 최대2개 미캐시 공개 프레임을 기존 로컬 inspector로 검사하고 `recipe_inspection_pending` 또는 `recipe_inspection_ready`를 반환한다. 다음 `stage=generate`에서만 모델을 호출한다. 클라이언트는 최대16회로 제한하고 실패를 자동 재시도하지 않는다. 정확한 payload/model/policy 승인 캐시를 요구하며 검사 중간 응답은 승인이 아니다. 캐시 저장 불가 시 `privacy_cache_unavailable`로 종료한다. 기존 provider15초/클라이언트40초 timeout·호출 예산을 늘리지 않는다.
+
+**API-PRE-SUB-06**: 기존 `pre-cooking-substitutions` 단계에 `adapt`를 추가한다. `cache → suggest → verify → inspect → assess → adapt`는 외부 근거 경로이며, 활성 공식 DB 근거가 있으면 cache 응답 후 후보 선택/preview에서 조정만 수행한다. 클라이언트는 최대 16개 HTTP 단계 안에서 기존 deadline·예산·privacy guard를 재사용한다. AI 입력은 공개 요리/식품명·분량·조리법·식품 코드·근거뿐이며 실제 가족 ID/원문 조건을 포함하지 않는다.
+
+**API-PRE-SUB-07**: preview는 서버 연결된 food 코드로 생성한 전체 `ingredients`·`steps`·`planned_servings`·`nutrition_per_serving`·`nutrition_comparison.before/after.{per_serving,total}`·`changes`·`adaptation`과 `confirmation_token`을 반환한다. 각 변경 재료에는 `quantity_basis`(original_recipe/ai_adjustment), 원본 이름/g, 손질, 변경 이유, 실제 `nutrition_reference` 이름·형태·출처를 포함한다. AI 조리법·시간·추정 인분은 원문 사실과 구분한다. `requires_confirmation:false`는 추가 체크박스를 요구하지 않는다는 뜻이며, 시작 요청의 `confirmed:true`·서버 재검사는 유지한다.
+
+**API-PRE-SUB-08**: `POST /api/cooking-sessions`의 confirmation_token은 화면의 ‘조리 시작’에서 제출한다. 원본 공개 참조는 유지하고, 조리 전용 AI 버전·출처/DB 근거·영양 비교 스냅샷을 저장한다. 최신 프로필/카탈로그/공개 근거가 바뀌면 시작을 거부한다. 동일 토큰 재전송은 캐시 만료 후에도 저장된 세션을 반환한다. 미확인 성분(`composition_unknown`), 가족 충돌(`family_condition_conflict`), 식품 형태(`food_identity_required`), 영양 연결(`nutrition_mapping_missing`), 조리 근거(`recipe_basis_missing`), 검색/모델/예산 실패를 구분하며 미확인 결과에는 세션이 없다.
+
+
+**API-ADAPT-ROLE-01 · 요리 역할 코드** — 상위 FR-029-SUB-15, API-PRE-SUB-06~08. typed public payload의 source_role/replacement_roles에 blended_body를 추가했다. 라떼의 과일·곡류·견과를 갈아 넣는 역할이며 알레르기/영양 동등성 코드가 아니다. 새 역할의 schema 누락으로 개인정보 검사 전에400이 난 것을 격리 검증에서 발견해 수정했다(당시 유료호출0). 모델/검색의 실제 사용 시에는 동일한 strict public schema·로컬privacy·최종 제한/영양 검사를 유지한다.
+
+**API-ADAPT-SPEECH-01 · 조리 단위 발음** — 상위 FR-029-SUB-16. 기존 local_tts의 바이트/파일 합성 공통 경로에서 명시적 SI 수량·섭씨 숫자를 한국어로 발음한다. 예:100g→백 그램,200°C→이백 도. 단위 없는 숫자·시간·사용자 STT를 다시 쓰지 않으며 밀도/양을 추정하지 않는다. API text/저장 스냅샷은 원문을 유지하고 모델 호출/새 외부 음성 서비스는 추가하지 않는다.
+
+
+**API-ADAPT-PRODUCT-20261209-01 · 공식 제품 참조 확장** — 상위 API-ADAPT-FOOD-01, FR-029-SUB-12~14. reviewed_food_references에 Hikari Red Miso 캐나다용500g과 Clearspring CS492 영국용4×15g의 공식 표시 정보를 추가했다. 원래18g당 영양표를100g으로 강제 바꾸지 않고 양수g기준을 허용한다. nutrition_reference에 nutrition_evidence·사용법usage·출처스냅샷 종류를 보존한다. Clearspring의 제조사15g+물200ml 사용법은 공개 모델 입력의 최대3개 source프레임에 요약해 전달하고, AI 조정 분량과 구분한다. 표시 소금13.8g에서 계산한 나트륨5520mg/100g은 EU1169/2011 Annex I.11의 salt=sodium×2.5에 따른 파생값이며 직접 측정값으로 표시하지 않는다. 레시피에서 제거할 원재료는 제품 확인/최종 성분 검사 대상으로 다시 요구하지 않아, 제거할 된장의 대두 때문에 대체 작성 자체가 막히지 않는다. 유지/추가할 제품은 모든 가족의 조건을 검사한다. 원본 레시피/업무DB 갱신은 없다.
+
+**API-ADAPT-PRODUCT-20261209-02 · 제품 형태 변경의 분량 출처** — 상위 API-ADAPT-PRODUCT-20261209-01, FR-029-SUB-12~14. 선택한 제품 참조가 있고 기존 재료명과 최종 식품명이 달라지면 같은 식자재ID·같은 g이더라도 `quantity_basis=ai_adjustment`, `quantity_status=ai_proposed`로 표시한다. 원본 된장1g을 농축 미소 수프1g으로 작성한 값은 AI가 요리 간을 위해 제안한 수치다. 제조사 표준1봉15g+뜨거운물 약200ml의 원문 수치를 준수한 완성 수프나 원본에 게시된 제품량으로 표현하지 않는다. 영양은 실제 선택 제품의100g기준에 최종1g을 곱해 계산하고 제조사 사용법/출처를 별도 보존한다. 검수 전용 메모리 연결은 공용 DB 등록·운영 연결 완료를 뜻하지 않는다.

@@ -88,7 +88,8 @@ class PublicEvidenceCache:
     backend='public-sqlite'
 
     def _path(self):
-        path=Path(os.environ['KINI_TAVILY_BUDGET_FILE'])
+        # An isolated public cache is not a new or reset API budget ledger.
+        path=Path(os.environ.get('KINI_PUBLIC_EVIDENCE_CACHE_FILE') or os.environ['KINI_TAVILY_BUDGET_FILE'])
         if not path.is_absolute(): raise ValueError
         return path
 

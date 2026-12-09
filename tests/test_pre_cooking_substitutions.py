@@ -155,7 +155,8 @@ def test_research_preview_start_and_replay_use_one_consistent_plan(setup,db):
     outbound=json.dumps(planner.payloads+inspector.payloads,ensure_ascii=False)
     assert all(private not in outbound for private in (ACCOUNT,PERSON,'Synthetic profile','allergies','participant_ids'))
     assert search.calls==[('새우볶음밥','새우','닭고기')]
-    evidence=json.loads(db.execute('SELECT conditions FROM kini_private.recommendations WHERE id=?',(rid,)).fetchone()[0])['_pre_cooking_evidence']
+    evidence=subject.stored_plan(created.json)['evidence']
+    assert '_pre_cooking_evidence' not in Repository(db,ACCOUNT).recommendation(rid)['conditions']
     assert evidence['verified_claims'] and evidence['popularity']=='not_measured'
 
 
@@ -331,7 +332,7 @@ def test_actual_alternative_recipe_can_start_without_direct_or_equal_texture_cla
     response=client.post('/api/cooking-sessions',json={'recommendation_request_id':rid,
         'recipe_id':'recipe:shrimp','confirmed':True,'confirmation_token':plan['confirmation_token']},headers=headers)
     assert response.status_code==201,response.json
-    proof=json.loads(db.execute('SELECT conditions FROM kini_private.recommendations WHERE id=?',(rid,)).fetchone()[0])['_pre_cooking_evidence']
+    proof=subject.stored_plan(response.json)['evidence']
     assert proof['application_basis']=='verified_alternative_recipe'
     assert not proof['comparison_evidence']['direct_substitution_verified']
     assert not proof['comparison_evidence']['texture_similarity_verified']
