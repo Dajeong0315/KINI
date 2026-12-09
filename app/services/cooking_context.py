@@ -131,6 +131,27 @@ def resolve_followup(text, capture, memory, context):
     # Observed ASR 껏 is accepted only in this full phrase with a named selected
     # participant and unique last target; never normalize arbitrary input globally.
     people = [p for p in context.get('participants', []) if any(a in text for a in p.get('aliases', [p['name']]))]
+    if (not explicit and len(people) == 1 and memory.last_target and key(change) == key(memory.last_target)
+            and (pending is None or pending.kind == 'quantity') and change.operation != 'exclude'
+            and not change.replacement_source_unknown and change.replacement_source_id is None):
+        person = people[0]
+        names = '(?:' + '|'.join(re.escape(a) for a in person.get('aliases', [person['name']])) + ')'
+        phrase = re.fullmatch(r'\s*(?:아까\s*)?(?:그거|그건)\s*' + names
+            + r'\s*(?:것은|꺼는|거는|것만|것에만)\s*(?P<amount>' + QUANTITY_PATTERN.pattern
+            + r')(?:으로|로)?\s*(?:수정해줘|정정해줘|고쳐줘)\s*[.!]?\s*', text, re.I)
+        if phrase:
+            amount, unit = quantity(phrase['amount'])
+            if amount is not None:
+                new_key = change.ingredient_id, person['id']
+                if any(key(c) == new_key and c is not change for c in capture.changes):
+                    return '그 가족의 같은 재료 기록이 이미 있어. 화면에서 확인해 줘.'
+                old_key = key(change)
+                change.member_id, change.quantity, change.unit = person['id'], amount, unit
+                change.target_unknown = False
+                memory.quantity_skipped = [t for t in memory.quantity_skipped if key(t) != old_key]
+                memory.last_target = Target(ingredient_id=change.ingredient_id, member_id=change.member_id)
+                memory.pending_question = None
+                return '고쳤어.'
     surface = re.sub(r'[,，.!?。！？:：]', '', text)
     if not explicit and memory.last_target and change.operation != 'exclude' and (pending is None or key(pending) == key(memory.last_target)) and re.search(r'그거|그건', text) and not QUANTITY_PATTERN.search(text):
         if len(people) == 1 and re.fullmatch(r'(?:아까\s*)?(?:그거(?:는|를)?|그건)\s*'+re.escape(people[0]['name'])+r'\s*(?:것|껏|꺼|거)(?:에)?만\s*넣(?:은\s*거야|었어)\s*', surface):
