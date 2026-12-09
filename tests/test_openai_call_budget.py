@@ -197,3 +197,12 @@ def test_300_call_limit_preserves_cost_ceiling(budget, monkeypatch):
         reserve(1000, 768, 'gpt-6-luna')
     with sqlite3.connect(budget) as db:
         assert db.execute('SELECT calls,reserved_usd FROM budget').fetchone() == (150, '0.24999')
+
+
+def test_reviewed_dialogue_model_preserves_ledger_and_uses_its_own_price(budget):
+    from decimal import Decimal
+    reserve(1000,100,'gpt-6-luna')
+    with sqlite3.connect(budget) as db: before=db.execute('SELECT calls,reserved_usd FROM budget').fetchone()
+    reserve(1000,100,'gpt-6.2-sol')
+    with sqlite3.connect(budget) as db: after=db.execute('SELECT calls,reserved_usd FROM budget').fetchone()
+    assert after[0]==before[0]+1 and Decimal(after[1])-Decimal(before[1])==Decimal('0.003')

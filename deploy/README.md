@@ -371,3 +371,6 @@ sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
 - AI-VOICE-FLEX-20261209: 지속 음성 프로세스(`KINI_PERSISTENT_SPEECH=1`)는 Gunicorn worker 시작 시 설치된 Whisper/Piper 가중치를 최대 15초 동안 미리 로드한다. 음성 준비 실패는 추천 API를 중단시키지 않으며 이후 요청은 기존 15초 제한을 따른다. 실제 발화/합성/외부 호출 없이 로드하며 원음·대화 저장을 활성화하지 않는다. 신규 운영 기동 및 지연 검증은 [확인 필요]; 검수 절차는 [69번](../docs/03_실행가이드/69_시연_및_검수.md)을 따른다.
 
 - KPI-QA-VOICE-FLEX-RESULT-20261209: 2026-12-09 PR #174/main3451d9c 운영 기동·ready/TLS·접근제어·소스/정적파일 및 보호설정/업무DB 보존 검증 통과. Python717 passed/4 skipped, UI85 passed. 롤백은 `/var/backups/kini-b/main-20261209-3451d9c/rollback.py`이며 DB·예산 복원 없이 코드/서비스만 되돌린다. 시작 시 음성 준비를 포함한 후보와 본 서비스 기동을 확인했다. 실제 음성 통합/청취 결과는69번 후속 기록을 따른다.
+
+
+- ENV-REC-CONTEXT-20261209: 추천 대화의 OpenAI 해석은 원문 텍스트 전송 범위 승인과 화면/요청의 전달 동의를 함께 요구한다. 기본local을 유지하며 승인 전 `KINI_RECOMMENDATION_DIALOGUE_PROVIDER=openai`를 활성화하지 않는다. 해석 전용gpt-6.2-sol/low/15초/재시도0/store=false이며 기본 추천gpt-6-luna·개인정보 검사·무제한 예산/기존 원장은 유지한다. 설정 변경 시 보호 환경을 별도600권한 백업하고 승인한 provider 차이만 검증한다. 실제 운영 전환은[확인 필요]; 66/69번의 전송 범위와 검수 절차를 따른다.

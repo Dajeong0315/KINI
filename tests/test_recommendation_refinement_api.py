@@ -106,3 +106,16 @@ def test_voice_timeout_is_sanitized_and_keeps_the_source_request(scenario,monkey
     assert response.status_code==504 and 'sensitive audio' not in response.text
     with closing(open_db()) as db:
         assert db.execute('SELECT COUNT(*) FROM recommendation_requests').fetchone()[0]==2
+
+
+def test_external_dialogue_opt_in_is_required_before_interpretation(scenario,monkeypatch):
+    app,client,headers,own,_=scenario
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','openai')
+    seen=[]
+    monkeypatch.setitem(app.config,'B_REFINEMENT_PARSER',lambda *args:(seen.append(args) or dict(clarification='none',cook_time_limit_minutes=20)))
+    body=dict(request_id=own,text='조리시간 20분으로 해줘')
+    denied=client.post('/api/recommendations/refine',headers=headers,json=body)
+    assert denied.status_code==403 and denied.json['code']=='dialogue_consent_required' and seen==[]
+    accepted=client.post('/api/recommendations/refine',headers=headers,json={**body,'external_dialogue_consent':True})
+    assert accepted.status_code==200 and accepted.json['conditions']['cook_time_limit_minutes']==20
+    assert len(seen)==1

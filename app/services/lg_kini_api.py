@@ -304,13 +304,19 @@ def recommendation_get(repo,account,request_id):
 def refine_recommendation(repo,account):
     from .recommendation_refinement import refine, pending_base
     data=payload()
-    if set(data)-{'request_id','text','prior_turns','pending_conditions'}: raise ValueError()
+    if set(data)-{'request_id','text','prior_turns','pending_conditions','prior_answers','awaiting_clarification','external_dialogue_consent'}: raise ValueError()
     source=repo.recommendation(data['request_id'])
+    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and data.get('external_dialogue_consent') is not True:
+        return jsonify(code='dialogue_consent_required',error='대화 텍스트의 OpenAI 전달 안내를 확인하고 동의해 주세요.'),403
     stored={k:v for k,v in source['conditions'].items() if k in Conditions.model_fields}
     conditions=pending_base(stored,data.get('pending_conditions'),model=Conditions)
     try:
         result=refine(conditions,data['text'],prior_turns=data.get('prior_turns',[]),
-            parser=current_app.config.get('B_REFINEMENT_PARSER'),model=Conditions)
+            parser=current_app.config.get('B_REFINEMENT_PARSER'),model=Conditions,
+            prior_answers=data.get('prior_answers',[]),source_conditions=stored,
+            proposal_ready=data.get('pending_conditions') is not None,
+            awaiting_clarification=data.get('awaiting_clarification',False),
+            external_dialogue_consent=data.get('external_dialogue_consent',False))
     except Exception:
         return jsonify(status='refinement_unavailable',message='조건 해석이 지연되고 있어요. 기존 조건은 유지됩니다. 다시 말씀해 주세요.'),503
     return jsonify(source_request_id=source['id'],**result)

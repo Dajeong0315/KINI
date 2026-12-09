@@ -467,3 +467,22 @@ def test_retention_statement_timeout_rolls_back_prior_turn_delete(pg,setup):
         finally:
             admin.execute('DROP TRIGGER synthetic_retention_delay ON kini_private.conversation_sessions')
             admin.execute('DROP FUNCTION kini_private.synthetic_retention_delay()')
+
+
+def test_semantic_acceptance_claims_current_proposal_once_and_replays_without_inference(setup,monkeypatch):
+    sid=start(setup);first=post(setup,sid,turn('20분으로 해줘')).json
+    calls=[];interpretations=[]
+    def parse(text,base,prior):
+        interpretations.append(text)
+        return {'action':'confirm','clarification':'none'}
+    setup[0].config['B_REFINEMENT_PARSER']=parse
+    def execute(repo,conditions,*,request_key):
+        calls.append(request_key)
+        return repo.save_recommendation(conditions,{'status':'no_safe_recommendation','recommendations':[]},request_key=request_key)
+    monkeypatch.setattr('app.services.lg_kini_api.publish_recommendation',execute)
+    data=turn('아 됐고 방금 말한 걸로 그냥 가자',1)
+    response=post(setup,sid,data);assert response.status_code==200,response.json
+    assert response.json['action']=='confirm' and response.json['execution_status']=='succeeded'
+    assert response.json['conditions']['cook_time_limit_minutes']==20
+    assert post(setup,sid,data).json==response.json
+    assert calls==[data['turn_id']] and interpretations==[data['text']]
