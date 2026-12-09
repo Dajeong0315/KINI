@@ -5,6 +5,7 @@ from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--model',default='qwen2.5:3b-instruct-q4_K_M')
 p.add_argument('--output',type=Path,default=Path('output/cooking-context-model-check.json'))
+p.add_argument('--pipeline',action='store_true',help='Probe the full reducer and fallback instead of the model-only selector')
 args=p.parse_args()
 root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root))
@@ -58,14 +59,25 @@ ai.requests.post=observed
 rows=[]
 for name,text,state,expected in cases:
     offset=len(calls);start=time.perf_counter()
-    result=ai.understand_capture(text,ctx,state)
-    actual=[(c.ingredient_id,c.member_id,c.operation,c.quantity) for c in result['changes']] if result else []
-    passed=(result is not None and result['intent']=='unsafe') if expected=='unsafe' else (
-        not actual if expected=='reject' else actual==expected)
+    if args.pipeline:
+        result=advance(ctx,DialogueRequest(request_id='synthetic-pipeline',purpose='change_tracking',
+            action='utterance',text=text,state=state),interpret_capture=ai.understand_capture)
+        actual=[(c['ingredient_id'],c['member_id'],c['operation'],c['quantity']) for c in result['state']['capture']['changes']]
+        prior_changes=[(c.ingredient_id,c.member_id,c.operation,c.quantity) for c in state.capture.changes]
+        passed=(result['reason_code']=='safety_confirmation_required' and actual==prior_changes) if expected=='unsafe' else (
+            actual==prior_changes and result['effect']=='none' if expected=='reject' else actual==expected)
+    else:
+        result=ai.understand_capture(text,ctx,state)
+        actual=[(c.ingredient_id,c.member_id,c.operation,c.quantity) for c in result['changes']] if result else []
+        passed=(result is not None and result['intent']=='unsafe') if expected=='unsafe' else (
+            not actual if expected=='reject' else actual==expected)
     row={'case':name,'passed':passed,'seconds':round(time.perf_counter()-start,3),
-        'accepted':result is not None,'intent':result['intent'] if result else None,'changes':actual,'calls':calls[offset:]}
+        'accepted':result['effect']=='draft_updated' if args.pipeline else result is not None,
+        'intent':result['intent'] if result else None,'changes':actual,'calls':calls[offset:]}
+    if args.pipeline:
+        row.update(effect=result['effect'],reason_code=result['reason_code'])
     rows.append(row);print(json.dumps(row,ensure_ascii=False),flush=True)
     args.output.write_text(
-        json.dumps({'model':args.model,'synthetic_only':True,'rows':rows},ensure_ascii=False,indent=2),encoding='utf-8')
+        json.dumps({'model':args.model,'pipeline':args.pipeline,'synthetic_only':True,'rows':rows},ensure_ascii=False,indent=2),encoding='utf-8')
 
 raise SystemExit(0 if all(row['passed'] for row in rows) else 2)

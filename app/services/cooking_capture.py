@@ -190,7 +190,7 @@ def review_rows(capture, context):
 
 def advance_capture(context, request, *, state_factory, select_step=None, interpret=None):
     from .cooking_dialogue import COMMANDS, StaleDialogue, compact
-    from .cooking_context_parse import simple_compound
+    from .cooking_context_parse import simple_compound, explicit_restatement
     from .cooking_context import CookingContext, Target, aliases, key, validate_memory, next_question, remember, resolve_followup
     context = aliases(context)
     state = request.state.model_copy(deep=True) if request.state else state_factory(
@@ -276,6 +276,13 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
                 pending_after = memory.pending_question.model_dump() if memory.pending_question else None
                 if ask and (effect == 'draft_updated' or pending_before != pending_after):
                     answer += ' ' + ask
+        elif (restatement := explicit_restatement(text, context, capture)) is not None:
+            old, new = restatement
+            capture.changes = [c for c in capture.changes if key(c) != key(old)] + [new]
+            memory.quantity_skipped = [t for t in memory.quantity_skipped if key(t) != key(old)]
+            capture.unresolved_ingredient = False
+            memory.pending_question = None
+            answer, effect = '고쳤어.', 'draft_updated'
         elif (compound := simple_compound(text, context, capture)) is not None:
             targets = {key(c) for c in compound}
             capture.changes = [c for c in capture.changes if key(c) not in targets] + compound
@@ -287,7 +294,12 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
               (len(hits) > 1 and (len(re.findall(r'\d+(?:\.\d+)?\s*(?:g|그램|kg|ml|개|알|모|큰술|작은술)', text, re.I)) > 1 or
                not re.search(r'아니라|말고|대신|바꿔|바꾸|교체|변경|정정|빼고|제외하고', text))) or
               (not hits and re.search(r'넣|썼|쓸|사용|추가|더', text))):
-            semantic = interpret(text, context, state) if interpret else None
+            # An unregistered family role cannot be resolved from model output.
+            # Ask for the selected person's name without spending a model turn.
+            unknown_family = (re.search(r'(?<![가-힣A-Za-z0-9_])(?:엄마|아빠|아이|아기)\s*(?:것|꺼|거|에게|한테|의)|가족.*것', text) and not any(
+                alias in text for p in context.get('participants', [])
+                for alias in p.get('aliases', [p['name']])))
+            semantic = interpret(text, context, state) if interpret and not unknown_family else None
             if semantic and semantic['intent'] == 'unsafe':
                 answer, reason = '등록된 알레르기나 제한과 충돌해. 사용하지 말고 재료를 확인해 줘.', 'safety_confirmation_required'
             elif semantic and semantic['intent'] in {'record', 'correct', 'cancel'} and not semantic['clarification']:

@@ -168,11 +168,13 @@ def mock_model(monkeypatch, decision):
     return calls
 
 
+# These model-only probes use a formulation outside the bounded local shortcut.
+# The original explicit forms have separate no-model regression checks below.
 def test_compound_semantic_changes_are_grounded_and_atomic(context,monkeypatch):
     calls=mock_model(monkeypatch,{'intent':'record','changes':[
         {'ingredient_ref':'i0','operation':'set','quantity_text':'2g'},
         {'ingredient_ref':'i1','operation':'set','quantity_text':'3g'}]})
-    r=turn(context,turn(context),'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    r=turn(context,turn(context),'방금 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
     assert len(calls)==1
     assert [(c['ingredient_id'],c['quantity']) for c in r['state']['capture']['changes']]==[(1,2),(2,3)]
     assert r['answer']=='알았어.'
@@ -182,7 +184,7 @@ def test_llm_can_connect_pronoun_to_last_target_and_explicit_family(context,monk
     calls=mock_model(monkeypatch,{'intent':'correct','changes':[
         {'ingredient_ref':'i0','member_ref':'p0','operation':'set','quantity_text':'3g'}]})
     r=turn(context,turn(context),'민수 것에 소금 2g 넣었어')
-    r=turn(context,r,'아까 그거 민수 것은 3g으로 수정해줘',interpret=ai.understand_capture)
+    r=turn(context,r,'방금 그거 민수 것은 3g으로 수정해줘',interpret=ai.understand_capture)
     assert len(calls)==1
     assert r['state']['capture']['changes'][0]['quantity']==3
     payload=json.loads(calls[0]['json']['messages'][1]['content'])
@@ -193,7 +195,7 @@ def test_semantic_correction_replaces_old_record_instead_of_adding_twice(context
     mock_model(monkeypatch,{'intent':'correct','changes':[
         {'ingredient_ref':'i1','correction_source_ref':'i0','operation':'add','quantity_text':'3g'}]})
     r=turn(context,turn(context),'소금 2g 더 넣었어')
-    r=turn(context,r,'아까 소금 2g이라고 했는데 설탕 3g 추가한 거야',interpret=ai.understand_capture)
+    r=turn(context,r,'방금 소금 2g이라고 했는데 설탕 3g 추가한 거야',interpret=ai.understand_capture)
     changes=r['state']['capture']['changes']
     assert len(changes)==1 and changes[0]['ingredient_id']==2 and changes[0]['quantity']==3
 
@@ -228,7 +230,7 @@ def test_unmapped_family_role_is_never_guessed(context,monkeypatch):
 def test_bad_or_ungrounded_model_result_never_mutates_draft(context,monkeypatch,decision):
     mock_model(monkeypatch,decision)
     start=turn(context)
-    r=turn(context,start,'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    r=turn(context,start,'방금 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
     assert r['state']['capture']['changes']==[] and r['effect']=='none'
     assert r['state']['capture']['unresolved_ingredient']
 
@@ -236,7 +238,7 @@ def test_bad_or_ungrounded_model_result_never_mutates_draft(context,monkeypatch,
 def test_model_quantity_substring_cannot_change_twelve_grams_to_two(context,monkeypatch):
     mock_model(monkeypatch,{'intent':'record','changes':[
         {'ingredient_ref':'i0','operation':'set','quantity_text':'2g'}]})
-    r=turn(context,turn(context),'아까 소금 12g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    r=turn(context,turn(context),'방금 소금 12g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
     assert not r['state']['capture']['changes']
 
 
@@ -264,7 +266,7 @@ def test_unsafe_compound_warns_before_model(context):
 def test_context_model_never_sends_off_loopback(context,monkeypatch,base):
     monkeypatch.setenv('KINI_COOKING_LOCAL_AI','1');monkeypatch.setenv('OLLAMA_BASE_URL',base)
     monkeypatch.setattr(ai.requests,'post',lambda *a,**k:pytest.fail('Off-server call'))
-    r=turn(context,turn(context),'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    r=turn(context,turn(context),'방금 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
     assert not r['state']['capture']['changes']
 
 
@@ -282,7 +284,7 @@ def test_timeout_has_no_retry_and_keeps_previous_changes(context,monkeypatch):
 def test_model_cannot_apply_only_one_of_multiple_explicit_ingredients(context,monkeypatch):
     mock_model(monkeypatch,{'intent':'record','changes':[
         {'ingredient_ref':'i0','operation':'set','quantity_text':'2g'}]})
-    r=turn(context,turn(context),'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    r=turn(context,turn(context),'방금 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
     assert not r['state']['capture']['changes']
     assert r['reason_code']=='context_required'
 
@@ -299,7 +301,7 @@ def test_model_cannot_replace_prior_extra_amount_with_set(context,monkeypatch):
 
 def test_context_model_has_bounded_generation_and_input(context,monkeypatch):
     calls=mock_model(monkeypatch,{'intent':'unknown','changes':[],'needs_clarification':True})
-    r=turn(context,turn(context),'아까 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
+    r=turn(context,turn(context),'방금 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
     assert calls[0]['json']['options']=={'temperature':0,'num_ctx':4096,'num_predict':220}
     state=DialogueRequest(request_id='bounded',purpose='change_tracking',action='utterance',text='소금',state=r['state']).state
     count=len(calls)
@@ -329,3 +331,132 @@ def test_http_pending_roundtrip_and_confirmed_snapshot_exclude_raw_context(http,
     assert response.status_code==200
     stored=db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?',(cooking['id'],)).fetchone()[0]
     assert 'recent_turns' not in stored and 'pending_question' not in stored and '콩 좀 더 넣었어' not in stored
+
+@pytest.mark.parametrize('text', ['아니, 총 50g이야', '그거 총 50g으로 고쳐줘', '총 오십 그램'])
+def test_explicit_total_replaces_additional_amount_without_a_model(context, text):
+    def forbidden(*args):
+        pytest.fail('Explicit total correction must not need model inference')
+    r = turn(context, turn(context), '소금 2g 더 넣었어')
+    r = turn(context, r, text, interpret=forbidden)
+    change = r['state']['capture']['changes'][0]
+    assert (change['operation'], change['quantity'], change['unit']) == ('set', 50, 'g')
+    assert r['effect'] == 'draft_updated'
+
+
+def test_total_correction_keeps_family_target_other_records_and_planned_status(context):
+    r = turn(context, turn(context), '설탕 3g 넣었어')
+    r = turn(context, r, '민수 것에는 소금 2g 더 넣을게')
+    r = turn(context, r, '아니 총 50g이야')
+    changes = r['state']['capture']['changes']
+    assert changes[0]['ingredient_id'] == 2 and changes[0]['quantity'] == 3
+    assert changes[1]['member_id'] == 9 and changes[1]['planned']
+    assert changes[1]['operation'] == 'set' and changes[1]['quantity'] == 50
+
+
+@pytest.mark.parametrize('text', ['총 50g 넣어도 돼?', '총 50g인지 60g인지 모르겠어',
+    '총 -50g', '총 50', '총 50g 더 넣었어'])
+def test_unclear_total_does_not_replace_prior_amount(context, text):
+    r = turn(context, turn(context), '소금 2g 더 넣었어')
+    before = deepcopy(r['state']['capture']['changes'])
+    r = turn(context, r, text)
+    assert r['state']['capture']['changes'] == before
+
+
+def test_total_cannot_silently_answer_a_different_pending_ingredient(context):
+    r = turn(context, turn(context), '소금 더 넣었어')
+    r = turn(context, r, '설탕 3g 더 넣었어')
+    r = turn(context, r, action='complete')
+    before = deepcopy(r['state']['capture']['changes'])
+    assert r['state']['conversation_context']['pending_question']['ingredient_id'] == 1
+    r = turn(context, r, '아니 총 50g이야')
+    assert r['state']['capture']['changes'] == before
+
+
+def test_explicit_past_compound_does_not_wait_for_model(context):
+    def forbidden(*args):
+        pytest.fail('Fully explicit compound must not call a model')
+    r = turn(context, turn(context), '아까 소금 2g 넣고 설탕 3g 넣었어', interpret=forbidden)
+    assert [(c['ingredient_id'], c['operation'], c['quantity']) for c in r['state']['capture']['changes']] == [
+        (1, 'set', 2), (2, 'set', 3)]
+
+
+def test_explicit_restatement_replaces_only_matching_previous_record(context):
+    def forbidden(*args):
+        pytest.fail('Explicit restatement must not call a model')
+    r = turn(context, turn(context), '소금 2g 더 넣었어')
+    r = turn(context, r, '아까 소금 2g이라고 했는데 설탕 3g 추가한 거야', interpret=forbidden)
+    changes = r['state']['capture']['changes']
+    assert [(c['ingredient_id'], c['operation'], c['quantity']) for c in changes] == [(2, 'add', 3)]
+
+
+def test_named_quantity_retarget_preserves_other_records_and_basis(context):
+    def forbidden(*args):
+        pytest.fail('Named quantity correction must not call a model')
+    r = turn(context, turn(context), '설탕 5g 넣었어')
+    r = turn(context, r, '소금 2g 더 넣었어')
+    r = turn(context, r, '아까 그거 민수 것은 3g으로 수정해줘', interpret=forbidden)
+    changes = r['state']['capture']['changes']
+    assert [(c['ingredient_id'], c['member_id'], c['operation'], c['quantity']) for c in changes] == [
+        (2, None, 'set', 5), (1, 9, 'add', 3)]
+
+
+@pytest.mark.parametrize('text', [
+    '아까 소금 4g이라고 했는데 설탕 3g 추가한 거야',
+    '아까 소금 2ml이라고 했는데 설탕 3g 추가한 거야',
+    '아까 소금 2g이라고 했는데 설탕 3g 추가해도 돼?',
+    '아까 소금 2g이라고 했는데 설탕 -3g 추가한 거야',
+    '아까 그거 엄마 것은 3g으로 수정해줘',
+    '아까 그거 민수 것은 3g인지 4g인지 모르겠어',
+])
+def test_uncertain_explicit_shortcuts_keep_previous_changes(context, text):
+    r = turn(context, turn(context), '소금 2g 더 넣었어')
+    before = deepcopy(r['state']['capture']['changes'])
+    assert turn(context, r, text)['state']['capture']['changes'] == before
+
+
+def test_quantity_retarget_does_not_overwrite_existing_personal_record(context):
+    r = turn(context, turn(context), '민수 것에는 소금 8g 넣었어')
+    r = turn(context, r, '소금 2g 더 넣었어')
+    before = deepcopy(r['state']['capture']['changes'])
+    assert turn(context, r, '아까 그거 민수 것은 3g으로 수정해줘')['state']['capture']['changes'] == before
+
+
+def test_unregistered_family_does_not_wait_for_a_model_that_cannot_map_it(context):
+    def forbidden(*args):
+        pytest.fail('Unmapped family role must request a name locally')
+    r = turn(context, turn(context), '소금 2g 더 넣었어')
+    before = deepcopy(r['state']['capture']['changes'])
+    out = turn(context, r, '아까 그거 엄마 것은 3g으로 수정해줘', interpret=forbidden)
+    assert out['state']['capture']['changes'] == before
+    assert out['reason_code'] == 'context_required'
+
+
+@pytest.mark.parametrize('old_amount',['4g','2ml'])
+def test_model_cannot_override_a_mismatched_explicit_source_amount(context,monkeypatch,old_amount):
+    calls = mock_model(monkeypatch, {'intent':'correct','changes':[
+        {'ingredient_ref':'i1','correction_source_ref':'i0','operation':'add','quantity_text':'3g'}]})
+    r = turn(context, turn(context), '소금 2g 더 넣었어')
+    before = deepcopy(r['state']['capture']['changes'])
+    r = turn(context, r, f'방금 소금 {old_amount}이라고 했는데 설탕 3g 추가한 거야', interpret=ai.understand_capture)
+    assert len(calls) == 1
+    assert r['state']['capture']['changes'] == before
+
+
+def test_family_role_shortcut_does_not_match_a_food_name(context,monkeypatch):
+    context['ingredients'].append({'ingredient_id':5,'name':'아이스크림','aliases':['아이스크림']})
+    calls = mock_model(monkeypatch, {'intent':'record','changes':[
+        {'ingredient_ref':'i0','operation':'set','quantity_text':'2g'},
+        {'ingredient_ref':'i1','operation':'set','quantity_text':'3g'}]})
+    r = turn(context, turn(context), '방금 소금 2g 넣고 아이스크림 3g 넣었어', interpret=ai.understand_capture)
+    assert len(calls) == 1
+    # This probe checks only the new early role guard. Existing conservative
+    # model-family validation remains independent and can still request review.
+    assert r['effect'] == 'none'
+
+
+@pytest.mark.parametrize('prefix',['안','절대 안','아닌데'])
+def test_past_compound_does_not_drop_an_unparsed_prefix(context,prefix):
+    r = turn(context, turn(context), '소금 5g 넣었어')
+    before = deepcopy(r['state']['capture']['changes'])
+    r = turn(context, r, f'아까 {prefix} 소금 2g 넣고 설탕 3g 넣었어')
+    assert r['state']['capture']['changes'] == before

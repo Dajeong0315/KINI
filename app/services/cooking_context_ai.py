@@ -105,6 +105,11 @@ def validate_proposal(parsed, text, context, state, ingredients, people):
                 raise ValueError('Unknown correction source')
             if prior is not None and key(source) != key(prior):
                 raise ValueError('Correction would overwrite another target')
+            if old['ingredient_id'] != item['ingredient_id'] and old['ingredient_id'] in explicit_ids:
+                from .cooking_capture import QUANTITY_PATTERN
+                old_clause = ingredient_clause(text, old, hits)
+                if QUANTITY_PATTERN.search(old_clause) and quantity(old_clause) != (source.quantity, source.unit):
+                    raise ValueError('Restated source amount does not match the recorded change')
             remove.append(key(source))
         elif proposal.correction_source_ref is not None:
             raise ValueError('Unexpected correction source')
