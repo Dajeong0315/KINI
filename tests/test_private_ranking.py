@@ -171,8 +171,10 @@ def test_one_required_match_is_returned_without_inventing_three(rules,monkeypatc
     assert result['status']=='recommendations_available' and len(result['recommendations'])==1
 
 @pytest.mark.parametrize('count', [4, 7, 24])
-def test_inspection_frames_are_small_and_lossless(rules, count):
+@pytest.mark.parametrize('people_count', [1, 4, 8])
+def test_inspection_frames_are_small_and_lossless(rules, count, people_count):
     frames=[]
+    rules['profile_snapshot']=[{**deepcopy(rules['profile_snapshot'][0]),'age':7+10*i} for i in range(people_count)]
     class RecordingInspector:
         def inspect(self,payload):frames.append(payload);return True
     rules['recommendations']=[{**deepcopy(rules['recommendations'][0]),'recipe_id':i} for i in range(count)]
@@ -181,12 +183,21 @@ def test_inspection_frames_are_small_and_lossless(rules, count):
     assert all(1<=len(frame['candidate_rows'])<=4 for frame in batches)
     assert sum(len(frame['candidate_rows']) for frame in batches)==len(payload['candidates'])
     assert len(frames)==(count+3)//4
-    assert {k:frames[0][k] for k in payload if k!='candidates'}=={k:v for k,v in payload.items() if k!='candidates'}
-    columns=batches[0]['candidate_columns']
-    expected=[[*(candidate[k] for k in columns if not k.startswith('nutrition_per_serving.')),
-               *(candidate['nutrition_per_serving'][k.split('.')[1]] for k in columns if k.startswith('nutrition_per_serving.'))]
-              for candidate in payload['candidates']]
-    assert [row for frame in batches for row in frame['candidate_rows']]==expected
+    header={k:deepcopy(frames[0][k]) for k in payload if k!='candidates'}
+    table=header['participant_context']
+    header['participant_context']=[dict(zip(table['columns'],row,strict=True)) for row in table['rows']]
+    assert header=={k:v for k,v in payload.items() if k!='candidates'}
+    restored=[]
+    for frame in frames:
+        assert not set(frame['candidate_shared']) & set(frame['candidate_columns'])
+        for row in frame['candidate_rows']:
+            candidate={**deepcopy(frame['candidate_shared']),**dict(zip(frame['candidate_columns'],row,strict=True))}
+            candidate['nutrition_per_serving']=dict(zip(frame['nutrient_columns'],candidate['nutrition_per_serving'],strict=True))
+            restored.append(candidate)
+    assert restored==payload['candidates']
+    wire=json.dumps(frames)
+    assert 'sensitive-person' not in wire and 'height_cm' not in wire and 'weight_kg' not in wire
+
 
 
 def test_normal_four_candidate_request_is_inspected_once_and_denial_stops_ranking(rules):
@@ -199,4 +210,23 @@ def test_normal_four_candidate_request_is_inspected_once_and_denial_stops_rankin
     with pytest.raises(ValueError,match='required_inspector_rejected'):
         prepare_payload(REQUEST,rules,Deny())
     assert len(frames)==1 and len(frames[0]['candidate_rows'])==4
-    assert frames[0]['participant_context'][0]['participant_code']=='person_1'
+    assert frames[0]['participant_context']['rows'][0][0]=='person_1'
+
+
+def test_inspection_numeric_compaction_does_not_round_or_coerce_booleans():
+    from app.services.ai.private_ranking import _inspection_number
+    assert _inspection_number(40.0)==40 and type(_inspection_number(40.0)) is int
+    assert _inspection_number(1.23456789)==1.23456789
+    assert _inspection_number(True) is True and _inspection_number(False) is False
+    assert _inspection_number(None) is None
+
+
+def test_large_family_requires_actual_inspection_after_policy_priming(rules):
+    events=[]
+    rules['profile_snapshot']=[deepcopy(rules['profile_snapshot'][0]) for _ in range(4)]
+    class Inspector:
+        def prime(self):events.append('prime')
+        def inspect(self,payload):events.append('inspect');return False
+    with pytest.raises(ValueError,match='required_inspector_rejected'):
+        prepare_payload(REQUEST,rules,Inspector())
+    assert events==['prime','inspect']
