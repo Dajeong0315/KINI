@@ -817,12 +817,23 @@ def inventory_recipes(repo,account):
     return jsonify(catalog_available=bool(recipes), ready=ready[:10], needs_review=review[:10])
 
 
+def cooking_response(result, status=200):
+    from .pre_cooking_substitutions import META
+    ingredients = []
+    for line in result['ingredients']:
+        plan = line.get(META)
+        if isinstance(plan, dict) and 'evidence' in plan:
+            line = {**line, META: {key: value for key, value in plan.items() if key != 'evidence'}}
+        ingredients.append(line)
+    return jsonify({**result, 'ingredients': ingredients}), status
+
+
 @api.post('/api/cooking-sessions')
 @scoped
 def cooking_create(repo,account):
     from .lg_kini_cooking import CookingWeightError, create
     try:
-        return jsonify(create(repo,payload())),201
+        return cooking_response(create(repo,payload()), 201)
     except CookingWeightError as error:
         return jsonify(error=str(error), code='cooking_weight_confirmation_required'),400
 
@@ -868,21 +879,21 @@ def pre_cooking_preparation(repo, account, request_id):
 @scoped
 def cooking_get(repo,account,session_id):
     from .lg_kini_cooking import session
-    return jsonify(session(repo,session_id))
+    return cooking_response(session(repo,session_id))
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/ingredients')
 @scoped
 def cooking_change(repo,account,session_id):
     from .lg_kini_cooking import change
-    return jsonify(change(repo,session_id,payload()))
+    return cooking_response(change(repo,session_id,payload()))
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/complete')
 @scoped
 def cooking_complete(repo,account,session_id):
     from .lg_kini_cooking import complete
-    return jsonify(complete(repo,session_id,payload())),201
+    return cooking_response(complete(repo,session_id,payload()), 201)
 
 
 @api.post('/api/data/inventory/events')
@@ -1060,7 +1071,7 @@ def apply_substitution(repo,account,session_id):
         repo.db.execute('''UPDATE kini_private.cooking_sessions SET ingredients=?::jsonb,revision=revision+1,
             updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',
             (json.dumps(choice['_ingredients']),repo.account_id,uid(session_id)))
-    return jsonify(session(repo,session_id))
+    return cooking_response(session(repo,session_id))
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/substitutions/evidence')

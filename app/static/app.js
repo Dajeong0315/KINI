@@ -1179,7 +1179,20 @@
         note(`${formatIngredientName(i.ingredient)}: 필요 ${ingredientAmount(i.needed_g)} / 보유 ${ingredientAmount(i.available_g)}`),
       );
     p.append(note("이번 식사에 필요한 재료량입니다. 조리 중 재료를 변경하면 총 조리량을 다시 확인할 수 있어요."));
-    nutrition(p, r.nutrition_per_serving);
+    const nutritionSummary = node("div", undefined, "recipe-nutrition");
+    const renderNutrition = (confirmedFacts, servings) => {
+      const facts = confirmedFacts ?? r.nutrition_per_serving;
+      nutritionSummary.replaceChildren(note(confirmedFacts ? "확정한 조리안 · 1인분 영양" : "원본 레시피 · 1인분 영양"));
+      nutrition(nutritionSummary, facts, mainNutrients, (amount, unit) => `${reportNumber.format(amount)} ${unit}`);
+      if (confirmedFacts && servings > 1) {
+        const totals = mainNutrients.map(([key, label, unit]) =>
+          `${label} ${facts[key] == null ? "미제공" : `${reportNumber.format(facts[key] * servings)} ${unit}`}`);
+        nutritionSummary.append(note([`전체 ${reportNumber.format(servings)}인분`, ...totals].join(" · ")));
+      }
+    };
+    const savedPreparation = s.preCooking?.recipeId === r.recipe_id ? s.preCooking : null;
+    renderNutrition(savedPreparation?.nutritionPerServing, savedPreparation?.preparationConfirmation?.planned_servings);
+    p.append(nutritionSummary);
     if (globalThis.KINI_DB_CONTRACT !== "lg_kini_v2") mealAssistance(p, {recipe_id:r.recipe_id});
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
     quality(p, r);
@@ -1212,15 +1225,25 @@
       preCookingReplacement(p, r, inDialog);
       return;
     }
-    let preparationReady=globalThis.KINI_DB_CONTRACT !== 'lg_kini_v2' || Boolean(s.preCooking?.recipeId===r.recipe_id && s.preCooking.preparationToken);
+    const preparationReady=globalThis.KINI_DB_CONTRACT !== 'lg_kini_v2' || Boolean(s.preCooking?.recipeId===r.recipe_id && s.preCooking.preparationToken);
     if(globalThis.KINI_DB_CONTRACT==='lg_kini_v2') {
       const preparation=node('div');
       p.append(button('재료·인분 확인하기',()=>run(async()=>{
-        await showRecipePreparation(preparation,r.recipe_id,{onConfirm:async()=>{preparationReady=true;const ready=start.cloneNode(true);ready.onclick=start.onclick;ready.disabled=active();start.replaceWith(ready);preparation.replaceChildren(note('재료와 인분을 확인했습니다.'));}});
+        await showRecipePreparation(preparation, r.recipe_id, {onConfirm: result => {
+          renderNutrition(result.nutrition_per_serving, result.planned_servings);
+          const ready = start.cloneNode(true);
+          delete ready.dataset.requestLocked;
+          ready.onclick = start.onclick;
+          ready.disabled = active();
+          start.replaceWith(ready);
+          start = ready;
+          preparation.replaceChildren(note('재료와 인분을 확인했습니다.'));
+        }});
+        start.dataset.requestLocked = 'true';
       }),'outline'),preparation);
     }
     const confirm = checkbox("실제 재료·분량 및 데이터 품질을 확인했습니다");
-    const start = button(
+    let start = button(
       "조리 시작",
       () =>
         run(async () => {
@@ -1244,24 +1267,54 @@
   async function showRecipePreparation(root, recipeId, {target='source',selectionToken=null,onConfirm}={}) {
     const formResult=await api.recipePreparation(recipeId,{target,action:'inspect',...(selectionToken?{selection_token:selectionToken}:{})});
     const form=formResult.preparation;
+    const previous = target === 'source' && s.preCooking?.recipeId === recipeId
+      ? s.preCooking.preparationConfirmation : null;
+    const previousLines = previous?.snapshot === form.snapshot ? previous?.lines : [];
+    const restored = new Map((previousLines || []).map(line => [line.line_index, line]));
+    const servingsValue = previous?.planned_servings ?? form.planned_servings;
     root.replaceChildren(node('h3','실제 사용할 재료와 인분 확인'));
     root.append(note('제안된 값은 확인 전 초안입니다. 실제 사용할 식품과 전체 사용 중량(g)을 확인해 주세요.'));
-    const servings=field('이번 재료량으로 조리할 인분',{type:'number',min:0.1,step:0.1,value:form.planned_servings});
-    root.append(servings.wrap);
+    const servings=field('이번 재료량으로 조리할 인분',{type:'number',min:0.1,step:0.1,value:servingsValue});
+    const nutritionNote = note('레시피와 같은 재료·분량 비율이라 원본 레시피 영양값을 사용해요.');
+    root.append(servings.wrap, nutritionNote);
     const entries=[];
+    const usesRecipeIngredients = () => form.published_nutrition_available &&
+      entries.every(({ row, item, food }) => item.value === row.ingredient_id && !food.value);
+    const needsFood = ({ row, item }) => {
+      const option = row.ingredient_options.find(option => option.ingredient_id === item.value);
+      return option?.nutrition_selection_required &&
+        !(option.use_recipe_water_nutrition && usesRecipeIngredients());
+    };
+    const usesPublishedNutrition = count => usesRecipeIngredients() && count > 0 &&
+      entries.every(({ row, amount }) =>
+        Math.abs(Number(amount.input.value) - row.quantity_g * (count / form.recipe_servings)) <= 1e-6);
+    const refreshFoodSelection = () => {
+      const published = usesPublishedNutrition(Number(servings.input.value));
+      nutritionNote.hidden = !published;
+      for (const entry of entries) entry.choose.hidden = published || !needsFood(entry);
+    };
+    servings.input.oninput = refreshFoodSelection;
     for(const row of form.lines) {
+      const saved = restored.get(row.line_index);
       const card=node('div',undefined,'options');
       card.append(note(row.name));
       if(row.quantity_basis)card.append(note(row.quantity_basis));
       const item=node('select');item.setAttribute('aria-label',`${row.name} 식자재`);
       for(const option of row.ingredient_options){const choice=node('option',option.name);choice.value=option.ingredient_id;item.append(choice);}
-      if(row.ingredient_id)item.value=row.ingredient_id;
+      if(saved?.ingredient_id || row.ingredient_id)item.value=saved?.ingredient_id ?? row.ingredient_id;
       if(!row.ingredient_options.length)card.append(note('연결 근거가 있는 식자재가 없어 검토가 필요해요. 임의로 다른 재료로 연결하지 않습니다.'));
-      const suggested=row.quantity_g!=null && form.recipe_servings ? row.quantity_g*form.planned_servings/form.recipe_servings : '';
-      const amount=field(`${row.name} 전체 사용량(g)`,{type:'number',min:0.01,step:0.01,value:suggested});
+      const suggested=row.quantity_g!=null && form.recipe_servings ? row.quantity_g*servingsValue/form.recipe_servings : '';
+      const amount=field(`${row.name} 전체 사용량(g)`,{type:'number',min:0.01,step:0.01,value:saved?.quantity_g ?? suggested});
       card.append(item,amount.wrap);
       const food=node('select');food.setAttribute('aria-label',`${row.name} 실제 식품`);food.hidden=true;
-      const entry={row,item,amount,food,options:[]};entries.push(entry);
+      const entry={row,item,amount,food,options:[]};
+      if (saved?.food_id && saved.food_release_id) {
+        const choice = node('option', saved.foodName || '이전에 확인한 식품');
+        choice.value = saved.food_id + '|' + saved.food_release_id;
+        food.append(choice);
+        food.hidden = false;
+        entry.options = [{food_id: saved.food_id, release_id: saved.food_release_id}];
+      }
       const choose=button('실제 식품 영양 항목 선택',()=>run(async()=>{
         const result=await api.recipePreparation(recipeId,{target,action:'foods',line_index:row.line_index,ingredient_id:item.value,
           ...(selectionToken?{selection_token:selectionToken}:{})});
@@ -1270,18 +1323,25 @@
         food.hidden=false;
         if(!result.options.length)card.append(note('확인 가능한 g 기준 영양 항목이 없어요.'));
       }),'outline');
-      const needsFood=()=>row.ingredient_options.find(o=>o.ingredient_id===item.value)?.nutrition_selection_required;
-      choose.hidden=!needsFood();choose.disabled=false;
-      item.onchange=()=>{entry.options=[];food.hidden=true;food.replaceChildren();choose.hidden=!needsFood();};
+      entry.choose = choose;
+      entries.push(entry);
+      choose.disabled=false;
+      item.onchange=()=>{entry.options=[];food.hidden=true;food.replaceChildren();refreshFoodSelection();};
+      amount.input.oninput = refreshFoodSelection;
+      food.onchange = refreshFoodSelection;
       card.append(choose,food);root.append(card);
     }
+    refreshFoodSelection();
     const confirmed=checkbox('실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다');
     const confirm=button('이 재료와 분량으로 확인',()=>run(async()=>{
       if(!confirmed.input.checked)throw Error('실제 식품과 분량을 확인해 주세요.');
       const count=Number(servings.input.value);
+      const published = usesPublishedNutrition(count);
       const lines=entries.map(({row,item,amount,food,options})=>{
         const quantity=Number(amount.input.value),selected=options.find(o=>o.food_id+'|'+o.release_id===food.value);
         if(!item.value || !Number.isFinite(quantity) || quantity<=0)throw Error('모든 재료의 식품과 실제 중량을 확인해 주세요.');
+        if (!published && needsFood({ row, item }) && !selected)
+          throw Error(`${row.name}의 실제 식품 영양 항목을 선택해 주세요.`);
         return {line_index:row.line_index,ingredient_id:item.value,quantity_g:quantity,
             ...(selected?{food_id:selected.food_id,food_release_id:selected.release_id,
               food_identity_confirmed:confirmed.input.checked}: {})};

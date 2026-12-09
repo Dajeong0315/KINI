@@ -368,6 +368,7 @@
 .nutrient-grid > div { background: var(--soft); border-radius: 10px; padding: 10px; }
 .nutrient-grid dt, .readout dt { color: var(--muted); font-size: .86rem; }
 .nutrient-grid dd, .readout dd { font-weight: 700; }
+.recipe-nutrition { display: grid; gap: 8px; }
 .readout { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); gap: 8px 15px; }
 .readout dd { overflow-wrap: anywhere; }
 .scenario-controls, .recommendation-controls {
