@@ -1389,3 +1389,23 @@ test('cloud dialogue consent is explicit, sent on the turn, and cleared on logou
   api.setDialogueConsent(true);await api.refineRecommendation('좀 짧게 해봐');
   api.clearSession();assert.equal(api.state.externalDialogueConsent,false);
 });
+
+
+test('acknowledging a held proposal after controller restoration never invokes fast confirmation',async()=>{
+  let text='아니 아직 다시 추천하지 마',recommendations=0,refinements=0;
+  const draft={meal_type:'dinner',cook_time_limit_minutes:20,purchase_allowed:true};
+  const {api}=await signedInClient(path=>{
+    if(path.startsWith('/api/recommendations/transcribe?'))return response({source_request_id:1,transcript:text});
+    if(path==='/api/recommendations/speech')return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    if(path==='/api/recommendations/refine'){refinements++;return response({source_request_id:1,action:'hold',status:'conditions_proposed',conditions:draft,message:'기존 변경안을 유지할게요.'});}
+    return response({...success,request_id:++recommendations,participant_ids:[3,4]});
+  });
+  await api.recommend({});
+  const turn={recording:new Blob(['audio']),signal:new AbortController().signal,
+    state:{source_request_id:1,pending_conditions:draft,prior_turns:[],prior_answers:[]}};
+  const held=await api.recommendByVoice(undefined,{},turn);
+  assert.equal(held.state.confirmation_offered,false);assert.match(held.state.prior_answers[0],/유지/);
+  text='응';const restored=JSON.parse(JSON.stringify(held.state));
+  const acknowledged=await api.recommendByVoice(undefined,{}, {...turn,state:restored});
+  assert.equal(refinements,1);assert.equal(recommendations,1);assert.equal(acknowledged.state.confirmation_offered,false);
+});

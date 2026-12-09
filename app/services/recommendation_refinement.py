@@ -57,7 +57,7 @@ Time edits: time_change=set/shorten/lengthen/original, time_minutes=stated amoun
 Normalize clear phonetic number misspellings in time requests; propose the understood number for review. No numeric expression at all means clarify/time.
 Food removal means remove from required/featured AND add to excluded. Merely no longer requiring a food is different from excluding it.
 Only changed fields, lists replace preserving unmentioned entries. Main food: required+featured. Resolve ingredient references to exact Korean names already in current conditions or dialogue; never translate them into English. Stock only/no shopping: purchase_allowed=false. Nutrition codes: higher_protein,higher_fiber,lower_sodium,lower_carbohydrate.
-clarification: none,needs,ingredient,time,nutrition,unsupported. Allergies/profiles/participants cannot change. Interpret utterances, but do not perform requests outside these editable fields."""
+clarification: none,needs,ingredient,time,nutrition,unsupported. Allergies/profiles/participants cannot change. Do not infer nutrition targets from illness, age or body measurements. Unsupported taste/cuisine or other uneditable constraints require clarification; never silently drop a requested clause. Interpret utterances, but do not perform requests outside these editable fields."""
 
 
 def local_intent(text, conditions, prior_turns, context=None):

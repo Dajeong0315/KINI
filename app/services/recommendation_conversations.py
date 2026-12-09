@@ -181,6 +181,7 @@ class Conversations:
                 hold=re.fullmatch(r'(?:아니(?:요)?)?(?:아직)?(?:다시)?추천(?:하지마(?:요)?|하지말아줘(?:요)?|하지말아주세요)',
                     re.sub(r'[\s.!?。,，]','',data['text']))
                 if hold:
+                    reason='held'
                     result={'status':'conditions_proposed','conditions':deepcopy(base),
                         'message':'지금은 다시 추천하지 않고 기존 메뉴와 변경안을 유지할게요.'}
                     audit.update(parser_type='rule',parser_version='conversation-controls-v1',extracted_changes={})

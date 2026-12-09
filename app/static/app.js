@@ -955,7 +955,7 @@
 
   function toggleMenuVoice() {
     if (menuVoice.capture) {
-      stopMenuVoice();
+      stopMenuVoice({preserveDialogue:true,preserveTranscript:true});
       return;
     }
     if (window.KINI_EXTERNAL_DIALOGUE && !s.externalDialogueConsent) {
@@ -972,7 +972,8 @@
       async transport(turn) {
         const state = turn.state || {source_request_id:s.result?.request_id,
           prior_turns:[...recommendationConversation.turns],prior_answers:[...(recommendationConversation.answers||[])],pending_conditions:recommendationConversation.draft,
-          awaiting_clarification:recommendationConversation.awaitingClarification};
+          awaiting_clarification:recommendationConversation.awaitingClarification,
+          confirmation_offered:recommendationConversation.confirmationOffered};
         const reply = await api.recommendByVoice(transport, conditions, {...turn,state});
         if (reply.recommendation && !turn.signal.aborted) {
           const next = reply.conditions;
@@ -995,6 +996,7 @@
           Object.assign(recommendationConversation, {requestId:s.result.request_id,
             question:reply.answer || reply.refinement.question || reply.refinement.message,
             turns:reply.state?.prior_turns || [],answers:reply.state?.prior_answers || [],
+            confirmationOffered:reply.state?.confirmation_offered!==false,
             draft:reply.state?.pending_conditions || null,awaitingClarification:reply.state?.awaiting_clarification===true});
           render();
         }
@@ -1212,6 +1214,7 @@
       conversation.question = reply.question || reply.message;
       conversation.draft = reply.status === "conditions_proposed" ? reply.conditions : conversation.draft;
       conversation.awaitingClarification = reply.status === 'clarification_required';
+      conversation.confirmationOffered=reply.status==='conditions_proposed' && reply.action!=='hold';
     }));
     text.input.disabled = ask.disabled = busy || active() || Boolean(window.KINI_EXTERNAL_DIALOGUE && !s.externalDialogueConsent);
     fallback.append(text.wrap,ask);

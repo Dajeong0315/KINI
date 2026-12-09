@@ -568,7 +568,7 @@
       if (!action) {
         if (['그만','종료','대화종료','끝내줘'].includes(command)) action='end';
         else if (['아니','아니요','취소','적용하지마'].includes(command)) action='cancel';
-        else if (context.proposal && context.confirmationOffered!==false && isRecommendationConfirmation(command)) action='confirm';
+        else if (context.proposal && (context.confirmationOffered!==false || /(?:추천|진행)/.test(command)) && isRecommendationConfirmation(command)) action='confirm';
         else action='refine';
       }
       if (action==='refine' && globalThis.KINI_EXTERNAL_DIALOGUE && !state.externalDialogueConsent)
@@ -690,11 +690,14 @@
         return reply('음성 조건 조정을 마쳤어요.', {mode:'ended'});
       if (/^(?:아니(?:요)?)?(?:아직)?(?:다시)?추천(?:하지마(?:요)?|하지말아줘(?:요)?|하지말아주세요)$/.test(command)) {
         const answer='알겠어요. 지금은 다시 추천하지 않고 기존 메뉴와 변경안을 유지할게요.';
-        return reply(answer,context,{status:context.pending_conditions ? 'conditions_proposed':'clarification_required',
+        return reply(answer,{...context,confirmation_offered:false,
+          prior_turns:[...(context.prior_turns||[]),text].slice(-4),
+          prior_answers:[...(context.prior_answers||[]),answer].slice(-4)},
+          {status:context.pending_conditions ? 'conditions_proposed':'clarification_required',
           conditions:context.pending_conditions || conditions,changed_fields:[],question:answer});
       }
       if (context.pending_conditions && ['아니','아니요','취소','적용하지마'].includes(command))
-        return reply('변경안을 취소했어요. 어떤 조건을 바꿀까요?', {...context,pending_conditions:null,prior_turns:[]},
+        return reply('변경안을 취소했어요. 어떤 조건을 바꿀까요?', {...context,pending_conditions:null,prior_turns:[],prior_answers:[],confirmation_offered:false},
           {status:'clarification_required',question:'어떤 조건을 바꿀까요?',conditions,changed_fields:[]});
       const confirmed=isRecommendationConfirmation(command);
       const applyProposal=async()=>{
@@ -711,7 +714,7 @@
         validateVoiceRecommendation(recommendation, conditions);
         return reply('변경한 조건으로 메뉴를 다시 추천했어요.',{mode:'ended'},undefined,{recommendation,conditions:nextConditions});
       };
-      if (context.pending_conditions && context.awaiting_clarification!==true && context.confirmation_offered!==false && confirmed) return applyProposal();
+      if (context.pending_conditions && context.awaiting_clarification!==true && (context.confirmation_offered!==false || /(?:추천|진행)/.test(command)) && confirmed) return applyProposal();
       const turns = Array.isArray(context.prior_turns) ? context.prior_turns.slice(-4) : [];
       onStage?.('checking_conditions');
       const answers=Array.isArray(context.prior_answers) ? context.prior_answers.slice(-4) : [];
