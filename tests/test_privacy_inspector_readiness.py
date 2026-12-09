@@ -117,3 +117,66 @@ def test_inspector_thread_count_is_bounded_by_available_cpus(monkeypatch,availab
     monkeypatch.setenv('OLLAMA_MODEL','synthetic-model')
     monkeypatch.setattr('app.services.ai.runtime_inspector.os.cpu_count',lambda:available)
     assert OllamaPrivacyInspector(timeout=15).threads==expected
+
+
+@pytest.mark.parametrize('mode,pipeline,expected',[
+    ('real','langchain',True),('real','legacy',False),
+    ('rules-only','legacy',False),('synthetic-fake','legacy',False),
+])
+def test_startup_hook_only_primes_real_ranking(monkeypatch,mode,pipeline,expected):
+    import app.b_runtime as runtime
+    import runpy
+    calls=[]
+    monkeypatch.setattr(runtime,'settings',lambda:(mode,'synthetic-sqlite',35))
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE',pipeline)
+    class Inspector:
+        def __init__(self,timeout):calls.append(('init',timeout))
+        def prime(self):calls.append(('prime',))
+        def inspect(self,*args):pytest.fail('startup must not inspect user data')
+    monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector',Inspector)
+    config=runpy.run_path('deploy/api/gunicorn.conf.py')
+    assert calls==[]
+    config['post_worker_init'](object())
+    assert calls==([('init',15),('prime',)] if expected else [])
+
+
+def test_startup_preparation_failure_aborts_boot_without_provider_details(monkeypatch):
+    import app.b_runtime as runtime
+    monkeypatch.setattr(runtime,'settings',lambda:('real','postgres',35))
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE','langchain')
+    class Inspector:
+        def __init__(self,timeout):pass
+        def prime(self):raise RuntimeError('synthetic-secret-provider-detail')
+    monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector',Inspector)
+    with pytest.raises(RuntimeError,match='^recommendation_inspector_startup_failed$'):
+        runtime.prime_inspector_at_startup()
+
+
+@pytest.mark.parametrize('accepted',[True,False])
+def test_readiness_checks_wire_before_restoring_public_prefix(monkeypatch,accepted):
+    import app.b_runtime as runtime
+    events=[]
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE','langchain')
+    class Inspector:
+        def __init__(self,timeout):assert timeout==10
+        def inspect(self,probe):
+            from app.services.ai.wire_schema import OutboundRecommendation
+            OutboundRecommendation.model_validate(probe)
+            events.append('inspect');return accepted
+        def prime(self):events.append('prime')
+    monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector',Inspector)
+    if accepted:runtime.inspect_readiness()
+    else:
+        with pytest.raises(RuntimeError,match='inspector not ready'):runtime.inspect_readiness()
+    assert events==(['inspect','prime'] if accepted else ['inspect'])
+
+
+def test_readiness_restoration_failure_is_not_ready(monkeypatch):
+    import app.b_runtime as runtime
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE','langchain')
+    class Inspector:
+        def __init__(self,timeout):pass
+        def inspect(self,probe):return True
+        def prime(self):raise RuntimeError('synthetic-prime-failed')
+    monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector',Inspector)
+    with pytest.raises(RuntimeError):runtime.inspect_readiness()

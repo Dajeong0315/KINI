@@ -133,6 +133,38 @@ def settings():
     return mode, storage, budget
 
 
+def prime_inspector_at_startup():
+    """Run before Gunicorn accepts work; no profiles or external model calls."""
+    mode, _, _ = settings()
+    if mode == 'real' and os.getenv('KINI_RECOMMENDATION_PIPELINE','legacy') == 'langchain':
+        from app.services.ai.runtime_inspector import OllamaPrivacyInspector
+        try:
+            OllamaPrivacyInspector(timeout=15).prime()
+        except Exception:
+            raise RuntimeError('recommendation_inspector_startup_failed') from None
+
+
+def inspect_readiness():
+    from app.services.ai.runtime_inspector import OllamaPrivacyInspector
+    # Probe the real wire contract. An arbitrary health-labelled
+    # object is not a valid AI request and can be rightly rejected.
+    probe = {'schema_version': 'ai-recommendation-v1', 'participant_count': 1,
+             'meal_type': 'dinner', 'cook_time_limit_minutes': 20,
+             'purchase_allowed': False, 'constraint_codes': [],
+             'validated_candidates': [{'candidate_code': 'candidate_1',
+                 'cook_time_minutes': 20, 'nutrition_per_serving': {'energy_kcal': 500},
+                 'recommendation_reason_codes': []}], 'excluded_reason_codes': []}
+    from app.services.ai.wire_schema import OutboundRecommendation
+    OutboundRecommendation.model_validate(probe)
+    inspector=OllamaPrivacyInspector(timeout=10)
+    if not inspector.inspect(probe):
+        raise RuntimeError('inspector not ready')
+    if os.getenv('KINI_RECOMMENDATION_PIPELINE','legacy') == 'langchain':
+        # Readiness must leave the same public prefix ready for the next user.
+        # This never approves any subsequent request's actual data.
+        inspector.prime()
+
+
 def internal_app(mode):
     # Imports are lazy; no audio/video models are loaded for this text service.
     from app.services import recommendation_api as api
@@ -275,19 +307,7 @@ def child(pipe, operation, args):
                 for table in tables:
                     db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
             if mode not in {'synthetic-fake', 'rules-only'}:
-                from app.services.ai.runtime_inspector import OllamaPrivacyInspector
-                # Probe the real wire contract. An arbitrary health-labelled
-                # object is not a valid AI request and can be rightly rejected.
-                probe = {'schema_version': 'ai-recommendation-v1', 'participant_count': 1,
-                         'meal_type': 'dinner', 'cook_time_limit_minutes': 20,
-                         'purchase_allowed': False, 'constraint_codes': [],
-                         'validated_candidates': [{'candidate_code': 'candidate_1',
-                             'cook_time_minutes': 20, 'nutrition_per_serving': {'energy_kcal': 500},
-                             'recommendation_reason_codes': []}], 'excluded_reason_codes': []}
-                from app.services.ai.wire_schema import OutboundRecommendation
-                OutboundRecommendation.model_validate(probe)
-                if not OllamaPrivacyInspector(timeout=10).inspect(probe):
-                    raise RuntimeError('inspector not ready')
+                inspect_readiness()
             pipe.send(({'status': 'ready', 'storage': storage, 'ai_mode': mode,
                         'required_inspector': 'disabled' if mode == 'rules-only' else 'fake' if mode == 'synthetic-fake' else 'ollama',
                         'external_ai': 'disabled' if mode == 'rules-only' else 'openai' if mode == 'real' else 'fake',
