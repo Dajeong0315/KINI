@@ -76,6 +76,15 @@ class RankingPayload(StrictModel):
     weekly_nutrition_directions: list[Literal['protein_g:increase', 'fiber_g:increase', 'sodium_mg:decrease', 'sugar_g:decrease']] = Field(default_factory=list, max_length=4)
 
 
+# Public, constant field names only: no participant facts or request values.
+RANKING_INSPECTION_SCHEMA = {
+    'request_columns': [k for k in RankingPayload.model_fields if k not in {'participant_context','candidates'}],
+    'participant_columns': list(RankingParticipant.model_fields),
+    'candidate_columns': list(CandidateFacts.model_fields),
+    'nutrient_columns': list(NutrientFacts.model_fields),
+}
+
+
 class RankedItem(StrictModel):
     candidate_code: str
     reason_codes: list[Literal['time_fit', 'nutrient_support', 'inventory_use', 'preference_fit', 'variety']] = Field(min_length=1, max_length=5)
@@ -179,11 +188,10 @@ def prepare_payload(request, result, inspector):
     # Lossless tabular encoding for the local inspector: every field name and
     # value is inspected, without repeating the same twelve keys for every row.
     # The external payload stays unchanged and strictly validated above.
-    inspection = {k: deepcopy(v) for k,v in payload.items() if k != 'candidates'}
-    participant_columns = list(RankingParticipant.model_fields)
-    inspection['participant_context'] = {
-        'columns': participant_columns,
-        'rows': [[_inspection_number(person[k]) for k in participant_columns] for person in payload['participant_context']],
+    inspection = {
+        'request_values': [deepcopy(payload[k]) for k in RANKING_INSPECTION_SCHEMA['request_columns']],
+        'participant_rows': [[_inspection_number(person[k]) for k in RANKING_INSPECTION_SCHEMA['participant_columns']]
+                             for person in payload['participant_context']],
     }
     columns = list(CandidateFacts.model_fields)
     nutrient_columns = list(NutrientFacts.model_fields)
@@ -199,10 +207,12 @@ def prepare_payload(request, result, inspector):
                   if len(batch) > 1 and k != 'nutrition_per_serving'
                   and all(candidate[k] == batch[0][k] for candidate in batch)}
         varying = [k for k in columns if k not in shared]
-        frames.append({**(inspection if offset == 0 else {'schema_version': payload['schema_version']}),
-            'candidate_shared': shared,
-            'candidate_columns': varying,
-            'nutrient_columns': nutrient_columns,
+        frames.append({'inspection_schema': deepcopy(RANKING_INSPECTION_SCHEMA),
+            **(inspection if offset == 0 else {'schema_version': payload['schema_version']}),
+            'shared_columns': [columns.index(k) for k in shared],
+            'shared_values': list(shared.values()),
+            'candidate_count': len(batch),
+            'candidate_columns': [columns.index(k) for k in varying],
             'candidate_rows': [[([_inspection_number(candidate[k][n]) for n in nutrient_columns]
                                 if k == 'nutrition_per_serving' else _inspection_number(candidate[k])) for k in varying]
                                for candidate in batch]})
