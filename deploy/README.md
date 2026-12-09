@@ -279,3 +279,36 @@ DB 담당 적용 완료 안내 뒤 전용 연결로 `BEGIN READ ONLY`에서 curr
 - 실패 대응: `/var/backups/kini-b/call-limit-20261208T073056Z`에 이전 runtime.env·원장 백업·manifest.json·result.json을 보호 보존했다. 복구가 필요하면 기존 release의 존재·보호 runtime 사본을 확인한 뒤 runtime 복원, current를 `/opt/kini-b/releases/main-20261208-63affe5`로 원자 전환하고 kini-b 재시작·live/ready를 확인한다. 사용 원장은 되돌리지 않는다. 이전150회로 복구하면 이미 누적151회이므로 유료 호출은 다시 차단된다.
 
 Code Review Rules 셀프 리뷰: 비밀값·원본 파일 추가 없음, 요청·응답 계약·사용자 입력·AI timeout/fallback 변경 없음, 제한 모드와 비용 한도 유지,150회 이후 재개·300회 경계 차단·301회 설정 거부·비용 상한·실패 예약 유지 검증, 관련66번 환경 문서 동시 갱신. 실제 사용자의 재추천과 이후 비용 한도 도달 여부는 후속 확인 대상이다. 2026-12-08 사용자가 변경 4개 파일의 커밋·push를 승인했다. 운영 release는 위 hotfix 경로이며 Git 브랜치 반영과 구분한다.
+
+
+## OPS-TS-NAT-01 · 불안정한 PC 회선의 Tailscale 중계 우회
+
+상위 KPI-REC-DEADLINE-NET-01, FR-121/NFR-002. 대상은 KINI B 서버의 Tailscale UDP 직접 연결, 관리 역할은 서버/네트워크 담당, 확인 날짜는 2026-12-09 KST다. PC의 live STUN에서 공인 IPv4 세 개·MappingVariesByDestIP=true, 서버는 false, 양쪽 MTU 1280을 확인했다. 작은 ping도 손실이 반복됐고 소켓 재연결은 일시적으로만 회복했다. WAN 장비의 세부 정책은 확인하지 못했으나 직접 UDP 경로의 실패와 중계 경로의 성공을 비교했다. [공식 NAT 진단](https://tailscale.com/docs/reference/device-connectivity)과 [hard NAT 안내](https://tailscale.com/docs/reference/troubleshooting/network-configuration/hard-nat-issues)를 참고한다.
+
+**OPS-TS-NAT-02 · 적용 범위와 준비:** [관리 도구](network/tailscale_nat_bypass.py), [systemd unit](network/kini-tailscale-nat-bypass.service), [빈 설정 예시](network/tailscale-nat-bypass.example.json)를 사용한다. 실제 WAN IP는 Git에 넣지 않고 root 전용 `/etc/kini-network/tailscale-nat-bypass.json`에 둔다. `wan_ipv4`에는 netcheck/상태/패킷 헤더로 확인한 해당 회선의 공인 IPv4만 넣고 `udp_source_port`는 현재 tailscaled의 41641이다. 빈 목록·사설주소·비IPv4·8개 초과·다른 포트는 적용 전에 거부한다. 예전 주소나 tailnet 100.x 주소를 추측해 추가하지 않는다. 새 WAN으로 바뀌면 목록을 자동 확대하지 않고 다시 진단한다.
+
+현재 운영은 공인 IP 3개만 대상으로 OUTPUT의 UDP source 41641을 전용 KINI_TS_NAT_BYPASS 체인에 보내 해당 목적지의 직접 UDP만 DROP한다. Tailscale의 기존 암호화 DERP 중계로 통신하며 다른 목적지의 직결, TCP/HTTPS/SSH, 인증/ACL, MTU, 앱/DB 설정은 변경하지 않는다. 같은 WAN 주소를 공유하는 다른 장치도 이 서버와는 중계를 사용할 수 있다. 서버 전체 UDP나 전체 peer의 직결을 끄지 않는다.
+
+**OPS-TS-NAT-03 · 설치·실행:** 기존 설정은 덮어쓰지 않는다. 최초 준비는 root가 템플릿에 실측 주소를 입력해 `/etc/kini-network/tailscale-nat-bypass.json`으로 설치한다. 디렉터리는 root:root 0700, JSON은 0600, 관리 도구는 `/etc/kini-network/tailscale-nat-bypass.py`에 0700으로 설치한다. unit은 `/etc/systemd/system/kini-tailscale-nat-bypass.service`에 0644로 설치한다. DB/앱 환경 파일은 읽거나 바꾸지 않는다.
+
+```sh
+sudo python3 /etc/kini-network/tailscale-nat-bypass.py check
+sudo systemd-analyze verify /etc/systemd/system/kini-tailscale-nat-bypass.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now kini-tailscale-nat-bypass.service
+sudo systemctl is-enabled kini-tailscale-nat-bypass.service
+sudo systemctl is-active kini-tailscale-nat-bypass.service tailscaled kini-b
+```
+
+unit은 tailscaled.service에 WantedBy/After/PartOf로 연결돼 daemon 시작 시 적용하고 재시작을 따른다. 실제 재부팅 시험은 하지 않았고 enable/의존성/문법/현재 active를 확인했다. apply는 중복 규칙을 추가하지 않고 check는 검증만 한다. 설정을 바꾸려면 check 후 해당 unit을 restart한다. 잘못된 실행 모드는 규칙 추가 전에 거부한다.
+
+**KPI-TS-NAT-01 · 성공 확인:** 직접 연결에서 5회 연속 timeout과 파일 전송 중단을 재현했다. 임시 규칙과 3분 자동 복구 예약으로 비교한 중계 경로는 ping 20/20회·약192~216ms, app.js 209,946바이트 10/10회·1.469~1.547초·배포본 바이트 일치였다. 정식 unit 적용 후 PC에서 CA/SNI 검증을 유지한 live/ready·화면3개 200·정적6개 전체 바이트 일치를 확인했다. 전용 체인 DROP 3개와 OUTPUT 분기 1개를 확인했고 임시 복구 예약은 정식 unit 기동 후 해제했다. 세부 실측과 한계는 [당일 기록](../docs/team-logs/2026-12-09/전다정.md#log-ts-nat-20261209-01--tailscale-통신-손실-진단과-중계-우회)을 따른다. 소표본이며 장시간/다른 회선/물리 기기 품질 보장으로 확대하지 않는다.
+
+**OPS-TS-NAT-04 · 실패 대응·복구:** PC에서 전체 파일 다운로드와 해시를 확인한다. ping 성공만으로 전송 통과를 판정하지 않는다. unit 상태, 현재 tailscaled UDP 포트, 공인 WAN 주소 변경 여부를 대조한다. 원문 패킷 수집이나 보안 설정 해제는 하지 않는다. 아래 명령은 이전 직결 선택 동작으로 돌리므로 기존 손실이 다시 발생할 수 있다.
+
+```sh
+sudo systemctl disable --now kini-tailscale-nat-bypass.service
+sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
+```
+
+복구는 이 도구의 OUTPUT 분기와 전용 체인만 제거한다. 이전 방화벽 전체 dump를 복원하거나 다른 사람의 규칙을 덮어쓰지 않는다. 인증/키/노드 등록·Serve 설정·기존 앱 release/SQLite/예산은 유지한다. 추가 제품 결정은 없다. [먼저 결정] 라우터에서 송신 NAT를 고정하려면 해당 회선 담당과 장비 관리 권한이 필요하며 이번에는 수정하지 않았다. 공인 주소 변경·중계 장애·다른 기기의 장시간 검수 담당은 확인 필요다.
