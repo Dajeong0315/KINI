@@ -211,6 +211,10 @@ def materialize(repo, draft, capture):
             prior['quantity_g'] = prior['quantity_g'] + g if prior['quantity_g'] is not None and g is not None else None
             prior['inventory_exact'] = prior.get('inventory_exact', True) and line.get('inventory_exact', True)
             usage[key] = prior
+        if stored_plan(draft):
+            from .recipe_adaptation import check_composition
+            check_composition(repo,{'ingredients':catalog,'people':[person],'recommendation':recommendation},
+                              {'ingredients':list(lines.values())})
         totals, source = adjusted_recipe_nutrition(
             candidate, planned * ratio, ingredient_weights(lines.values()), catalog,
             remaining=remaining, unknown_deltas=unknown_deltas)

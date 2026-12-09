@@ -158,7 +158,8 @@ def test_research_preview_start_and_replay_use_one_consistent_plan(setup,db):
     assert search.calls==[('새우볶음밥','새우','닭고기')]
     ingredients = json.loads(db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?',
                                         (created.json['id'],)).fetchone()[0])
-    evidence = ingredients[0][subject.META]['evidence']
+    evidence = subject.stored_plan({'ingredients': ingredients})['evidence']
+    assert '_pre_cooking_evidence' not in Repository(db,ACCOUNT).recommendation(rid)['conditions']
     assert evidence['verified_claims'] and evidence['popularity']=='not_measured'
     assert 'evidence' not in created.json['ingredients'][0][subject.META]
     assert 'evidence' not in replay.json['ingredients'][0][subject.META]
@@ -340,7 +341,7 @@ def test_actual_alternative_recipe_can_start_without_direct_or_equal_texture_cla
     assert response.status_code==201,response.json
     ingredients = json.loads(db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?',
                                         (response.json['id'],)).fetchone()[0])
-    proof = ingredients[0][subject.META]['evidence']
+    proof = subject.stored_plan({'ingredients': ingredients})['evidence']
     assert proof['application_basis']=='verified_alternative_recipe'
     assert not proof['comparison_evidence']['direct_substitution_verified']
     assert not proof['comparison_evidence']['texture_similarity_verified']

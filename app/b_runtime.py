@@ -441,7 +441,9 @@ def create_app():
             needs_gate=not isinstance(data,dict) or data.get('action') not in {'cancel','end'}
         if revised and request.method=='POST' and re.fullmatch(r'/api/recommendations/[^/]+/pre-cooking-substitutions',request.path):
             data=request.get_json(silent=True)
-            needs_gate=not isinstance(data,dict) or data.get('stage','cache') in {'suggest','verify','inspect','assess'}
+            needs_gate=not isinstance(data,dict) or data.get('stage','cache') in {'suggest','verify','inspect','assess','adapt'}
+        if revised and request.method=='POST' and re.fullmatch(r'/api/recommendations/[^/]+/pre-cooking-substitutions/preview',request.path):
+            needs_gate=True  # A DB/cache choice may still need an AI recipe draft.
         dialogue_path=(bool(re.fullmatch(r'/api/cooking-sessions/[^/]+/dialogue',request.path)) if revised else
             bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/dialogue',request.path)))
         if (os.getenv('KINI_COOKING_LOCAL_AI', '0') == '1' and request.method == 'POST'

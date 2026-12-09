@@ -154,7 +154,10 @@ def scoped(fn):
             return jsonify(error='다시 로그인해 주세요.'),401
         except PermissionError:
             return jsonify(error='로그인 또는 접근 권한을 확인해 주세요.'),403
-        except (ValueError,ValidationError,KeyError,TypeError):
+        except (ValueError,ValidationError,KeyError,TypeError) as exc:
+            from .recipe_adaptation import AdaptationUnavailable
+            if isinstance(exc, AdaptationUnavailable):
+                return jsonify(error=str(exc),code=exc.code),503 if exc.code.startswith(('ai_','privacy_')) or exc.code=='verification_budget_exhausted' else 400
             return jsonify(error='요청 항목과 조건을 확인해 주세요.'),400
     return wrapper
 
@@ -850,23 +853,24 @@ def pre_cooking_candidates(repo, account, request_id):
     from .pre_cooking_substitutions import candidates
     from .recommendation_api import meal_planning_dependencies
     data = payload()
-    if set(data) - {'recipe_id', 'source_ingredient_id', 'stage', 'work_token', 'planned_servings', 'preparation_token'}:
+    if set(data) - {'recipe_id', 'source_ingredient_id', 'stage', 'work_token', 'planned_servings', 'preparation_token','food_choices'}:
         raise ValueError()
     return jsonify(candidates(repo, str(request_id), data['recipe_id'], data['source_ingredient_id'],
         stage=data.get('stage', 'cache'), work_token=data.get('work_token'), servings=data.get('planned_servings'),
         dependencies=meal_planning_dependencies, cache=current_app.config.get('B_PRE_COOKING_CACHE'),
-        search=current_app.config.get('B_PUBLIC_FOOD_SEARCH'), preparation_token=data.get('preparation_token')))
+        search=current_app.config.get('B_PUBLIC_FOOD_SEARCH'), preparation_token=data.get('preparation_token'),food_choices=data.get('food_choices')))
 
 
 @api.post('/api/recommendations/<uuid:request_id>/pre-cooking-substitutions/preview')
 @scoped
 def pre_cooking_preview(repo, account, request_id):
     from .pre_cooking_substitutions import preview
+    from .recommendation_api import meal_planning_dependencies
     data = payload()
-    if set(data) - {'recipe_id', 'selection_token', 'planned_servings', 'preparation_token', 'alternative_preparation_token'}: raise ValueError()
+    if set(data) - {'recipe_id', 'selection_token', 'planned_servings', 'preparation_token', 'alternative_preparation_token','food_choices','stage'}: raise ValueError()
     return jsonify(preview(repo, str(request_id), data['recipe_id'], data['selection_token'],
         servings=data.get('planned_servings'), cache=current_app.config.get('B_PRE_COOKING_CACHE'),
-        preparation_token=data.get('preparation_token'), alternative_preparation_token=data.get('alternative_preparation_token')))
+        preparation_token=data.get('preparation_token'), alternative_preparation_token=data.get('alternative_preparation_token'), dependencies=meal_planning_dependencies,food_choices=data.get('food_choices'),stage=data.get('stage','generate')))
 
 
 @api.post('/api/recommendations/<uuid:request_id>/preparation')

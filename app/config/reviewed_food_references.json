@@ -1,0 +1,384 @@
+{
+  "schema_version": "reviewed-food-reference-v1",
+  "references": [
+    {
+      "code": "water-tap-usda-173647",
+      "name": "음용 수돗물 · USDA 일반 참조",
+      "ingredient_labels": [
+        "물",
+        "수돗물"
+      ],
+      "source": "usda_sr_legacy",
+      "external_id": "173647",
+      "source_revision": "SR-Legacy-April-2018",
+      "source_url": "https://fdc.nal.usda.gov/food-details/173647/nutrients",
+      "source_sha256": "b80817294b8850530aaedf2e515c02593b1824f763a0ff356e5c2081643e6fd0",
+      "dataset_url": "https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_sr_legacy_food_csv_2018-04.zip",
+      "checked_on": "2026-12-09",
+      "nutrition": {
+        "fat_g": 0.0,
+        "carbohydrate_g": 0.0,
+        "energy_kcal": 0.0,
+        "protein_g": 0.0,
+        "fiber_g": 0.0,
+        "sodium_mg": 4.0,
+        "sugar_g": 0.0,
+        "basis_amount": 100,
+        "basis_unit": "g",
+        "기준형태": "음용 수돗물 · USDA 일반 참조"
+      },
+      "limits": "미국 일반 식수의 DB 참조값입니다. 실제 지역·제품별 미네랄 차이가 있으며 첨가·탄산·향미 물에는 적용하지 않습니다.",
+      "composition": null,
+      "nutrient_evidence": {
+        "fat_g": {
+          "row_id": "1795529",
+          "nutrient_id": "1004",
+          "amount": "0",
+          "unit": "G"
+        },
+        "carbohydrate_g": {
+          "row_id": "1795530",
+          "nutrient_id": "1005",
+          "amount": "0",
+          "unit": "G"
+        },
+        "energy_kcal": {
+          "row_id": "1795531",
+          "nutrient_id": "1008",
+          "amount": "0",
+          "unit": "KCAL"
+        },
+        "protein_g": {
+          "row_id": "1795537",
+          "nutrient_id": "1003",
+          "amount": "0",
+          "unit": "G"
+        },
+        "fiber_g": {
+          "row_id": "1795540",
+          "nutrient_id": "1079",
+          "amount": "0",
+          "unit": "G"
+        },
+        "sodium_mg": {
+          "row_id": "1795544",
+          "nutrient_id": "1093",
+          "amount": "4",
+          "unit": "MG"
+        },
+        "sugar_g": {
+          "row_id": "1795547",
+          "nutrient_id": "2000",
+          "amount": "0",
+          "unit": "G"
+        }
+      }
+    },
+    {
+      "code": "water-bottled-usda-174158",
+      "name": "무첨가 생수 · USDA 일반 참조",
+      "ingredient_labels": [
+        "물",
+        "생수"
+      ],
+      "source": "usda_sr_legacy",
+      "external_id": "174158",
+      "source_revision": "SR-Legacy-April-2018",
+      "source_url": "https://fdc.nal.usda.gov/food-details/174158/nutrients",
+      "source_sha256": "b80817294b8850530aaedf2e515c02593b1824f763a0ff356e5c2081643e6fd0",
+      "dataset_url": "https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_sr_legacy_food_csv_2018-04.zip",
+      "checked_on": "2026-12-09",
+      "nutrition": {
+        "protein_g": 0.0,
+        "fiber_g": 0.0,
+        "sodium_mg": 2.0,
+        "fat_g": 0.0,
+        "carbohydrate_g": 0.0,
+        "energy_kcal": 0.0,
+        "sugar_g": 0.0,
+        "basis_amount": 100,
+        "basis_unit": "g",
+        "기준형태": "무첨가 생수 · USDA 일반 참조"
+      },
+      "limits": "미국 일반 식수의 DB 참조값입니다. 실제 지역·제품별 미네랄 차이가 있으며 첨가·탄산·향미 물에는 적용하지 않습니다.",
+      "composition": null,
+      "nutrient_evidence": {
+        "protein_g": {
+          "row_id": "1836433",
+          "nutrient_id": "1003",
+          "amount": "0",
+          "unit": "G"
+        },
+        "fiber_g": {
+          "row_id": "1836437",
+          "nutrient_id": "1079",
+          "amount": "0",
+          "unit": "G"
+        },
+        "sodium_mg": {
+          "row_id": "1836441",
+          "nutrient_id": "1093",
+          "amount": "2",
+          "unit": "MG"
+        },
+        "fat_g": {
+          "row_id": "1836449",
+          "nutrient_id": "1004",
+          "amount": "0",
+          "unit": "G"
+        },
+        "carbohydrate_g": {
+          "row_id": "1836450",
+          "nutrient_id": "1005",
+          "amount": "0",
+          "unit": "G"
+        },
+        "energy_kcal": {
+          "row_id": "1836451",
+          "nutrient_id": "1008",
+          "amount": "0",
+          "unit": "KCAL"
+        },
+        "sugar_g": {
+          "row_id": "1836455",
+          "nutrient_id": "2000",
+          "amount": "0",
+          "unit": "G"
+        }
+      }
+    },
+    {
+      "code": "lkk-kr-premium-oyster",
+      "name": "이금기 프리미엄 굴소스 · 한국 제품",
+      "ingredient_labels": [
+        "굴소스"
+      ],
+      "source": "manufacturer_label",
+      "external_id": "lkk-kr-premium-oyster",
+      "source_revision": "2026-12-09",
+      "source_url": "https://kr.lkk.com/ko-kr/products/premium-oyster-sauce",
+      "source_sha256": "8f099dd0596490bc08767d59d781e9821f686407c7eeb287c0762ef22c147c0f",
+      "checked_on": "2026-12-09",
+      "nutrition": null,
+      "limits": "일반명과 제품 동일성을 가정하지 않습니다. 홈페이지에 영양 수치가 없고 일부 성분 원료·형태가 미확인이라 조리 확정용으로 통과시키지 않습니다.",
+      "composition": {
+        "status": "incomplete",
+        "product_name": "이금기 프리미엄 굴소스 · 한국 제품",
+        "ingredients": [
+          "굴추출물농축액",
+          "굴추출물",
+          "설탕",
+          "L-글루탐산나트륨",
+          "정제소금",
+          "밀가루",
+          "변성전분",
+          "카라멜색소",
+          "정제수"
+        ],
+        "declared_allergens": [
+          "밀",
+          "조개류",
+          "굴"
+        ],
+        "may_contain": [
+          "가리비"
+        ],
+        "unresolved_components": [
+          "변성전분의 원료 식품"
+        ],
+        "source_url": "https://kr.lkk.com/ko-kr/products/premium-oyster-sauce",
+        "source_sha256": "8f099dd0596490bc08767d59d781e9821f686407c7eeb287c0762ef22c147c0f"
+      }
+    },
+    {
+      "code": "lkk-kr-chicken-stock",
+      "name": "이금기 농축치킨스톡 272g · 한국 제품",
+      "ingredient_labels": [
+        "닭육수",
+        "치킨스톡"
+      ],
+      "source": "manufacturer_label",
+      "external_id": "lkk-kr-chicken-stock",
+      "source_revision": "2026-12-09",
+      "source_url": "https://kr.lkk.com/ko-kr/products/concentrated-chicken-stock",
+      "source_sha256": "bbfdf654a6bbc2fc22fa0a672896417002f76251ea40a7436d1cd714ebed1f95",
+      "checked_on": "2026-12-09",
+      "nutrition": null,
+      "limits": "일반명과 제품 동일성을 가정하지 않습니다. 홈페이지에 영양 수치가 없고 일부 성분 원료·형태가 미확인이라 조리 확정용으로 통과시키지 않습니다.",
+      "composition": {
+        "status": "incomplete",
+        "product_name": "이금기 농축치킨스톡 272g · 한국 제품",
+        "ingredients": [
+          "정제수",
+          "정제소금",
+          "닭고기추출물",
+          "L-글루탐산나트륨",
+          "설탕",
+          "변성전분",
+          "닭고기지방",
+          "효모추출물",
+          "향미증진제",
+          "말토덱스트린",
+          "양파분",
+          "알긴산프로필렌글리콜",
+          "잔탄검",
+          "후추",
+          "심황색소"
+        ],
+        "declared_allergens": [
+          "닭고기"
+        ],
+        "may_contain": [
+          "달걀",
+          "우유",
+          "대두",
+          "밀",
+          "돼지고기",
+          "토마토",
+          "아황산류",
+          "조개류",
+          "굴"
+        ],
+        "unresolved_components": [
+          "변성전분의 원료 식품",
+          "향미증진제의 세부 종류",
+          "일반 육수와 농축제품의 희석 비율"
+        ],
+        "source_url": "https://kr.lkk.com/ko-kr/products/concentrated-chicken-stock",
+        "source_sha256": "bbfdf654a6bbc2fc22fa0a672896417002f76251ea40a7436d1cd714ebed1f95"
+      }
+    },
+    {
+      "code": "hikari-organic-red-miso-ca-500g",
+      "name": "Hikari Organic Red Miso · 캐나다용 500g",
+      "ingredient_labels": [
+        "된장",
+        "미소된장",
+        "일본된장"
+      ],
+      "source": "manufacturer_label",
+      "external_id": "hikari-organic-red-miso-ca-500g",
+      "source_revision": "manufacturer-page-2026-12-09",
+      "source_url": "https://hikarimiso.com/products/organic-miso-red-english-french-label/",
+      "source_sha256": "42ea5af2a74cbd278cffd0ceb955a5bf48796e92d7ecc86b7691c80a1fd2291d",
+      "source_snapshot_kind": "retrieved_public_text_not_raw_html",
+      "checked_on": "2026-12-09",
+      "nutrition": {
+        "basis_amount": 18,
+        "basis_unit": "g",
+        "energy_kcal": 35,
+        "protein_g": 2,
+        "carbohydrate_g": 5,
+        "fat_g": 1,
+        "sodium_mg": 830,
+        "sugar_g": 2,
+        "fiber_g": 1,
+        "기준형태": "Hikari Organic Red Miso · 캐나다용 500g"
+      },
+      "nutrition_evidence": {
+        "basis": "manufacturer label per 1 tbsp (18g)",
+        "normalization": "none; original 18g basis retained"
+      },
+      "limits": "캐나다용 500g의 공식 표시값입니다. 국내 된장·다른 용량과 같다고 가정하지 않습니다. 원재료 표시 기준이며 제조시설 혼입 정보는 미게시입니다. 현물 포장과 같은 제품인지 확인해야 합니다.",
+      "composition": {
+        "status": "complete",
+        "scope": "manufacturer_declared_ingredients_only",
+        "product_name": "Hikari Organic Red Miso · 캐나다용 500g",
+        "ingredients": [
+          "정제수",
+          "대두",
+          "쌀",
+          "소금",
+          "효모",
+          "누룩균"
+        ],
+        "declared_allergens": [
+          "대두"
+        ],
+        "may_contain": [],
+        "may_contain_status": "not_published_on_product_page",
+        "unresolved_components": [],
+        "source_url": "https://hikarimiso.com/products/organic-miso-red-english-french-label/",
+        "source_sha256": "42ea5af2a74cbd278cffd0ceb955a5bf48796e92d7ecc86b7691c80a1fd2291d"
+      }
+    },
+    {
+      "code": "clearspring-brown-rice-miso-soup-4x15g",
+      "name": "Clearspring 현미 미소 수프 페이스트 · 영국용 4×15g",
+      "ingredient_labels": [
+        "미소육수",
+        "미소된장국베이스",
+        "채소육수"
+      ],
+      "source": "manufacturer_label",
+      "external_id": "clearspring-brown-rice-miso-soup-4x15g",
+      "source_revision": "manufacturer-page-2026-12-09",
+      "source_url": "https://www.clearspring.co.uk/products/organic-instant-brown-rice-miso-soup-paste",
+      "source_sha256": "a5083b9b6d262d5dd611d968c129193b245ed480925da46d61db710594d99ea8",
+      "source_snapshot_kind": "retrieved_public_text_not_raw_html",
+      "checked_on": "2026-12-09",
+      "nutrition": {
+        "basis_amount": 100,
+        "basis_unit": "g",
+        "energy_kcal": 159,
+        "protein_g": 8.2,
+        "carbohydrate_g": 21,
+        "fat_g": 4.1,
+        "sodium_mg": 5520,
+        "sugar_g": 14,
+        "기준형태": "Clearspring 현미 미소 수프 페이스트 · 영국용 4×15g"
+      },
+      "nutrition_evidence": {
+        "basis": "manufacturer label per 100g concentrate, not diluted soup",
+        "label_salt_g": 13.8,
+        "sodium_derivation": {
+          "expression": "label_salt_g / 2.5 * 1000",
+          "unit": "mg",
+          "source_url": "https://eur-lex.europa.eu/legal-content/en/ALL/?uri=CELEX%3A32011R1169",
+          "source_sha256": "433aa20d127890691d6d9d0e9ed7714f5201d8efbe2b220e54477b18e0245da0",
+          "section": "Annex I, 11",
+          "status": "derived_from_declared_salt_not_measured_sodium"
+        }
+      },
+      "usage": {
+        "kind": "manufacturer_preparation",
+        "product_amount": 15,
+        "product_unit": "g",
+        "water_amount": 200,
+        "water_unit": "ml",
+        "instructions": "페이스트 1봉(15g)에 뜨거운 물 약200ml를 넣고 잘 섞습니다.",
+        "source_url": "https://www.clearspring.co.uk/products/organic-instant-brown-rice-miso-soup-paste"
+      },
+      "limits": "영국용 CS492 4×15g 농축 페이스트 기준입니다. 나트륨은 표시 소금13.8g/100g에서 공식 환산식으로 계산한 값이며 식이섬유는 미확인입니다. 물200ml는 제조사 사용법 원문이며 g으로 자동 환산하지 않습니다. 제조시설 혼입 정보는 미게시입니다.",
+      "composition": {
+        "status": "complete",
+        "scope": "manufacturer_declared_ingredients_only",
+        "product_name": "Clearspring 현미 미소 수프 페이스트 · 영국용 4×15g",
+        "ingredients": [
+          "현미미소",
+          "대두",
+          "현미",
+          "누룩배양 현미",
+          "소금",
+          "정제수",
+          "미림",
+          "찹쌀",
+          "쌀소주",
+          "누룩배양 쌀",
+          "양파 퓌레",
+          "미역",
+          "다시마",
+          "다시마 추출물"
+        ],
+        "declared_allergens": [
+          "대두"
+        ],
+        "may_contain": [],
+        "may_contain_status": "not_published_on_product_page",
+        "unresolved_components": [],
+        "source_url": "https://www.clearspring.co.uk/products/organic-instant-brown-rice-miso-soup-paste",
+        "source_sha256": "a5083b9b6d262d5dd611d968c129193b245ed480925da46d61db710594d99ea8"
+      }
+    }
+  ]
+}
