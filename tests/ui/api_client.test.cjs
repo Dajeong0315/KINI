@@ -668,11 +668,15 @@ test('natural hold and explicit confirmation preserve drafts and execute only af
   assert.equal(held.state.pending_conditions,draft);assert.equal(api.state.result,previous);
   assert.equal(recommendCalls,1);assert.equal(calls.filter(c=>c.path==='/api/recommendations/refine').length,0);
   for(text of ['좋아, 하지만 아직 추천하지 마.','그 조건으로 추천하지 마.',
-      '좋아, 그 조건으로 추천해줘. 아니 추천하지 마.']) {
+      '좋아, 그 조건으로 추천해줘. 아니 추천하지 마.',
+      '아니 지금 좋아, 이대로 진행하지 마', '아니 지금 좋아 이대로 추천하지 마']) {
     await api.recommendByVoice(undefined,{},turn);
     assert.equal(recommendCalls,1);
   }
-  text='좋아, 그 조건으로 추천해줘.';
+  text='아니, 지금 좋아, 이대로 진행해줘';
+  const noDraft=await api.recommendByVoice(undefined,{}, {...turn,state:{...turn.state,pending_conditions:null}});
+  assert.equal(recommendCalls,1);
+  assert.equal(noDraft.refinement.status,'clarification_required');
   await api.recommendByVoice(undefined,{}, {...turn,state:{...held.state,awaiting_clarification:true}});
   assert.equal(recommendCalls,1); // a clarification cannot be confirmed accidentally
   await api.recommendByVoice(undefined,{}, {...turn,state:held.state});
@@ -1003,10 +1007,11 @@ test('a lost stored turn blocks new writes and manual status recovery never repe
   assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,1);
 });
 
-test('stored voice confirmation uses one durable turn and history has no recommendation execution',async()=>{
+for (const phrase of ['좋아','아니, 지금 좋아, 이대로 진행해줘','아니요 지금 좋아요 이대로 진행해주세요']) {
+test(`stored voice confirmation is durable for ${phrase}`,async()=>{
   const {api,calls,conditions,setText,second}=await storedDialogueClient();
   await api.startRecommendationConversation();await api.refineRecommendation('20분으로 해줘');
-  setText('좋아');
+  setText(phrase);
   await api.recommendByVoice(undefined,conditions,{recording:new Blob(['synthetic']),signal:new AbortController().signal});
   assert.equal(api.state.result.request_id,second);
   assert.equal(calls.filter(call=>call.path==='/api/recommendations').length,1);
@@ -1018,6 +1023,7 @@ test('stored voice confirmation uses one durable turn and history has no recomme
   assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,2);
   assert.equal(calls.at(-1).method,'GET');
 });
+}
 
 test('deleting stored history keeps the recommendation and account clear drops all dialogue memory',async()=>{
   const {api,calls}=await storedDialogueClient();
