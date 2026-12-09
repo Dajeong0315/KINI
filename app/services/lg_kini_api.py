@@ -943,13 +943,14 @@ def cooking_dialogue(repo,account,session_id):
     if draft.get('cooking_review'):
         return jsonify(error='조리 요약을 이미 저장했어요. 식사 완료를 알려 주세요.',code='cooking_review_saved'),409
     value=CookingDialogueInput.model_validate(payload())
-    context = dialogue_context(repo, draft)
+    ingredient_catalog = repo.ingredients(include_images=False)
+    context = dialogue_context(repo, draft, ingredient_catalog=ingredient_catalog)
     if value.purpose == 'change_tracking':
         from .family_meals import known_food_conflict
         recommendation = repo.recommendation(draft['request_id'])
         people = repo.members(recommendation['participant_ids'])
         context['base_ingredients'] = list(context['ingredients'])
-        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in repo.ingredients().values()]
+        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in ingredient_catalog.values()]
         context['participants'] = people
         context['blocked_ids'] = []
         context['safety_check'] = lambda ingredient: any(known_food_conflict(repo.db, p, [ingredient['name']], ingredient['ingredient_id']) for p in people)

@@ -112,14 +112,10 @@ def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, 
     if not count or not 0 < count <= 80: raise ValueError('조리 인분을 확인해 주세요.')
     if not allow_pending and not preparation_token and (not recipe['servings'] or not recipe['ingredients'] or recipe.get('servings_status') in {'estimated', 'needs_review'}):
         raise ValueError('확인된 레시피 인분과 중량이 필요합니다.')
-    # Catalog photos are not part of ingredient matching or nutrition confirmation.
-    ingredients = {
-        identifier: {key: value for key, value in row.items() if key != 'image_bytes'}
-        for identifier, row in repo.ingredients().items()
-    }
+    ingredients = repo.ingredients(include_images=False)
     if not allow_pending and not preparation_token and any(i.get('ingredient_id') not in ingredients or i.get('quantity_g') is None for i in recipe['ingredients']):
         raise ValueError('재료별 식품 연결과 실제 중량을 먼저 확인해 주세요.')
-    stock = repo.inventory()
+    stock = repo.inventory(ingredient_catalog=ingredients)
     scope = fingerprint([repo.account_id, request_id, recipe, people, count,
                          recommendation['conditions'], ingredients, stock, repo.release(), policy_version()])
     ctx = {'recommendation': recommendation, 'candidate': candidate, 'recipe': recipe, 'raw_recipe':recipe, 'people': people,
@@ -649,7 +645,7 @@ def effective_steps(draft):
 
 
 def effective_catalog(repo, draft):
-    catalog = dict(repo.ingredients())
+    catalog = repo.ingredients(include_images=False)
     plan = stored_plan(draft)
     if plan:
         for iid, nutrition in plan.get('nutrition_catalog', {}).items():
