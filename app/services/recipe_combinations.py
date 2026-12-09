@@ -43,7 +43,8 @@ def canonical(value):
 
 def family(title):
     # Finished-dish suffixes take precedence over an ingredient such as kimchi.
-    if re.search(r'(?:전|부침개)\s*$',title):return 'pancake'
+    if re.search(r'(?:전|부침개|팬케이크)\s*$',title):return 'pancake'
+    if re.search(r'라떼\s*$',title):return 'latte'
     if re.search(r'조림\s*$',title):return 'braise'
     found=next((code for code,terms in FAMILIES if any(t in title for t in terms)),None)
     if found:return found

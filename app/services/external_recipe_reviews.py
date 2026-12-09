@@ -124,6 +124,8 @@ def reviewed_variants(repo,ctx,source_id):
     return results
 
 def recipe_reference(recipe):
+    if recipe.get('_ai_adaptation'):
+        return {'source':'ai_recipe_adaptation','id':recipe['id'],'version':recipe['id'].split(':',1)[1],'release_id':None}
     if '_external_review' in recipe:
         return {'source':'human_reviewed_external_recipe','id':recipe['id'],'version':recipe['version'],'release_id':None}
     from .lg_kini_recommendations import reference
