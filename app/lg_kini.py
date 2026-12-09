@@ -5,6 +5,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request
 
+from .thinq_demo import thinq_demo
 from .services.lg_kini_preview_api import ScopeError, api
 from .services import (  # Register the routes before the blueprint.
     lg_kini_preview_catalog, lg_kini_preview_external_meals, lg_kini_preview_inventory,
@@ -14,6 +15,7 @@ from .services import (  # Register the routes before the blueprint.
 
 def create_app():
     app = Flask(__name__)
+    app.register_blueprint(thinq_demo)
     secret = os.environ.get("KINI_GREENFIELD_SESSION_SECRET", "")
     if len(secret) < 32:
         raise RuntimeError("Set KINI_GREENFIELD_SESSION_SECRET to a private random value.")

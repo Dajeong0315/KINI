@@ -16,6 +16,7 @@
   const query = new URLSearchParams(location.search);
   const sharedRecipeId = query.get('recipe');
   const showVoiceTranscript = query.get("voice_test") === "1";
+  let showDemoLogin = query.get("demo_login") === "1";
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
   const inventoryDefaults = { query: "", category: "all", categoryOpen: false, storageOrder: "default", page: 1, layout: "compact" };
   const inventoryView = { ...inventoryDefaults };
@@ -23,7 +24,8 @@
     ["vegetable", "채소"], ["grain", "곡류"], ["protein", "단백질 식재료"], ["seasoning", "조미료"],
   ]);
   const mealLabels = { breakfast: "아침", lunch: "점심", dinner: "저녁", snack: "간식", external: "외식" };
-  let fieldId = 0, busy = false, restoringSession = true,
+  let fieldId = 0, busy = false, restoringSession = !showDemoLogin,
+    initialDataSession = null,
     inventoryRecipeLookupStarted = false,
     errorMessage = "",
     errorStatus = 0,
@@ -238,7 +240,10 @@
     }
   }
   function screenUrl(device, view) {
-    return `/${device}${showVoiceTranscript ? "?voice_test=1" : ""}#${view}`;
+    const params = new URLSearchParams();
+    if (showVoiceTranscript) params.set("voice_test", "1");
+    if (showDemoLogin) params.set("demo_login", "1");
+    return `/${device}${params.size ? `?${params}` : ""}#${view}`;
   }
 
   function go(name, { historyEntry = true } = {}) {
@@ -261,9 +266,14 @@
     render();
     $("#main-content").focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
-    if (name === "inventory" && s.session) run(() => api.inventory());
-    if (next === "home" && s.session) refreshRecentMeals();
-    if (next === "report" && s.session && !busy) refreshNutritionReport();
+    if (!s.session || busy) return;
+    if (next !== "profile" && initialDataSession !== s.session) {
+      run(loadSignedInData);
+      return;
+    }
+    if (next === "inventory" && s.inventoryStatus !== "loading") run(() => api.inventory());
+    if (next === "home") loadHomeData();
+    if (next === "report") refreshNutritionReport();
   }
   function loginView(root) {
     heading(
@@ -307,6 +317,7 @@
             password.input.value,
             lgKini ? undefined : Number(household.input.value),
           );
+          showDemoLogin = false;
           if (previousHousehold !== s.household.id) {
             resetScreenContext();
             existingOutflows = "";
@@ -321,8 +332,15 @@
     p.append(form);
   }
   async function loadSignedInData() {
-    const initialLoads = [api.inventory(), api.refreshData()];
-    if (current === "home") initialLoads.push(api.loadRecentMeals());
+    if (current === "profile") return;
+    initialDataSession = s.session;
+    const initialLoads = [];
+    if (!s.data) initialLoads.push(api.refreshData({ statusOnly: true }).catch(() => {}));
+    if (current === "home") {
+      loadHomeData();
+      render();
+    }
+    if (["inventory", "cook", "record"].includes(current)) initialLoads.push(api.inventory());
     if (current === "report") initialLoads.push(reloadReports());
     for (const result of await Promise.allSettled(initialLoads)) {
       if (result.status === "rejected") throw result.reason;
@@ -431,6 +449,15 @@
       render();
       return pending;
     });
+  }
+  function loadHomeData() {
+    const session = s.session;
+    const update = () => {
+      if (!busy && (!s.session || (s.session === session && (current === "home" || current === "inventory"))))
+        render();
+    };
+    if (s.inventoryStatus === "idle") api.inventory().catch(() => {}).finally(update);
+    if (s.recentMeals.status !== "loading") api.loadRecentMeals().catch(() => {}).finally(update);
   }
   function recentMeals(root) {
     const card = panel(root, "최근 식사 기록");
@@ -3477,7 +3504,7 @@
     }
     return group;
   }
-  const nutritionSexLabels = { male: "남성 기준", female: "여성 기준" };
+  const sexLabels = { male: "남성", female: "여성" };
 
   function physicalProfileFields(member = {}) {
     const height = field("키 (cm, 선택)", { type: "number", min: 0.1, max: 300, step: "any", value: member.height_cm ?? "" });
@@ -3485,18 +3512,19 @@
     const activity = s.household.activity_level_supported === true ? activityField(member.activity_level) : null;
     const fields = [height.wrap, weight.wrap];
     const referenceSex = s.household.nutrition_profile_supported === true ? field("영양 기준 성별 (선택)", {
-      value: member.reference_sex ?? "", options: [["", "미설정"], ...Object.entries(nutritionSexLabels)],
+      value: member.reference_sex ?? "",
+      options: [["", "미설정"], ...Object.entries(sexLabels).map(([value, label]) => [value, `${label} 기준`])],
     }) : null;
     if (referenceSex) {
       const hint = node("span", "임신·수유 등 별도 영양 기준이 필요하면 미설정으로 두세요.", "data-note");
       hint.id = `${referenceSex.input.getAttribute("aria-labelledby")}-description`;
       referenceSex.input.setAttribute("aria-describedby", hint.id);
       referenceSex.wrap.append(hint);
-      fields.unshift(referenceSex.wrap);
+      fields.push(referenceSex.wrap);
     }
-    if (activity) fields.push(activity);
     return {
       fields,
+      activity,
       values: () => ({
         height_cm: height.input.value === "" ? null : height.input.valueAsNumber,
         weight_kg: weight.input.value === "" ? null : weight.input.valueAsNumber,
@@ -3536,7 +3564,13 @@
     familyTitle.input.maxLength = 100;
     const foodValues = input => [...new Set(input.value.split(",").map(value => value.trim()).filter(Boolean))];
     return {
-      fields: [familyTitle.wrap, age.wrap, allergies.wrap, dislikes.wrap, ...(revised?[usual.wrap,likes.wrap,goals.wrap,fiber.wrap]:[]), ...physical.fields],
+      fields: [
+        familyTitle.wrap, age.wrap, ...physical.fields,
+        ...(revised ? [usual.wrap] : []),
+        allergies.wrap, dislikes.wrap,
+        ...(revised ? [likes.wrap, goals.wrap, fiber.wrap] : []),
+        ...(physical.activity ? [physical.activity] : []),
+      ],
       values: () => ({
         name: familyTitle.input.value.trim(),
         age: age.input.valueAsNumber,
@@ -3666,24 +3700,26 @@
     const grid = node("div", undefined, "family-grid");
     root.append(grid);
     for (const member of s.household.members) {
-      const card = panel(grid, member.name);
+      const card = node("section", undefined, "card scenario-section");
+      const header = node("header", undefined, "family-card-heading");
+      const sex = s.household.nutrition_profile_supported === true ? sexLabels[member.reference_sex] : null;
+      const summary = node("div", undefined, "family-card-summary");
+      summary.append(note(`만 ${member.age}세 · ${sex ?? "미정"}`));
+      const measurements = [
+        member.height_cm == null ? null : formatAmount(member.height_cm, "cm"),
+        member.weight_kg == null ? null : formatAmount(member.weight_kg, "kg"),
+      ].filter(Boolean).join(" · ");
+      if (measurements) summary.append(note(measurements));
+      header.append(node("h2", member.name), summary);
       const details = node("dl", undefined, "readout");
       const preferences = member.preferences || [];
       const constraints = member.constraints || [];
-      details.append(
-        node("dt", "키"), node("dd", member.height_cm == null ? "미입력" : formatAmount(member.height_cm, "cm")),
-        node("dt", "몸무게"), node("dd", member.weight_kg == null ? "미입력" : formatAmount(member.weight_kg, "kg")),
-      );
       if (s.household.activity_level_supported === true) {
         const activityName = activityLevels[member.activity_level]?.[0] || "미설정";
         details.append(node("dt", "활동량"), node("dd", activityName));
       }
-      if (s.household.nutrition_profile_supported === true) {
-        const sex = nutritionSexLabels[member.reference_sex] || "미설정";
-        details.append(node("dt", "영양 기준 성별"), node("dd", sex));
-      }
       const allergySummary = member.allergies.join(", ") ||
-        ({none: "없다고 확인했어요", unknown: "아직 확인하지 않았어요"}[member.allergy_status] || "미설정");
+        ({none: "없음", unknown: "아직 확인하지 않았어요"}[member.allergy_status] || "미설정");
       details.append(
         node("dt", "알레르기"), node("dd", allergySummary),
         node("dt", "건강 및 식단"), node("dd", constraints.map(condition => condition.kind === "meal_sodium_max_mg"
@@ -3697,19 +3733,24 @@
       edit.setAttribute("aria-label", `${member.name} 정보 수정`);
       remove.setAttribute("aria-label", `${member.name} 삭제`);
       actions.append(edit, remove);
-      card.append(note(`만 ${member.age}세`), details, actions);
+      card.append(header, details, actions);
+      grid.append(card);
     }
     if (!s.household.members.length) root.append(connectionState("empty", "등록된 가족 구성원이 없어요."));
     const options = node("details", undefined, "options");
     options.id = "profile-options";
     options.append(node("summary", "가구 계정 및 데이터 출처"));
     options.open = profileOptionsOpen;
+    options.addEventListener("toggle", () => {
+      if (options.isConnected && options.open && s.data?.releases === undefined) run(() => api.refreshData());
+    });
     options.append(note(`가구 권한 · ${{ owner: "소유자", editor: "편집", viewer: "조회" }[s.session.role] || s.session.role}`));
     const logout = button("로그아웃", signOut);
     const refresh = button("데이터 상태 새로고침", () => run(() => api.refreshData()));
     refresh.id = "demo-tools";
     options.append(logout, refresh);
-    for (const e of s.dataErrors) options.append(note(e));
+    if (s.data?.releases === undefined) options.append(note("데이터 상태를 확인하고 있어요."));
+    else for (const e of s.dataErrors) options.append(note(e));
     const releases = s.data?.releases, q = s.data?.quality;
     if (releases) {
       options.append(note(`영양 release: ${releases.current?.nutrition_release_id ?? "published 없음"} · 알레르겐 기준: ${releases.current?.allergen_reference_version_id ?? "published 없음"}`));
@@ -3854,13 +3895,15 @@
   current = location.hash.slice(1);
   if (!views.some(view => view.dataset.view === current)) current = "home";
   render();
-  run(async () => {
-    try {
-      if (await api.restoreSession()) await loadSignedInData();
-    } finally {
-      restoringSession = false;
-    }
-  });
+  if (restoringSession) {
+    run(async () => {
+      try {
+        if (await api.restoreSession()) await loadSignedInData();
+      } finally {
+        restoringSession = false;
+      }
+    });
+  }
   setInterval(() => {
     if (s.session && Date.now() >= s.session.expiresAt) {
       api.clearSession();

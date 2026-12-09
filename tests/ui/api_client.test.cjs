@@ -818,6 +818,26 @@ test("failed changes preserve verified draft; completion omits non-eaters and pr
   );
   assert.equal(calls.length, 4);
 });
+test("a slow inventory request cannot replace newer stock", async () => {
+  let completeFirst;
+  let count = 0;
+  const { api } = client(path => {
+    if (identity(path)) return identity(path);
+    if (path === "/api/data/inventory") {
+      if (++count === 1) return new Promise(resolve => { completeFirst = resolve; });
+      return response({items:[{ingredient_id:7, name:"콩", quantity:50}]});
+    }
+    return response({});
+  });
+  await api.login("synthetic", "synthetic-password", 1);
+  const first = api.inventory();
+  await api.inventory();
+  completeFirst(response({items:[{ingredient_id:7, name:"콩", quantity:100}]}));
+  await first;
+  assert.equal(api.state.inventory.items[0].quantity, 50);
+  assert.equal(api.state.inventoryStatus, "ready");
+});
+
 test("partial data state errors do not invent published references", async () => {
   const { api } = client((path) =>
     path.endsWith("summary")

@@ -15,6 +15,8 @@ import time
 
 from flask import Flask, jsonify, request, render_template
 
+from .thinq_demo import thinq_demo
+
 MODES = {'synthetic-fake', 'synthetic-ollama', 'real', 'rules-only'}
 VOICE_TRANSCRIBE_PATH = '/api/recommendations/transcribe'
 VOICE_SPEECH_PATH = '/api/recommendations/speech'
@@ -355,6 +357,7 @@ def create_app():
         from scripts.check_server_db import check
         check()  # A's read-only TLS/schema/migration/restricted-role gate.
     app = Flask('kini_b_runtime', root_path=str(Path(__file__).resolve().parent))
+    app.register_blueprint(thinq_demo)
     app.config['MAX_CONTENT_LENGTH'] = VOICE_MAX_BYTES
     gate = threading.BoundedSemaphore(1)
 

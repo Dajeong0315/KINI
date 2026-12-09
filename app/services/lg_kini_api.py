@@ -786,11 +786,11 @@ def inventory_recipes(repo,account):
     from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, match_catalog_recipe_stock
     from .lg_kini_recommendations import verified_grams
 
-    catalog = repo.ingredients()
+    catalog = repo.ingredients(include_images=False)
     available = defaultdict(Decimal)
     unknown_weight = set()
     today = kst_today()
-    for lot in repo.inventory():
+    for lot in repo.inventory(ingredient_catalog=catalog):
         if lot['storage_type'] not in COLD_STORAGE_TYPES or (
             lot['expires_on'] and date.fromisoformat(str(lot['expires_on'])) < today
         ):

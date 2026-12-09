@@ -16,12 +16,14 @@ from app.services.local_stt import transcribe_audio
 from app.services.local_tts import OUTPUT_DIR, synthesize_speech
 from app.services.ollama import ask_ollama, configured_model
 from app.services.response_policy import FALLBACK_REPLY, enforce_response_policy
+from app.thinq_demo import thinq_demo
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(PROJECT_ROOT / ".env")
 
 app = Flask(__name__)
+app.register_blueprint(thinq_demo)
 app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
 # Keep the page template in sync with static assets during local UI edits.
 app.config["TEMPLATES_AUTO_RELOAD"] = True

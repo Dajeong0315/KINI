@@ -438,7 +438,15 @@ def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
         (lot, ACCOUNT, 'ingredient:bean', '재고에 표시할 별도 이름', 100, 'g', '{}'),
     )
     db.connection.commit()
-    item = client.get('/api/data/inventory', headers=headers).json['items'][0]
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        item = client.get('/api/data/inventory', headers=headers).json['items'][0]
+    finally:
+        db.connection.set_trace_callback(None)
+    catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
+    assert len(catalog_queries) == 1
+    assert 'WHERE id IN' in catalog_queries[0] and 'WHERE account_id=' in catalog_queries[0]
     assert (item['id'], item['image_url']) == (lot, url)
     candidate = client.get('/api/ingredients/search', query_string={'q': '콩'}, headers=headers).json['ingredients'][0]
     assert (candidate['ingredient_id'], candidate['image_url']) == ('ingredient:bean', url)
