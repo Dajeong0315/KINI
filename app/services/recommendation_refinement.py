@@ -307,7 +307,7 @@ def refine(conditions, text, *, prior_turns=(), prior_answers=(), source_conditi
             'conditions':base,'changed_fields':[],'message':summary+(' 이 조건으로 다시 추천할까요?' if proposal_ready else ''),
             'question':summary+(' 이 조건으로 다시 추천할까요?' if proposal_ready else '')}
     if intent.action=='confirm':
-        denied=re.search(r'(?:추천|진행|적용)(?:은|을|는|도)?\s*(?:하지|안|말)|(?:안|못)\s*(?:추천|진행|적용)',text)
+        denied=re.search(r'(?:추천|진행|적용)(?:은|을|는|도)?\s*(?:하지|안|말)|(?<![가-힣])(?:안|못)\s*(?:추천|진행|적용)',text)
         if not proposal_ready or awaiting_clarification or patch or intent.time_change is not None or intent.time_minutes is not None or denied:
             return {'status':'clarification_required','conditions':base,'changed_fields':[],
                 'question':'적용할 변경안을 먼저 확인할게요. 어떤 조건으로 다시 추천할까요?'}

@@ -448,3 +448,19 @@ def test_cloud_dialogue_requires_explicit_consent_and_filters_automatic_profile_
     assert intent.time_minutes==20
     assert calls[0]['text']=='스무분쯤으로'
     assert not any(word in str(calls[0]) for word in ['secret-household','secret-person','private-name','profile','participant_ids','household_id'])
+
+
+@pytest.mark.parametrize('text,expected',[
+    ('이제 그 변경안 적용해서 메뉴 다시 골라줘','confirm'),
+    ('그 변경안 적용해줘','confirm'),
+    ('아니 지금 좋아 이대로 진행해줘','confirm'),
+    ('지금은 안 적용해줘',None),
+    ('추천하지 말고 기다려',None),
+])
+def test_confirmation_negation_does_not_match_noun_suffix(monkeypatch,text,expected):
+    from app.services import recommendation_refinement as m
+    monkeypatch.setattr(m,'local_intent',lambda *_:dict(action='confirm',clarification='none'))
+    base=dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=15)
+    result=m.refine(base,text,proposal_ready=True)
+    assert result.get('action')==expected
+    assert result['conditions']['cook_time_limit_minutes']==15

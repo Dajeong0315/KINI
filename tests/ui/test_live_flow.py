@@ -2288,3 +2288,35 @@ def test_stored_history_pages_reach_older_session_and_last_turn_then_delete(live
     page.locator('body[aria-busy=false]').wait_for()
     assert deleted==[sessions[30]['id']]
     assert any('offset=30' in url for url in reads) and any('after_revision=50' in url for url in reads)
+
+
+def test_context_dialogue_consent_gates_input_and_resets_after_refresh(live,browser_page,monkeypatch):
+    """Synthetic household/AI only; actual production JS and DOM, no cloud call."""
+    from playwright.sync_api import expect
+    import app.main as main
+    monkeypatch.setitem(main.app.config,'B_REFINEMENT_PARSER',lambda *_:dict(clarification='none',cook_time_limit_minutes=20))
+    base,_=live;page=browser_page
+    page.add_init_script('window.KINI_EXTERNAL_DIALOGUE=true;')
+    open_recommend(page,base);request_recommend(page)
+    consent=page.get_by_role('checkbox',name='대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다')
+    expect(consent).to_be_visible();expect(consent).not_to_be_checked()
+    page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+    ask=page.get_by_role('button',name='KINI와 조건 조정',exact=True)
+    expect(ask).to_be_disabled()
+    page.locator('#menu-voice-toggle').click()
+    expect(page.locator('#menu-voice-status')).to_contain_text('동의')
+    consent.check()
+    page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+    expect(ask).to_be_enabled()
+    page.get_by_label('바꾸고 싶은 점',exact=True).fill('요리 시간을 이십분으로')
+    with page.expect_request(lambda r:r.url.endswith('/api/recommendations/refine')) as sent:
+        ask.click()
+    assert sent.value.post_data_json['external_dialogue_consent'] is True
+    page.locator('body[aria-busy=false]').wait_for()
+    expect(page.get_by_text('변경안 · 20분',exact=False)).to_be_visible()
+    page.reload();page.locator('body[aria-busy=false]').wait_for()
+    token=page.request.get(base+'/api/auth/session').json().get('access_token')
+    open_recommend(page,base,token=token);request_recommend(page)
+    expect(consent).not_to_be_checked()
+    page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+    expect(ask).to_be_disabled()
