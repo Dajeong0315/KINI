@@ -1,0 +1,12 @@
+# REVIEW ONLY. Suggested evaluation interval, not an approved activation.
+[Unit]
+Description=KINI reminder evaluation candidate schedule
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Persistent=false
+Unit=kini-meal-reminders.service
+
+[Install]
+WantedBy=timers.target

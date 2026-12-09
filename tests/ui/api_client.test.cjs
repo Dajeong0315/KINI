@@ -1448,3 +1448,34 @@ test('acknowledging a held proposal after controller restoration never invokes f
   const acknowledged=await api.recommendByVoice(undefined,{}, {...turn,state:restored});
   assert.equal(refinements,1);assert.equal(recommendations,1);assert.equal(acknowledged.state.confirmation_offered,false);
 });
+
+test('meal reminder actions and period reports use the household session and preserve record context',async()=>{
+  const {api,calls}=await signedInClient(()=>response({reminders:[],reports:[]}));
+  const reminder={member_id:'person',meal_date:'2026-12-09',meal_slot:'lunch',attempt:2};
+  await api.mealReminders();
+  await api.respondMealReminder(reminder,'later');
+  await api.saveReminderMeal(reminder,'점심 메뉴',0.5,'same-request-key');
+  await api.periodReport('weekly','person');
+  const relevant=calls.filter(c=>c.path.startsWith('/api/meal-reminders') || c.path.startsWith('/api/reports/period') || c.path==='/api/meal-records');
+  assert.equal(relevant.length,4);
+  assert.ok(relevant.every(c=>c.headers.Authorization==='Bearer synthetic-token'));
+  assert.equal(relevant[1].body.attempt,2);
+  assert.equal(relevant[2].body.meal_slot,'lunch');
+  assert.equal(relevant[2].body.items[0].quantity,0.5);
+  assert.equal(relevant[2].body.request_key,'same-request-key');
+});
+
+test('late period report and reminder replies are rejected after logout',async()=>{
+  let resolveReport,resolveReminders;
+  const {api}=await signedInClient(path=>{
+    if(path.startsWith('/api/reports/period')) return new Promise(resolve=>{resolveReport=resolve;});
+    if(path==='/api/meal-reminders') return new Promise(resolve=>{resolveReminders=resolve;});
+    return response({});
+  });
+  const report=api.periodReport('monthly','person');
+  const reminders=api.mealReminders();
+  api.clearSession();
+  resolveReport(response({reports:[]}));resolveReminders(response({reminders:[]}));
+  await assert.rejects(report,e=>e.status===409);
+  await assert.rejects(reminders,e=>e.status===409);
+});
