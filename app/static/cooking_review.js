@@ -3,6 +3,7 @@
   let voice, options, host, sessionId, status = '', reply = '', commandText = '';
   let interrupted = false, busy = false, voiceProcessing = false, actionFailed = false;
   const servingDrafts = new Map();
+  const displayNumber = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 1});
   const changeLabels = {add: '추가', exclude: '제외', set: '사용량 변경'};
   const units = ['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술'];
   const el = (tag, text, cls) => {
@@ -315,7 +316,7 @@
       };
       const text = el('span', null, 'cooking-review-member-text');
       text.append(el('strong', person.name), el('small', person.habitual_servings == null
-        ? '평소 식사량 미설정' : '평소 ' + person.habitual_servings + '인분'));
+        ? '평소 식사량 미설정' : '평소 ' + displayNumber.format(person.habitual_servings) + '인분'));
       label.append(input, text);
       members.append(label);
       if (form) {
@@ -341,11 +342,12 @@
   function renderSavedReview(cooking, review, api) {
     const portions = card('가족별 추정 섭취량');
     portions.append(el('p', review.estimation_label + ' · ' + (review.leftover_declared
-      ? '남긴 음식 ' + review.leftover_ratio * 100 + '%' : '전량 배분 가정'), 'cooking-review-muted'));
+      ? '남긴 음식 ' + displayNumber.format(review.leftover_ratio * 100) + '%' : '전량 배분 가정'), 'cooking-review-muted'));
     const list = el('ul', null, 'cooking-review-list cooking-review-portions');
     for (const portion of review.portions) {
       const row = el('li');
-      row.append(el('strong', portion.name), el('span', portion.servings.toFixed(2) + '인분 · 평소 식사량 비율 ' + portion.weight));
+      row.append(el('strong', portion.name), el('span',
+        displayNumber.format(portion.servings) + '인분 · 평소 식사량 비율 ' + displayNumber.format(portion.weight)));
       if (Object.values(portion.nutrition).some(value => value == null))
         row.append(el('small', '일부 영양정보는 반영 대기예요.'));
       list.append(row);
@@ -461,7 +463,7 @@
     if (options.showMenuName !== false && cooking.menu_name)
       header.append(el('p', cooking.menu_name, 'cooking-review-menu'));
     if (cooking.planned_servings != null)
-      header.append(el('p', '전체 조리량 ' + cooking.planned_servings + '인분', 'cooking-review-servings'));
+      header.append(el('p', '전체 조리량 ' + displayNumber.format(cooking.planned_servings) + '인분', 'cooking-review-servings'));
     const message = el('p', null, 'cooking-review-status');
     message.dataset.cookingStatus = '';
     message.setAttribute('role', 'status');

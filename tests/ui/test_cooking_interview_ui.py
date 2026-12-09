@@ -48,7 +48,7 @@ def test_end_summary_edit_save_and_meal_completion_are_separate(width, height):
               window.savedCapture=structuredClone(state.cookingDialogue.capture);saves++;
               state.cooking.cooking_review={estimation_label:'프로필 기준 추정 섭취량',
                 leftover_declared:savedCapture.leftover_declared,leftover_ratio:savedCapture.leftover_ratio,
-                portions:[{name:'첫째',servings:.5,weight:.5,nutrition:{energy_kcal:null}}]};state.cookingDialogue=null;},
+                portions:[{name:'첫째',servings:2/3,weight:1.23456,nutrition:{energy_kcal:null}}]};state.cookingDialogue=null;},
             async finishCookingMeal(){meals++;state.cooking.status='completed';}, clearSession(){} };
           window.createCookingVoice=config=>{
             window.changeCarrotByVoice=()=>config.transport({action:'utterance',signal:new AbortController().signal});
@@ -109,6 +109,7 @@ def test_end_summary_edit_save_and_meal_completion_are_separate(width, height):
 
         page.get_by_role('button',name='확인하고 조리 기록 저장').click()
         expect(page.get_by_text('조리 기록 저장 · 식사 완료 대기',exact=True)).to_be_visible()
+        expect(page.get_by_text('0.7인분 · 평소 식사량 비율 1.2',exact=True)).to_be_visible()
         assert page.evaluate('meals')==0 and page.evaluate('saves')==1
         snapshot=page.evaluate('savedCapture')
         assert snapshot['participant_ids']==['one']
