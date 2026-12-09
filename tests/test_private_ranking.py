@@ -183,16 +183,18 @@ def test_inspection_frames_are_small_and_lossless(rules, count, people_count):
     assert all(1<=len(frame['candidate_rows'])<=4 for frame in batches)
     assert sum(len(frame['candidate_rows']) for frame in batches)==len(payload['candidates'])
     assert len(frames)==(count+3)//4
-    header={k:deepcopy(frames[0][k]) for k in payload if k!='candidates'}
-    table=header['participant_context']
-    header['participant_context']=[dict(zip(table['columns'],row,strict=True)) for row in table['rows']]
+    schema=frames[0]['inspection_schema']
+    header=dict(zip(schema['request_columns'],frames[0]['request_values'],strict=True))
+    header['participant_context']=[dict(zip(schema['participant_columns'],row,strict=True)) for row in frames[0]['participant_rows']]
     assert header=={k:v for k,v in payload.items() if k!='candidates'}
     restored=[]
     for frame in frames:
-        assert not set(frame['candidate_shared']) & set(frame['candidate_columns'])
+        columns=[frame['inspection_schema']['candidate_columns'][i] for i in frame['candidate_columns']]
+        shared=dict(zip((frame['inspection_schema']['candidate_columns'][i] for i in frame['shared_columns']),frame['shared_values'],strict=True))
+        assert not set(shared) & set(columns)
         for row in frame['candidate_rows']:
-            candidate={**deepcopy(frame['candidate_shared']),**dict(zip(frame['candidate_columns'],row,strict=True))}
-            candidate['nutrition_per_serving']=dict(zip(frame['nutrient_columns'],candidate['nutrition_per_serving'],strict=True))
+            candidate={**deepcopy(shared),**dict(zip(columns,row,strict=True))}
+            candidate['nutrition_per_serving']=dict(zip(frame['inspection_schema']['nutrient_columns'],candidate['nutrition_per_serving'],strict=True))
             restored.append(candidate)
     assert restored==payload['candidates']
     wire=json.dumps(frames)
@@ -210,7 +212,7 @@ def test_normal_four_candidate_request_is_inspected_once_and_denial_stops_rankin
     with pytest.raises(ValueError,match='required_inspector_rejected'):
         prepare_payload(REQUEST,rules,Deny())
     assert len(frames)==1 and len(frames[0]['candidate_rows'])==4
-    assert frames[0]['participant_context']['rows'][0][0]=='person_1'
+    assert frames[0]['participant_rows'][0][0]=='person_1'
 
 
 def test_inspection_numeric_compaction_does_not_round_or_coerce_booleans():
@@ -230,3 +232,15 @@ def test_large_family_requires_actual_inspection_after_policy_priming(rules):
     with pytest.raises(ValueError,match='required_inspector_rejected'):
         prepare_payload(REQUEST,rules,Inspector())
     assert events==['prime','inspect']
+
+
+def test_ranking_inspection_starts_with_the_constant_primer_prefix(rules):
+    import json
+    from app.services.ai.private_ranking import RANKING_INSPECTION_SCHEMA
+    frames=[]
+    class Inspector:
+        def inspect(self,frame):frames.append(frame);return True
+    prepare_payload(REQUEST,rules,Inspector())
+    prefix=json.dumps({'inspection_schema':RANKING_INSPECTION_SCHEMA},ensure_ascii=False,separators=(',',':'))[:-1]
+    assert all(json.dumps(frame,ensure_ascii=False,separators=(',',':')).startswith(prefix+',') for frame in frames)
+    assert 'person_1' not in prefix and 'candidate_1' not in prefix

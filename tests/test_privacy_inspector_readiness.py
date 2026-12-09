@@ -21,7 +21,10 @@ def test_readiness_does_not_count_as_privacy_approval(monkeypatch,loaded):
             return Response({'done':True,'response':'false','prompt_eval_count':100})
     monkeypatch.setattr('app.services.ai.runtime_inspector.requests.Session',Session)
     assert OllamaPrivacyInspector(timeout=10).inspect({'synthetic_payload':'not-for-warmup'}) is False
-    if not loaded:assert set(calls[0])=={'model','stream','keep_alive'}
+    if not loaded:
+        assert set(calls[0])=={'model','stream','keep_alive','options'}
+        assert 'prompt' not in calls[0] and 'system' not in calls[0]
+        assert calls[0]['options']['num_thread']==calls[-1]['options']['num_thread']
     assert calls[-1]['format']=={'type':'boolean'}
     assert all(call['keep_alive'] == -1 for call in calls)
     assert 'not-for-warmup' in calls[-1]['prompt']
@@ -98,9 +101,19 @@ def test_policy_priming_contains_no_user_input_and_never_approves_it(monkeypatch
     monkeypatch.setattr('app.services.ai.runtime_inspector.requests.Session',Session)
     inspector=OllamaPrivacyInspector(timeout=15)
     inspector.prime();inspector.prime()
-    assert len(calls)==1 and calls[0][0]['prompt']=='{}'
+    from app.services.ai.private_ranking import RANKING_INSPECTION_SCHEMA
+    import json
+    assert len(calls)==1
+    assert calls[0][0]['prompt']==json.dumps({'inspection_schema':RANKING_INSPECTION_SCHEMA},ensure_ascii=False,separators=(',',':'))[:-1]
     assert calls[0][1]['timeout']==(1,8)
     assert inspector.inspect({'synthetic_private_fact':'must be inspected'}) is False
     assert len(calls)==2 and 'must be inspected' in calls[1][0]['prompt']
     assert calls[0][0]['system']==calls[1][0]['system']
     assert calls[1][1]['timeout']==(1,15)
+
+
+@pytest.mark.parametrize('available,expected',[(None,1),(1,1),(2,2),(8,2)])
+def test_inspector_thread_count_is_bounded_by_available_cpus(monkeypatch,available,expected):
+    monkeypatch.setenv('OLLAMA_MODEL','synthetic-model')
+    monkeypatch.setattr('app.services.ai.runtime_inspector.os.cpu_count',lambda:available)
+    assert OllamaPrivacyInspector(timeout=15).threads==expected
