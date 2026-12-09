@@ -329,3 +329,42 @@ def test_http_pending_roundtrip_and_confirmed_snapshot_exclude_raw_context(http,
     assert response.status_code==200
     stored=db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?',(cooking['id'],)).fetchone()[0]
     assert 'recent_turns' not in stored and 'pending_question' not in stored and '콩 좀 더 넣었어' not in stored
+
+@pytest.mark.parametrize('text', ['아니, 총 50g이야', '그거 총 50g으로 고쳐줘', '총 오십 그램'])
+def test_explicit_total_replaces_additional_amount_without_a_model(context, text):
+    def forbidden(*args):
+        pytest.fail('Explicit total correction must not need model inference')
+    r = turn(context, turn(context), '소금 2g 더 넣었어')
+    r = turn(context, r, text, interpret=forbidden)
+    change = r['state']['capture']['changes'][0]
+    assert (change['operation'], change['quantity'], change['unit']) == ('set', 50, 'g')
+    assert r['effect'] == 'draft_updated'
+
+
+def test_total_correction_keeps_family_target_other_records_and_planned_status(context):
+    r = turn(context, turn(context), '설탕 3g 넣었어')
+    r = turn(context, r, '민수 것에는 소금 2g 더 넣을게')
+    r = turn(context, r, '아니 총 50g이야')
+    changes = r['state']['capture']['changes']
+    assert changes[0]['ingredient_id'] == 2 and changes[0]['quantity'] == 3
+    assert changes[1]['member_id'] == 9 and changes[1]['planned']
+    assert changes[1]['operation'] == 'set' and changes[1]['quantity'] == 50
+
+
+@pytest.mark.parametrize('text', ['총 50g 넣어도 돼?', '총 50g인지 60g인지 모르겠어',
+    '총 -50g', '총 50', '총 50g 더 넣었어'])
+def test_unclear_total_does_not_replace_prior_amount(context, text):
+    r = turn(context, turn(context), '소금 2g 더 넣었어')
+    before = deepcopy(r['state']['capture']['changes'])
+    r = turn(context, r, text)
+    assert r['state']['capture']['changes'] == before
+
+
+def test_total_cannot_silently_answer_a_different_pending_ingredient(context):
+    r = turn(context, turn(context), '소금 더 넣었어')
+    r = turn(context, r, '설탕 3g 더 넣었어')
+    r = turn(context, r, action='complete')
+    before = deepcopy(r['state']['capture']['changes'])
+    assert r['state']['conversation_context']['pending_question']['ingredient_id'] == 1
+    r = turn(context, r, '아니 총 50g이야')
+    assert r['state']['capture']['changes'] == before

@@ -18,7 +18,8 @@
   }) {
     const request = new AbortController();
     const isActive = () => !request.signal.aborted;
-    let context, microphone, recorder, analyser, samples, timer, timeout, player, state = initialState;
+    let context, microphone, recorder, analyser, samples, timer, player, state = initialState;
+    const turnTimeouts = new Set();
     let chunks = [], answer = "";
     let spoken, finishGeneratedPlayback;
     let speaking = false, playbackEpoch = 0, recordingAccepted = true;
@@ -45,10 +46,14 @@
       if (!isActive()) return;
       request.abort();
       clearInterval(timer);
-      clearTimeout(timeout);
+      for (const timeout of turnTimeouts) clearTimeout(timeout);
+      turnTimeouts.clear();
       if (recorder?.state === "recording") recorder.stop();
       cancelOutput();
-      microphone?.getTracks().forEach(track => track.stop());
+      microphone?.getTracks().forEach(track => {
+        track.onended = track.onmute = null;
+        track.stop();
+      });
       if (context && context.state !== "closed") context.close().catch(() => {});
       chunks = [];
     }
@@ -95,7 +100,13 @@
             onStatus("듣는 중 · 말씀으로 조건을 고쳐 주세요", answer);
           }
         }
-        if (recorder.state === "recording" && (now - lastSpeech >= 700 || now - started >= 9000)) {
+        if (recorder.state === "recording" && now - started >= 9000 && now - lastSpeech < 700) {
+          // A duration cutoff may split a correction or negation. Never send
+          // that incomplete instruction as a complete utterance.
+          fail(new DOMException('Recording exceeded the utterance limit.', 'RecordingTooLongError'), 'capturing_audio');
+          return;
+        }
+        if (recorder.state === "recording" && now - lastSpeech >= 700) {
           clearInterval(timer);
           timer = null;
           recorder.stop();
@@ -181,14 +192,19 @@
     }
 
     async function runTurn(action, recording) {
-      let stage;
+      let stage, timeout;
+      function clearTurnTimeout() {
+        clearTimeout(timeout);
+        turnTimeouts.delete(timeout);
+      }
       function setStage(next) {
         if (stage === next || !isActive() || !Object.hasOwn(stageLabels, next)) return;
         const changed = stageLabels[stage] !== stageLabels[next];
         stage = next;
-        clearTimeout(timeout);
+        clearTurnTimeout();
         timeout = setTimeout(() => fail(new DOMException('Voice request timed out.', 'TimeoutError'), stage),
           Math.min(60000, Math.max(1000, turnTimeoutMs)));
+        turnTimeouts.add(timeout);
         if (changed) onStatus(stageLabels[stage], answer);
       }
       let transcriptShown = false;
@@ -248,7 +264,9 @@
         fail(stage === 'playing_audio' ? new DOMException('Audio playback failed.', 'AudioPlaybackError') : error, stage);
       } finally {
         turnPending = false;
-        clearTimeout(timeout);
+        // Interrupted playback may still be unwinding after the next turn
+        // starts. It owns only its own deadline, never the next request's.
+        clearTurnTimeout();
       }
     }
 
@@ -273,7 +291,14 @@
         recorder.ondataavailable = event => { if (isActive() && event.data.size) chunks.push(event.data); };
         recorder.onstop = handleRecording;
         recorder.onerror = event => fail(event.error);
-        microphone.getAudioTracks().forEach(track => { track.onended = () => fail(new DOMException("", "NotFoundError")); });
+        microphone.getAudioTracks().forEach(track => {
+          track.onended = () => fail(new DOMException('', 'NotFoundError'), 'capturing_audio');
+          track.onmute = () => fail(new DOMException('Microphone input was interrupted.', 'NotReadableError'), 'capturing_audio');
+          if (track.muted || track.readyState === 'ended') {
+            fail(new DOMException('Microphone input is unavailable.', 'NotReadableError'), 'capturing_audio');
+          }
+        });
+        if (!isActive()) return;
         analyser = context.createAnalyser();
         samples = new Float32Array(analyser.fftSize);
         context.createMediaStreamSource(microphone).connect(analyser);
