@@ -1,5 +1,16 @@
 # A 데이터 플랫폼 API 명세서
 
+## API-INV-DETAIL-20261209 · LG_KINI 원단위 수동 출고·수정 재요청
+
+상위 FR-019~026, FR-173~177. 2026-12-09 전다정/Codex, `fix/dajeong/inventory-detail-completion`. 아래는 `lg_kini_v2` 코드 계약이며 운영 배포 완료를 뜻하지 않는다.
+
+- **API-INV-DETAIL-01:** `POST /api/data/inventory/events`는 기존 `source=manual`, `action=stock_out`, `client_event_id`, `detected_label`, `ingredient_id`, `inventory_item_id`에 중량 `quantity_g` 또는 원단위 `quantity`·`unit` 중 한 형식만 받는다. 원단위는 선택 재고의 저장 단위와 같아야 하며 0 초과·보유량 이하·최대 1,000,000의 유한 수량만 허용한다. 예: 달걀 `quantity=0.5, unit=개`, 우유 `quantity=12.5, unit=ml`. 질량을 임의 추정하지 않는다. 생성은 201/pending이며 재고는 그대로다.
+- **API-INV-DETAIL-02:** `POST /api/data/inventory/events/{event_id}/confirm`은 생성 시 선택한 재고·재료·수량 형식을 그대로 확인한다. 현재 잔량을 다시 검사하고 확정 시 기존 journal trigger로 한 번 차감한다. 같은 확정의 재요청·동시 요청은 같은 이벤트를 반환한다. 단위 불일치·초과·음수·미확인값은 400, 다른 가구 재고는 403이다. 원단위 확정이 g 영양·무구매 보장을 새로 확정하지는 않는다.
+- **API-INV-DETAIL-03:** `PATCH /api/data/inventory/items/{item_id}`는 같은 단위 수정 및 단위 생략에도 `client_event_id`를 허용한다. 동일 키·동일 본문은 기존 결과를 반환하며 그 뒤 변경된 잔량을 덮어쓰지 않는다. 같은 키의 다른 수량·단위는 409다. 값이 같은 수정도 요청 키를 기록한다. 단위 변경의 새 lot·기존 출처 보존 계약은 유지한다.
+- **API-INV-DETAIL-04:** 화면 수동 출고는 원래 수량·단위를 표시하고 확인 체크 뒤 요청한다. 응답 유실에는 같은 요청 키를 유지하며 성공 후 재고 및 재고 기반 메뉴 캐시를 무효화한다. 구형 중량 출고 계약은 유지한다. 자동 조리 차감은 만료·0 이하·추정 재고를 사용하지 않고 근거 부족 시 `inventory_pending`을 유지한다.
+
+검증·한계는 [69번 KPI-INV-DETAIL-20261209](../03_실행가이드/69_시연_및_검수.md#kpi-inv-detail-20261209--재고-세부-동작-검수)를 따른다. 추가 사람 결정은 없으며 커밋·push는 팀 확인 절차를 따른다.
+
 ## API-RECOMMEND-SPLIT-01 · LG_KINI 추천 응답 분리 (2026-12-09)
 
 상위 FR-029-SPLIT-01, SCR-RECOMMEND-SPLIT-01. LG_KINI `POST /api/recommendations`와 `GET /api/recommendations/<request_id>`는 일반 후보를 `recommendations`, 충돌 후보를 `allergy_review_candidates`로 반환한다. 일반 후보만 기존 AI 순위 입력 최대4개·최종 최대3개에 포함하고 검토 후보는 같은 하드 조건 검증 후 최대4개로 제한한다. 검토 목록은 `can_start_cooking=false`·`allergen_conflicts`를 유지하며 일반 후보와 중복하지 않는다. 일반 후보가 없으면 `status=no_safe_recommendation`이며 검토 목록만 남을 수 있다. 이 경우에도 확인된 대체안의 준비·미리보기·확인 토큰 흐름은 가능하며 원본 조리 요청은 거부한다. GET은 저장 목록을 같은 기준으로 분리하고 공개 release가 달라지면 두 목록을 모두 비운다. AI 실패는 일반 추천 성공으로 바꾸지 않는다. API 외부 호출·timeout·자동 재시도 정책 변경은 없다.

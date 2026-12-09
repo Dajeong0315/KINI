@@ -1840,6 +1840,50 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
     assert 'quantity_g' not in additions[0]
 
 
+@pytest.mark.parametrize('unit,balance,used', [('개', 3, .5), ('ml', 250, 12.5)])
+def test_original_unit_stock_out_requires_confirmation_and_refreshes_balance(live, browser_page, unit, balance, used):
+    from playwright.sync_api import expect
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    item = {'id':'10000000-0000-4000-8000-000000000002','ingredient_id':'ingredient:bean',
+            'name':'콩','quantity':balance,'unit':unit,'quantity_g':None,'received_at':'2026-12-06'}
+    writes = []
+    def synthetic_api(route):
+        path = route.request.url.split('/api/',1)[1].split('?',1)[0]
+        if path == 'auth/login':
+            route.fulfill(json={'access_token':'synthetic-token','household_id':account,'role':'owner','expires_at':4102444800})
+        elif path == f'households/{account}':
+            route.fulfill(json={'id':account,'name':'합성 가구','members':[]})
+        elif path == 'data/inventory':
+            route.fulfill(json={'items':[item]})
+        elif path == 'data/inventory/events':
+            writes.append(route.request.post_data_json)
+            route.fulfill(status=201,json={'event_id':'event','status':'pending','requires_confirmation':True})
+        elif path == 'data/inventory/events/event/confirm':
+            writes.append(route.request.post_data_json)
+            item['quantity'] -= used
+            route.fulfill(json={'event_id':'event','status':'applied'})
+        else:
+            route.fulfill(status=401 if path=='auth/session' else 200,json={})
+    page.route('**/api/**',synthetic_api)
+    page.goto(base+'/fridge#inventory')
+    sign_in(page)
+    page.get_by_role('button',name='상세보기',exact=True).click()
+    page.get_by_role('button',name='출고',exact=True).click()
+    dialog=page.get_by_role('dialog')
+    dialog.get_by_label(f'출고 수량 ({unit})').fill(str(used))
+    dialog.get_by_role('button',name='출고 확정',exact=True).click()
+    assert not writes and item['quantity']==balance
+    dialog.get_by_label('출고할 식재료와 수량을 확인했어요').check()
+    dialog.get_by_role('button',name='출고 확정',exact=True).click()
+    expect(dialog).not_to_be_visible()
+    expect(page.get_by_role('table',name='보유 식재료 목록').locator('td[data-label="수량"]')).to_have_text(f'{balance-used:g}{unit}')
+    assert len(writes)==2
+    assert all(body['quantity']==used and body['unit']==unit and 'quantity_g' not in body for body in writes)
+
+
 def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live, browser_page):
     base, _ = live
     page = browser_page

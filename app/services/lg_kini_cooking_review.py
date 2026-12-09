@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .cooking_capture import Capture
 from .lg_kini_repository import meal_nutrition, meal_snapshot, number, obj, uid
+from .meal_reporting import kst_today
 from .lg_kini_cooking import (
     adjusted_recipe_nutrition, cooking_ingredient_lines, dialogue_context, digest, ingredient_deltas,
     ingredient_weights, lock_account, recipe_candidate, recipe_nutrition_basis, session,
@@ -255,11 +256,13 @@ def deduct_known_usage(repo, identifier, review, request_id):
     lots = [dict(r) for r in repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? ORDER BY received_at,id FOR UPDATE',
                                             (repo.account_id,)).fetchall()]
     changes, pending = [], []
+    today = kst_today()
     for usage in review['usage']:
         amount = usage['quantity_g']
         available = [r for r in lots if r['ingredient_id'] == usage['ingredient_id'] and
                      r['unit'] in grams_per_unit and obj(r.get('weight_info')).get('status') != 'estimated' and
-                     number(r['quantity']) is not None]
+                     number(r['quantity']) is not None and number(r['quantity']) > 0 and
+                     (not r.get('expires_on') or str(r['expires_on'])[:10] >= str(today))]
         available_grams = sum(Decimal(str(r['quantity'])) * grams_per_unit[r['unit']] for r in available)
         remaining = Decimal(str(amount)) if amount is not None else None
         if remaining is None or not usage.get('inventory_exact', True) or available_grams + Decimal('0.000001') < remaining:

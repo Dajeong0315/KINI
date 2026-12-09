@@ -467,7 +467,7 @@ def inventory_quantity_update(repo, account, item_id):
     from .lg_kini_cooking import update_inventory_quantity
 
     data = payload()
-    if set(data) - {'quantity', 'unit', 'client_event_id'} or ('client_event_id' in data and 'unit' not in data):
+    if set(data) - {'quantity', 'unit', 'client_event_id'}:
         raise ValueError()
     quantity = inventory_amount(data['quantity'], data.get('unit', 'g'))
     if not quantity.is_finite() or not 0 < quantity <= 1000000:
