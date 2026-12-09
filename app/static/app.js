@@ -185,6 +185,7 @@
     ["sodium_mg", "나트륨", "mg"],
   ];
   const mainNutrients = reportNutrients.filter(([key]) => ["energy_kcal", "protein_g", "sodium_mg"].includes(key));
+  const unconfirmedRecipeNutrition = "식품·분량 확인 전 참고 영양값입니다. 실제 변경안 확인 후 다시 계산합니다.";
   function nutrition(root, n, metrics = mainNutrients, format = (amount, unit) => `${amount} ${unit}`) {
     if (!n) {
       root.append(note("영양 정보 미제공"));
@@ -1042,7 +1043,7 @@
       appendRecipePortionEstimate(card, r);
       nutrition(card, r.nutrition_per_serving);
       if(r.can_start_cooking===false)card.append(note('알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.'));
-      if(r.nutrition_status==='unconfirmed_reference_scenario')card.append(note('식품·분량 확인 전 참고 영양값입니다. 실제 변경안 확인 후 다시 계산합니다.'));
+      if (r.nutrition_status === "unconfirmed_reference_scenario") card.append(note(unconfirmedRecipeNutrition));
       if (!lgKini && r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
         stopMenuVoice();
@@ -1168,6 +1169,7 @@
 
   function recipe(root, inDialog = false) {
     const r = selectedRecipe();
+    const revised = globalThis.KINI_DB_CONTRACT === "lg_kini_v2";
     if (!inDialog) heading(root, r?.name || "추천 메뉴를 먼저 선택하세요", "조리 시작 전 재료·품질을 확인하세요.");
     if (!r) {
       root.append(button("추천으로 이동", () => go("recommend")));
@@ -1193,9 +1195,18 @@
     const savedPreparation = s.preCooking?.recipeId === r.recipe_id ? s.preCooking : null;
     renderNutrition(savedPreparation?.nutritionPerServing, savedPreparation?.preparationConfirmation?.planned_servings);
     p.append(nutritionSummary);
-    if (globalThis.KINI_DB_CONTRACT !== "lg_kini_v2") mealAssistance(p, {recipe_id:r.recipe_id});
+    if (!revised) mealAssistance(p, {recipe_id:r.recipe_id});
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
-    quality(p, r);
+    if (revised) {
+      if (r.nutrition_status === "unconfirmed_reference_scenario") p.append(note(unconfirmedRecipeNutrition));
+      const hasAllergies = s.household?.members?.some(member =>
+        s.selected.includes(member.id) && Array.isArray(member.allergies) &&
+        member.allergies.some(allergy => typeof allergy === "string" && allergy.trim()));
+      if (hasAllergies && r.can_start_cooking !== false)
+        p.append(note("실제 사용할 제품의 알레르기 성분표와 교차접촉 표시를 확인해 주세요."));
+    } else {
+      quality(p, r);
+    }
     const stepsButton = button("조리 순서 확인", async () => {
       const view = current;
       let result;
@@ -1225,8 +1236,8 @@
       preCookingReplacement(p, r, inDialog);
       return;
     }
-    const preparationReady=globalThis.KINI_DB_CONTRACT !== 'lg_kini_v2' || Boolean(s.preCooking?.recipeId===r.recipe_id && s.preCooking.preparationToken);
-    if(globalThis.KINI_DB_CONTRACT==='lg_kini_v2') {
+    const preparationReady = !revised || Boolean(s.preCooking?.recipeId === r.recipe_id && s.preCooking.preparationToken);
+    if (revised) {
       const preparation=node('div');
       p.append(button('재료·인분 확인하기',()=>run(async()=>{
         await showRecipePreparation(preparation, r.recipe_id, {onConfirm: result => {

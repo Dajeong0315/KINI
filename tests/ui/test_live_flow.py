@@ -97,6 +97,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     request_id = '10000000-0000-4000-8000-000000000003'
     menu = ['식혜 팥빙수', '수삼당근정과', '잡곡강정']
     warning = 'DB에 등록된 추정 조리 시간입니다.'
+    serving_warning = '재료량 기반 추정 인분입니다.'
     result = {
         'status': 'recommendations_available', 'request_id': request_id, 'participant_ids': [member],
         'requires_confirmation': True, 'data_quality': 'confirmation_required', 'warnings': [warning],
@@ -105,7 +106,8 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
             {'recipe_id': f'recipe:{index}', 'catalog_recipe_id': f'recipe:{index}', 'name': name,
              'cook_time_minutes': 15, 'cook_time_status': 'estimated', 'servings': 1,
              'image_url': f'https://www.foodsafetykorea.go.kr/upload/recipe-{index}.png',
-             'warnings': [warning], 'requires_confirmation': True,
+             'warnings': [warning, serving_warning], 'requires_confirmation': True,
+             'data_quality': 'confirmation_required',
              'nutrition_per_serving': {'energy_kcal': 136, 'protein_g': 3.6, 'sodium_mg': 5}}
             for index, name in enumerate(menu)
         ],
@@ -174,6 +176,8 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 3
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
     detail = page.get_by_role('dialog', name='식혜 팥빙수', exact=True)
+    for text in (warning, serving_warning, '추가 확인 필요', '사용자 확인 필요'):
+        expect(detail.get_by_text(text, exact=True)).to_have_count(0)
     confirmed = detail.get_by_role('checkbox', name='실제 재료·분량 및 데이터 품질을 확인했습니다')
     confirmed.check()
     steps_button = detail.get_by_role('button', name='조리 순서 확인')
