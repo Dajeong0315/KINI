@@ -133,6 +133,9 @@ def mentioned_allergies(recipe, ingredients, terms):
 
 def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_review=False):
     from .ai.private_ranking import profile_goal_codes
+    from .recommendation_progress import report
+    # Revalidation has its own stage; it must not look like an initial search.
+    if ranker is None: report('candidate_loading')
     people=repo.members(req['participant_ids'])
     if not people: raise ValueError('참여자를 선택해 주세요.')
     allergies = {label: allergy_key(label) for person in people for label in person['allergies']
@@ -142,6 +145,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     recipes = repo.recipes()
     memory=weekly_memory(repo,people)
     candidates,excluded=[],[]
+    if ranker is None: report('candidate_filtering')
     for recipe in recipes:
         if recipe.get('_adaptation_draft'):continue  # Select through the source's reviewed-change flow only.
         if only_recipe_id is not None and recipe['id'] not in ({only_recipe_id} if isinstance(only_recipe_id,str) else set(only_recipe_id)): continue

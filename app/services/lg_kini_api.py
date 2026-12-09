@@ -260,9 +260,11 @@ def recommendations(repo,account):
 
 def publish_recommendation(repo,conditions, *, request_key=None):
     from .lg_kini_recommendations import recommend
+    from .recommendation_progress import report
     result=recommend(repo,conditions,only_recipe_id=conditions.get('inventory_recipe_external_id'))
     chosen=[*result.get('recommendations',[]),*result.get('allergy_review_candidates',[])]
     if chosen:
+        report('candidate_revalidation')
         fresh=recommend(repo,conditions,only_recipe_id=[c['catalog_recipe_id'] for c in chosen],ranker=lambda req,value:value)
         by_id={c['catalog_recipe_id']:c for c in [*fresh['recommendations'],*fresh.get('allergy_review_candidates',[])]}
         if any(c['catalog_recipe_id'] not in by_id or any(c.get(k)!=by_id[c['catalog_recipe_id']].get(k)
@@ -274,6 +276,7 @@ def publish_recommendation(repo,conditions, *, request_key=None):
     if not references_current(repo,[*result.get('recommendations',[]),*result.get('allergy_review_candidates',[])]):
         result.update(status='stale_unvalidated',recommendations=[],allergy_review_candidates=[],requires_confirmation=True)
     result.pop('profile_snapshot',None); result.pop('weekly_memory',None)
+    report('saving_recommendation')
     return repo.save_recommendation(conditions,result,request_key=request_key)
 
 

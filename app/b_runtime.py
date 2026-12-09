@@ -294,6 +294,7 @@ def child(pipe, operation, args):
             method, path, query, body, authorization, cookie, secure = args[:7]
             content_type = args[7] if len(args)>7 else 'application/json'
             app=internal_app(mode)
+            app.config['B_RECOMMENDATION_PROGRESS'] = lambda stage: pipe.send(('recommendation_stage', stage))
             if operation=='speech_authorize':
                 app.config['B_STT_TRANSCRIBER']=lambda data:'__authorized__'
                 app.config['B_TTS_SYNTHESIZER']=lambda text:b'authorized'
@@ -314,15 +315,28 @@ def bounded(operation, args, budget):
     receiver, sender = context.Pipe(duplex=False)
     process = context.Process(target=child, args=(sender, operation, args), daemon=True)
     started = time.monotonic()
+    stage = None
     try:
         process.start()
         sender.close()
-        if receiver.poll(max(0, budget - (time.monotonic() - started))):
+        while receiver.poll(max(0, budget - (time.monotonic() - started))):
             try:
-                return receiver.recv()
+                result = receiver.recv()
             except EOFError:
                 return failure('worker_failed'), 503
-        return failure('deadline_exceeded'), 504
+            if isinstance(result, tuple) and len(result) == 2 and result[0] == 'recommendation_stage':
+                from app.services.recommendation_progress import STAGES
+                if isinstance(result[1], str) and result[1] in STAGES: stage = result[1]
+                # Progress never extends the original wall deadline.
+                if time.monotonic() - started >= budget: break
+                continue
+            return result
+        result = failure('deadline_exceeded')
+        if stage is not None:
+            from app.services.recommendation_progress import STAGES
+            result['processing_stage'] = stage
+            result['message'] += ' 지연 단계: ' + STAGES[stage] + '.'
+        return result, 504
     finally:
         if process.pid:
             if process.is_alive():

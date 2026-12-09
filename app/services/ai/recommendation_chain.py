@@ -79,10 +79,13 @@ def _rank_with_langchain(request, rule_result):
     try:
         inspector = current_app.config.get('B_RANKING_INSPECTOR') if has_app_context() else None
         ranker = current_app.config.get('B_RANKING_CLIENT') if has_app_context() else None
-        inspector = inspector if inspector is not None else OllamaPrivacyInspector(timeout=20)
+        from ..recommendation_progress import report
+        inspector = inspector if inspector is not None else OllamaPrivacyInspector(timeout=15)
         ranker = ranker if ranker is not None else LangChainRanker()
+        report('privacy_inspection')
         payload = prepare_payload(request, rule_result, inspector)
         from copy import deepcopy
+        report('external_ranking')
         selection, metadata = ranker.rank(deepcopy(payload))
         result = apply_selection(rule_result, payload, selection)
         result['ai_explanation'].update(metadata)

@@ -177,13 +177,16 @@ def prepare_payload(request, result, inspector):
     inspection = {k: deepcopy(v) for k,v in payload.items() if k != 'candidates'}
     columns = [k for k in CandidateFacts.model_fields if k != 'nutrition_per_serving']
     nutrient_columns = list(NutrientFacts.model_fields)
-    frames = [inspection]
-    for offset in range(0, len(payload['candidates']), 2):
-        frames.append({'schema_version': payload['schema_version'],
+    frames = []
+    for offset in range(0, len(payload['candidates']), 4):
+        # The normal four-candidate request fits in one complete frame. Do not
+        # pay for a separate model generation for its header and each pair.
+        # Larger pools remain bounded; the inspector still rejects truncation.
+        frames.append({**(inspection if offset == 0 else {'schema_version': payload['schema_version']}),
             'candidate_columns': [*columns, *('nutrition_per_serving.' + k for k in nutrient_columns)],
             'candidate_rows': [[*(candidate[k] for k in columns),
                 *(candidate['nutrition_per_serving'][k] for k in nutrient_columns)]
-                for candidate in payload['candidates'][offset:offset+2]]})
+                for candidate in payload['candidates'][offset:offset+4]]})
     try:
         for frame in frames:
             decision = inspector.inspect(deepcopy(frame))
