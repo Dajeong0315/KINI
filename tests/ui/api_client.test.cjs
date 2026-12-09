@@ -1317,3 +1317,20 @@ test('preparation timeout names the affected step and retains the previous confi
     error.status===504 && error.code==='deadline_exceeded' && /재료·인분 확인 시간/.test(error.message));
   assert.equal(api.state.preCooking,saved);
 });
+
+
+test('time-only edits retain full visible conditions but synthesize a shorter announcement',async()=>{
+  const draft={cook_time_limit_minutes:20,purchase_allowed:true,required_ingredients:[],excluded_ingredients:[],nutrition_focus:[]};
+  let spoken;
+  const {api}=await signedInClient((path,options)=>{
+    if(path.startsWith('/api/recommendations/transcribe?'))return response({source_request_id:1,transcript:'우리 시간은 20분으로 해줘'});
+    if(path==='/api/recommendations/refine')return response({source_request_id:1,status:'conditions_proposed',conditions:draft,changed_fields:['cook_time_limit_minutes']});
+    if(path==='/api/recommendations/speech'){spoken=JSON.parse(options.body).text;return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});}
+    return response({...success,request_id:1,participant_ids:[3,4]});
+  });
+  await api.recommend({});
+  const reply=await api.recommendByVoice(undefined,{}, {recording:new Blob(['audio']),signal:new AbortController().signal});
+  assert.match(spoken,/20분/);assert.match(spoken,/다시 추천할까요/);
+  assert.ok(spoken.length<reply.answer.length);assert.match(reply.answer,/구매 허용/);
+  assert.equal(reply.state.pending_conditions.cook_time_limit_minutes,20);
+});

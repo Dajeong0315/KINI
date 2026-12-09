@@ -144,6 +144,17 @@ def prime_inspector_at_startup():
             raise RuntimeError('recommendation_inspector_startup_failed') from None
 
 
+def warm_speech_at_startup():
+    """Load installed local weights before serving, never a sample/user recording."""
+    if os.getenv('KINI_PERSISTENT_SPEECH') != '1': return False
+    from app.services.local_speech_worker import worker
+    try:
+        return worker.call('warm',None,timeout=15) is True
+    except Exception:
+        # Speech remains retryable; an optional model must not stop the API.
+        return False
+
+
 def inspect_readiness():
     from app.services.ai.runtime_inspector import OllamaPrivacyInspector
     # Probe the real wire contract. An arbitrary health-labelled

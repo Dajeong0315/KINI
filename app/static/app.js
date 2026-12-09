@@ -964,7 +964,8 @@
     menuVoice.capture = window.createCookingVoice({
       listenImmediately: true,
       turnTimeoutMs: 60000,
-      allowInterruption: true,
+      // Speaker echo must not cancel a menu proposal or confirm it as speech.
+      allowInterruption: false,
       async transport(turn) {
         const state = turn.state || {source_request_id:s.result?.request_id,
           prior_turns:[...recommendationConversation.turns],pending_conditions:recommendationConversation.draft,

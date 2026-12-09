@@ -129,7 +129,10 @@ def fast_intent(text, base):
             r'(?:늘리지|높이지|줄이지|낮추지)말고(?:지금|현재|기존)조건(?:은|을)?그대로'
             r'(?:해줘요?|해주세요|유지해줘요?)',compact):
         return {'clarification':'none','nutrition_focus':list(base.get('nutrition_focus',[]))}
-    time_correction=re.fullmatch(r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분말고'
+    if re.fullmatch(r'(?:조리|요리|고리|우리)?(?:제한)?시간(?:은|을|는)?(?:좀|조금)?'
+            r'(?:줄여줘요?|늘려줘요?|짧게해줘요?|길게해줘요?)',compact):
+        return {'clarification':'time'}
+    time_correction=re.fullmatch(r'(?:(?:조리|요리|고리|우리)?시간(?:은|을|는)?)?(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분말고'
         r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분(?:으로|로)?(?:바꿔줘요?|바꿔주세요|해줘요?|해주세요)',compact)
     if time_correction:
         previous,minutes=map(minute_number,time_correction.groups())
@@ -176,7 +179,9 @@ def fast_intent(text, base):
         if excluded!=base.get('excluded_ingredients',[]): patch['excluded_ingredients']=excluded
         for start,end in sorted(spans,reverse=True): rest=rest[:start]+rest[end:]
     rest=re.sub(r'[\s.!?。]','',rest)
-    durations=list(re.finditer(r'(?<!\d)(?:(?:조리)?(?:제한)?시간(?:은|을|는)?)?'
+    # Reviewed ASR homophones belong only to an explicit minute command.
+    # Unknown clauses/negations still remain in rest and cannot be discarded.
+    durations=list(re.finditer(r'(?<!\d)(?:(?:조리|요리|고리|우리)?(?:제한)?시간(?:은|을|는)?(?:좀|조금)?)?'
         r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분(?:안에|이내로|이내|으로|로)?',rest))
     if len(durations)>1: return None
     if durations:
@@ -204,7 +209,7 @@ def fast_intent(text, base):
     # a negation just because a supported nutrient appeared earlier.
     ending=(r'(?:(?:추천)?(?:해줘요?|해주세요|해주실래요|해줄래요?|해주시겠어요)'
         r'|바꿔(?:줘요?|주세요|주실래요)|부탁해요?'
-        r'|(?:메뉴|요리)(?:으로|로|을|를|도)?|그리고|으로|로|[,，])*')
+        r'|(?:메뉴|요리)(?:으로|로|을|를|도)?|그리고|하고|으로|로|[,，])*')
     if patch and re.fullmatch(ending,rest): return {'clarification':'none',**patch}
     return None
 
