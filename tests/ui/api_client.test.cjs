@@ -1184,6 +1184,45 @@ test('production outflow creation carries the selected lot, grams and cooking ow
   assert.equal(creation.body.inventory_item_id,'lot');
 });
 
+test('original-unit outflow retries the same pending event and invalidates inventory menus', async () => {
+  let lost=true;
+  const {api,calls}=client(path => {
+    if (identity(path)) return identity(path);
+    if (path.endsWith('/confirm') && lost) { lost=false;throw new TypeError('lost response'); }
+    return response({event_id:'event',status:'applied'});
+  }, {KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  const item={id:'lot',ingredient_id:'ingredient:bean',name:'Beans',unit:'개'};
+  api.state.inventoryRecipes={status:'ready',ready:[{id:'stale'}]};
+  await assert.rejects(api.takeStockOut(item,.5,'개'));
+  await assert.rejects(api.takeStockOut(item,1,'개'));
+  await api.takeStockOut(item,.5,'개');
+  const created=calls.filter(c=>c.path==='/api/data/inventory/events');
+  assert.equal(created.length,2);
+  assert.equal(created[0].body.client_event_id,created[1].body.client_event_id);
+  assert.equal(created[0].body.quantity,.5);
+  assert.equal(created[0].body.unit,'개');
+  assert.equal(created[0].body.quantity_g,undefined);
+  assert.equal(api.state.inventoryRecipes.status,'idle');
+  await assert.rejects(api.takeStockOut(item,NaN,'개'));
+  await assert.rejects(api.takeStockOut(item,1,'ml'));
+});
+
+test('quantity correction without unit preserves its request key after a lost response', async () => {
+  let lost=true;
+  const {api,calls}=client((path,options)=>{
+    if (identity(path)) return identity(path);
+    if(options.method==='PATCH' && lost){lost=false;throw new TypeError('lost response');}
+    return response({status:'saved'});
+  }, {KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  await assert.rejects(api.updateInventoryQuantity('lot',2));
+  await api.updateInventoryQuantity('lot',2);
+  const writes=calls.filter(c=>c.method==='PATCH');
+  assert.ok(writes[0].body.client_event_id);
+  assert.equal(writes[0].body.client_event_id,writes[1].body.client_event_id);
+});
+
 
 test('pre-cooking research preserves conditions and displays only validated material choices before confirmation', async()=>{
   const old={...structuredClone(success),recommendations:[{recipe_id:2,name:'source',can_start_cooking:false}]};

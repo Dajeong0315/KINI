@@ -1459,7 +1459,8 @@
       async updateInventoryQuantity(itemId, quantity, unit) {
         unlocked();
         const body = unit === undefined ? { quantity } : { quantity, unit };
-        const changeKey = unit === undefined ? null : JSON.stringify([itemId, body]);
+        const changeKey = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' || unit !== undefined
+          ? JSON.stringify([itemId, body]) : null;
         if (changeKey) {
           body.client_event_id = inventoryUnitChanges.get(changeKey) || eventKey();
           inventoryUnitChanges.set(changeKey, body.client_event_id);
@@ -1655,9 +1656,14 @@
         state.inventoryStatus = "idle";
         return saved;
       },
-      async takeStockOut(item, quantity) {
+      async takeStockOut(item, quantity, unit) {
         unlocked();
-        const body = { ingredient_id: item.ingredient_id, inventory_item_id: item.id, quantity_g: quantity };
+        if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 1000000)
+          throw new APIError("출고 수량을 0보다 크고 1,000,000 이하로 입력해 주세요.");
+        const native = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' && unit !== undefined;
+        if (native && unit !== item.unit) throw new APIError("재고와 같은 단위로 출고해 주세요.");
+        const body = { ingredient_id: item.ingredient_id, inventory_item_id: item.id,
+          ...(native ? {quantity, unit} : {quantity_g: quantity}) };
         const key = JSON.stringify(body);
         if (outgoing && outgoing.key !== key)
           throw new APIError("이전 출고의 결과를 먼저 확인하려면 같은 수량으로 다시 시도해 주세요.");
@@ -1677,6 +1683,7 @@
         invalidate();
         state.inventory = null;
         state.inventoryStatus = "idle";
+        state.inventoryRecipes = { status: "idle" };
       },
       newExternalMealId: eventKey,
       identifyExternalMeal(photo) {

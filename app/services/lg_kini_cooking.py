@@ -270,13 +270,30 @@ def change(repo,identifier,data):
     return session(repo,identifier)
 
 
+def stock_out_amount(lot, data):
+    """Explicit original-unit quantities never require a guessed mass conversion."""
+    if 'quantity' in data or 'unit' in data:
+        if 'quantity_g' in data or data.get('unit') != lot['unit']:
+            raise ValueError('재고와 같은 단위로 출고 수량을 입력해 주세요.')
+        amount = number(data.get('quantity'))
+        balance = number(lot['quantity'])
+        if amount is None or balance is None or not 0 < amount <= min(balance, 1000000):
+            raise ValueError('보유 수량 이하의 출고량을 입력해 주세요.')
+        return Decimal(str(amount))
+    from .lg_kini_recommendations import verified_grams
+    grams, before = number(data.get('quantity_g')), verified_grams(dict(lot))
+    if grams is None or before is None or not 0 < grams <= min(before, 1000000):
+        raise ValueError('실제 보유 중량을 확인해 주세요.')
+    return Decimal(str(lot['quantity'])) * Decimal(str(grams)) / Decimal(str(before))
+
+
 def event_create(repo,data):
     allowed={'source','action','client_event_id','detected_label','ingredient_id',
-             'inventory_item_id','quantity_g','cooking_session_id'}
+             'inventory_item_id','quantity_g','quantity','unit','cooking_session_id'}
     if set(data)-allowed or data.get('source')!='manual' or data.get('action')!='stock_out':
         raise ValueError('입고는 입고 API를, 출고는 재고와 중량을 선택해 주세요.')
-    name=data.get('detected_label'); grams=number(data.get('quantity_g'))
-    if not isinstance(name,str) or not 0<len(name)<=160 or grams is None or not 0<grams<=1000000:
+    name=data.get('detected_label')
+    if not isinstance(name,str) or not 0<len(name)<=160:
         raise ValueError('출고할 재고와 실제 중량을 다시 확인해 주세요.')
     key=uid(data['client_event_id']); fingerprint=digest(data)
     with repo.db:
@@ -291,13 +308,11 @@ def event_create(repo,data):
         lot=repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND id=? AND ingredient_id=? FOR UPDATE',
             (repo.account_id,uid(data['inventory_item_id']),data['ingredient_id'])).fetchone()
         if not lot: raise PermissionError()
-        from .lg_kini_recommendations import verified_grams
-        before=verified_grams(dict(lot))
-        if before is None or not 0<grams<=before: raise ValueError('실제 보유 중량을 확인해 주세요.')
-        delta=-float(lot['quantity'])*grams/before
+        delta=-stock_out_amount(lot, data)
+        amount = ({'quantity':data['quantity']} if 'quantity' in data else {'quantity_g':data['quantity_g']})
         details=[{'id':str(uuid4()),'inventory_item_id':uid(lot['id']),
-                  'ingredient_id':data['ingredient_id'],'quantity_g':grams,'unit':lot['unit'],
-                  'delta':delta,'name':name}]
+                  'ingredient_id':data['ingredient_id'],**amount,'unit':lot['unit'],
+                  'delta':float(delta),'name':name}]
         identifier=str(uuid4())
         repo.db.execute("""INSERT INTO kini_private.inventory_events
             (id,account_id,request_key,payload_hash,event_type,source,status,items,cooking_session_id)
@@ -368,9 +383,9 @@ def lock_inventory_item(repo, item_id):
     return item
 
 
-def adjust_inventory_quantity(repo, item_id, item, after, reason):
+def adjust_inventory_quantity(repo, item_id, item, after, reason, *, request_id=None, fingerprint=None):
     before = item['quantity']
-    if before == after:
+    if before == after and request_id is None:
         return
     repo.db.execute(
         """SELECT kini_private.apply_inventory_event(
@@ -380,7 +395,7 @@ def adjust_inventory_quantity(repo, item_id, item, after, reason):
                 'before',?::numeric,'after',?::numeric,'delta',?::numeric,'reason',?::text
             ))
         )""",
-        (repo.account_id, str(uuid4()), digest({'item': item_id, 'after': str(after), 'reason': reason}),
+        (repo.account_id, request_id or str(uuid4()), fingerprint or digest({'item': item_id, 'after': str(after), 'reason': reason}),
          str(uuid4()), item_id, item['unit'], before, after, after - before, reason),
     )
 
@@ -433,28 +448,30 @@ def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_
     item_id = uid(identifier)
     with repo.db:
         item = lock_inventory_item(repo, item_id)
+        target_unit = unit or item['unit']
+        fingerprint = digest({'item': item_id, 'quantity': str(quantity.normalize()), 'unit': target_unit})
+        if request_id:
+            prior = repo.db.execute('''SELECT payload_hash,event_type,status,items FROM kini_private.inventory_events
+                WHERE account_id=? AND request_key=?''', (repo.account_id, request_id)).fetchone()
+            if prior:
+                if (prior['payload_hash'], prior['event_type'], prior['status']) != (fingerprint, 'adjust', 'applied'):
+                    return None
+                lines = obj(prior['items'], list)
+                return uid(lines[-1]['inventory_item_id'])
         if unit is not None and unit != item['unit']:
             key = request_id or str(uuid4())
-            fingerprint = digest({'item': item_id, 'quantity': str(quantity.normalize()), 'unit': unit})
-            prior = repo.db.execute('''SELECT payload_hash,event_type,status,items FROM kini_private.inventory_events
-                WHERE account_id=? AND request_key=?''', (repo.account_id, key)).fetchone()
-            if prior:
-                if (prior['payload_hash'], prior['event_type'], prior['status']) == (fingerprint, 'adjust', 'applied'):
-                    return uid(obj(prior['items'], list)[1]['inventory_item_id'])
-                return None
             if item['quantity'] > 0:
                 return replace_inventory_unit(repo, item_id, item, quantity, unit, key, fingerprint)
             return None
         if item['quantity'] <= 0:
             return None
-        adjust_inventory_quantity(repo, item_id, item, quantity, 'inventory_quantity_correction')
+        adjust_inventory_quantity(repo, item_id, item, quantity, 'inventory_quantity_correction',
+                                  request_id=request_id, fingerprint=fingerprint)
         return item_id
 
 
 def confirm_event(repo,identifier,data):
-    if set(data)-{'ingredient_id','inventory_item_id','quantity_g','cooking_session_id'}: raise ValueError()
-    grams=number(data.get('quantity_g'))
-    if grams is None or not 0<grams<=1000000: raise ValueError()
+    if set(data)-{'ingredient_id','inventory_item_id','quantity_g','quantity','unit','cooking_session_id'}: raise ValueError()
     fingerprint=digest(data)
     with repo.db:
         lock_account(repo)
@@ -468,17 +485,17 @@ def confirm_event(repo,identifier,data):
         if row['status']!='pending' or row['event_type']!='stock_out' or len(details)!=1: raise ValueError()
         draft=details[0]
         if (draft['inventory_item_id']!=uid(data['inventory_item_id']) or
-                draft['ingredient_id']!=data['ingredient_id'] or draft['quantity_g']!=grams or
+                draft['ingredient_id']!=data['ingredient_id'] or
+                any(draft.get(k)!=data.get(k) for k in ('quantity_g','quantity')) or
+                ('quantity' in draft and draft['unit']!=data.get('unit')) or
                 (uid(data['cooking_session_id']) if data.get('cooking_session_id') else None)!=
                 (uid(row['cooking_session_id']) if row['cooking_session_id'] else None)):
             raise ValueError('생성한 출고와 확정 내용이 다릅니다.')
         lot=repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND id=? AND ingredient_id=? FOR UPDATE',
             (repo.account_id,uid(data['inventory_item_id']),data['ingredient_id'])).fetchone()
         if not lot: raise PermissionError()
-        from .lg_kini_recommendations import verified_grams
-        before=verified_grams(dict(lot))
-        if before is None or not 0<grams<=before: raise ValueError('실제 보유 중량을 확인해 주세요.')
-        quantity=float(lot['quantity']); after=max(0,quantity*(before-grams)/before)
+        used=stock_out_amount(lot,data)
+        quantity=float(lot['quantity']); after=float(Decimal(str(lot['quantity']))-used)
         details=[{**draft,'before':quantity,'after':after,'delta':float(Decimal(str(after))-Decimal(str(quantity))),
                   'confirmation_hash':fingerprint}]
         # The database journal trigger applies the balance exactly once.
@@ -523,7 +540,14 @@ def complete(repo,identifier,data):
                 (repo.account_id,eid)).fetchone()
             if not event or event['status']!='applied' or event['event_type']!='stock_out': raise ValueError('확정된 출고가 필요합니다.')
             if not event['cooking_session_id'] or uid(event['cooking_session_id'])!=draft['id']: raise ValueError('다른 조리에서 사용한 출고입니다.')
-            for line in obj(event['items'],list): used[line['ingredient_id']]+=line['quantity_g']
+            for line in obj(event['items'],list):
+                grams = number(line.get('quantity_g'))
+                if grams is None and line.get('unit') in {'g', 'kg'}:
+                    amount = number(line.get('quantity'))
+                    grams = amount * (1000 if line['unit'] == 'kg' else 1) if amount is not None else None
+                if grams is None or grams <= 0:
+                    raise ValueError('조리 기록에 연결할 실제 사용 중량을 먼저 확인해 주세요.')
+                used[line['ingredient_id']] += grams
         if set(expected)!=set(used) or any(abs(v-used[k])>1e-6 for k,v in expected.items()): raise ValueError('조리안과 확정 출고 중량이 다릅니다.')
         slot=recommendation['conditions']['meal_type']
         if slot not in {'breakfast','lunch','dinner'}: raise ValueError('기록할 식사 구분을 확인해 주세요.')

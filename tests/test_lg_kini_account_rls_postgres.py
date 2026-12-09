@@ -113,6 +113,67 @@ def inventory_accounts(isolated_accounts):
     return isolated_accounts
 
 
+def test_native_unit_outflow_and_quantity_retries_preserve_actual_balance(inventory_accounts, monkeypatch):
+    import psycopg
+    from decimal import Decimal
+    from app.services import lg_kini_api
+    ids, connect = inventory_accounts
+    dsn = os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']
+    ingredient = 'test:original-unit-stock'
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO public.ingredients(id,name,category) VALUES (%s,'Synthetic native stock','test')", (ingredient,))
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-account-rls-test-secret-at-least-32')
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('inventory_detail_checks'); app.register_blueprint(lg_kini_api.api); app.testing = True
+    client = app.test_client()
+    login = client.post('/api/auth/login', json={'login_name':'rls-family-0','password':'isolated-only-password'})
+    headers = {'Authorization':'Bearer ' + login.json['access_token']}
+    for unit, balance, amount in [('개', 3, .5), ('ml', 250, 12.5), ('kg', .003, .0001), ('g', .3, .1)]:
+        stock, foreign = str(uuid4()), str(uuid4())
+        with psycopg.connect(dsn) as db:
+            for item, owner in [(stock, ids[0]), (foreign, ids[1])]:
+                db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit) '
+                           "VALUES (%s,%s,%s,'Synthetic native stock',%s,%s)", (item, owner, ingredient, balance, unit))
+        creation = {'source':'manual','action':'stock_out','client_event_id':str(uuid4()),
+                    'detected_label':'Synthetic native stock','ingredient_id':ingredient,
+                    'inventory_item_id':stock,'quantity':amount,'unit':unit}
+        endpoint = '/api/data/inventory/events'
+        assert client.post(endpoint,headers=headers,json={**creation,'inventory_item_id':foreign}).status_code == 403
+        assert client.post(endpoint,headers=headers,json={**creation,'quantity':balance+1}).status_code == 400
+        assert client.post(endpoint,headers=headers,json={**creation,'unit':'wrong'}).status_code == 400
+        assert client.post(endpoint,headers=headers,json={**creation,'quantity_g':1}).status_code == 400
+        pending = client.post(endpoint,headers=headers,json=creation)
+        assert pending.status_code == 201, pending.json
+        eid = pending.json['event_id']
+        body = {key:creation[key] for key in ('ingredient_id','inventory_item_id','quantity','unit')}
+        with psycopg.connect(dsn) as db:
+            assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=%s',(stock,)).fetchone()[0] == Decimal(str(balance))
+        path = endpoint + '/' + eid + '/confirm'
+        assert client.post(path,headers=headers,json={**body,'quantity':amount/2}).status_code == 400
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            replies=list(workers.map(lambda _: app.test_client().post(path,headers=headers,json=body),range(2)))
+        assert all(r.status_code == 200 for r in replies)
+        with psycopg.connect(dsn) as db:
+            assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=%s',(stock,)).fetchone()[0] == Decimal(str(balance))-Decimal(str(amount))
+            assert db.execute('SELECT count(*) FROM kini_private.inventory_events WHERE id=%s AND status=\'applied\'',(eid,)).fetchone()[0] == 1
+        # A late absolute-correction retry must not overwrite a newer balance.
+        edit = '/api/data/inventory/items/' + stock
+        correction = {'quantity':balance,'client_event_id':str(uuid4())}
+        assert client.patch(edit,headers=headers,json=correction).status_code == 200
+        assert client.patch(edit,headers=headers,json={'quantity':balance+1}).status_code == 200
+        assert client.patch(edit,headers=headers,json=correction).status_code == 200
+        assert client.patch(edit,headers=headers,json={**correction,'quantity':balance+2}).status_code == 409
+        with psycopg.connect(dsn) as db:
+            assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=%s',(stock,)).fetchone()[0] == Decimal(str(balance))+1
+        # No-op corrections also reserve the key before later edits occur.
+        noop={'quantity':balance+1,'client_event_id':str(uuid4())}
+        assert client.patch(edit,headers=headers,json=noop).status_code == 200
+        assert client.patch(edit,headers=headers,json={'quantity':balance+2}).status_code == 200
+        assert client.patch(edit,headers=headers,json=noop).status_code == 200
+        with psycopg.connect(dsn) as db:
+            assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=%s',(stock,)).fetchone()[0] == Decimal(str(balance))+2
+
+
 def test_inventory_removal_updates_only_selected_lot_and_journals_once(inventory_accounts, monkeypatch):
     import psycopg
     from app.services import lg_kini_api
@@ -346,13 +407,13 @@ def test_production_cooking_journal_and_meal_json_under_real_triggers(inventory_
     cooking=client.post('/api/cooking-sessions',headers=headers,json={'confirmed':True,'recommendation_request_id':rec.json['request_id'],'recipe_id':candidate['recipe_id']})
     assert cooking.status_code==201
     sid=cooking.json['id']
-    body={'source':'manual','action':'stock_out','client_event_id':str(uuid4()),'detected_label':'Flow beans','ingredient_id':ingredient,'inventory_item_id':stock,'quantity_g':100,'cooking_session_id':sid}
+    body={'source':'manual','action':'stock_out','client_event_id':str(uuid4()),'detected_label':'Flow beans','ingredient_id':ingredient,'inventory_item_id':stock,'quantity':100,'unit':'g','cooking_session_id':sid}
     event=client.post('/api/data/inventory/events',headers=headers,json=body)
     assert event.status_code==201
     eid=event.json['event_id'];path=f'/api/data/inventory/events/{eid}/confirm'
     assert client.post('/api/data/inventory/events',headers=headers,json=body).json['event_id']==eid
-    confirm={k:body[k] for k in ('ingredient_id','inventory_item_id','quantity_g','cooking_session_id')}
-    assert client.post(path,headers=headers,json={**confirm,'quantity_g':99}).status_code==400
+    confirm={k:body[k] for k in ('ingredient_id','inventory_item_id','quantity','unit','cooking_session_id')}
+    assert client.post(path,headers=headers,json={**confirm,'quantity':99}).status_code==400
     for _ in range(2):assert client.post(path,headers=headers,json=confirm).status_code==200
     assert client.get('/api/data/inventory',headers=headers).json['items'][0]['quantity_g']==100
     done={'confirmed':True,'eaten_at':date.today().isoformat()+'T12:00:00+09:00','items':[{'member_id':str(member),'servings':.5}],'inventory_event_ids':[eid]}
