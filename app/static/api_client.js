@@ -717,12 +717,13 @@
       const missingWeights=confirmationOrWeights && typeof confirmationOrWeights==='object' ? confirmationOrWeights : {};
       unlocked();
       if (!confirmed) throw new APIError("재료와 데이터 상태를 확인해 주세요.");
+      const choices=[...(state.result?.recommendations || []),...(state.result?.allergy_review_candidates || [])];
       if (
-        state.result?.status !== "recommendations_available" ||
-        !state.result.recommendations.some((r) => r.recipe_id === recipeId)
+        !["recommendations_available","no_safe_recommendation"].includes(state.result?.status) ||
+        !choices.some((r) => r.recipe_id === recipeId)
       )
         throw new APIError("현재 추천 메뉴를 다시 선택해 주세요.");
-      const selected = state.result.recommendations.find(r => r.recipe_id === recipeId);
+      const selected = choices.find(r => r.recipe_id === recipeId);
       if (selected.can_start_cooking === false && !confirmationToken)
         throw new APIError("알레르기 충돌 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.");
       const current = await request(
@@ -730,7 +731,9 @@
         undefined,
         true,
       );
-      if (current.status !== "recommendations_available") {
+      if (current.status !== "recommendations_available" &&
+          !(confirmationToken && current.status === "no_safe_recommendation" &&
+            current.allergy_review_candidates?.some(r => r.recipe_id === recipeId))) {
         state.result = { ...current, recommendations: [] };
         state.picked = null;
         throw new APIError("추천 정보가 변경되었습니다. 다시 추천해 주세요.");

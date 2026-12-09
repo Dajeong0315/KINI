@@ -60,7 +60,7 @@ def recommendations():
     elif release is None:
         message = "현재 공개된 식약처 레시피가 없어요."
     elif review:
-        message = "후보를 골랐어요. 실제 제품 성분표와 조리 중 교차접촉을 확인해 주세요."
+        message = "알레르기 충돌 메뉴는 대체 검토용이에요. 원본으로 조리할 수 없어요."
     elif not candidates:
         if excluded and all(ALLERGY_STATUS_UNKNOWN_REASON in row["reasons"] for row in excluded):
             message = "선택한 가족의 알레르기 확인이 필요해요."
