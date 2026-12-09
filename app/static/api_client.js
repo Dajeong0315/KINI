@@ -409,6 +409,14 @@
       return result;
     }
 
+    function isRecommendationConfirmation(command) {
+      return ['네','예','응','그래','좋아','좋아요','맞아','맞아요','확인','추천해줘','그조건으로추천해줘','그렇게해줘','그대로추천해줘'].includes(command)
+        || /^(?:좋아(?:요)?|응|네|그래)?(?:그|이)조건으로(?:다시)?추천해(?:줘(?:요)?|주세요)$/.test(command)
+        // A conversational "아니" can correct the preceding question while
+        // explicitly accepting the prepared draft. Never match a negated action.
+        || /^(?:아니(?:요)?)?(?:지금)?좋아(?:요)?(?:이대로|그대로)(?:진행|추천)해(?:줘(?:요)?|주세요)$/.test(command);
+    }
+
     function validateVoiceRecommendation(result, conditions) {
       if (result?.status !== "recommendations_available" ||
           !Array.isArray(result.recommendations) || !result.recommendations.length)
@@ -528,8 +536,7 @@
       if (!action) {
         if (['그만','종료','대화종료','끝내줘'].includes(command)) action='end';
         else if (['아니','아니요','취소','적용하지마'].includes(command)) action='cancel';
-        else if (context.proposal && (['네','예','응','그래','좋아','좋아요','맞아','맞아요','확인','추천해줘','그렇게해줘','그대로추천해줘'].includes(command)
-          || /^(?:좋아(?:요)?|응|네|그래)?(?:그|이)조건으로(?:다시)?추천해(?:줘(?:요)?|주세요)$/.test(command))) action='confirm';
+        else if (context.proposal && isRecommendationConfirmation(command)) action='confirm';
         else action='refine';
       }
       if (action==='confirm' && !context.proposal)
@@ -653,8 +660,7 @@
       if (context.pending_conditions && ['아니','아니요','취소','적용하지마'].includes(command))
         return reply('변경안을 취소했어요. 어떤 조건을 바꿀까요?', {...context,pending_conditions:null,prior_turns:[]},
           {status:'clarification_required',question:'어떤 조건을 바꿀까요?',conditions,changed_fields:[]});
-      const confirmed=['네','예','응','그래','좋아','좋아요','맞아','맞아요','확인','추천해줘','그조건으로추천해줘','그렇게해줘','그대로추천해줘'].includes(command)
-        || /^(?:좋아(?:요)?|응|네|그래)?(?:그|이)조건으로(?:다시)?추천해(?:줘(?:요)?|주세요)$/.test(command);
+      const confirmed=isRecommendationConfirmation(command);
       if (context.pending_conditions && context.awaiting_clarification!==true && confirmed) {
         // Do not replace the visible result until the whole request succeeds.
         // Confirmation is a new recommendation, never an automatic retry.

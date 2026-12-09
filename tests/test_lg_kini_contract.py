@@ -1060,3 +1060,21 @@ def test_native_single_current_rating_needs_no_retired_threshold(db):
     assert weekly_memory(Repository(db,OTHER),[],today=date(2026,12,3))['preference_scores']=={}
     db.execute("UPDATE kini_private.meals SET feedback='{}'")
     assert weekly_memory(repo,repo.members(),today=date(2026,12,3))['preference_scores'][key]['points']==0
+
+
+@pytest.mark.parametrize('phrase,accepted',[
+    ('아니, 지금 좋아, 이대로 진행해줘',True),
+    ('아니요 지금 좋아요 이대로 진행해주세요',True),
+    ('지금 좋아, 그대로 추천해줘',True),
+    ('아니, 지금 좋아, 이대로 진행하지 마',False),
+    ('아니, 지금 좋아, 이대로 추천하지 마',False),
+    ('좋아 하지만 아직 추천하지 마',False),
+    ('이대로 진행해줘 아니 추천하지 마',False),
+])
+def test_saved_conversation_requires_explicit_affirmative_action(phrase,accepted):
+    from app.services.recommendation_conversations import normalized_request
+    body={'turn_id':str(uuid4()),'base_revision':1,'action':'confirm','text':phrase,
+          'input_mode':'voice','confirmed_turn_id':str(uuid4())}
+    if accepted:assert normalized_request(body)['action']=='confirm'
+    else:
+        with pytest.raises(ValueError):normalized_request(body)
