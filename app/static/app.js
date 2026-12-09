@@ -25,6 +25,7 @@
   ]);
   const mealLabels = { breakfast: "아침", lunch: "점심", dinner: "저녁", snack: "간식", external: "외식" };
   let fieldId = 0, busy = false, restoringSession = !showDemoLogin,
+    initialDataSession = null,
     inventoryRecipeLookupStarted = false,
     errorMessage = "",
     errorStatus = 0,
@@ -265,9 +266,14 @@
     render();
     $("#main-content").focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
-    if (name === "inventory" && s.session) run(() => api.inventory());
-    if (next === "home" && s.session) refreshRecentMeals();
-    if (next === "report" && s.session && !busy) refreshNutritionReport();
+    if (!s.session || busy) return;
+    if (next !== "profile" && initialDataSession !== s.session) {
+      run(loadSignedInData);
+      return;
+    }
+    if (next === "inventory" && s.inventoryStatus !== "loading") run(() => api.inventory());
+    if (next === "home") loadHomeData();
+    if (next === "report") refreshNutritionReport();
   }
   function loginView(root) {
     heading(
@@ -326,8 +332,15 @@
     p.append(form);
   }
   async function loadSignedInData() {
-    const initialLoads = [api.inventory(), api.refreshData()];
-    if (current === "home") initialLoads.push(api.loadRecentMeals());
+    if (current === "profile") return;
+    initialDataSession = s.session;
+    const initialLoads = [];
+    if (!s.data) initialLoads.push(api.refreshData({ statusOnly: true }).catch(() => {}));
+    if (current === "home") {
+      loadHomeData();
+      render();
+    }
+    if (["inventory", "cook", "record"].includes(current)) initialLoads.push(api.inventory());
     if (current === "report") initialLoads.push(reloadReports());
     for (const result of await Promise.allSettled(initialLoads)) {
       if (result.status === "rejected") throw result.reason;
@@ -436,6 +449,15 @@
       render();
       return pending;
     });
+  }
+  function loadHomeData() {
+    const session = s.session;
+    const update = () => {
+      if (!busy && (!s.session || (s.session === session && (current === "home" || current === "inventory"))))
+        render();
+    };
+    if (s.inventoryStatus === "idle") api.inventory().catch(() => {}).finally(update);
+    if (s.recentMeals.status !== "loading") api.loadRecentMeals().catch(() => {}).finally(update);
   }
   function recentMeals(root) {
     const card = panel(root, "최근 식사 기록");
@@ -3707,12 +3729,16 @@
     options.id = "profile-options";
     options.append(node("summary", "가구 계정 및 데이터 출처"));
     options.open = profileOptionsOpen;
+    options.addEventListener("toggle", () => {
+      if (options.isConnected && options.open && s.data?.releases === undefined) run(() => api.refreshData());
+    });
     options.append(note(`가구 권한 · ${{ owner: "소유자", editor: "편집", viewer: "조회" }[s.session.role] || s.session.role}`));
     const logout = button("로그아웃", signOut);
     const refresh = button("데이터 상태 새로고침", () => run(() => api.refreshData()));
     refresh.id = "demo-tools";
     options.append(logout, refresh);
-    for (const e of s.dataErrors) options.append(note(e));
+    if (s.data?.releases === undefined) options.append(note("데이터 상태를 확인하고 있어요."));
+    else for (const e of s.dataErrors) options.append(note(e));
     const releases = s.data?.releases, q = s.data?.quality;
     if (releases) {
       options.append(note(`영양 release: ${releases.current?.nutrition_release_id ?? "published 없음"} · 알레르겐 기준: ${releases.current?.allergen_reference_version_id ?? "published 없음"}`));

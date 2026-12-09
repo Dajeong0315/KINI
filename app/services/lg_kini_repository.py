@@ -215,7 +215,13 @@ class Repository:
         return {row['id']: dict(row) for row in rows}
 
     def inventory(self, *, ingredient_catalog=None):
-        ingredients = self.ingredients() if ingredient_catalog is None else ingredient_catalog
+        if ingredient_catalog is None:
+            ingredient_catalog = {row['id']: dict(row) for row in self.db.execute('''
+                SELECT * FROM public.ingredients WHERE id IN (
+                    SELECT ingredient_id FROM kini_private.inventory_items
+                    WHERE account_id=? AND quantity>0
+                )
+            ''', (self.account_id,))}
         account = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)).fetchone()
         overrides = obj(obj(account['settings']).get('inventory_storage_classes')) if account else {}
         stock = []
@@ -228,7 +234,7 @@ class Repository:
                 if item.get(key) is not None: item[key]=item[key].isoformat() if hasattr(item[key],'isoformat') else str(item[key])
             item['quantity']=number(item['quantity'])
             info = obj(item.get('weight_info'))
-            ingredient = ingredients.get(item.get('ingredient_id'), {})
+            ingredient = ingredient_catalog.get(item.get('ingredient_id'), {})
             item['quantity_g'] = number(info.get('grams')) if info.get('status') in {'known','measured','confirmed'} else None
             if item['unit'] in {'g','kg'} and info.get('status')!='estimated':
                 item['quantity_g'] = number(item['quantity'])*(1000 if item['unit']=='kg' else 1) if number(item['quantity']) is not None else None

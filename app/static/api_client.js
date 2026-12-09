@@ -53,6 +53,7 @@
     const visionConfirmations = new Map(), visionBusy = new Set();
     let sessionEpoch = 0, reportEpoch = 0, mealPlanEpoch = 0, preCookingEpoch = 0, owner = null, saving = false;
     let dialogueBusy = false;
+    let inventoryEpoch = 0;
     let conversationHistoryEpoch = 0, conversationListOffset = 0;
     const validPrivateId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
       ? typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
@@ -289,18 +290,20 @@
       return member;
     }
     async function inventory() {
+      const id = ++inventoryEpoch, session = state.session;
       state.purchases = null;
       state.inventoryStatus = "loading";
       try {
-        state.inventory = await request("/api/data/inventory", undefined, true);
+        const data = await request("/api/data/inventory", undefined, true);
+        if (id !== inventoryEpoch || state.session !== session) return data;
+        state.inventory = data;
+        state.inventoryStatus = "ready";
+        for (const item of data.items) state.ingredientNames[item.ingredient_id] = item.name;
+        return data;
       } catch (error) {
-        if (state.session) state.inventoryStatus = "error";
+        if (id === inventoryEpoch && state.session === session && session) state.inventoryStatus = "error";
         throw error;
       }
-      state.inventoryStatus = "ready";
-      for (const item of state.inventory.items)
-        state.ingredientNames[item.ingredient_id] = item.name;
-      return state.inventory;
     }
     async function loadInventoryRecipes() {
       const session = state.session;
@@ -317,7 +320,16 @@
           state.inventoryRecipes = { status: "error" };
       }
     }
-    async function refreshData() {
+    async function refreshData({ statusOnly = false } = {}) {
+      if (statusOnly) {
+        const status = await request("/api/data/status");
+        state.data = {
+          ...state.data,
+          datasetMode: status.dataset_mode,
+          feedbackEnabled: status.meal_feedback_enabled === true,
+        };
+        return state.data;
+      }
       const paths = ["/api/data-releases", "/api/data-quality/summary", "/api/data/status"],
         v = await Promise.allSettled(paths.map((p) => request(p)));
       state.dataErrors = v.flatMap((x, i) =>

@@ -371,6 +371,75 @@ def test_family_card_shows_profile_summary_in_header(live, browser_page, device,
     expect(cards.get_by_text('몸무게', exact=True)).to_have_count(0)
 
 
+def test_home_is_usable_while_inventory_and_recent_meals_are_loading(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': 1280, 'height': 850})
+    pending = {}
+    requested = []
+    page.on('request', lambda request: requested.append(request.url))
+    page.route('**/api/data/inventory', lambda route: pending.update(inventory=route))
+    page.route('**/api/meal-records?period=week&limit=3', lambda route: pending.update(meals=route))
+    page.goto(base + '/fridge#home')
+    with (
+        page.expect_request(lambda request: request.url.endswith('/api/data/inventory')),
+        page.expect_request(lambda request: request.url.endswith('/api/meal-records?period=week&limit=3')),
+    ):
+        sign_in(page)
+    expect(page.get_by_role('heading', name='오늘은 무엇을 먹을까요?', exact=True)).to_be_visible()
+    expect(page.locator('.home-summary .member').first).to_be_enabled()
+    expect(page.get_by_text('재고를 확인하고 있어요.', exact=True)).to_be_visible()
+    expect(page.get_by_text('저장된 식사 기록을 확인하고 있어요.', exact=True)).to_be_visible()
+    assert not any(url.endswith(('/api/data-releases', '/api/data-quality/summary')) for url in requested)
+    for route in pending.values():
+        route.continue_()
+    expect(page.get_by_text('재고를 확인하고 있어요.', exact=True)).to_have_count(0)
+    expect(page.get_by_text('저장된 식사 기록을 확인하고 있어요.', exact=True)).to_have_count(0)
+
+
+def test_family_profile_defers_inventory_and_data_status_until_requested(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': 1280, 'height': 850})
+    data_paths = {'/api/data-releases', '/api/data-quality/summary', '/api/data/status'}
+    inventory_path = '/api/data/inventory'
+    requested = []
+
+    def record_lookup(request):
+        path = request.url.removeprefix(base).partition('?')[0]
+        if path in data_paths or path == inventory_path:
+            requested.append(path)
+
+    page.on('request', record_lookup)
+    page.goto(base + '/fridge#profile')
+    sign_in(page)
+    card = page.locator('.family-grid .card').first
+    expect(card).to_be_visible()
+    assert requested == []
+
+    page.reload()
+    expect(card).to_be_visible()
+    expect(card.get_by_role('button', name='정보 수정', exact=False)).to_be_enabled()
+    assert requested == []
+
+    with page.expect_response(lambda response: response.url.endswith('/api/data-quality/summary')) as quality:
+        page.get_by_text('가구 계정 및 데이터 출처', exact=True).click()
+    assert quality.value.ok
+    page.locator('body[aria-busy=false]').wait_for()
+    assert set(requested) == data_paths
+
+    requested.clear()
+    with page.expect_response(lambda response: response.url.endswith(inventory_path)) as inventory:
+        page.locator('[data-view-link=home]:visible').first.click()
+    assert inventory.value.ok
+    page.locator('body[aria-busy=false]').wait_for()
+    assert requested == [inventory_path]
+
+
 @pytest.mark.parametrize('mode', ['lg_kini_v2', 'lg_kini_preview'])
 def test_vision_stock_out_preserves_uuid_in_both_lg_modes(live, browser_page, mode):
     base, _ = live
@@ -1511,7 +1580,7 @@ def test_legacy_queries_data_state_and_stale_start(live,browser_page):
     page.get_by_role('button',name='닫기',exact=True).click()
     page.locator('[data-view-link=profile]:visible').first.click()
     page.get_by_text('가구 계정 및 데이터 출처', exact=True).click()
-    assert '/api/data-quality/summary' in page.locator('[data-view=profile]').inner_text()
+    page.locator('[data-view=profile]').get_by_text('/api/data-quality/summary', exact=False).wait_for()
     page.set_viewport_size({'width':1280,'height':900})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     Path('output/ui').mkdir(parents=True,exist_ok=True)
