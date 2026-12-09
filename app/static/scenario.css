@@ -689,7 +689,7 @@
 }
 .family-meal-copy { display: grid; gap: 4px; }
 .family-meal-arrow { font-size: 1.4rem; }
-#scenario-dialog {
+.scenario-dialog {
   padding: 0;
   width: min(600px, calc(100% - 28px));
   max-height: calc(100dvh - 32px);
@@ -701,8 +701,8 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
-#scenario-dialog::backdrop { background: #39261955; }
-#scenario-dialog[open] { animation: reveal .18s ease-out; }
+.scenario-dialog::backdrop { background: #39261955; }
+.scenario-dialog[open] { animation: reveal .18s ease-out; }
 .dialog-heading {
   z-index: 1;
   position: sticky;
@@ -715,7 +715,7 @@
   border-bottom: 1px solid var(--line);
   background: var(--paper);
 }
-#dialog-body { display: grid; gap: 14px; padding: 20px 24px 24px; }
+.dialog-body { display: grid; gap: 14px; padding: 20px 24px 24px; }
 #dialog-error { margin: 0 24px 24px; }
 #dialog-body > form { display: grid; gap: 13px; }
 .dialog-actions { justify-content: flex-end; }
@@ -762,7 +762,7 @@
 }
 @media (max-width: 480px) {
   .dialog-heading { padding-left: 16px; }
-  #dialog-body { padding: 16px; }
+  .dialog-body { padding: 16px; }
   #dialog-error { margin-inline: 16px; }
 }
 .external-meal-nutrition, .external-meal-amounts {

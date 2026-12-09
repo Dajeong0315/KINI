@@ -115,7 +115,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         f'households/{account}': {'id': account, 'name': '합성 가구', 'members': [{'id': member, 'name': '엄마'}]},
         'recommendations': result,
         f'recommendations/{request_id}': result,
-        'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['팥을 삶는다.']},
+        'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['1. 팥을 삶는다.', '2) 팥을 으깬다.']},
     }
 
     def synthetic_api(route):
@@ -145,8 +145,25 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     assert grid.locator('article').evaluate_all(
         '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 3
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
-    page.get_by_role('dialog').get_by_role('button', name='조리 순서 확인').click()
-    expect(page.get_by_role('dialog').get_by_text('팥을 삶는다.', exact=True)).to_be_visible()
+    detail = page.get_by_role('dialog', name='식혜 팥빙수', exact=True)
+    confirmed = detail.get_by_role('checkbox', name='실제 재료·분량 및 데이터 품질을 확인했습니다')
+    confirmed.check()
+    steps_button = detail.get_by_role('button', name='조리 순서 확인')
+    steps = page.get_by_role('dialog', name='조리 순서', exact=True)
+    steps_button.click()
+    expect(steps.get_by_role('listitem')).to_have_text(['팥을 삶는다.', '팥을 으깬다.'])
+    steps.get_by_role('button', name='닫기').click()
+    expect(steps).to_be_hidden()
+    expect(detail).to_be_visible()
+    expect(confirmed).to_be_checked()
+    expect(steps_button).to_be_focused()
+
+    steps_button.click()
+    expect(steps).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(steps).to_be_hidden()
+    expect(detail).to_be_visible()
+    expect(steps_button).to_be_focused()
 
 
 def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,browser_page):

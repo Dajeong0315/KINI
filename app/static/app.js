@@ -118,6 +118,7 @@
     if (!dialog.open) dialog.showModal();
   }
   function closeDialog() {
+    $("#recipe-steps-dialog").close();
     $("#scenario-dialog").close();
   }
   function button(text, action, cls = "outline") {
@@ -245,7 +246,7 @@
         openInventoryRecipeGroups.clear();
         inventoryRecipeLookupStarted = false;
       }
-      if ($("#scenario-dialog").open) closeDialog();
+      closeDialog();
       current = next;
       errorMessage = "";
       errorStatus = 0;
@@ -1182,15 +1183,27 @@
     if (globalThis.KINI_DB_CONTRACT !== "lg_kini_v2") mealAssistance(p, {recipe_id:r.recipe_id});
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
     quality(p, r);
-    p.append(button("조리 순서 확인", () => run(async () => {
-      const result = await api.recipeInstructions(r.recipe_id);
-      const content = node("div");
-      content.append(note(result.message));
-      const steps = node("ol");
-      for (const step of result.steps) steps.append(node("li", step));
-      content.append(steps);
-      openDialog("조리 순서", content);
-    })));
+    const stepsButton = button("조리 순서 확인", async () => {
+      const view = current;
+      let result;
+      await run(async () => {
+        const { message, steps } = await api.recipeInstructions(r.recipe_id);
+        result = { message, steps: normalizedRecipeSteps(steps) };
+      });
+      if (!result || !s.session || current !== view ||
+          (inDialog && (!$("#scenario-dialog").open || !stepsButton.isConnected))) return;
+      const body = $("#recipe-steps-body");
+      body.replaceChildren();
+      if (result.message) body.append(note(result.message));
+      const { steps } = result;
+      body.append(steps.length ? recipeStepList(steps) : note("제공된 조리 단계가 없어요."));
+      $("[data-recipe-steps-trigger]", root)?.focus({ preventScroll: true });
+      const stepsDialog = $("#recipe-steps-dialog");
+      stepsDialog.showModal();
+      stepsDialog.scrollTop = 0;
+    });
+    stepsButton.dataset.recipeStepsTrigger = "";
+    p.append(stepsButton);
     if (hasStandaloneGuide()) {
       p.append(button("진행 중인 조리 보기", () => go("cook")));
       return;
@@ -3717,6 +3730,7 @@
   window.addEventListener("pagehide", stopMenuVoice);
   const dialog = $("#scenario-dialog");
   $("#dialog-close").onclick = closeDialog;
+  $("#recipe-steps-close").onclick = () => $("#recipe-steps-dialog").close();
   dialog.addEventListener("cancel", event => {
     if (busy) event.preventDefault();
   });
@@ -3761,7 +3775,7 @@
   setInterval(() => {
     if (s.session && Date.now() >= s.session.expiresAt) {
       api.clearSession();
-      if (dialog.open) closeDialog();
+      closeDialog();
       errorMessage = "세션이 만료되었습니다. 같은 가구로 다시 로그인하면 진행 중인 저장을 확인할 수 있습니다.";
       errorStatus = 401;
       render();
