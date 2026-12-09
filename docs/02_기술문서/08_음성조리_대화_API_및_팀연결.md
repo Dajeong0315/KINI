@@ -329,9 +329,15 @@ state는 **브라우저 메모리의 미확정 초안**이다. 신뢰할 수 있
 | --- | --- | --- |
 | API-PREP-02 | `POST /api/recommendations/{request_id}/preparation`, `recipe_id`, `action=inspect`, `target=source/alternative`, 대체 시 `selection_token`, 선택 `preparation_token` | `preparation_required`, `preparation`: snapshot·전체 재료 행/정확 이름 연결 후보·g 초안·기준/조리 인분·단계. |
 | API-PREP-03 | 같은 경로 `action=foods`, `line_index`, `ingredient_id` | 현재 행 연결 후보에 한해 기존 활성 MFDS 식품 조회를 재사용. 실제 `food_id`, `release_id`, 기준량/단위와 영양 사실. 조회 실패는 임의 수치로 대체하지 않음. |
-| API-PREP-04 | 같은 경로 `action=confirm`, `confirmation={snapshot,confirmed:true,recipe_servings,planned_servings,lines:[{line_index,ingredient_id,quantity_g,food_id?,food_release_id?}]}` | 모든 행의 양수 g·연결 허용 목록·활성 식품을 검증. `preparation_confirmed`, `preparation_token`, prepared recipe. 세션/공용 마스터 쓰기 없음. |
+| API-PREP-04 | 같은 경로 `action=confirm`, `confirmation={snapshot,confirmed:true,recipe_servings,planned_servings,lines:[{line_index,ingredient_id,quantity_g,food_id?,food_release_id?}]}` | 모든 행의 양수 g·연결 허용 목록·활성 식품을 검증. `preparation_confirmed`, `preparation_token`, 준비한 레시피, 확정 분량의 `nutrition_per_serving`과 `planned_servings`를 반환한다. 상세 화면은 확정한 1인분 영양과 여러 인분의 합계를 표시한다. 조리 세션과 공용 마스터에는 쓰지 않는다. |
 | API-PREP-05 | 후보 API에 선택 `preparation_token`; preview에 선택 `preparation_token`, `alternative_preparation_token` | 미확정이면 `preparation_required`, `source_preparation`/`alternative_preparation`. 확인 완료일 때만 최종 구성·알레르기·조건·영양을 재검증해 confirmation token 발급. |
 | API-PREP-06 | 기존 조리 생성: `recommendation_request_id`, `recipe_id`, `confirmed:true`, `preparation_token` 또는 `confirmation_token` 하나 | 전자는 원본 메뉴 시작, 후자는 검증된 대체안 시작. 두 토큰 동시 입력 거부. 프로필/레시피/재고/release 변경 무효화. 동일 토큰 재요청은 기존 세션 반환. |
+
+API-PREP-02의 확인 스냅샷에는 식자재 연결과 영양값을 포함하며, 식자재 사진의 바이너리 데이터는 제외한다.
+
+API-PREP-02에서 원본 확인 화면을 다시 열면 현재 데이터로 새 확인 양식을 만든다. 화면은 이전 인분을 표시하고 스냅샷이 일치하면 이전 사용량과 식품 선택을 복원한다. 다시 확인하면 새 토큰이 발급되며, 대체안 검증과 조리 시작에는 유효한 확인 토큰을 사용한다.
+
+API-PREP-02·04·06은 원본 레시피의 재료를 그대로 쓰는 경우 추천에 저장된 공개 1인분 영양값에 사용량 변경분을 반영한다. 공개 원본의 필수 영양값이 모두 있고 조리법·알레르기·가족 제한 검증을 통과해야 한다. 재료를 바꾸거나 개별 식품 영양 항목을 선택하면 확인된 재료 영양값으로 다시 계산한다. 원본 재료로 등록된 무첨가 물은 중량을 확인한다. 무첨가 물의 사용량을 바꾸고 나트륨 근거가 없으면 조리안의 나트륨은 확인 대기로 표시하며, 나트륨 상한을 적용하는 가족이 있으면 확인 후 시작해야 한다.
 
 **AI-PREP-01 · 역할/개인정보 경계** — 상위 NFR-PREP-01. OpenAI는 공개 요리 정보의 후보/비교만, Tavily는 공개 요리/재료/조리 검색만 담당한다. 가족 ID·원본 프로필·알레르기 목록·원문은 외부 payload에 없다. 공개 문서에서 작성자/연락처/불필요 건강 표현을 최소화하고, 각각 로컬 검사 통과한 문서만 모델에 보낸다. typed public food 필드의 강낭콩/오렌지 이름 오탐, 단위가 붙은 ‘중불로 10분’ 주소 오탐만 구분한다. 실제 원문은 필수 로컬 검사에 그대로 전달하며 거부/장애는 승인하지 않는다. 공개 frame hash+boolean만 기존 보호 캐시에 300초 보관한다. 출력 상한은 제안 1536, 근거 3072 토큰으로 조정하고 기존 전역 예산/10초 모델 timeout/재시도 0을 유지한다.
 

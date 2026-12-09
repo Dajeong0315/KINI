@@ -115,11 +115,39 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         f'households/{account}': {'id': account, 'name': '합성 가구', 'members': [{'id': member, 'name': '엄마'}]},
         'recommendations': result,
         f'recommendations/{request_id}': result,
-        'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['팥을 삶는다.']},
+        'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['1. 팥을 삶는다.', '2) 팥을 으깬다.']},
     }
 
+    inspection_count = 0
+
     def synthetic_api(route):
+        nonlocal inspection_count
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path == f'recommendations/{request_id}/preparation':
+            payload = route.request.post_data_json
+            action = payload['action']
+            if payload.get('preparation_token'):
+                route.fulfill(status=400, json={'error': '요청 항목과 조건을 확인해 주세요.'})
+                return
+            if action == 'inspect':
+                inspection_count += 1
+                route.fulfill(json={'status': 'preparation_required', 'preparation': {
+                    'snapshot': 'synthetic-snapshot', 'recipe_servings': 1,
+                    'planned_servings': 2 if inspection_count == 1 else 1,
+                    'published_nutrition_available': True,
+                    'lines': [{'line_index': 0, 'name': '물', 'ingredient_id': 'ingredient:water',
+                               'quantity_g': 10, 'ingredient_options': [
+                                   {'ingredient_id': 'ingredient:water', 'name': '물',
+                                    'nutrition_selection_required': True,
+                                    'use_recipe_water_nutrition': True}]}],
+                }})
+            else:
+                count = payload['confirmation']['planned_servings']
+                route.fulfill(json={'status': 'preparation_confirmed', 'preparation_token': 'synthetic-confirmation',
+                                    'planned_servings': count, 'nutrition_per_serving': {
+                                        'energy_kcal': 142 if count == 3 else 136, 'protein_g': 3.6, 'sodium_mg': 5,
+                                    }})
+            return
         route.fulfill(status=401 if path == 'auth/session' else 200, json=replies.get(path, {}))
 
     page.route('**/api/**', synthetic_api)
@@ -145,8 +173,60 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     assert grid.locator('article').evaluate_all(
         '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 3
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
-    page.get_by_role('dialog').get_by_role('button', name='조리 순서 확인').click()
-    expect(page.get_by_role('dialog').get_by_text('팥을 삶는다.', exact=True)).to_be_visible()
+    detail = page.get_by_role('dialog', name='식혜 팥빙수', exact=True)
+    confirmed = detail.get_by_role('checkbox', name='실제 재료·분량 및 데이터 품질을 확인했습니다')
+    confirmed.check()
+    steps_button = detail.get_by_role('button', name='조리 순서 확인')
+    steps = page.get_by_role('dialog', name='조리 순서', exact=True)
+    steps_button.click()
+    expect(steps.get_by_role('listitem')).to_have_text(['팥을 삶는다.', '팥을 으깬다.'])
+    steps.get_by_role('button', name='닫기').click()
+    expect(steps).to_be_hidden()
+    expect(detail).to_be_visible()
+    expect(confirmed).to_be_checked()
+    expect(steps_button).to_be_focused()
+
+    steps_button.click()
+    expect(steps).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(steps).to_be_hidden()
+    expect(detail).to_be_visible()
+    expect(steps_button).to_be_focused()
+
+    detail.get_by_role('button', name='재료·인분 확인하기').click()
+    water = detail.get_by_role('spinbutton', name='물 전체 사용량(g)')
+    expect(water).to_have_value('20')
+    food_choice = detail.get_by_role('button', name='실제 식품 영양 항목 선택')
+    expect(food_choice).to_be_hidden()
+    water.fill('21')
+    expect(food_choice).to_be_hidden()
+    water.fill('20')
+    expect(food_choice).to_be_hidden()
+    detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다').check()
+    with page.expect_request(lambda request: request.url.endswith('/preparation')
+                             and request.post_data_json['action'] == 'confirm') as submitted:
+        detail.get_by_role('button', name='이 재료와 분량으로 확인').click()
+    body = submitted.value.post_data_json['confirmation']
+    assert body['lines'] == [{'line_index': 0, 'ingredient_id': 'ingredient:water', 'quantity_g': 20}]
+    start = detail.get_by_role('button', name='조리 시작', exact=True)
+    expect(start).to_be_enabled()
+    expect(detail.get_by_text('전체 2인분 · 열량 272 kcal · 단백질 7.2 g · 나트륨 10 mg')).to_be_visible()
+
+    detail.get_by_role('button', name='재료·인분 확인하기').click()
+    servings = detail.get_by_role('spinbutton', name='이번 재료량으로 조리할 인분')
+    expect(servings).to_have_value('2')
+    expect(water).to_have_value('20')
+    expect(start).to_be_disabled()
+    servings.fill('3')
+    water.fill('30')
+    detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다').check()
+    with page.expect_request(lambda request: request.url.endswith('/preparation')
+                             and request.post_data_json['action'] == 'confirm') as submitted:
+        detail.get_by_role('button', name='이 재료와 분량으로 확인').click()
+    assert submitted.value.post_data_json['confirmation']['planned_servings'] == 3
+    expect(start).to_be_enabled()
+    expect(detail.get_by_text('142 kcal', exact=True)).to_be_visible()
+    expect(detail.get_by_text('전체 3인분 · 열량 426 kcal · 단백질 10.8 g · 나트륨 15 mg')).to_be_visible()
 
 
 def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,browser_page):

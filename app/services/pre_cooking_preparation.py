@@ -1,11 +1,12 @@
 """Explicit portion/food identity confirmation, never a public-master mutation."""
 from copy import deepcopy
+from math import isclose
 import re
 import unicodedata
 
 from pydantic import Field
 from .ai.private_ranking import StrictModel
-from .lg_kini_repository import nutrients, WEEK_NUTRIENTS
+from .lg_kini_repository import nutrients, obj, WEEK_NUTRIENTS
 
 
 def label_key(text):
@@ -57,11 +58,33 @@ def complete_nutrition(row):
     return bool(basis and unit == 'g' and all(values[n] is not None for n in WEEK_NUTRIENTS[:5]))
 
 
+def plain_water_with_unknown_sodium(row):
+    facts = obj(row['nutrition'])
+    if row['name'] != '물' or facts.get('기준형태') != '무첨가 물':
+        return False
+    values, basis, unit = nutrients(facts)
+    return bool(basis and unit == 'g' and values['sodium_mg'] is None
+                and all(values[key] == 0 for key in WEEK_NUTRIENTS[:4]))
+
+
+def published_recipe_nutrition(ctx, recipe):
+    candidate = ctx.get('candidate', {})
+    facts = candidate.get('nutrition_per_serving') or {}
+    if (recipe['id'] == candidate.get('recipe_id') and candidate.get('nutrition_status') == 'published'
+            and not recipe.get('_reviewed_public_reference') and recipe.get('servings')
+            and recipe['ingredients'] and all(line.get('ingredient_id') in ctx['ingredients']
+                and (line.get('quantity_g') or 0) > 0 for line in recipe['ingredients'])
+            and all(facts.get(key) is not None for key in WEEK_NUTRIENTS[:5])):
+        return facts
+    return None
+
+
 def needed(recipe, catalog):
     catalog = {**catalog, **recipe.get('_nutrition_overrides', {})}
+    published = recipe.get('_published_nutrition_per_serving')
     return bool(recipe.get('_preparation_pending') or recipe.get('servings_status') in {'estimated','needs_review'}
         or not recipe.get('servings') or any(i.get('ingredient_id') not in catalog or not i.get('quantity_g')
-        or not complete_nutrition(catalog[i['ingredient_id']]) for i in recipe['ingredients']))
+        or (not published and not complete_nutrition(catalog[i['ingredient_id']])) for i in recipe['ingredients']))
 
 
 def food_options(repo, row):
@@ -85,7 +108,6 @@ def raw_food_options(repo,row):
     The user must explicitly identify the actual edible food and weigh it on
     the same raw/cooked basis as the selected official reference.
     """
-    from .lg_kini_repository import obj
     release=repo.release('mfds_raw_nutrition')
     if not release:return []
     # These are culinary catalog search groups only; no nutrient/allergy aliases.
@@ -145,6 +167,7 @@ def snapshot(ctx, recipe):
 
 def form(repo, ctx, recipe, *, selected=False):
     catalog = ctx['ingredients']
+    published = published_recipe_nutrition(ctx, recipe)
     rows = []
     for index, line in enumerate(recipe['ingredients']):
         options = mapping_options(line, catalog, ctx.get('mapping_index'))
@@ -154,10 +177,12 @@ def form(repo, ctx, recipe, *, selected=False):
             'ingredient_id': line.get('ingredient_id') if line.get('ingredient_id') in catalog else
                 options[0]['id'] if len(options) == 1 else None,
             'ingredient_options': [{'ingredient_id': r['id'], 'name': r['name'],
-                'nutrition_selection_required': not complete_nutrition(r)} for r in options]})
+                'nutrition_selection_required': not complete_nutrition(r),
+                'use_recipe_water_nutrition': bool(published and plain_water_with_unknown_sodium(r))} for r in options]})
     return {'recipe_id': recipe['id'], 'name': recipe['name'], 'snapshot': snapshot(ctx, recipe),
             'recipe_servings': recipe.get('servings'), 'servings_status': recipe.get('servings_status'),
             'planned_servings': ctx['servings'], 'lines': rows, 'steps': recipe['steps'],
+            'published_nutrition_available': bool(published),
             'target': 'alternative' if selected else 'source'}
 
 
@@ -168,6 +193,14 @@ def materialize(repo, ctx, recipe, data):
     indices = [l.line_index for l in value.lines]
     if sorted(indices) != list(range(len(recipe['ingredients']))):
         raise ValueError('빠짐없이 모든 재료의 실제 식품과 사용량을 확인해 주세요.')
+    published = published_recipe_nutrition(ctx, recipe)
+    if published and any(chosen.ingredient_id != recipe['ingredients'][chosen.line_index]['ingredient_id']
+                         or chosen.food_id is not None for chosen in value.lines):
+        published = None
+    scale = value.recipe_servings / recipe['servings'] if published else None
+    unchanged = published is not None and all(isclose(
+        chosen.quantity_g, recipe['ingredients'][chosen.line_index]['quantity_g'] * scale,
+        rel_tol=0, abs_tol=1e-6) for chosen in value.lines)
     result = deepcopy(recipe); overrides = {}
     for chosen in value.lines:
         original = recipe['ingredients'][chosen.line_index]
@@ -178,7 +211,8 @@ def materialize(repo, ctx, recipe, data):
         line = result['ingredients'][chosen.line_index]
         line.update(ingredient_id=row['id'], quantity_g=chosen.quantity_g, name=row['name'], declared_name=original['name'],
                     mapping_status='user_confirmed', quantity=chosen.quantity_g, unit='g')
-        if not complete_nutrition(row) or chosen.food_id is not None:
+        recipe_water = published is not None and plain_water_with_unknown_sodium(row)
+        if chosen.food_id is not None or (not unchanged and not recipe_water and not complete_nutrition(row)):
             option = next((r for r in food_options(repo, row) if r['food_id'] == chosen.food_id
                            and r['release_id'] == chosen.food_release_id), None)
             if option is None: raise ValueError('실제로 사용할 식품의 영양 DB 항목을 확인해 주세요.')
@@ -190,8 +224,22 @@ def materialize(repo, ctx, recipe, data):
                 raise ValueError('같은 식자재의 식품 선택이 서로 다릅니다.')
             overrides[row['id']] = {**row, 'nutrition': nutrition}
             line['nutrition_reference'] = {k: option[k] for k in ('food_id', 'release_id', 'name', 'source')}
+    water_sodium_unknown = False
+    if published and not unchanged:
+        from .lg_kini_cooking import adjusted_recipe_nutrition, ingredient_deltas, ingredient_weights
+        catalog = ctx['ingredients']
+        original = ingredient_weights(recipe['ingredients'], scale)
+        actual = ingredient_weights(result['ingredients'])
+        changed = ingredient_deltas(original, actual)
+        water_sodium_unknown = any(plain_water_with_unknown_sodium(catalog[key]) for key in changed)
+        source = {'ingredients': recipe['ingredients'], 'servings': recipe['servings'],
+                  'nutrition_per_serving': published}
+        totals, _ = adjusted_recipe_nutrition(source, value.recipe_servings, actual, catalog)
+        published = {key: round(amount / value.recipe_servings, 4) if amount is not None else None
+                     for key, amount in totals.items()}
     result.update(servings=value.recipe_servings, servings_status='user_confirmed', _preparation_pending=False,
-                  _nutrition_overrides=overrides, _planned_servings=value.planned_servings)
+                  _nutrition_overrides=overrides, _planned_servings=value.planned_servings,
+                  _published_nutrition_per_serving=published, _water_sodium_unknown=water_sodium_unknown)
     return result, value.model_dump()
 
 
@@ -203,10 +251,22 @@ def apply_token(repo, ctx, recipe, token, cache):
     return materialize(repo, ctx, recipe, stored['confirmation'])[0]
 
 
+def prepared_nutrition_per_serving(repo, recipe, catalog):
+    published = recipe.get('_published_nutrition_per_serving')
+    if published is not None:
+        return published
+    from .lg_kini_cooking import cooking_nutrition
+    nutrition, _ = cooking_nutrition(
+        repo, {'ingredients': recipe['ingredients'], 'planned_servings': recipe['servings']},
+        ingredient_catalog={**catalog, **recipe.get('_nutrition_overrides', {})})
+    return nutrition
+
+
 def endpoint(repo, request_id, recipe_id, *, action='inspect', target='source', selection_token=None,
              preparation_token=None, confirmation=None, line_index=None, ingredient_id=None, cache=None):
     from .pre_cooking_substitutions import context, get, put, selected_item
-    ctx = context(repo, request_id, recipe_id, allow_pending=True, preparation_token=preparation_token, cache=cache)
+    source_token = preparation_token if target == 'alternative' else None
+    ctx = context(repo, request_id, recipe_id, allow_pending=True, preparation_token=source_token, cache=cache)
     recipe = propose(ctx['raw_recipe'], ctx['ingredients'], ctx.get('mapping_index'))
     if target == 'alternative':
         data = get(cache, 'selection', selection_token)
@@ -226,4 +286,5 @@ def endpoint(repo, request_id, recipe_id, *, action='inspect', target='source', 
     token = put(cache, 'preparation', {'base_scope': ctx['base_scope'], 'recipe_id': recipe['id'], 'confirmation': confirmed})
     return {'status': 'preparation_confirmed', 'preparation_token': token,
             'recipe': {k: prepared[k] for k in ('id','name','ingredients','servings','steps')},
+            'nutrition_per_serving': prepared_nutrition_per_serving(repo, prepared, ctx['ingredients']),
             'planned_servings': prepared['_planned_servings']}
