@@ -27,7 +27,9 @@ LG_KINI의 인증된 레시피 목록·상세와 추천 후보는 기존 필드�
 
 **SCR-INVENTORY-01/식재료명 · 표시 기준** — 상위 근거는 [메뉴 구조도](../01_제출문서/06_메뉴구조도.md)의 SCR-INVENTORY-01과 [화면 설계서](../01_제출문서/07_화면설계서.md)의 SCR-DETECTION-01, SCR-RECOMMEND-01, SCR-COOK-01입니다. 화면의 식재료 이름에서는 기본 생재료 표기인 ‘생것’을 생략하고, 부위·품종·조리 상태처럼 품목을 구분하는 정보는 읽기 쉬운 표현으로 표시합니다. 예를 들어 `닭고기, 가슴(껍질 제거), 생것`은 `닭가슴살 (껍질 제거)`로 표시합니다. 표시 이름이 같은 품목은 상태 또는 품목 정보로 구분합니다. 재고 목록은 표시 이름과 원본 이름을 모두 검색하며, 영양 조회·재고 반영에는 기존 식재료 ID와 원본 이름을 사용합니다.
 
-**API-LGK-INGREDIENT-IMAGE-01 · 재고 사진** — 상위 근거는 SCR-INVENTORY-01입니다. LG_KINI 운영 어댑터와 로컬 미리보기의 인증된 `GET /api/data/inventory`는 `items[].image_url`을 반환합니다. 운영 어댑터의 `GET /api/ingredients/search`도 `ingredients[].image_url`을 반환합니다. 값은 식재료 ID로 연결된 `public.ingredients.image_url`의 앱 내부 URL 또는 `null`입니다. **간단히 보기**는 카드에 대표 사진을 표시하고, URL이 비어 있거나 사진을 불러오지 못하면 식재료 아이콘을 사용합니다. 사진 파일은 앱에서 제공하고 원본·저작자·라이선스 정보는 별도 출처 문서에서 관리합니다. [사진 출처 문서](../../app/static/images/ingredients/credits.html)
+**API-LGK-INGREDIENT-IMAGE-01 · 재고 사진** — 상위 근거는 SCR-INVENTORY-01입니다. LG_KINI 운영 어댑터와 로컬 미리보기의 인증된 `GET /api/data/inventory`는 `items[].image_url`을 반환합니다. 운영 어댑터의 `GET /api/ingredients/search`도 `ingredients[].image_url`을 반환합니다. 값은 식재료 ID로 연결된 `public.ingredients.image_url`의 앱 내부 URL 또는 `null`입니다. **간단히 보기**는 카드에 대표 사진을 표시하고, URL이 비어 있거나 사진을 불러오지 못하면 식재료 아이콘을 사용합니다.
+
+LG_KINI에서 `/static/images/ingredients/<이름>.webp` 요청이 오면 `kini_app`이 같은 URL의 `public.ingredients.image_bytes`를 읽어 `image/webp`로 응답합니다. 이미지가 갱신되면 바이트 기준 ETag도 바뀝니다. DB에서 사진을 읽을 수 없거나 이전 카탈로그를 쓰는 경우, 같은 경로에 포함된 정적 파일을 사용합니다. 원본·저작자·라이선스 정보는 [사진 출처 문서](../../app/static/images/ingredients/credits.html)에서 관리합니다.
 
 ## 적용과 확인
 
