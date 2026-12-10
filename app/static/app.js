@@ -2451,70 +2451,6 @@
     };
     openDialog("식재료 수정", form);
   }
-  function showQuantityPreview(item) {
-    const form=node('form'), output=node('div');
-    const quantity=field('사용량', {type:'number',value:0.5,min:0,max:1000000,step:'any'});
-    quantity.input.required=true;
-    const unit=field('사용 단위', {value:item.unit || '개',options:
-      ['개','팩','봉','통','병','모','장','알','줄기','g','kg','ml','L'].map(u=>[u,u])});
-    const estimate=checkbox('대략적인 사용량이에요');
-    estimate.input.checked=true;
-    const preparation=field('재료 상태', {value:'raw',options:[['raw','조리 전'],['cooked','조리된 상태'],['unknown','모름']]});
-    const cap=item.quantity_details?.package_capacity;
-    const capacity=field('제품 1개/팩 등의 실제 용량 (선택)', {type:'number',value:cap?.amount ?? '',min:0.001,max:1000000,step:'any'});
-    const capacityUnit=field('용량 단위', {value:cap?.unit || 'ml',options:['g','kg','ml','L'].map(u=>[u,u])});
-    const perUnit=field('어떤 포장/개수 1단위인가요?', {value:cap?.per_unit || '팩',options:['팩','봉','통','병','개','모','장','알'].map(u=>[u,u])});
-    const source=field('용량 확인 방법', {value:cap?.source || 'package_label',options:[['package_label','포장 표시 확인'],['user_measured','직접 측정']]});
-    const confirmed=checkbox('이 재고의 제품 용량을 확인했습니다');
-    const preview=button('환산·영양 확인',()=>{},'primary'); preview.type='submit';
-    const save=button('확인한 제품 용량 저장',async()=>{
-      try {
-        save.disabled=true;
-        await api.confirmCapacity(item.id,packageInput());
-        output.replaceChildren(note('이 재고의 제품 용량을 저장했어요. 보유량은 바뀌지 않았어요.'));
-      } catch(error) {output.replaceChildren(note(error.message));}
-      finally {save.disabled=false;}
-    });
-    if (item.capacity_storage_available===false) {
-      save.disabled=true;
-      save.textContent='제품 용량 저장 준비 중';
-      output.append(note('제품 용량 저장은 준비 중이에요. 확인한 용량을 입력하면 이번 환산에는 사용할 수 있어요.'));
-    }
-    function packageInput() {
-      if (!confirmed.input.checked || !capacity.input.value.trim() || Number(capacity.input.value)<=0)
-        throw Error('해당 제품의 용량을 입력하고 확인 표시를 해주세요.');
-      return {amount:Number(capacity.input.value),unit:capacityUnit.input.value,per_unit:perUnit.input.value,
-        source:source.input.value,confirmed:true};
-    }
-    form.append(quantity.wrap,unit.wrap,estimate.wrap,preparation.wrap,capacity.wrap,capacityUnit.wrap,perUnit.wrap,source.wrap,confirmed.wrap,preview,save);
-    form.onsubmit=async event=>{
-      event.preventDefault(); preview.disabled=true;
-      try {
-        if (!quantity.input.value.trim()) throw Error('사용량을 입력해 주세요.');
-        const body={quantity:Number(quantity.input.value),unit:unit.input.value,
-          input_status:estimate.input.checked?'USER_ESTIMATED':'EXACT',preparation_state:preparation.input.value};
-        const sameSavedCapacity=cap && Number(capacity.input.value)===cap.amount && capacityUnit.input.value===cap.unit &&
-          perUnit.input.value===cap.per_unit && source.input.value===cap.source;
-        if (capacity.input.value.trim() && !sameSavedCapacity) body.package_capacity=packageInput();
-        const result=await api.previewUsage(item.id,body), c=result.conversion;
-        output.replaceChildren(note(`입력한 사용량: ${displayNumber.format(c.original_quantity)}${c.original_unit}`));
-        if (c.quantity!=null) output.append(note(`${c.quantity_status==='EXACT'?'':'약 '}${ingredientAmount(c.quantity, c.unit)} · ${
-          {EXACT:'확인된 수량',USER_ESTIMATED:'사용자 추정량',SYSTEM_ESTIMATED:'일반 환산표 추정량'}[c.quantity_status]}`));
-        if (c.warning) output.append(note(c.warning));
-        for (const assumption of c.assumptions || []) output.append(note(assumption));
-        if (/^https:\/\//.test(c.source_reference || '')) {
-          const evidence=node('a','환산 기준 출처'); evidence.href=c.source_reference;
-          evidence.target='_blank'; evidence.rel='noopener noreferrer'; output.append(evidence);
-        }
-        output.append(note(result.message));
-        if (result.nutrition_status==='partially_available') output.append(note('자료가 없는 영양 항목은 계산 대기로 표시합니다.'));
-        nutrition(output,result.nutrition_per_usage,[...reportNutrients,['sugar_g','당류','g']]);
-        output.append(note('이 결과만으로 재고를 차감하거나 식사를 기록하지 않아요.'));
-      } catch(error) {output.replaceChildren(note(error.message));}
-      finally {preview.disabled=false;}
-    };
-    openDialog(`${formatIngredientName(item.name)} 사용량 환산`,form,output);
-  }
   function showStockQuestion() {
     const q = field("질문"), form = node("form"), answer = node("p", "", "data-note");
     const send = button("질문 보내기", () => {}, "primary");
@@ -2550,29 +2486,6 @@
       });
     };
     openDialog("식재료 추가", form);
-  }
-  function manualStockOut(item) {
-    const form = node("form");
-    const native = window.KINI_DB_CONTRACT === 'lg_kini_v2';
-    const unit = native ? item.unit : 'g';
-    const balance = native ? item.quantity : item.quantity_g;
-    const quantity = field(`출고 수량 (${unit})`, { type: "number", min: 0.000001, max: balance, step: "any" });
-    const confirmed = checkbox("출고할 식재료와 수량을 확인했어요");
-    const save = button("출고 확정", () => {}, "primary");
-    save.type = "submit";
-    quantity.input.required = confirmed.input.required = true;
-    form.append(quantity.wrap, confirmed.wrap, save);
-    form.onsubmit = (event) => {
-      event.preventDefault();
-      if (!form.reportValidity() || !confirmed.input.checked) return;
-      run(async () => {
-        await api.takeStockOut(item, Number(quantity.input.value), native ? unit : undefined);
-        closeDialog();
-        inventoryMessage = "출고를 반영했어요.";
-        await api.inventory();
-      });
-    };
-    openDialog(`${formatIngredientName(item.name)} 출고`, note(`현재 ${ingredientAmount(balance, unit, " ")}`), form);
   }
   function openVisionConfirmation(event, ingredient) {
     const draft = api.visionConfirmation(event.event_id);
@@ -2718,7 +2631,6 @@
         ["수정", () => inventoryEdit(item)],
         ["삭제", () => inventoryEdit(item, true)],
         ["영양 조회", () => showNutrition(item)],
-        ["사용량 환산", () => showQuantityPreview(item)],
       ];
       for (const [label, action] of lgKini ? [controls[2]] : controls) {
         const control = button(label, action, "text-button");
@@ -2727,9 +2639,6 @@
           control.disabled = busy || active() || s.session.role === "viewer";
         manage.append(control);
       }
-      if (item.ingredient_id && (window.KINI_DB_CONTRACT === 'lg_kini_v2' ? item.quantity > 0
-          : lgKini && item.unit === 'g' && item.quantity_g > 0))
-        manage.append(button("출고", () => manualStockOut(item), "text-button"));
       actions.append(manage);
       const cells = [name, category, quantity, storage, actions];
       cells.forEach((cell, i) => { cell.dataset.label = columns[i]; });
