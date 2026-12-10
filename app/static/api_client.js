@@ -1420,6 +1420,31 @@
     return {
       state,
       request,
+      async periodReport(kind, memberId) {
+        const epoch = sessionEpoch;
+        const value = await request(`/api/reports/period/${kind}?member_id=${encodeURIComponent(memberId)}`, undefined, true);
+        if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
+        return value;
+      },
+      async mealReminders() {
+        const epoch = sessionEpoch;
+        const value = await request('/api/meal-reminders', {}, true);
+        if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
+        return value;
+      },
+      async respondMealReminder(reminder, action) {
+        return request('/api/meal-reminders/respond', {
+          member_id:reminder.member_id, meal_date:reminder.meal_date,
+          meal_slot:reminder.meal_slot, attempt:reminder.attempt, action,
+        }, true);
+      },
+      async saveReminderMeal(reminder, name, quantity, requestKey) {
+        return request('/api/meal-records', {
+          member_id:reminder.member_id, meal_date:reminder.meal_date,
+          meal_slot:reminder.meal_slot, status:'confirmed', request_key:requestKey,
+          items:[{name, quantity, quantity_type:'servings'}],
+        }, true);
+      },
       login,
       restoreSession,
       clearSession,

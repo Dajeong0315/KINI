@@ -1,0 +1,160 @@
+"""Tenant-scoped adapter for the existing reminder state machine.
+
+Uses operation_logs metadata only. The accompanying RLS candidate must be
+reviewed separately; importing this module never installs permissions.
+"""
+from dataclasses import asdict
+from datetime import date, datetime, time
+import json
+import os
+
+from modules.meal_record.meal_reminders import (
+    MealKey, ReminderState, ReminderStoreError, KST, evaluate_household,
+    list_active,
+)
+from .lg_kini_repository import obj, uid
+
+
+def configuration():
+    """No implicit product-policy decisions or activation."""
+    draft = os.getenv('KINI_REMINDER_DRAFT_POLICY', 'hold')
+    after = os.getenv('KINI_REMINDER_AFTER_HOURS', 'hide')
+    if (os.getenv('KINI_MEAL_REMINDERS_ENABLED') != '1'
+            or draft not in ('hold', 'unrecorded', 'recorded')
+            or after not in ('hide', 'show')
+            or os.getenv('KINI_REMINDER_PRESENTATION', 'individual') != 'individual'):
+        return None
+    return {'draft': draft, 'after_hours': after}
+
+
+class ReminderStore:
+    def __init__(self, repo, *, draft_policy):
+        if draft_policy not in ('hold', 'unrecorded', 'recorded'):
+            raise ValueError('draft policy required')
+        self.repo, self.db, self.draft = repo, repo.db, draft_policy
+
+    def _scope(self, household):
+        if uid(household) != self.repo.account_id:
+            raise PermissionError('다른 가구입니다.')
+
+    def _query(self, sql, args):
+        try:
+            return self.db.execute(sql, args)
+        except Exception:
+            # The state machine deliberately holds on storage failures. Do not
+            # expose driver diagnostics, account identifiers, or DSNs.
+            raise ReminderStoreError('reminder_storage_unavailable') from None
+
+    def members(self, household):
+        self._scope(household)
+        return [uid(r['id']) for r in self._query(
+            'SELECT id FROM kini_private.members WHERE account_id=?', (self.repo.account_id,))]
+
+    def meal_times(self, household, member):
+        self._scope(household)
+        row = self._query('SELECT reminder_settings FROM kini_private.members WHERE account_id=? AND id=?',
+                          (self.repo.account_id, uid(member))).fetchone()
+        if not row:
+            raise ReminderStoreError('member_unavailable')
+        value = row['reminder_settings']
+        try:
+            value = json.loads(value) if isinstance(value, str) else value
+        except (ValueError, TypeError):
+            raise ReminderStoreError('settings_unavailable') from None
+        if not isinstance(value, dict):
+            raise ReminderStoreError('settings_unavailable')
+        return value
+
+    def meal_status(self, key):
+        self._scope(key.household_id)
+        if not self._query('SELECT id FROM kini_private.members WHERE account_id=? AND id=?',
+                           (self.repo.account_id, uid(key.member_id))).fetchone():
+            raise ReminderStoreError('member_unavailable')
+        row = self._query('''SELECT status FROM kini_private.meals
+            WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?''',
+            (self.repo.account_id, uid(key.member_id), str(key.meal_date), key.meal_slot)).fetchone()
+        status = row['status'] if row else None
+        if status == 'draft':
+            if self.draft == 'hold':
+                return 'draft'
+            return self.draft
+        if status not in (None, 'confirmed', 'skipped'):
+            raise ReminderStoreError('meal_status_unavailable')
+        return {'confirmed': 'recorded', 'skipped': 'skipped', None: 'unrecorded'}[status]
+
+    def _state(self, row):
+        try:
+            return self._decode_state(row)
+        except (ValueError, KeyError, TypeError):
+            raise ReminderStoreError('reminder_state_invalid') from None
+
+    def _decode_state(self, row):
+        value = obj(row['details'])
+        key = MealKey(self.repo.account_id, uid(row['member_id']),
+                      date.fromisoformat(value['meal_date']), value['meal_slot'])
+        return ReminderState(key, value['status'], value['attempt'], value['revision'],
+            datetime.fromisoformat(value['updated_at']),
+            datetime.fromisoformat(value['next_due_at']) if value['next_due_at'] else None,
+            value['last_action'], value['resolution'])
+
+    def get_reminder(self, key):
+        self._scope(key.household_id)
+        row = self._query('''SELECT member_id,details FROM kini_private.operation_logs
+            WHERE account_id=? AND category='reminder' AND event_name='meal_record_reminder' AND dedupe_key=?''',
+            (self.repo.account_id, key.dedupe_key)).fetchone()
+        value = self._state(row) if row else None
+        if value and value.key != key:
+            raise ReminderStoreError('reminder_key_invalid')
+        return value
+
+    def list_reminders(self, household, meal_date):
+        self._scope(household)
+        rows = self._query('''SELECT member_id,details FROM kini_private.operation_logs
+            WHERE account_id=? AND category='reminder' AND event_name='meal_record_reminder'
+              AND details->>'meal_date'=? ORDER BY member_id,dedupe_key''',
+            (self.repo.account_id, str(meal_date)))
+        return [self._state(row) for row in rows]
+
+    @staticmethod
+    def _values(state):
+        value = asdict(state)
+        value.pop('key')
+        value.update(meal_date=str(state.key.meal_date), meal_slot=state.key.meal_slot,
+                     updated_at=state.updated_at.isoformat(),
+                     next_due_at=state.next_due_at.isoformat() if state.next_due_at else None)
+        # Preserve the domain state in details; match the existing SQL status set.
+        status = {'notified': 'success', 'resolved': 'cancelled'}.get(state.status, state.status)
+        return status, json.dumps(value)
+
+    def insert_reminder(self, state):
+        self._scope(state.key.household_id)
+        from uuid import uuid4
+        return self._query('''INSERT INTO kini_private.operation_logs
+            (id,account_id,member_id,category,event_name,dedupe_key,status,details)
+            VALUES (?,?,?,'reminder','meal_record_reminder',?,?,?::jsonb)
+            ON CONFLICT DO NOTHING''',
+            (str(uuid4()), self.repo.account_id, uid(state.key.member_id), state.key.dedupe_key,
+             *self._values(state))).rowcount == 1
+
+    def replace_reminder(self, state, expected_revision):
+        self._scope(state.key.household_id)
+        return self._query('''UPDATE kini_private.operation_logs SET status=?,details=?::jsonb
+            WHERE account_id=? AND member_id=? AND category='reminder'
+              AND event_name='meal_record_reminder' AND dedupe_key=?
+              AND (details->>'revision')::integer=?''',
+            (*self._values(state), self.repo.account_id, uid(state.key.member_id),
+             state.key.dedupe_key, expected_revision)).rowcount == 1
+
+
+def evaluate(repo, config, *, now):
+    # Voice delivery is deliberately withheld until a device delivery contract
+    # can recheck local listening/paused state immediately before playback.
+    return evaluate_household(ReminderStore(repo, draft_policy=config['draft']),
+                              repo.account_id, now=now, cooking_state='unknown')
+
+
+def active(repo, config, *, now):
+    if config['after_hours'] == 'hide' and now.astimezone(KST).time().replace(tzinfo=None) > time(21):
+        return []
+    return [r.to_dict() for r in list_active(ReminderStore(repo, draft_policy=config['draft']),
+                                            repo.account_id, now=now)]

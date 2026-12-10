@@ -27,6 +27,17 @@ from .local_identity import AuthenticationError
 from .nutrition_targets import profile_goals
 
 api=Blueprint('lg_kini_v2',__name__)
+
+
+@api.after_request
+def meal_service_no_cache(response):
+    if request.endpoint in {'lg_kini_v2.period_report', 'lg_kini_v2.meal_reminders',
+                            'lg_kini_v2.meal_reminder_response'}:
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['Pragma'] = 'no-cache'
+    return response
+
+
 COOKIE='kini_household_session'
 UUIDString=Annotated[str,BeforeValidator(uid)]
 OpaqueId=Annotated[str,Field(pattern=r'^[A-Za-z0-9_:.-]{1,160}$')]
@@ -219,9 +230,12 @@ def member_profile_view(person):
 
 
 def household(repo,account):
+    from .lg_kini_reminders import configuration
     return {'id':repo.account_id,'name':account['household_name'],
         'activity_level_supported':True, 'nutrition_profile_supported':True,
         'external_dialogue_consent': dialogue_consent(account),
+        'meal_reminders_enabled':configuration() is not None,
+        'period_reports_enabled':os.getenv('KINI_PERIOD_REPORTS_ENABLED') == '1',
         'members':[member_profile_view(person) for person in repo.members()]}
 
 
@@ -1160,3 +1174,104 @@ def cooking_review_save(repo, account, session_id):
 def cooking_review_eat(repo, account, session_id):
     from .lg_kini_cooking_review import eat_review
     return jsonify(eat_review(repo, session_id, payload())), 201
+
+
+@api.get('/api/reports/period/<kind>')
+@scoped
+def period_report(repo, account, kind):
+    from modules.report.meal_report_service import build_reports
+    from .lg_kini_period_reports import ReportSource
+    if os.getenv('KINI_PERIOD_REPORTS_ENABLED') != '1':
+        return jsonify(error='기간 보고서 연결이 아직 활성화되지 않았어요.', code='period_reports_disabled'),503
+    allowed = {'household_id', 'member_id', 'estimate_policy'}
+    if (kind not in ('weekly', 'monthly') or set(request.args)-allowed
+            or any(len(request.args.getlist(k)) != 1 for k in request.args)):
+        raise ValueError()
+    mid = uid(request.args['member_id'])  # one member per bounded request
+    policy = request.args.get('estimate_policy', 'reference')
+    if policy not in ('reference', 'exclude'):
+        raise ValueError('추정값 포함 방식을 명시해 주세요.')
+    # No new external transmission or default policy; use the tested local
+    # wording fallback. AI report consent/budget integration is a separate gate.
+    repo.db.execute('SET TRANSACTION READ ONLY')
+    values = build_reports(kind, ReportSource(repo), repo.account_id, mid,
+                           today=kst_today(), writer=None, policy=policy)
+    return jsonify(reports=values, persisted=False, automatic_generation=False,
+                   external_meals_included=False,
+                   notice='외식 기록은 기존 영양 현황에서 확인해 주세요. 기간 보고서는 정규 끼니 기록만 집계해요.')
+
+
+@api.route('/api/meal-reminders', methods=['GET', 'POST'])
+@scoped
+def meal_reminders(repo, account):
+    from datetime import datetime, timezone
+    from .lg_kini_reminders import configuration, evaluate, active, ReminderStoreError
+    config = configuration()
+    if config is None:
+        return jsonify(enabled=False, reminders=[], code='reminder_policy_pending')
+    if request.method == 'GET':
+        if set(request.args)-{'household_id'} or any(len(request.args.getlist(k)) != 1 for k in request.args):
+            raise ValueError()
+    elif set(payload())-{'household_id'}:
+        raise ValueError()
+    now = datetime.now(timezone.utc)
+    try:
+        with repo.db:
+            if request.method == 'POST':
+                result = evaluate(repo, config, now=now)
+                if result.hold_reason or any(d.outcome == 'hold' and d.reason != 'draft_in_progress' for d in result.decisions):
+                    raise ReminderStoreError()
+            reminders = active(repo, config, now=now)
+        return jsonify(enabled=True, reminders=reminders, voice_delivery_enabled=False)
+    except ReminderStoreError:
+        return jsonify(error='식사 알림 상태를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
+                       code='reminder_storage_unavailable'),503
+
+
+@api.post('/api/meal-reminders/respond')
+@scoped
+def meal_reminder_response(repo, account):
+    from datetime import datetime, timezone
+    from modules.meal_record.meal_reminders import MealKey, respond
+    from .lg_kini_reminders import configuration, ReminderStore, ReminderStoreError
+    from .lg_kini_cooking import lock_account, digest
+    config = configuration()
+    if config is None:
+        return jsonify(error='식사 알림 정책 확인이 필요해요.', code='reminder_policy_pending'),503
+    data = payload()
+    if (set(data)-{'household_id','member_id','meal_date','meal_slot','action','attempt'}
+            or type(data.get('attempt')) is not int or data['attempt'] < 1):
+        raise ValueError()
+    mid = uid(data['member_id']); repo.members([mid])
+    key = MealKey(repo.account_id, mid, date.fromisoformat(data['meal_date']), data['meal_slot'])
+    now = datetime.now(timezone.utc)
+    from modules.meal_record.meal_reminders import KST
+    if key.meal_date != now.astimezone(KST).date():
+        return jsonify(error='지난 날짜 알림은 기록 화면에서 확인해 주세요.'),409
+    try:
+        with repo.db:
+            lock_account(repo)
+            store = ReminderStore(repo, draft_policy=config['draft'])
+            store.meal_status(key)  # runtime responses fail closed on a source outage
+            result = respond(store, key,
+                             data['action'], attempt=data['attempt'], now=now)
+            if not result.accepted:
+                if result.reason in ('store_unavailable','status_unavailable'):
+                    raise ReminderStoreError()
+                return jsonify(accepted=False, reason=result.reason),409
+            if result.skip_request:
+                # Explicit not-eaten confirmation and reminder transition commit
+                # together. Never overwrite a concurrently confirmed meal/draft.
+                old = repo.db.execute('''SELECT id FROM kini_private.meals WHERE account_id=?
+                    AND member_id=? AND meal_date=? AND meal_slot=?''',
+                    (repo.account_id, mid, str(key.meal_date), key.meal_slot)).fetchone()
+                if old:
+                    raise ValueError('기존 식사 기록을 먼저 확인해 주세요.')
+                repo.db.execute('''INSERT INTO kini_private.meals
+                    (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
+                    VALUES (?,?,?,?,?,'skipped','[]'::jsonb,?,?,CURRENT_TIMESTAMP)''',
+                    (str(uuid4()), repo.account_id, mid, str(key.meal_date), key.meal_slot,
+                     result.skip_request['request_key'], digest(result.skip_request)))
+        return jsonify(accepted=True, reason=result.reason, record_context=result.record_context)
+    except ReminderStoreError:
+        return jsonify(error='응답을 저장하지 못했어요. 다시 확인해 주세요.', code='reminder_storage_unavailable'),503

@@ -430,13 +430,17 @@ def test_recipe_portion_predictions_reach_api_without_changing_nutrition(http,db
     assert any('재검토' in reason for entry in result['excluded'] for reason in entry['reasons'])
 
 
-def test_dialogue_consent_is_account_scoped_and_reversible(http,db):
+def test_dialogue_consent_is_account_scoped_and_reversible(http,db,monkeypatch):
     client,headers=http
+    monkeypatch.setenv('KINI_MEAL_REMINDERS_ENABLED','1')
+    monkeypatch.setenv('KINI_PERIOD_REPORTS_ENABLED','1')
     assert client.get(f'/api/households/{ACCOUNT}',headers=headers).json['external_dialogue_consent'] is False
     granted=client.put('/api/account/dialogue-consent',headers=headers,json={'granted':True})
     assert granted.status_code==200 and granted.json['external_dialogue_consent'] is True
     household=client.get(f'/api/households/{ACCOUNT}',headers=headers).json
     assert household['external_dialogue_consent'] is True
+    assert household['meal_reminders_enabled'] is True
+    assert household['period_reports_enabled'] is True
     stored=json.loads(db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',(ACCOUNT,)).fetchone()['settings'])
     assert stored['external_dialogue_consent']['version']=='openai-dialogue-v1'
     revoked=client.put('/api/account/dialogue-consent',headers=headers,json={'granted':False})
