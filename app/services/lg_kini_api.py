@@ -36,7 +36,7 @@ def meal_service_no_cache(response):
                             'lg_kini_v2.reminder_voice_result', 'lg_kini_v2.reminder_voice_transcribe',
                             'lg_kini_v2.feature_consent_update', 'lg_kini_v2.deletion_preview',
                             'lg_kini_v2.deletion_confirm','lg_kini_v2.restoration_offers',
-                            'lg_kini_v2.restoration_respond'}:
+                            'lg_kini_v2.restoration_respond', 'lg_kini_v2.fridge_latest_photos'}:
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Pragma'] = 'no-cache'
     return response
@@ -196,6 +196,20 @@ def scoped(fn):
                 return jsonify(error=str(exc),code=exc.code),503 if exc.code.startswith(('ai_','privacy_')) or exc.code=='verification_budget_exhausted' else 400
             return jsonify(error='요청 항목과 조건을 확인해 주세요.'),400
     return wrapper
+
+
+@api.get('/api/fridges/latest-photos')
+@scoped
+def fridge_latest_photos(repo, account):
+    from psycopg import Error as PostgresError
+    from .fridge_photos import latest_photos, PhotoUnavailable
+    if request.args:
+        return jsonify(error='현재 가구의 냉장고 사진만 조회할 수 있습니다.'), 400
+    try:
+        return jsonify(latest_photos(repo))
+    except (PhotoUnavailable, PostgresError):
+        return jsonify(error='냉장고 사진을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.',
+                       code='fridge_photo_unavailable'), 503
 
 
 @api.get('/api/purchase-suggestions')
