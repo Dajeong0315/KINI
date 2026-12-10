@@ -7,8 +7,8 @@ INSERT·UPDATE·함수 호출을 하지 않음 (함수는 pg_proc 에서 있는�
 
 점검 항목
   1) DB 접속 가능 여부, 읽기 전용인지
-  2) kini_private.stock_event / fridge_stock / current_stock 조회 가능 여부
-  3) kini_private.confirm_stock_event(bigint) / reject_stock_event(bigint) 존재 여부
+  2) kini_private.inventory_items / inventory_events / current_stock 조회 가능 여부 (이 냉장고 lot 수, Vision 이벤트 수)
+  3) kini_private.apply_inventory_event(...) 서명, inventory_events.source 에 'vision' 이 허용되는지
   4) SUPABASE_ACCOUNT_ID / SUPABASE_FRIDGE_ID 가 kini_private.fridges 에 있는지
   5) config.ITEMS (+ 사용자 이름표 user_*) 전체의 재료 ID(public.ingredients) 매핑 성공·실패 목록
 """
@@ -28,17 +28,26 @@ from db.repository import DbError, classify  # noqa: E402
 # 고정 SQL (읽기만)
 SQL_READ_ONLY = "show transaction_read_only"
 SQL_PROBE = {
-    "kini_private.stock_event": "select count(*) as n from kini_private.stock_event where fridge_id = %s",
-    "kini_private.fridge_stock": "select count(*) as n from kini_private.fridge_stock where fridge_id = %s and date_out is null",
+    "kini_private.inventory_items": ("select count(*) as n from kini_private.inventory_items "
+                                     "where fridge_id = %s and date_out is null and quantity > 0"),
+    "kini_private.inventory_events": ("select count(*) as n from kini_private.inventory_events e "
+                                      "join kini_private.fridges f on f.account_id = e.account_id "
+                                      "where f.id = %s and e.source = 'vision'"),
     "kini_private.current_stock": "select count(*) as n from kini_private.current_stock where fridge_id = %s",
 }
+SQL_SOURCE_CHECK = ("select pg_catalog.pg_get_constraintdef(c.oid) as def from pg_catalog.pg_constraint c "
+                    "join pg_catalog.pg_class t on t.oid = c.conrelid "
+                    "join pg_catalog.pg_namespace n on n.oid = t.relnamespace "
+                    "where n.nspname = 'kini_private' and t.relname = 'inventory_events' "
+                    "and c.conname = 'inventory_events_source_check'")
 SQL_FUNCTIONS = ("select p.proname as name, pg_get_function_identity_arguments(p.oid) as args, "
                  "pg_get_function_result(p.oid) as result "
                  "from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace "
                  "where n.nspname = 'kini_private' and p.proname = any(%s) order by 1")
 SQL_FRIDGE = "select name from kini_private.fridges where account_id = %s and id = %s"
 SQL_FRIDGE_ANY = "select count(*) as n from kini_private.fridges where id = %s"
-FUNCTIONS = {"confirm_stock_event": ("p_event_id bigint", "integer"), "reject_stock_event": ("p_event_id bigint", "void")}
+FUNCTIONS = {"apply_inventory_event": ("p_account uuid, p_request uuid, p_hash text, p_type text, p_source text, "
+                                      "p_cooking uuid, p_items jsonb", "uuid")}
 NIL = uuid.UUID(int=0)              # 냉장고 ID 가 잘못됐을 때 조회 가능 여부만 확인하는 값
 
 ROWS = []
@@ -128,7 +137,9 @@ def read_checks(conn) -> bool:
     for name, sql in SQL_PROBE.items():
         try:
             n = _query(conn, sql, (fridge,))[0]["n"]
-            row(f"{name} 조회", True, f"이 냉장고 {n}행" if fridge != NIL else "조회 가능 (냉장고 ID 없음)")
+            what = {"kini_private.inventory_items": "잔량 있는 lot", "kini_private.inventory_events": "Vision 이벤트",
+                    "kini_private.current_stock": "재료·단위·칸"}[name]
+            row(f"{name} 조회", True, f"이 냉장고 {what} {n}행" if fridge != NIL else "조회 가능 (냉장고 ID 없음)")
         except Exception as e:  # noqa: BLE001
             ok_all = False
             row(f"{name} 조회", False, str(classify(e)))
@@ -139,10 +150,18 @@ def read_checks(conn) -> bool:
             good = have.get(fn) == sig
             ok_all &= good
             row(f"함수 kini_private.{fn}", good,
-                f"({have[fn][0]}) → {have[fn][1]}" if fn in have else "없음 — supabase/lg_kini_fridge_vision.sql 적용 확인")
+                f"({have[fn][0]}) → {have[fn][1]}" if fn in have else "없음 — LG_KINI 재고 원장 구조 확인")
     except Exception as e:  # noqa: BLE001
         ok_all = False
         row("함수 확인 (pg_proc)", False, str(classify(e)))
+    try:
+        found = _query(conn, SQL_SOURCE_CHECK)
+        good = bool(found) and "'vision'" in found[0]["def"]
+        ok_all &= good
+        row("inventory_events.source 에 'vision' 허용", good, found[0]["def"] if found else "제약 없음")
+    except Exception as e:  # noqa: BLE001
+        ok_all = False
+        row("inventory_events.source 확인", False, str(classify(e)))
     # 5) 재료 매핑
     try:
         ok, bad = mapping_report(conn)

@@ -2,8 +2,9 @@
 
   python -m pytest tests/test_supabase_sync.py -q
 
-연결 실패 → 대기열(state/db_outbox.jsonl) → 재전송, 예전 형식 대기열 → legacy 파일, 시작 재고 맞추기(manual),
-확인 필요·재료 목록에 없음 알림, 설정 누락 시 연동 끔, 점검 도구가 DB 를 바꾸지 않는지.
+후보 단계는 DB 에 쓰지 않음 → 반영(confirm) 때만 원장에 한 번, 거절은 쓰지 않음, 연결 실패 → 대기열 → 재전송,
+예전 형식(stock_event 시절) 대기열 → legacy 파일, 확인 필요·재료 목록에 없음 알림과 확인 파일,
+시작 재고는 비교만, 설정 누락 시 연동 끔, 점검 도구가 DB 를 바꾸지 않는지.
 """
 import json
 
@@ -26,10 +27,10 @@ def test_location_of_uses_two_columns():
     except ImportError:               # cv2 등이 없는 환경
         pytest.skip("vision 모듈을 불러올 수 없음")
     shape = (540, 960, 3)
-    assert location_of([0, 0, 100, 100], shape) == "L,1"        # 왼쪽 위 = 1 (위 칸)
-    assert location_of([380, 400, 470, 500], shape) == "L,2"    # 가운데보다 조금 왼쪽 아래
-    assert location_of([490, 400, 590, 500], shape) == "R,2"    # 가운데보다 조금 오른쪽 아래 (C 없음)
-    assert location_of([887, 0, 960, 100], shape) == "R,1"
+    assert location_of([0, 0, 100, 100], shape) == "L,2"        # 왼쪽 위 = 2 (위 칸 = 2층)
+    assert location_of([380, 400, 470, 500], shape) == "L,1"    # 가운데보다 조금 왼쪽 아래 (아래 칸 = 1층)
+    assert location_of([490, 400, 590, 500], shape) == "R,1"    # 가운데보다 조금 오른쪽 아래 (C 없음)
+    assert location_of([887, 0, 960, 100], shape) == "R,2"
 
 
 # ---------------------------------------------------------------------------
@@ -41,24 +42,45 @@ def sync(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SUPABASE_CONFIRM_MODE", "local")
     monkeypatch.setattr(config, "DB_PASSWORD", PASSWORD)
     logs = []
-    repo, db, _ = make_repo(db=FakeDB(stock=[("ingredient:chicken", 1, None), ("ingredient:broccoli", 1, None)]),
-                            logs=logs)
+    repo, db, _ = make_repo(db=FakeDB(lots=[("ingredient:chicken", 1, "개", None),
+                                            ("ingredient:broccoli", 1, "개", None)]), logs=logs)
     s = ss.InventorySync(log=logs.append, repo=repo, outbox=tmp_path / "state" / "db_outbox.jsonl")
     s.fake_db, s.logs = db, logs
     yield s
     s.close()
     assert not any(PASSWORD in m for m in logs)
+    if s.review_file.exists():
+        assert PASSWORD not in s.review_file.read_text(encoding="utf-8")
 
 
-def test_record_then_confirm_is_idempotent(sync):
+def _review(sync):
+    if not sync.review_file.exists():
+        return []
+    return [json.loads(x) for x in sync.review_file.read_text(encoding="utf-8").splitlines()]
+
+
+def test_record_writes_nothing_then_confirm_applies_once(sync):
     db = sync.fake_db
     r = result("c1", added=[("milk", 1, ["L,1"])], removed=[("broccoli", 1)])
     sync.record(r).result()
-    assert len(db.stock_event) == 2 and "ingredient:milk" not in db.qty()
+    assert db.events == [] and len(db.items) == 2                             # 후보 단계: DB 에 쓰지 않음
+    assert not any(c[2] in R.WRITE_SQL for c in db.calls)
     sync.decide(r, "confirm").result()
     assert db.qty() == {"ingredient:milk": 1, "ingredient:chicken": 1}
+    assert [(e["event_type"], e["source"], e["status"]) for e in db.events] == \
+        [("stock_in", "vision", "applied"), ("stock_out", "vision", "applied")]
     sync.decide(r, "confirm").result()                                        # 재전송 → 두 번 반영 안 함
-    assert db.qty()["ingredient:milk"] == 1 and sync.outbox_count() == 0 and len(db.stock_event) == 2
+    assert db.qty()["ingredient:milk"] == 1 and sync.outbox_count() == 0 and len(db.events) == 2
+    assert len(db.items) == 3                                                 # 새 빈 lot 도 만들지 않음
+
+
+def test_reject_never_touches_db(sync):
+    db = sync.fake_db
+    r = result("c1", added=[("tofu", 2)], removed=[("chicken", 1)])
+    sync.record(r).result()
+    sync.decide(r, "reject").result()
+    assert db.events == [] and db.qty() == {"ingredient:chicken": 1, "ingredient:broccoli": 1}
+    assert not any(c[2] in R.WRITE_SQL for c in db.calls) and any("거절" in m for m in sync.logs)
 
 
 def test_offline_queues_and_resends_in_order(sync):
@@ -69,30 +91,46 @@ def test_offline_queues_and_resends_in_order(sync):
     assert sync.decide(r, "confirm").result() == 2                            # 시연 루프는 멈추지 않고 대기열에 쌓임
     assert sync.outbox_count() == 2 and any("DB 저장 대기 중 2건" in m for m in sync.logs)
     lines = sync.outbox.read_text(encoding="utf-8")
-    assert PASSWORD not in lines and all(json.loads(x)["v"] == ss.JOB_VERSION for x in lines.splitlines())
+    assert PASSWORD not in lines and all(json.loads(x)["v"] == ss.JOB_VERSION == 3 for x in lines.splitlines())
     db.down = False
     assert sync.flush() == 0                                                  # 다시 연결 → 순서대로 전송
-    assert db.qty()["ingredient:apple"] == 2 and not sync.outbox.exists()
+    assert db.qty()["ingredient:apple"] == 2 and not sync.outbox.exists() and len(db.events) == 1
 
 
 def test_next_capture_sends_queued_first(sync):
     db = sync.fake_db
+    r1, r2 = result("c1", added=[("egg", 1)]), result("c2", added=[("milk", 1)])
     db.down = True
-    sync.record(result("c1", added=[("egg", 1)])).result()
+    sync.record(r1).result()
+    sync.decide(r1, "confirm").result()
     db.down = False
-    sync.record(result("c2", added=[("milk", 1)])).result()                   # 다음 촬영 때 예전 것부터
-    assert [e["capture_id"] for e in db.stock_event] == ["c1", "c2"] and sync.outbox_count() == 0
+    sync.record(r2).result()                                                  # 다음 촬영 때 예전 것부터
+    sync.decide(r2, "confirm").result()
+    assert [e["items"][0]["capture_id"] for e in db.events] == ["c1", "c2"] and sync.outbox_count() == 0
 
 
-def test_mismatch_alert_keeps_pending(sync):
+def test_mismatch_alert_and_review_without_writing(sync):
     r = result("c1", removed=[("chicken", 3)])
     sync.record(r).result()
     sync.decide(r, "confirm").result()
     alerts = sync.pop_alerts()
     assert len(alerts) == 1 and alerts[0]["type"] == "mismatch" and alerts[0]["ingredient_id"] == "ingredient:chicken"
-    assert alerts[0]["needs_confirmation"] and "stock mismatch" in alerts[0]["reason"]
-    assert sync.fake_db.qty()["ingredient:chicken"] == 1 and sync.fake_db.stock_event[0]["status"] == "pending"
+    assert alerts[0]["needs_confirmation"] and alerts[0]["delta_qty"] == -3 and "뺄 수 없음" in alerts[0]["reason"]
+    assert sync.fake_db.qty()["ingredient:chicken"] == 1 and sync.fake_db.events == []
     assert sync.outbox_count() == 0 and sync.pop_alerts() == []               # 확인 필요는 재전송 대상이 아님
+    (row,) = _review(sync)
+    assert (row["capture_id"], row["ingredient_id"], row["delta_qty"], row["kind"], row["unit"]) == \
+        ("c1", "ingredient:chicken", -3, "mismatch", "개")
+    assert row["fridge_id"] == FRIDGE and set(row) <= {"v", "at", "fridge_id", "unit", "capture_id", "action",
+                                                        "ingredient_id", "delta_qty", "loc_x", "loc_y", "kind",
+                                                        "reason", "request_key"}
+
+
+def test_conflicting_resend_is_alerted_not_applied(sync):
+    sync.decide(result("c1", added=[("egg", 1)]), "confirm").result()
+    sync.decide(result("c1", added=[("egg", 2)]), "confirm").result()         # 같은 촬영, 다른 개수
+    alerts = sync.pop_alerts()
+    assert [a["type"] for a in alerts] == ["conflict"] and sync.fake_db.qty()["ingredient:egg"] == 1
 
 
 def test_unmapped_alert_once_and_not_stored(sync):
@@ -102,14 +140,20 @@ def test_unmapped_alert_once_and_not_stored(sync):
     alerts = sync.pop_alerts()
     assert [a["type"] for a in alerts] == ["unmapped"]
     assert alerts[0]["items"] == [{"item_id": "pkg_abc", "name": "비비고 왕교자", "quantity": 1, "reason": "재료 목록에 없음"}]
-    assert [e["ingredient_id"] for e in sync.fake_db.stock_event] == ["ingredient:apple"]
+    assert [e["items"][0]["ingredient_id"] for e in sync.fake_db.events] == ["ingredient:apple"]
 
 
-def test_ipad_mode_only_records(sync):
-    sync.confirm_here = False
+def test_ipad_mode_only_leaves_review_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SUPABASE_CONFIRM_MODE", "ipad")
+    monkeypatch.setattr(config, "SUPABASE_OLD_QUEUE_FILE", tmp_path / "old.jsonl")
+    repo, db, _ = make_repo()
+    s = ss.InventorySync(log=lambda m: None, repo=repo, outbox=tmp_path / "db_outbox.jsonl")
     r = result("c1", added=[("milk", 1)])
-    sync.record(r).result()
-    assert sync.decide(r, "confirm") is None and sync.fake_db.stock_event[0]["status"] == "pending"
+    s.record(r).result()
+    assert s.decide(r, "confirm") is None and db.events == [] and db.items == []
+    (row,) = _review(s)
+    assert row["ingredient_id"] == "ingredient:milk" and "iPad" in row["reason"]
+    s.close()
 
 
 @pytest.mark.parametrize("kind", ["permission", "missing_schema", "config"])
@@ -120,51 +164,41 @@ def test_config_or_permission_error_keeps_queue(sync, kind):
     def broken():
         raise R.DbError(kind, "시험용 오류")
     sync.repo._ids = broken
-    sync.record(result("c1", added=[("apple", 1)])).result()
+    sync.decide(result("c1", added=[("apple", 1)]), "confirm").result()
     assert sync.outbox_count() == 1 and any("설정·DB 를 고친 뒤" in m for m in sync.logs)
     sync.repo._ids = real
-    assert sync.flush() == 0 and [e["capture_id"] for e in sync.fake_db.stock_event] == ["c1"]
+    assert sync.flush() == 0 and [e["items"][0]["capture_id"] for e in sync.fake_db.events] == ["c1"]
 
 
 def test_invalid_data_job_is_skipped_not_queued(sync):
     sync.fake_db.ingredients.append({"id": "ingredient:zz", "name": "가짜", "details": {"대표코드": "zz"}, "category": ""})
-    sync.record(result("c1", added=[("zz", 1)])).result()        # 매핑은 됐지만 INSERT 직전에 재료가 사라진 경우
+    sync.record(result("c1", added=[("zz", 1)])).result()        # 매핑은 됐지만 반영 직전에 재료가 사라진 경우
     sync.fake_db.ingredients.pop()
-    sync.fake_db.stock_event.clear()
-    sync.record(result("c2", added=[("zz", 1)])).result()        # 캐시된 매핑 → 외래키 위반 → 건너뜀
-    assert sync.outbox_count() == 0 and any("작업 건너뜀" in m and "재료 ID 또는 냉장고 ID" in m for m in sync.logs)
+    sync.decide(result("c1", added=[("zz", 1)]), "confirm").result()     # 캐시된 매핑 → 재료 없음 → 건너뜀
+    assert sync.outbox_count() == 0 and sync.fake_db.events == [] and len(sync.fake_db.items) == 2
+    assert any("작업 건너뜀" in m and "public.ingredients 에 없음" in m for m in sync.logs)
 
 
-def test_baseline_manual_events_match_camera_and_do_not_duplicate(sync):
-    db = sync.fake_db                                     # DB: 닭고기 1, 브로콜리 1
+def test_baseline_only_compares_and_never_writes(sync):
+    db = sync.fake_db                                     # DB: 닭고기 1, 브로콜리 1 ('개')
     sync.need_baseline = True
-    before = {k: 0 for k in config.ITEMS} | {"orange": 3, "milk": 1, "banana": 1}
-    r = result("cap-1", removed=[("orange", 1, ["R,1"])], before=before,
-               before_locations={"orange": ["R,1", "R,1", "R,2"], "milk": ["L,2"]})
-    sync.record(r).result()
-    manual = [e for e in db.stock_event if e["source"] == "manual"]
-    assert {e["capture_id"] for e in manual} == {"cap-1:baseline"}
-    assert all(e["status"] == "confirmed" for e in manual)
-    # 카메라가 0개로 본 닭고기·브로콜리 → 0, 오렌지 3(R1 2, R2 1)·우유 1(L2)
-    assert db.qty() == {"ingredient:orange": 3, "ingredient:milk": 1}
-    assert sorted((s["loc_x"], s["loc_y"]) for s in db.fridge_stock
-                  if s["ingredient_id"] == "ingredient:orange" and s["date_out"] is None) == [("R", 1), ("R", 1), ("R", 2)]
-    assert any("시작 재고" in m and "banana" in m for m in sync.logs)          # 바나나는 재료 목록에 없음
-    vision = [e for e in db.stock_event if e["capture_id"] == "cap-1"]
-    assert [(e["ingredient_id"], e["delta_qty"], e["status"]) for e in vision] == [("ingredient:orange", -1, "pending")]
-    n = len(db.stock_event)
-    sync.worker.run(sync._job(type="baseline", capture_id="cap-1:baseline", before=before, locations={}, names={}))
-    assert len(db.stock_event) == n                                           # 다시 보내도 늘지 않음
+    before = {k: 0 for k in config.ITEMS} | {"orange": 3, "broccoli": 1, "banana": 1}
+    sync.record(result("cap-1", removed=[("orange", 1, ["R,1"])], before=before)).result()
+    assert db.events == [] and len(db.items) == 2
+    msg = next(m for m in sync.logs if "시작 재고가 카메라" in m)
+    assert "ingredient:orange DB 0 / 카메라 3" in msg and "ingredient:chicken DB 1 / 카메라 0" in msg
+    assert "broccoli" not in msg and "자동으로 맞추지 않음" in msg
 
 
 def test_legacy_outbox_jobs_are_moved_not_sent(tmp_path, monkeypatch):
     outbox = tmp_path / "state" / "db_outbox.jsonl"
     outbox.parent.mkdir()
     old_job = {"type": "capture", "result": result("old1", added=[("egg", 1)]), "decision": None}
-    old_baseline = {"type": "baseline", "before": {"egg": 1}, "locations": {}}
+    v2_job = {"v": 2, "fridge_id": FRIDGE, "type": "capture",            # stock_event 시절 작업
+              "result": result("v2", added=[("egg", 1)]), "decision": "confirm"}
     new_job = {"v": ss.JOB_VERSION, "fridge_id": FRIDGE, "type": "capture",
-               "result": result("new1", added=[("egg", 1)]), "decision": None}
-    outbox.write_text("".join(json.dumps(j, ensure_ascii=False) + "\n" for j in (old_job, new_job, old_baseline)),
+               "result": result("new1", added=[("egg", 1)]), "decision": "confirm"}
+    outbox.write_text("".join(json.dumps(j, ensure_ascii=False) + "\n" for j in (old_job, v2_job, new_job)),
                       encoding="utf-8")
     older = tmp_path / "captures" / "supabase_queue.jsonl"
     older.parent.mkdir()
@@ -177,18 +211,18 @@ def test_legacy_outbox_jobs_are_moved_not_sent(tmp_path, monkeypatch):
     assert legacy.exists() and len(legacy.read_text(encoding="utf-8").splitlines()) == 3 and not older.exists()
     assert s.outbox_count() == 1 and any("예전 형식" in m for m in logs)
     s.flush()
-    assert [e["capture_id"] for e in db.stock_event] == ["new1"]               # 예전 작업은 보내지 않음
+    assert [e["items"][0]["capture_id"] for e in db.events] == ["new1"]       # 예전 작업은 보내지 않음
     s.close()
 
 
 def test_jobs_for_other_fridge_go_to_legacy(tmp_path):
     outbox = tmp_path / "db_outbox.jsonl"
     job = {"v": ss.JOB_VERSION, "fridge_id": OTHER_FRIDGE, "type": "capture",
-           "result": result("x1", added=[("egg", 1)]), "decision": None}
+           "result": result("x1", added=[("egg", 1)]), "decision": "confirm"}
     outbox.write_text(json.dumps(job) + "\n", encoding="utf-8")
     repo, db, _ = make_repo()
     s = ss.InventorySync(log=lambda m: None, repo=repo, outbox=outbox)
-    assert s.flush() == 0 and db.stock_event == []
+    assert s.flush() == 0 and db.events == []
     assert "x1" in outbox.with_name("db_outbox_legacy.jsonl").read_text(encoding="utf-8")
     s.close()
 
@@ -222,6 +256,7 @@ def test_sync_enabled_without_supabase_keys(monkeypatch, tmp_path):
     s = ss.InventorySync(log=logs.append, outbox=tmp_path / "db_outbox.jsonl")
     try:
         assert s.enabled and "pooler.example.test:5432" in logs[0] and PASSWORD not in " ".join(logs)
+        assert "재고 원장" in logs[0]
     finally:
         s.close()                                                              # 연결을 만들지 않았으므로 접속 없음
 
@@ -247,11 +282,13 @@ def test_settings_alone_never_enable_db_writes(monkeypatch, tmp_path):
     s.close()
 
 
-def test_photo_upload_failure_does_not_block_events(sync, monkeypatch):
+def test_photo_upload_failure_does_not_block_ledger(sync, monkeypatch):
     monkeypatch.setattr(config, "UPLOAD_PHOTOS", True)
     monkeypatch.setattr(config, "SUPABASE_URL", "")
-    sync.record(result("c1", added=[("apple", 1)])).result()
-    assert len(sync.fake_db.stock_event) == 1 and any("사진 업로드 실패" in m for m in sync.logs)
+    r = result("c1", added=[("apple", 1)])
+    sync.record(r).result()
+    sync.decide(r, "confirm").result()
+    assert len(sync.fake_db.events) == 1 and any("사진 업로드 실패" in m for m in sync.logs)
 
 
 # ---------------------------------------------------------------------------
@@ -267,18 +304,20 @@ def test_check_tool_reads_only_and_reports_mapping(monkeypatch):
     cs = _check_tool()
     monkeypatch.setattr(config, "SUPABASE_ACCOUNT_ID", ACC)
     monkeypatch.setattr(config, "SUPABASE_FRIDGE_ID", FRIDGE)
-    db = FakeDB()
+    db = FakeDB(lots=[("ingredient:apple", 2, "개", None)])
     ok = cs.read_checks(FakeConn(db, read_only=True))
     rows = {r[0]: r for r in cs.ROWS}
     assert ok is True, cs.ROWS
     assert rows["가구·냉장고 ID → kini_private.fridges"][1] == "정상"
-    assert rows["함수 kini_private.confirm_stock_event"][1] == "정상"
+    assert rows["함수 kini_private.apply_inventory_event"][1] == "정상"
+    assert rows["inventory_events.source 에 'vision' 허용"][1] == "정상"
+    assert "잔량 있는 lot 1행" in rows["kini_private.inventory_items 조회"][2]
     assert "apple→ingredient:apple" in rows["재료 ID 매핑 성공"][2] and "milk→ingredient:milk" in rows["재료 ID 매핑 성공"][2]
     assert "lemon" in rows["재료 ID 매핑 실패 (DB 에 쓰지 않음)"][2]
     sent = db.sqls()
     assert all(s.lstrip().lower().startswith(("select", "show")) for s in sent)
-    assert not any("confirm_stock_event(" in s or "reject_stock_event(" in s for s in sent)
-    assert db.stock_event == [] and db.fridge_stock == []
+    assert not any("apply_inventory_event(" in s for s in sent)
+    assert db.events == [] and len(db.items) == 1
     cs.ROWS.clear()
 
 

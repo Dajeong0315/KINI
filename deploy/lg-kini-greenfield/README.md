@@ -67,3 +67,9 @@ INSERT는 어댑터가 명시하는 컬럼만 허용한다. 기존 검증 트리
 실제 DB는 적용 이력·권한·정책·보안 advisor를 확인했다. 연결된 관리자 `postgres`가 `kini_app`으로
 SET ROLE할 권한은 없어 실제 제한 역할 gate를 대신 통과했다고 보고하지 않는다.
 준비·실행·성공 확인·실패 대응은 [배포 기준](../README.md#api-deploy-lg-002--권한-반영-후-읽기-전용-gate)을 따른다.
+
+## TBL-LGK-FRIDGE-PHOTO-01 · 냉장고 최근 내부 사진 (원격 보기, 2026-12-10)
+
+[최근 사진 위치 마이그레이션](20261210072407_kini_fridge_latest_photo.sql)은 `kini_private.fridges`에 NULL 허용 `latest_photo` jsonb 열(`{bucket, path, capture_id, captured_at}`, CHECK로 네 키 필수)을 추가하고, Storage 비공개 버킷 `fridge-photos`(JPEG만, 5MB 이하)를 만든다. 기존 행은 바꾸지 않는다. Vision 모듈이 문 닫힘 분석 때마다 원본 사진을 `<fridge_id>/<capture_id>.jpg`로 올리고 이 열을 갱신하며, 이전 사진 파일은 지운다. 상세는 [Vision 모듈 참조 6장](../../docs/02_기술문서/90_Vision_모듈_참조.md#6-고내-재고-db-연동-lg_kini--kini_private-재고-원장).
+
+2026-12-10 조민준이 LG_KINI에 Vision 연결(Session pooler)로 한 트랜잭션에 적용하고 마이그레이션 이력 `20261210072407 kini_fridge_latest_photo`로 등록했다. 정보 스키마로 열·CHECK·버킷(비공개)·이력을 확인했고, `kini_app`은 이 열을 SELECT만 할 수 있다(UPDATE 없음). 앱은 기존 가구 정책으로 열을 읽고, 버킷이 비공개이므로 서버가 Secret 키로 짧은 만료의 서명 URL을 만들어 화면에 준다. [원복 SQL](20261210072407_kini_fridge_latest_photo_rollback.sql)은 열만 지우며, 버킷과 사진은 Storage에서 먼저 비운 뒤 따로 지운다.

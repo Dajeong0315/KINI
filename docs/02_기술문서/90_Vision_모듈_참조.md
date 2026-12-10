@@ -8,7 +8,7 @@
 
 KINI의 기준 재고는 `kini_private`의 g 단위 lot(`inventory_items`)이며 인식 결과만으로 바뀌지 않습니다. KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/04_작업기록/80_Vision_검증기록.md`를 따릅니다.
 
-아래 6장의 `supabase_sync`(LG_KINI `kini_private.stock_event`·`fridge_stock`·`current_stock` 개수 재고, Postgres 직접 연결)은 **별도 개수 재고용 기능**입니다. 루트 `.env`에 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 `KINI_API_URL`·`KINI_A_API_URL`이 없는 경우에만 활성화됩니다. 접속 정보만 넣어서는 켜지지 않습니다. `phone_live`(`modules/camera`)의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. `tools/check_supabase.py`는 읽기 전용 점검만 하며 DB를 바꾸는 옵션은 없습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
+아래 6장의 `supabase_sync`(LG_KINI `kini_private.inventory_items`·`inventory_events` 재고 원장에 '개' 단위로 반영, Postgres 직접 연결)은 **명시적으로 켜야 하는 기능**입니다. 루트 `.env`에 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 `KINI_API_URL`·`KINI_A_API_URL`이 없는 경우에만 활성화됩니다. 접속 정보만 넣어서는 켜지지 않습니다. `phone_live`(`modules/camera`)의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. `tools/check_supabase.py`는 읽기 전용 점검만 하며 DB를 바꾸는 옵션은 없습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
 
 
 # Vision AI 냉장고 — YOLO 기반 식재료 인식 모듈 (KINI)
@@ -27,7 +27,7 @@ GPU 없는 노트북(CPU)에서 돌아가도록 만들었고, ESP32·아두이�
   → 보정: 고정 카메라 규칙(같은 자리 = 같은 물건, 화면이 안 바뀐 자리는 그대로)으로 오인식·놓침 보정
   → Unknown: 목록에 없거나 잘게 쪼개진 물체 → 사용자에게 이름을 물어보고 기억
   → 코드: 품목별 개수 차이 = 추가·제거, 확인 필요 여부 판단
-  → captures/ 에 사진·결과 JSON·현재 재고 저장  +  (선택) LG_KINI 재고 DB (kini_private.stock_event → confirm_stock_event)
+  → captures/ 에 사진·결과 JSON·현재 재고 저장  +  (선택) LG_KINI 재고 원장 (반영 확인 시 kini_private.apply_inventory_event)
 ```
 
 Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방식 19.8% → 지금 방식 69.2%** 입니다 (계란 1/25 → 21/25, 4-0장).
@@ -103,9 +103,18 @@ YOLOE 후보 상자 + CLIP ─┐
   1) 글씨가 보이면 → 써 있는 글씨로 이름
        식품·브랜드 사전(config.FOOD_WORDS / BRAND_WORDS)으로 오인식 보정 (자모 단위 비교, 3글자 이상)
          '골멩이'→골뱅이, '우사골곧탕'→사골곰탕, '스위트론'→스위트콘, '고주참지'→고추참치
-       이름 = 브랜드 + 식품 단어 (예: '유동 번데기', '동원 고등어', '비비고 삼계탕')
-       사전에 없는 글씨는 OCR 신뢰도 0.85 이상일 때만 그대로 이름, 브랜드만 있으면 이름으로 안 씀
+       이름 = **가장 큰 글자만** (12/10 변경: 상품명은 보통 가장 크게 씀)
+         가장 큰 글자 조각 + 그에 붙어 있는 같은 크기(0.75배 이상, OCR_TITLE_SIZE_RATIO) 조각만 이름에 씀
+         한글 두 줄 로고는 붙여 씀('연세'/'두유' → '연세두유'), 같은 줄·영문 두 줄은 띄어 씀('Custard Cake'), 사전 브랜드는 띄어 씀
+         더 작은 글씨는 이름에 넣지 않음: 성분 문구('더단백' 아래 '우유 단백질'), 숫자 오인식('100%' → 'IOOs'),
+         작은 브랜드('동원' 이 작으면 '고추참치'), 작은 부제('순수두유')
+         이름 조각이 사전 단어를 잘못 읽은 것이면 사전 표기로 고침('고주참지' → '고추참치'). 바르게 읽힌 글씨는 쓰인 그대로('비비고 왕교자')
+       신뢰도 = 이름 조각 중 가장 낮은 값 (사전 단어는 사전 일치도, 사전에 없는 글씨는 OCR 신뢰도 0.85 미만이면 절반 → Unknown)
+       이름이 브랜드뿐이면 이름으로 안 씀 (Unknown + 입력 힌트)
        한 상자 안에 같은 이름이 여러 번 보이면 그 수만큼 셈 (쌓인 캔 3개 → 3개)
+       - 반복 세기는 가장 큰 식품 이름 글씨의 0.8배 이상 크기만 (OCR_REPEAT_HEIGHT_RATIO)
+         → 연세두유 한 팩의 '두유'(높이 72) + 작은 '순수두유'(48) 를 2개로 세던 문제
+       - 상품명 안의 식품 단어('연세두유' → 두유)는 품목에 food 로 남겨 재고 DB 재료 매핑에 씀
   2) 글씨가 없으면 CLIP·YOLOE 신뢰도 0.75 이상일 때만 품목 라벨
        김치·주스·생수·캔·햄처럼 생김새로 구분할 수 없는 용기 품목은 글씨나 사용자 입력이 필요
   3) 물체로 보이지만(YOLOE 0.25 이상) 판단할 수 없으면 → Unknown → 사용자가 이름 입력
@@ -140,7 +149,7 @@ YOLOE(원본 yoloe-v8m-seg.pt) ── 영어 검색어(OPENVOCAB_PROMPTS·PACKAG
 
 - **원본 체크포인트를 씁니다.** 미세조정한 YOLOE 는 학습한 품목만 찾고 검색어를 바꿀 수 없기 때문입니다. 브랜드·제품명은 어떤 모델도 모른다고 보고, 포장은 일반 이름(`food package`, `pouch`, `box` …)으로 찾은 뒤 OCR 로 이름을 만듭니다.
 - **라벨 이름은 예전과 같습니다** (`milk`, `egg` …). 검색어 → 라벨 매핑은 `config.OPENVOCAB_PROMPTS` (예: `"milk carton"`, `"milk bottle"` → `milk`, `"egg"`, `"egg carton"` → `egg`).
-- 추가 품목: Kaggle 데이터 20종 중 없던 `banana`, `bread`, `fish`, `mango`, `onion`, `pepper`. 재고 DB 에는 `public.ingredients` 에 대표코드·같은 이름이 있는 품목만 기록됩니다 (없으면 '재료 목록에 없음' 로그, 자동 등록 안 함 — 6장).
+- 추가 품목: Kaggle 데이터 20종 중 없던 `banana`, `bread`, `fish`, `mango`, `onion`, `pepper`. 재고 DB 에는 `public.ingredients` 에 대표코드·같은 이름이 있는 품목만 기록됩니다 (없으면 '재료 목록에 없음' 로그, 자동 등록 안 함 — 6장. 예외: 사용자가 Unknown 에 직접 입력한 이름은 재료 ID 없이 이름으로 저장).
 - **포장 식품 이름**(`PACKAGE_LABEL_MODE`)
   - `"ocr_name"`(기본): OCR 이름을 실행 중 새 품목으로 추가해 라벨로 씀. id 는 이름에서 만든 고정값 `pkg_<해시>` 라 다시 실행해도 같은 이름이면 같은 id → 재고·DB 기록이 이어짐
   - `"generic"`: 라벨은 `packaged_food` 하나, OCR 이름은 `logs/detections.jsonl` 에만
@@ -230,6 +239,10 @@ Unknown 에 이름을 붙인 불투명 용기(예: 인절미 반찬통)를 각�
 | 새 물체·멀리 이동 | 위 둘 다 아님 | 갤러리 전체와 비교 → 맞으면 등록 이름 / 애매하면 Unknown(입력 칸에 후보 이름) / 아니면 탐지·OCR 이름 |
 
 - 짝이 없는 트랙: 그 자리에 변화가 있으면 **제거**, 변화가 없으면 탐지가 잠깐 놓친 것으로 보고 **유지** (재고에서 사라지지 않음).
+  - 단 (2026-12-10 수정) 결과에 넣기 전에 그 자리 사진이 정말 그 물체인지 생김새로 확인합니다 (`REID_KEEP_MIN_SIM` 0.5 — 유지는 after, 제거는 before 사진).
+    낮으면 지난 실행에서 목록에만 남은 트랙으로 보고 목록에서 지우고 개수에 넣지 않습니다.
+    사례: 기준 사진은 빈 냉장고인데 `state/tracks.json` 에 예전 귤 트랙이 남아, 귤을 뺀 뒤에도 빈 자리에 "귤 0.94 · 그대로"가 나옴(점수는 예전 트랙 값).
+    실측 유사도: 귤이 있을 때 0.93~1.00, 빈 자리 0.17~0.22.
 - 등록 물체가 한 칸에서 사라지고 다른 칸에 나타나면 **위치 이동** (꺼냄·넣음이 아님). 재고 개수는 그대로이고 `logs/reid.jsonl` 에만 남깁니다.
 - 이름 출처 우선순위: 사용자 이름 > 포장 글씨 > 탐지 품목 > Unknown. 낮은 쪽이 높은 쪽 이름을 덮지 않습니다.
 - 데모 초기화: `python main.py --reset-reid` (트랙만 비우고 등록 갤러리는 남김).
@@ -313,46 +326,90 @@ logs/
 
 ---
 
-## 6. 고내 재고 DB 연동 (LG_KINI · kini_private 스키마)
+## 6. 고내 재고 DB 연동 (LG_KINI · kini_private 재고 원장)
 
-DB 구조와 규칙은 [DB 설계 설명](../../modules/vision/docs/DB_재고테이블_설계_설명.md) 에 있습니다 (기준 SQL: `supabase/lg_kini_fridge_vision.sql`, **LG_KINI 에 이미 적용돼 있음**).
-연동 코드는 [`db/`](../../modules/vision/db) (psycopg 3 로 **Postgres 직접 연결**, Supabase Session pooler) 와 [`supabase_sync.py`](../../modules/vision/supabase_sync.py)(main.py 창구)입니다.
-supabase-py(Data API)는 DB 연동에 쓰지 않습니다. 예전 [`supabase/schema.sql`](../../modules/vision/supabase/schema.sql)(public.food_item·capture·reset_demo 등)은 기록용이며 **LG_KINI 에 실행하지 마세요.**
+2026-12-08 부터 LG_KINI 의 재고는 **`kini_private.inventory_items`(lot 별 현재 잔량) + `kini_private.inventory_events`(변경 원장)** 하나로 합쳐졌습니다. 예전 Vision 전용 `stock_event`·`fridge_stock`·`inventory_stock_mappings` 는 삭제됐고, `confirm_stock_event`·`reject_stock_event` 는 남아 있지만 호출하면 "retired" 오류를 냅니다. Vision 은 이제 **앱과 같은 실제 가구 재고**에 씁니다.
+연동 코드는 [`db/`](../../modules/vision/db) (psycopg 3 로 **Postgres 직접 연결**, Supabase Session pooler) 와 [`supabase_sync.py`](../../modules/vision/supabase_sync.py)(main.py 창구)입니다. supabase-py(Data API)는 DB 연동에 쓰지 않습니다. 예전 [`supabase/schema.sql`](../../modules/vision/supabase/schema.sql)·[DB 설계 설명](../../modules/vision/docs/DB_재고테이블_설계_설명.md)은 기록용이며 **LG_KINI 에 실행하지 마세요.**
 
 ```text
-인식 결과 ─▶ kini_private.stock_event (변경 후보, pending — account_id·fridge_id·capture_id 포함)
-재고에 반영(자동 또는 y) ─▶ kini_private.confirm_stock_event() ─▶ kini_private.fridge_stock (재료 1개 = 1행) 갱신
-거절(n) ─▶ kini_private.reject_stock_event() ─▶ 재고 그대로
-화면(iPad·모니터) ◀── kini_private.current_stock (냉장고·재료·칸별 개수, 소비기한, 특이사항)
+인식 결과 ─▶ 변경 후보 (재료·칸별, 로컬에만 — DB 에 쓰지 않음)
+재고에 반영(자동 또는 y) ─▶ 후보마다 트랜잭션 1개
+    입고: inventory_items 새 lot('개', 수량 0) INSERT ─▶ kini_private.apply_inventory_event(stock_in, 'vision')
+    출고: 같은 냉장고의 '개' lot 잠금·잔량 확인 ─▶ kini_private.apply_inventory_event(stock_out, 'vision')
+    ─▶ DB 검증 트리거(validate_private_row)가 lot 잔량을 바꿈
+거절(n) ─▶ DB 에 쓰지 않음
+화면(iPad·모니터·앱) ◀── kini_private.current_stock (냉장고·재료·단위·칸별 잔량)
 ```
 
-| 테이블·뷰 | 내용 |
-|---|---|
-| `public.ingredients` | 공용 재료 목록 (읽기만). 인식 item_id → 재료 ID(`ingredient:milk`) 매핑에 씀 |
-| `kini_private.stock_event` | "오렌지 −1 (R,1)" 같은 변경 후보. `pending` → `confirmed` / `rejected` |
-| `kini_private.fridge_stock` | 실제 재고. 재료 1개 = 1행, `date_out` 이 NULL 이면 냉장고 안. 코드는 `user_note`(특이사항)만 수정 |
-| `kini_private.current_stock` | 냉장고·재료·칸별 1행 (`ingredient_name`, `slot`, `qty`, `nearest_expire`, `user_notes` …). 재고 0 인 재료는 없음 |
+| 테이블·뷰·함수 | 내용 | Vision 코드가 하는 일 |
+|---|---|---|
+| `public.ingredients` | 공용 재료 목록. 인식 item_id → 재료 ID(`ingredient:milk`) 매핑에 씀 | 읽기만 |
+| `kini_private.inventory_items` | 현재 보유 lot (수량·단위·소비기한·칸 `loc_x`/`loc_y`·`fridge_id`·`user_note` …) | 입고 lot INSERT(수량 0), `user_note` UPDATE. 잔량은 직접 고치지 않음 |
+| `kini_private.inventory_events` | 원장 (`request_key`·`payload_hash`·`event_type`·`source`·`status`·`items`) | 직접 쓰지 않음 (함수가 applied 로 INSERT) |
+| `kini_private.apply_inventory_event(...)` | 같은 요청 키면 기존 이벤트 반환, 내용이 다르면 거부, 없으면 applied INSERT | `source='vision'` 확정 이벤트만 |
+| `kini_private.current_stock` | 냉장고·재료·단위·칸별 1행 (`qty` 는 '개' 정수일 때만, 그 밖은 `total_quantity`+`unit`) | 읽기만 |
 
 | 파일 | 역할 |
 |---|---|
 | `db/pg_client.py` | 연결 2개: **reader**(읽기 전용: `read_only` + 서버 `default_transaction_read_only=on`) / **writer**(쓰기). 키워드 인자로 접속, `sslmode=require`, 접속·SQL 시간 제한 5초. 끊기면 다음 작업 때 다시 연결 |
-| `db/repository.py` | `create_events` · `confirm_event` · `reject_event` · `set_user_note` · `get_current_stock` · `get_pending_events` · `get_stock_items`. 고정 SQL 만 실행 (허용 목록 밖 SQL 은 거부) |
+| `db/repository.py` | `plan`(후보, 읽기만) · `apply_capture`/`apply_change`(확정 반영) · `set_user_note` · `get_current_stock` · `get_stock_items` · `get_events`. 고정 SQL 만 실행 (허용 목록 밖 SQL 은 거부) |
 | `db/ingredient_map.py` | 인식 item_id → `public.ingredients.id` 매핑 (대표코드 → 이름 순, 캐시, 자동 등록 없음) |
-| `supabase_sync.py` | main.py 창구: 백그라운드 전송, 대기열 `state/db_outbox.jsonl`, 확인 필요·재료 목록에 없음 알림 |
+| `supabase_sync.py` | main.py 창구: 백그라운드 전송, 대기열 `state/db_outbox.jsonl`, 확인 필요 기록 `state/vision_review.jsonl`, 알림 |
 | `tools/check_supabase.py` | 읽기 전용 점검 표 (DB 를 바꾸지 않음) |
 | `tools/flush_outbox.py` | 쌓인 대기열을 지금 다시 보냄 |
 
 ### 동작
-- 코드가 DB 에 쓰는 것은 **4가지뿐**입니다: `stock_event` INSERT, `fridge_stock.user_note` UPDATE, `confirm_stock_event()` / `reject_stock_event()` 호출. 재고 행은 함수만 만들고 꺼냅니다. DB 초기화 함수는 없습니다.
-- 같은 재료라도 **칸이 다르면 이벤트를 칸마다** 저장합니다. 칸은 **2×2**: `loc_x` `L`(왼쪽)·`R`(오른쪽) / `loc_y` `1`(위 칸)·`2`(아래 칸). 사진 속 상자 위치로 계산하고, 모르면 위치 없이(둘 다 NULL) 저장합니다. 예전 결과의 `C`(가운데)는 위치 없음 + 경고 로그.
-- **재료 ID 매핑**: ① `ingredients.details->>'대표코드'` = item_id ② `ingredients.name` = `config.ITEMS` 이름(또는 결과의 표시 이름). 못 찾으면 **DB 에 쓰지 않고** 로그와 창 상태줄에 `NOT IN INGREDIENTS …`("재료 목록에 없음")를 띄웁니다. `ingredients` 에 자동 등록하지 않습니다. `unknown` · `unknown_package` · `packaged_food` 는 어떤 경우에도 저장하지 않습니다.
-- 같은 냉장고·같은 `capture_id` 를 다시 보내도 이벤트를 다시 만들지 않습니다 (조회와 INSERT 를 한 트랜잭션에서). 이미 처리된 이벤트는 다시 확인·거절하지 않습니다.
-- **재고보다 많이 빼는 결과**(`stock mismatch`)는 재고를 바꾸지 않고 이벤트를 `pending` 으로 남깁니다. 창 상태줄에 `CHECK NEEDED: DB stock mismatch …`, 로그에 "확인 필요 (DB 재고 불일치)"가 뜹니다.
-- **영상 파일로 시험할 때**는 첫 촬영에서 DB 재고를 카메라가 본 before 개수에 맞춥니다 (`source='manual'` 이벤트를 만들고 바로 확인, `config.SUPABASE_BASELINE_ON_START`). `python main.py --reset-demo` 는 DB 를 바꾸지 않습니다 ("DB 초기화 함수 없음" 로그 + 재인식 트랙만 비움).
-- **위치 이동**(재인식에서 칸만 바뀐 경우)은 전용 함수가 없어 DB 에 쓰지 않고 `logs/reid.jsonl` 에만 남깁니다.
-- iPad 에서 확인하려면 `.env` 에 `SUPABASE_CONFIRM_MODE=ipad` → 이 프로그램은 pending 이벤트만 저장합니다.
-- **DB 가 안 될 때도 시연은 멈추지 않습니다.** 전송은 별도 스레드에서 순서대로 하고, 연결 오류면 `state/db_outbox.jsonl` 에 쌓아 로그에 "DB 저장 대기 중 N건"을 남깁니다. 다음 촬영 때 먼저 다시 보내거나 `python tools/flush_outbox.py` 로 바로 보냅니다. 인증·권한·설정 오류도 작업을 버리지 않고 대기열에 둡니다. 예전 형식 작업(`food_id`·capture 시절)은 보내지 않고 `state/db_outbox_legacy.jsonl` 로 옮깁니다.
+- 코드가 DB 에 쓰는 것은 **4가지뿐**입니다: ① `inventory_items` INSERT(입고 lot, 수량 0 — 같은 트랜잭션에서 ②가 수량을 넣음) ② `select kini_private.apply_inventory_event(...)`(`source='vision'`, applied) ③ `inventory_items.user_note` UPDATE ④ `fridges.latest_photo` UPDATE(원격 보기 사진 위치, 2026-12-10). pending 이벤트를 만들거나 원장·잔량을 UPDATE·DELETE 하지 않습니다. 프로그램은 DDL·권한 변경을 하지 않습니다 (④의 컬럼은 아래 마이그레이션으로 추가).
+- **단위는 '개'(`config.VISION_COUNT_UNIT`)만** 씁니다. 사진 속 개수를 g 사용량·소비·폐기로 바꾸지 않습니다. 입고 lot 의 중량은 `unknown`, 잔량이 0 이 된 lot 도 `date_out`·`out_reason` 을 정하지 않습니다(앱·사람이 판단).
+- **입고**: 재료·칸·소비기한이 같은 것끼리 새 lot 1개. 앱의 입고와 같은 순서(가구 행 잠금 → `hashtextextended(account_id,81202)` advisory lock → 요청 키 확인 → lot 0 생성 → 원장)입니다.
+- **출고**: 같은 가구·같은 냉장고(`SUPABASE_FRIDGE_ID`)의 '개' lot 에서만 뺍니다. 같은 칸 → 소비기한 빠른 것 → 먼저 들어온 것 순. 다른 냉장고·다른 가구 lot 은 고르지 않습니다.
+- **반영하지 않고 '확인 필요'로 남기는 경우** (아무것도 쓰지 않고 롤백): '개' 재고가 부족함, 그 재료가 g 등 다른 단위로만 있음, 같은 요청 키에 다른 내용(또는 미확정) 이벤트가 이미 있음, 읽은 뒤 잔량이 바뀜. 창 상태줄 `CHECK NEEDED: DB mismatch …`, 로그 "확인 필요", 분석 로그 경고, `state/vision_review.jsonl`(촬영 ID·재료·개수·칸·이유만, 사진·비밀값 없음)에 남습니다. 앱에서 재고를 고친 뒤 다음 촬영부터 정상 반영됩니다.
+- **재전송·중복 방지**: 요청 키 = UUIDv5(고정 namespace `6f1c7f0e-…`, `vision-ledger-v1|capture_id|action|재료|칸|소비기한`), `payload_hash` = 같은 내용의 SHA-256. 같은 촬영을 다시 보내도 원장에 한 번만 들어가고 빈 lot 도 다시 만들지 않습니다. 다른 촬영(다른 capture_id)은 다른 요청이므로, 같은 물건을 두 번 세지 않는 것은 before/after 비교가 맡습니다.
+- 칸은 **2×2**: `loc_x` `L`(왼쪽)·`R`(오른쪽) / `loc_y` **층 번호** `1`(아래 칸 = 1층)·`2`(위 칸 = 2층, 2026-12-10 변경 — 예전에는 위 칸 = 1). 사진 속 상자 위치로 계산하고, 모르면 둘 다 NULL. 예전 결과의 `C`(가운데)는 위치 없음 + 경고 로그.
+- **재료 ID 매핑**: ① `ingredients.details->>'대표코드'` = item_id ② `ingredients.name` = `config.ITEMS` 이름(또는 결과의 표시 이름). 못 찾으면 **DB 에 쓰지 않고** 로그와 창 상태줄에 `NOT IN INGREDIENTS …`를 띄웁니다. `ingredients` 에 자동 등록하지 않습니다. `unknown` · `unknown_package` · `packaged_food` 는 어떤 경우에도 저장하지 않습니다.
+- **예외 — 사용자가 Unknown 에 직접 입력한 이름 (2026-12-10, `SUPABASE_SAVE_USER_NAMED_ITEMS = True`)**: `user_*` 품목이 재료 목록에 없으면
+  `inventory_items` lot 을 **`ingredient_id` = NULL, `name` = 입력한 이름**(공백 정리, 160자까지)으로 넣고 같은 트랜잭션에서 `apply_inventory_event(stock_in, 'vision')`.
+  출고는 **같은 이름·`ingredient_id` 없는 lot** 에서만 뺍니다(`SQL_NAMED_LOTS_FOR_UPDATE`, 모자라면 아무것도 쓰지 않고 '확인 필요').
+  이벤트 항목에는 `ingredient_id: null` + `name` 이 들어가고, 요청 키는 재료 ID 대신 `name:<이름>` 으로 만듭니다(재료 ID 있는 변경의 키·해시는 예전과 같음).
+  `public.ingredients` 에는 쓰지 않으므로 허용된 쓰기 3가지(lot INSERT · `apply_inventory_event` · `user_note`)는 그대로입니다.
+  - 대상 아님: OCR 로 읽은 포장 이름(`pkg_*`), 재료 목록에서 같은 이름이 2개 이상(모호)인 경우 → 예전처럼 저장 안 함.
+  - 입력한 이름이 재료 목록에 이미 있으면(예: '우유') 예전처럼 그 재료 ID 로 저장합니다.
+  - 한계: 앱의 레시피 추천·영양 계산은 `ingredient_id` 로 재료 목록과 연결하므로 이 lot 은 **추천·영양에 쓰이지 않을 수 있습니다** (재고 목록 `current_stock` 에는 이름으로 보임).
+    첫 촬영 재고 비교(`count_stock`)도 재료 ID 있는 것만 봅니다.
+- **시작 재고**: 영상 파일로 시험할 때 첫 촬영의 before 개수와 DB '개' 재고가 다르면 **로그로만** 알립니다. 실제 가구 재고이므로 자동으로 맞추지 않습니다. `python main.py --reset-demo` 는 DB 를 바꾸지 않습니다.
+- **위치 이동**(재인식에서 칸만 바뀐 경우)은 DB 에 쓰지 않고 `logs/reid.jsonl` 에만 남깁니다.
+- `SUPABASE_CONFIRM_MODE=ipad` 이면 DB 에 쓰지 않고 후보를 `state/vision_review.jsonl` 에 남깁니다 (새 원장과 연결된 iPad 확인 화면은 아직 없음).
+- **DB 가 안 될 때도 시연은 멈추지 않습니다.** 전송은 별도 스레드에서 순서대로 하고, 연결 오류면 `state/db_outbox.jsonl` 에 쌓아 "DB 저장 대기 중 N건"을 남깁니다. 다음 촬영 때 먼저 다시 보내거나 `python tools/flush_outbox.py` 로 바로 보냅니다. 인증·권한·설정·스키마 오류도 작업을 버리지 않고 대기열에 둡니다. 예전 형식 작업(`v` 가 3 이 아닌 것: food_id·capture 시절, stock_event 시절)은 보내지 않고 `state/db_outbox_legacy.jsonl` 로 옮깁니다.
 - 촬영 사진과 `result.json` 은 로컬에만 둡니다. `UPLOAD_PHOTOS=true` 면 Storage 에 올리지만(supabase-py) 사진 경로를 DB 에 쓰지 않습니다. 원본 사진이 외부로 나가므로 팀 합의 후에만 켜세요.
+- **원격 보기 — 최근 내부 사진 (2026-12-10, `FRIDGE_PHOTO_ENABLED`, 기본 켬)**: 문이 닫혀 분석할 때마다(y/n 확인과 무관, r 다시 찍기 포함)
+  그 촬영의 원본 사진(`after.jpg`, 상자 그림 없음)을 Storage **비공개** 버킷 `fridge-photos` 의 `<냉장고 id>/<촬영 id>.jpg` 로 올리고
+  `kini_private.fridges.latest_photo` 에 `{bucket, path, capture_id, captured_at(UTC ISO)}` 를 적은 뒤 이전 사진은 지웁니다.
+  - 경로를 촬영마다 바꾸는 이유: 같은 경로에 덮어쓰면 화면·CDN 이 예전 사진을 보여 줄 수 있음
+  - 이미 더 최근 사진이 있으면(대기열에서 늦게 보낸 촬영) 바꾸지 않고 방금 올린 사진을 지웁니다
+  - 필요: `.env` 의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`(Storage 업로드), 마이그레이션
+    [20261210072407_kini_fridge_latest_photo.sql](../../deploy/lg-kini-greenfield/20261210072407_kini_fridge_latest_photo.sql) (LG_KINI 적용 완료).
+    키나 컬럼이 없으면 이 기능만 꺼지고(로그 1번) 재고 반영은 그대로입니다
+  - 앱(프론트) 연결: `kini_app` 은 기존 fridges 조회 권한·가구 정책으로 `latest_photo` 를 읽을 수 있습니다(수정 불가).
+    버킷이 비공개이므로 앱 **서버**가 Secret 키로 `path` 의 서명 URL(짧은 만료)을 만들어 화면에 주고, 브라우저에 키를 두지 않습니다.
+    `latest_photo` 가 NULL 이면 '아직 사진 없음', `captured_at` 으로 '몇 분 전 촬영'을 표시
+
+### Vision 재고 연동 계약(TBL-VISION-HANDOFF-001)과의 대응
+| 계약 | 이 구현 |
+|---|---|
+| 원시 후보로 `inventory_events` 를 INSERT 하지 않음, 미확정은 로컬에 | 후보는 로컬(대기열·`vision_review.jsonl`)에만. 반영 확인 뒤에만 원장 |
+| `source='vision'`, HTTP 의 `yolo` 와 구분 | SQL 에 `'vision'` 고정 |
+| YOLO 라벨 / 표준 `ingredient_id` / 실제 `inventory_item_id` 구분 | 라벨 → `public.ingredients` 매핑, 출고는 실제 lot id. 라벨은 `items[].detected_label` 에만 |
+| 개수를 g·소비/폐기로 자동 확정하지 않음 | '개' lot 만, 중량 unknown, `date_out`·`out_reason` 미기록 |
+| 같은 사건 = 같은 키, 다른 내용 = 충돌 | UUIDv5 요청 키 + `payload_hash`, 충돌은 '확인 필요' |
+| 신규 입고: lot 0 생성 + 같은 트랜잭션 stock_in, 재시도면 새 lot 없음 | 그대로 (요청 키 확인 후 lot 생성) |
+| 출고: lot 잠금·잔량 확인, 부분 실패 전체 롤백, 기존 잠금 순서 | 그대로 |
+| 기존 함수·트리거·RLS·요청 키 유일성 유지, 새 테이블·권한 우회 없음 | 그대로 (DDL·GRANT 없음) |
+| 큐에 사진·토큰·비밀번호 없음, 연결 실패는 제한 재시도, 구형 큐는 수동 대조 | 그대로 |
+
+**남은 차이 (사람이 결정·처리할 것)**
+- **신뢰된 서버 경유가 아님**: 계약의 정상 경로는 "Vision 후보 → 확인 UI/인증 서버 → 원장"이고 "Vision 에 DB 관리자 키를 넣지 않음"입니다. 이번 구현은 예전 방식(시연 PC 에서 Postgres 직접 연결, `DB_USER` 는 `postgres` 계정)을 유지했습니다. `kini_app` 역할에는 `inventory_items` UPDATE 권한이 없어 원장 트리거가 실패하므로 `SET ROLE` 로 낮출 수 없었습니다. 운영 전환 때는 서버 수신 어댑터(DEC-VISION-HANDOFF-002)나 전용 제한 역할이 필요합니다.
+- **자동 반영**: `needs_confirmation=false` 인 결과는 예전처럼 자동 반영합니다(시연 흐름). 불확실한 결과만 y/n 을 묻습니다.
+- **조리 차감과의 대조**(KPI-VISION-HANDOFF-009): Vision 은 '개' lot, 조리는 주로 g lot 을 차감하므로 같은 소비가 두 번 빠지는지는 자동 대조하지 않습니다.
 
 ### 설정 순서
 1. `pip install -r requirements.txt` (`psycopg[binary]` 포함)
@@ -367,16 +424,18 @@ supabase-py(Data API)는 DB 연동에 쓰지 않습니다. 예전 [`supabase/sch
    SUPABASE_FRIDGE_ID=<냉장고 uuid>
    SUPABASE_CONFIRM_MODE=local
    ```
-   - 스위치가 꺼져 있거나, 하나라도 비었거나 ID 가 uuid 형식이 아니면 **DB 연동을 끄고** 로그만 남긴 채 계속 동작합니다.
+   - 스위치가 꺼져 있거나, 하나라도 비었거나 ID 가 uuid 형식이 아니면 **DB 연동을 끄고** 로그만 남긴 채 계속 동작합니다. 냉장고가 그 가구의 것이 아니면 쓰기 전에 거부합니다.
    - **`.env` 는 공유·커밋·업로드하지 마세요** (`.gitignore` 에 들어 있음). `DB_PASSWORD` 는 전체 권한 계정의 패스워드입니다. 로그·오류에는 host:port 만 나오고 패스워드는 남기지 않습니다.
    - `SUPABASE_PUBLISHABLE_KEY` / `SUPABASE_SECRET_KEY` 는 DB 연동에 필요 없습니다 (사진 업로드를 켤 때만 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`).
-3. `python tools/check_supabase.py` → 읽기 전용 점검 표: 접속, 읽기 전용 여부, `stock_event`·`fridge_stock`·`current_stock` 조회, 두 함수 존재(`pg_proc` 로만 확인, 호출하지 않음), 가구·냉장고 ID, `config.ITEMS` 재료 매핑 성공·실패 목록. **DB 를 바꾸지 않습니다.**
+3. `python tools/check_supabase.py` → 읽기 전용 점검 표: 접속, 읽기 전용 여부, `inventory_items`·`inventory_events`·`current_stock` 조회, `apply_inventory_event` 서명과 `source='vision'` 허용(`pg_proc`·`pg_constraint` 로만 확인, 호출하지 않음), 가구·냉장고 ID, `config.ITEMS` 재료 매핑 성공·실패 목록. **DB 를 바꾸지 않습니다.**
 
-### 시험 (실제 DB 접속 없이)
+### 시험 (실제 DB 에 쓰지 않음)
 ```bash
 python -m pytest tests/test_db_repository.py tests/test_supabase_sync.py -q
 ```
-가짜 연결·커서(`tests/fake_pg.py`, kini_private 규칙 흉내)로 매핑, 2×2 위치·C 칸, 가구·냉장고 ID 누락, 특이사항 검증, 중복 방지, mismatch 롤백, 대기열·재전송·legacy 이동, 시작 재고 맞추기, 예외 분류, 패스워드 미노출, 허용 SQL 목록, 점검 도구가 쓰지 않는지를 확인합니다. `tests/conftest.py` 가 시험 중 실제 접속(`psycopg.connect`)을 막습니다.
+가짜 연결·커서(`tests/fake_pg.py`)가 실제 원장 규칙(요청 키·내용 해시, lot·단위·부호·잔량 검사, 외래키, 읽기 전용 거부, 롤백)을 흉내 냅니다. 입고 lot 0 → 원장, 재전송 시 한 번만, 칸·소비기한 순 출고, 다른 냉장고·가구 lot 제외, 재고 부족·g 단위만 있음·충돌 시 쓰지 않음, 거절은 쓰지 않음, 대기열·재전송·legacy 이동, 시작 재고는 비교만, 예외 분류, 패스워드 미노출, 허용 SQL 목록(쓰기 3종)을 확인합니다. `tests/conftest.py` 가 시험 중 실제 접속(`psycopg.connect`)을 막습니다.
+
+2026-12-08 에는 추가로 ① 실제 LG_KINI 에서 읽기 전용 연결로 모든 SQL 을 `EXPLAIN` 만 해 컬럼·타입을 확인했고(실행 없음), ② 실제 DB 의 함수·트리거·제약·뷰 정의를 읽기 전용으로 받아 로컬 임시 Postgres 에 복제한 뒤 이 코드로 입고·재전송·출고 순서·재고 부족·g 단위·충돌·특이사항·동시 출고 경합(하나만 성공, 음수 없음)·거절을 실행해 모두 기대대로인 것을 확인했습니다. **실제 LG_KINI 에 쓰는 시험은 하지 않았습니다.**
 
 ---
 
@@ -442,12 +501,76 @@ python -m pytest tests/test_db_repository.py tests/test_supabase_sync.py -q
 > (시험: 문이 열린 채 찍은 h265 영상에서 사람이 멈춘 순간 촬영됨). 이때 일부만 바뀐 결과가 먼저 반영되고, 다시 움직였다 멈추면 나머지가 이어서 반영됩니다.
 > 결과 사진에 손·열린 문이 보이면 '확인 필요'로 표시됩니다. 부족하면 `c` 키(또는 iPad 버튼) 수동 촬영을 함께 씁니다.
 
+**문 닫힘 트리거 = "학습한 문 닫힘 배경과 같은지 비교" (2026-12-08 결정 → 2026-12-10 구현, `closed_scene.py`)**
+카메라는 **문에 달려 내부를 바라봄** → 문이 열리면 카메라도 같이 돌아가 방(바깥)을 보므로, 닫힘 = "카메라가 학습한 내부 배경을 다시 보는 상태"입니다.
+움직임 정지만 보는 `motion` 방식은 "열린 채 정지"를 구분하지 못해 이 방식으로 바꿨습니다.
+
+- 12/8 에는 고정 구조물의 특징점(ORB/AKAZE) 정합으로 정했지만, 완성된 시연 냉장고 내부(흰 스티로폼 + LED)는 무늬가 거의 없어
+  특징점이 **ORB 29개·SIFT 4개**(12/10 실측, 1080×1920)뿐이라 정합이 불가능 → 같은 원칙을 **격자 칸별 색(Lab) 비교**로 구현했습니다.
+- 학습: 문을 닫은 **빈 냉장고**에서 `python tools/learn_closed_scene.py` (3초, 카메라 회전값 그대로) → `state/closed_scene.npz`(칸별 평균 색·허용 오차),
+  `closed_scene.jpg`(빈 냉장고 화면), `closed_scene.json`. 선반·조명·카메라 각도·회전을 바꾸면 다시 학습합니다 (화면 크기가 다르면 실행 시 안내 후 종료).
+  학습 때 **가운데 선반 블록(층을 나누는 스티로폼 사각형)의 위·아래 가장자리 위치**도 찾아 저장하고 로그에 y 범위를 보여 줍니다.
+  선반 정보가 없는 예전 학습 파일이면 `closed_scene.jpg` 에서 자동으로 찾습니다 ("다시 학습 권장" 표시).
+- 판정 (`CLOSED_*` 설정) — **0.9 는 고정 구조(가운데 선반 블록)에만 적용** (12/10 사용자 결정):
+  - **선반 일치율** = 가운데 선반 블록 띠 안의 칸 색(16×2 격자, 위아래 15% 여백 제외)이 학습 값 ± 허용 오차 안에 드는 비율.
+    매 프레임 학습 위치 ± 화면 높이 3% 안에서 가로 가장자리 쌍을 다시 찾고(가장자리 세기 ≥ 학습의 0.3배, 후보 3개씩, 띠 높이 ±25%),
+    색이 가장 잘 맞는 쌍을 씀 → 문을 닫을 때 카메라가 조금 흔들려도, 선반 바로 위 식재료 가장자리를 잘못 잡아도 맞는 띠를 고름.
+    식재료는 위·아래 칸에 놓이고 선반 블록 앞면은 거의 가려지지 않으므로 식재료가 많아도 1.0 에 가깝게 유지됨.
+  - 전체 배경 일치율(12×20 격자)은 **보조 조건(≥ 0.5)** 으로만 씀: 비교 기준은 ① 빈 냉장고 배경 ② 마지막 확정(`y`) 화면 중 높은 쪽,
+    화면 전체 밝기·색 차이(자동 노출·화이트밸런스)는 중앙값만큼 빼고 비교. 전체 < 0.5 면 선반 비교를 하지 않음(방을 볼 때 계산 절약).
+  - 닫힘 = **선반 일치율 ≥ 0.9** + 전체 ≥ 0.5 + 화면 멈춤 / 열림 = 전체 < 0.45 가 0.3초.
+    열림 → 닫힘이 **3초** 이어지면 **자동 촬영 1번** (12/10 사용자 지정 0.9·3초).
+  - 12/10 실측 (선반 방식): 실제 닫힘 촬영 3건 모두 선반 일치 **1.00** (선반 y 900~1044 / 898~1044 / 908~1034, 전체 일치는 0.85·0.82·0.97),
+    예전 방·책상·다른 스티로폼 상자 사진은 선반 최대 0.34 · 전체 ≤ 0.51. 프레임당 약 8 ms. 학습 선반 위치 y 898~1044.
+    (전체 일치율에 0.9 를 걸면 실제 촬영 3건 중 2건이 닫힘으로 안 잡혀서 이 방식으로 바꿈)
+  - 실행할 때 문이 닫혀 있으면(또는 열린 채 시작해 처음 닫히면) 그 화면을 **기준(before)** 으로만 저장하고 찍지 않습니다.
+  - 기준 화면과 거의 같으면(바뀐 픽셀 < 0.3%, 문만 열었다 닫은 경우) 분석을 생략합니다.
+- 12/10 실측: 학습 화면 일치율 1.00(카메라 4초 실시간도 1.00), 예전 방·책상 사진 0.00~0.01, 비슷한 다른 스티로폼 상자 내부 ≤ 0.51,
+  학습 화면에 귤·용기를 합성한 화면 0.81~0.96, 화이트밸런스·노출 변화 1.00. **선반 방식으로 실제 문 열고 닫기 시험은 아직** —
+  화면 둘째 줄의 "문 열림/닫힘 (선반 일치 0.xx · 전체 0.xx)" 로 확인. 빈 냉장고에서 다시 학습하면 선반 허용 오차를 여러 프레임으로 정함.
+- 보조안: 내부에 ArUco 마커를 붙이면 무늬 없는 내부에서도 위치 확인을 보강할 수 있습니다.
+
+**시험 모드 (카메라 기본)** — 인식한 식재료가 DB에 잘 추가·제거되는지 확인하는 용도입니다.
+카메라로 `python main.py` 를 실행하면 이 모드가 기본입니다 (예전 움직임 감지는 `--auto`, 영상 파일은 움직임 감지가 기본).
+맨 위에 단축키 안내, 둘째 줄에 지금 단계(문 상태·배경 일치율 / `VISION RUNNING` / 결과 확인), 셋째 줄에 최근 상태(반영함·거절함·DB 확인 필요 등)가 한글로 표시됩니다.
+화면은 카메라 화면 전체가 모니터 안에 들어가게 줄여 보여 줍니다 (세로 화면 가운데 정렬).
+
+```bash
+cd modules/vision
+python tools/learn_closed_scene.py          # (처음 1번 / 냉장고·카메라를 바꾼 뒤) 문 닫은 빈 냉장고에서 배경 학습
+python main.py                              # 카메라 0번 + 시험 모드, LG_KINI DB 연동(.env 설정 시)
+python main.py --rotate 90                  # 시작할 때 화면 회전 (없으면 state/camera_rotation.txt). 바꾸면 배경 다시 학습
+python tools/show_vision_ledger.py          # (다른 터미널) DB 에 찍힌 Vision 입출고·현재 재고 — 읽기 전용
+```
+
+| 키 | 동작 |
+|---|---|
+| (문을 열었다 닫음) | 학습한 배경으로 돌아와 3초 멈추면 자동 촬영 → 화면 고정, 기준 화면과 비교 분석 (`VISION RUNNING`) |
+| `y` | 객체 인식 정확함 → 재고·DB 반영, 이 화면이 다음 기준이 됨 |
+| `n` | 객체 인식 불확실함 → DB 미반영(거절), 기준 화면 유지 |
+| `r` | 다시 찍기: 지금 결과는 버리고(DB 미반영, 기준 화면 유지) 지금 화면을 바로 다시 촬영·분석. 결과가 없을 때도 지금 화면 촬영. 문이 닫혀 있을 때만, 분석 중에는 안 됨 |
+| `q` / `ESC` | 종료 |
+| (마우스) 결과 화면의 상자 클릭 | 입력 창: **이름 저장**(Enter, 한글 가능) → `user_labels.json`·재인식 갤러리에 기억 → 이름표를 적용해 같은 촬영을 다시 분석 / **물체 아님 (취소)**(Delete) → 그 상자만 결과에서 빼고 개수·추가·제거를 다시 계산 (다시 검출하지 않음) / 닫기(Esc) |
+
+- 12/10 변경: 단축키를 `y`·`n`·`q` 만 남김 (`c` 촬영·`r` 다시하기·`t` 회전·`b` 기준 화면 삭제). 결과를 `y`/`n` 으로 정하기 전에 문을 닫으면 촬영하지 않습니다 (먼저 `y`/`n`, 그다음 문을 다시 열었다 닫음).
+  같은 날 사용자 요청으로 `r` 을 **다시 찍기**로 되살림 (예전 `r` 은 결과만 버리고 `c` 로 다시 촬영 → 이제 버린 뒤 바로 지금 화면 촬영). 창 첫 줄의 "(문을 열었다 닫으면 자동 촬영)" 문구는 지움.
+- 결과는 `y`/`n` 을 누를 때 저장·DB 후보 기록됩니다.
+- **Unknown**: 결과 화면의 Unknown 상자에 "Unknown — **어떤 식재료인가요?**" 가 표시되고, 클릭하면 같은 질문의 입력 창이 뜹니다.
+- **Unknown 표시 기준 0.2** (2026-12-10): 글씨 우선 방식(기본) `OBJECT_MIN_CONF` 0.25 → 0.2, 이전 방식 `YOLO_UNKNOWN_CONF` 0.5 → 0.35 → 0.2,
+  새로 생기거나 사라진 Unknown 인정 `YOLO_UNKNOWN_CHANGE_MIN_CONF` 0.2 (일반 품목은 `YOLO_CHANGE_MIN_CONF` 0.35 그대로).
+  배경으로 판단한 상자(CLIP)는 여전히 버립니다. 약한 상자가 더 많이 Unknown 으로 보이므로 물체가 아니면 '물체 아님'으로 취소합니다.
+  글씨를 어느 상자에 줄지 고르는 기준은 `TEXT_OWNER_MIN_CONF` 0.25 로 따로 둬 예전과 같습니다.
+- **실시간 상자** (2026-12-08): 문이 닫혀 있을 때 실시간 화면에 지금 보이는 물체의 상자·이름(점수)을 그립니다. 분석 스레드가 쉬는 동안 `LIVE_DETECT_INTERVAL`(기본 0.5초, 0 이면 끔)마다 설정 묶음 `live`(글씨 인식 없음, 약 0.3초)로 검출하며 인식 기록 파일에는 남기지 않습니다. 참고용이며 재고 반영은 문 닫힘 촬영 → `y` 로만 합니다. 색: Unknown 빨강, 사용자 이름표 노랑, 그 외 초록.
+- **결과 화면 상자**: Unknown 빨강, 넣음 초록, 꺼냄 주황, 그대로 회색. 모든 상자를 클릭해 이름을 붙이거나 하나씩 '물체 아님'으로 취소할 수 있습니다. 취소한 상자는 before·after 양쪽과 트랙(냉장고 안 물체 목록)에서 함께 빠져 '꺼냄'으로 잘못 세지지 않고, 같은 촬영을 이름표로 다시 분석해도 다시 나오지 않습니다 (`result.json` 의 `dismissed_boxes`). 다음 촬영에는 영향을 주지 않습니다.
+- 이름 입력은 터미널이 아니라 Python 안의 작은 입력 창(tkinter)으로 받습니다. 예전에는 터미널 입력을 기다리는 동안 영상 창이 '응답 없음'이 됐습니다.
+
 ---
 
 ## 8. 액션캠 연결
 
 1. 액션캠을 **USB 웹캠 모드**로 설정하고 노트북에 연결합니다. (모델마다 메뉴 이름이 다름)
-2. `config.DEFAULT_SOURCE = "0"` 으로 바꾸거나 `python main.py --source 0` 실행. 노트북 내장 카메라가 잡히면 `1`, `2` 로 바꿉니다.
+2. `python main.py` 실행 — 기본 입력이 카메라 0번입니다 (`config.DEFAULT_SOURCE = "0"`, 2026-12-08부터). 노트북 내장 카메라가 잡히면 `--source 1`, `2` 로 바꿉니다.
+   카메라가 열리지 않으면 예전처럼 시험 영상으로 대신 재생하지 않고 오류 메시지를 내고 종료합니다. 영상 파일은 `--source <경로>` 로만 재생합니다.
 3. 액션캠의 **자동 전원 꺼짐·화면 꺼짐**을 끄고, **USB 전원을 꽂은 채 몇 시간 켜 두는 테스트**를 먼저 합니다.
 4. 가능하면 **노출·화이트밸런스를 고정**합니다. 자동이면 문을 열 때마다 밝기가 출렁여 감지가 흔들립니다.
 5. 프로그램은 시작 후 30프레임을 버리고(자동 노출 안정 대기) 기준 화면을 저장합니다.
@@ -486,6 +609,19 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 - 범용 검색어(`object`) 방식은 시연 영상에서 Unknown 을 만들지 못했습니다. 실제로 동작한 것은 '쪼개진 물체 묶기 + 사용자 이름표'입니다.
 - 사용자 이름표의 생김새 비교(CLIP)는 냉장고 배경이 비슷하면 다른 물체끼리도 유사도가 높게 나옵니다. 그래서 같은 자리일 때 주로 동작하고, 다른 칸으로 옮기면 다시 물어볼 수 있습니다. → 4-6 재인식(gallery)으로 보완. 단 **실제 용기를 돌려 찍은 사진으로는 아직 정확도를 재지 않았습니다.**
 - 칸(LOC) 경계는 화면을 같은 비율로 나눈 근사값입니다. 실제 부스 카메라 각도에서 `FRIDGE_FLOOR_SPLITS` 를 맞춰야 합니다.
+  (12/10 시연 냉장고: 경계 0.5 가 학습한 가운데 선반 블록 0.47~0.545 안에 있어 그대로 씀)
+- **칸당 1개 (`ONE_ITEM_PER_CELL = True`, 2026-12-10 시연 방식)**: L·R × 1·2층 4칸에 식재료를 하나씩 두므로 한 칸에 물체는 최대 1개로 봅니다.
+  한 칸에 상자가 여럿이면 사용자 이름표 > 포장 글씨 > 모델 라벨 > Unknown → 점수 → 크기 순으로 하나만 남기고,
+  같은 품목으로 나뉜 상자(한 팩이 위아래 2개로 잡힘)는 합친 영역을 씁니다. 탐지 직후와 재인식(트랙) 정리 뒤 두 번 적용합니다.
+  한 칸에 두 개 이상 두는 시험을 할 때는 False 로 바꾸세요.
+  칸 밖으로 크게 넘치는 상자(상자 넓이의 `CELL_FIT_MIN`=0.6 미만이 자기 칸 안)는 같은 칸에 칸 안에 맞는 상자가 있으면 집니다.
+- **선반·묶음 영역 상자 (`SCENE_BOX_*`, 2026-12-10)**: YOLOE 가 위 칸 전체·선반 전체를 'box' 같은 약한 상자로 잡는 경우가 있습니다.
+  ① 사진의 30% 이상을 덮고 점수 0.5 미만이거나 ② 자기보다 0.2 이상 점수가 높은 상자를 2개 이상 감싸면 '영역'으로 보고
+  물체·글씨 주인·포장 영역 어디에도 쓰지 않습니다 (분석 로그 결정: "선반·묶음 영역 (물체 아님)").
+  실측(capture-20261210-144326-683): 'box' 0.26 이 위 칸 전체를 잡아 연세두유 글씨를 가져가 상자가 화면 절반이 되고,
+  옆의 치이카와 통은 '포장 안 그림'으로 지워졌습니다.
+- **OCR 재사용 상자의 글씨 (2026-12-10)**: 최근 OCR 결과를 다시 쓰는 상자(cached)가 글씨의 주인이면 새 OCR 글씨를 그대로 버립니다.
+  예전에는 cached 상자를 빼고 주인을 골라, 그 글씨가 바깥의 큰 상자로 넘어갔습니다 (before 분석 뒤 after 분석에서만 생기던 오류).
 - 재고 DB 연동의 쓰기(이벤트 저장·확인·거절·특이사항)는 가짜 연결로 시험했고, 실제 LG_KINI 에서는 읽기 전용 점검(`tools/check_supabase.py`)과 SQL 실행 계획(EXPLAIN)으로만 확인했습니다 (2026-12-03). **실제 촬영 1회로 이벤트 저장·확인을 한 번 확인해야 합니다.** [확인 필요]
 - 인식 결과에는 소비기한이 없어 `expire_date` 가 비어 있습니다 (DB 설계 설명 9장).
 - OpenAI 엔진은 요청 형식까지만 검증했습니다 (크레딧 없음).
