@@ -340,9 +340,11 @@ def child(pipe, operation, args):
                 for table in tables:
                     db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
                 if enabled():
-                    from app.services.lg_kini_repository import Repository, recipe_source
-                    if recipe_source() == '10000recipe':
-                        release = Repository(db, None).release()
+                    from app.services.lg_kini_repository import recipe_source
+                    source = recipe_source()
+                    if source == '10000recipe':
+                        from app.services.lg_kini_catalog import LGPublicCatalog
+                        release = LGPublicCatalog().pointer(db, source)
                         if not release or not db.execute('SELECT 1 FROM public.recipes WHERE release_id=? LIMIT 1',
                                                         (release['release_id'],)).fetchone():
                             pipe.send((failure('recipe_catalog_unavailable'), 503))

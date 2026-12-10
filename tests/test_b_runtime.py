@@ -489,6 +489,39 @@ def test_feedback_disabled_preserves_existing_readiness(store, monkeypatch):
     assert client.put('/api/meal-records/201/participants/3/feedback', json={}).status_code == 404
 
 
+@pytest.mark.parametrize('has_recipe', [True, False])
+def test_manre_readiness_checks_public_release_without_a_household(monkeypatch, has_recipe):
+    from app import b_runtime
+    from app.services import recommendation_repository
+
+    monkeypatch.setenv('KINI_DB_CONTRACT', 'lg_kini_v2')
+    monkeypatch.setenv('KINI_RECIPE_SOURCE', '10000recipe')
+    monkeypatch.setattr(b_runtime, 'settings', lambda: ('rules-only', 'postgres', 12))
+    monkeypatch.setattr(b_runtime.logging, 'disable', lambda level: None)
+
+    def execute(query, params=()):
+        if 'FROM sources.active_data_releases' in query:
+            assert params == ('10000recipe',)
+            return SimpleNamespace(fetchone=lambda: {
+                'release_id': 'synthetic-release', 'cache_version': 1,
+                'rights_status': 'approved', 'status': 'published',
+            })
+        if 'FROM public.recipes WHERE release_id=' in query:
+            assert params == ('synthetic-release',)
+            return SimpleNamespace(fetchone=lambda: (1,) if has_recipe else None)
+        return SimpleNamespace(fetchone=lambda: None)
+
+    connection = SimpleNamespace(execute=execute, close=lambda: None)
+    monkeypatch.setattr(recommendation_repository, 'connect', lambda: connection)
+    replies = []
+    b_runtime.child(SimpleNamespace(send=replies.append, close=lambda: None), 'ready', ())
+    body, status = replies[0]
+    if has_recipe:
+        assert status == 200 and body['status'] == 'ready'
+    else:
+        assert status == 503 and body['ai_error_code'] == 'recipe_catalog_unavailable'
+
+
 def test_feedback_enabled_missing_schema_is_unready_without_ddl(store, monkeypatch):
     import sqlite3
     monkeypatch.setenv('KINI_B_MEAL_FEEDBACK_ENABLED', '1')

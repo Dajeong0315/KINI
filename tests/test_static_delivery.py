@@ -1,4 +1,5 @@
 import gzip
+import os
 import re
 
 from flask import Flask, url_for
@@ -29,3 +30,17 @@ def test_fingerprinted_static_assets_compress_and_keep_private_api_uncacheable(t
     assert client.get('/private').headers['Cache-Control'] == 'no-store'
     assert client.get('/static/app.js?v=wrong').headers['Cache-Control'] == 'public, max-age=0, must-revalidate'
     assert client.get(path, headers={'Accept-Encoding': 'identity'}).data == source
+
+    asset = tmp_path / 'app.js'
+    initial = asset.stat()
+    edited = source.replace(b'publicAsset', b'editedAsset')
+    asset.write_bytes(edited)
+    os.utime(asset, ns=(initial.st_atime_ns, initial.st_mtime_ns + 1_000_000_000))
+    assert asset.stat().st_size == initial.st_size
+    with app.test_request_context():
+        new_path = url_for('static', filename='app.js')
+    assert new_path != path
+    response = client.get(new_path, headers={'Accept-Encoding': 'gzip'})
+    assert 'immutable' in response.headers['Cache-Control']
+    assert gzip.decompress(response.data) == edited
+    assert client.get(path).headers['Cache-Control'] == 'public, max-age=0, must-revalidate'
