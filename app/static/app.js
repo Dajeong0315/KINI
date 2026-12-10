@@ -1,6 +1,85 @@
 /* Tablet screens. Network requests and writes live in api_client.js. */
 (() => {
   const $ = (q, r = document) => r.querySelector(q);
+  const query = new URLSearchParams(location.search);
+  if (query.get("voice_preview") === "1") {
+    const shell = $("#app-shell");
+    shell.dataset.device = document.documentElement.dataset.device = "mobile";
+    shell.classList.add("signed-in", "voice-reply-preview");
+    const heading = document.createElement("h1");
+    heading.textContent = "음성 응답 미리보기";
+    $("#main-content").replaceChildren(heading);
+    $(".wordmark").href = "/mobile";
+    document.querySelectorAll(".sidebar button[data-view-link]").forEach(control => { control.disabled = true; });
+    $("#voice-nav-reply-text").textContent = "달걀과 대파로 달걀볶음밥을 만들 수 있어요. 원하시면 조리 순서를 알려드릴게요.";
+    $("#voice-nav-reply").hidden = false;
+    return;
+  }
+  const setupPreview = query.get("setup");
+  if (setupPreview === "preview" || setupPreview === "member-preview") {
+    const shell = $("#app-shell");
+    const device = shell.dataset.device === "fridge" ? "fridge" : "mobile";
+    shell.dataset.device = document.documentElement.dataset.device = device;
+    shell.classList.add("family-setup-preview");
+    const path = `/${device}`;
+    $(".wordmark").href = path;
+    const main = $("#main-content");
+    const nav = document.createElement("nav");
+    nav.className = "family-setup-preview-nav";
+    nav.setAttribute("aria-label", "가족 설정 미리보기 선택");
+    for (const [value, label] of [["preview", "가입 후 첫 설정"], ["member-preview", "가족 구성원 추가"]]) {
+      const link = document.createElement("a");
+      link.href = `${path}?setup=${value}`;
+      link.textContent = label;
+      if (value === setupPreview) link.setAttribute("aria-current", "page");
+      nav.append(link);
+    }
+    const notice = document.createElement("p");
+    notice.className = "family-setup-preview-notice";
+    notice.textContent = "화면 미리보기 · 입력한 정보는 서버에 저장되지 않아요.";
+    const homeSettings = $("#home-settings");
+    const dialog = $("#scenario-dialog");
+    $("#dialog-close").onclick = () => dialog.close();
+    dialog.addEventListener("close", () => {
+      if (!dialog.open) $("#dialog-body").replaceChildren();
+    });
+
+    function openPreviewDialog(title, options) {
+      $("#dialog-title").textContent = title;
+      $("#dialog-body").replaceChildren(window.KiniFamilySetup.create({ preview: true, onCancel: () => dialog.close(), ...options }));
+      dialog.showModal();
+    }
+
+    function previewHome(household) {
+      shell.classList.add("family-setup-preview-home", "signed-in");
+      homeSettings.hidden = false;
+      homeSettings.onclick = () => openPreviewDialog("집 설정", { household, onHouseholdSave: saved => {
+        dialog.close();
+        previewHome(saved);
+      } });
+      $("#household-settings").onclick = () => openPreviewDialog("가족 구성원 추가", {});
+      const card = document.createElement("section");
+      card.className = "family-setup";
+      const heading = document.createElement("h1");
+      heading.className = "family-setup-heading";
+      heading.tabIndex = -1;
+      heading.textContent = household.name;
+      const appLink = document.createElement("a");
+      appLink.href = `${path}#home`;
+      appLink.textContent = "KINI 앱 열기";
+      card.append(heading, window.KiniFamilySetup.mealSummary(household.meal_times), appLink);
+      main.replaceChildren(notice, card);
+      heading.focus();
+    }
+
+    main.replaceChildren(nav, notice, window.KiniFamilySetup.create({
+      firstRun: setupPreview === "preview",
+      preview: true,
+      onCancel: () => location.reload(),
+      onHome: previewHome,
+    }));
+    return;
+  }
   const lgKini = $("#app-shell").dataset.dbLayout === "lg_kini";
   const api = KINIAPI.createClient({ lgKini });
   const { formatIngredientName } = KINIIngredientNames;
@@ -65,7 +144,6 @@
     needs_review: { title: "재료가 부족하거나 확인이 필요한 메뉴", empty: "재료가 부족하거나 확인이 필요한 메뉴가 없어요." },
   };
   const menuVoice = { capture: null, label: "", message: "", transcript: "" };
-  const query = new URLSearchParams(location.search);
   const sharedRecipeId = query.get('recipe');
   const showVoiceTranscript = query.get("voice_test") === "1";
   let showDemoLogin = query.get("demo_login") === "1";
@@ -2453,70 +2531,6 @@
     };
     openDialog("식재료 수정", form);
   }
-  function showQuantityPreview(item) {
-    const form=node('form'), output=node('div');
-    const quantity=field('사용량', {type:'number',value:0.5,min:0,max:1000000,step:'any'});
-    quantity.input.required=true;
-    const unit=field('사용 단위', {value:item.unit || '개',options:
-      ['개','팩','봉','통','병','모','장','알','줄기','g','kg','ml','L'].map(u=>[u,u])});
-    const estimate=checkbox('대략적인 사용량이에요');
-    estimate.input.checked=true;
-    const preparation=field('재료 상태', {value:'raw',options:[['raw','조리 전'],['cooked','조리된 상태'],['unknown','모름']]});
-    const cap=item.quantity_details?.package_capacity;
-    const capacity=field('제품 1개/팩 등의 실제 용량 (선택)', {type:'number',value:cap?.amount ?? '',min:0.001,max:1000000,step:'any'});
-    const capacityUnit=field('용량 단위', {value:cap?.unit || 'ml',options:['g','kg','ml','L'].map(u=>[u,u])});
-    const perUnit=field('어떤 포장/개수 1단위인가요?', {value:cap?.per_unit || '팩',options:['팩','봉','통','병','개','모','장','알'].map(u=>[u,u])});
-    const source=field('용량 확인 방법', {value:cap?.source || 'package_label',options:[['package_label','포장 표시 확인'],['user_measured','직접 측정']]});
-    const confirmed=checkbox('이 재고의 제품 용량을 확인했습니다');
-    const preview=button('환산·영양 확인',()=>{},'primary'); preview.type='submit';
-    const save=button('확인한 제품 용량 저장',async()=>{
-      try {
-        save.disabled=true;
-        await api.confirmCapacity(item.id,packageInput());
-        output.replaceChildren(note('이 재고의 제품 용량을 저장했어요. 보유량은 바뀌지 않았어요.'));
-      } catch(error) {output.replaceChildren(note(error.message));}
-      finally {save.disabled=false;}
-    });
-    if (item.capacity_storage_available===false) {
-      save.disabled=true;
-      save.textContent='제품 용량 저장 준비 중';
-      output.append(note('제품 용량 저장은 준비 중이에요. 확인한 용량을 입력하면 이번 환산에는 사용할 수 있어요.'));
-    }
-    function packageInput() {
-      if (!confirmed.input.checked || !capacity.input.value.trim() || Number(capacity.input.value)<=0)
-        throw Error('해당 제품의 용량을 입력하고 확인 표시를 해주세요.');
-      return {amount:Number(capacity.input.value),unit:capacityUnit.input.value,per_unit:perUnit.input.value,
-        source:source.input.value,confirmed:true};
-    }
-    form.append(quantity.wrap,unit.wrap,estimate.wrap,preparation.wrap,capacity.wrap,capacityUnit.wrap,perUnit.wrap,source.wrap,confirmed.wrap,preview,save);
-    form.onsubmit=async event=>{
-      event.preventDefault(); preview.disabled=true;
-      try {
-        if (!quantity.input.value.trim()) throw Error('사용량을 입력해 주세요.');
-        const body={quantity:Number(quantity.input.value),unit:unit.input.value,
-          input_status:estimate.input.checked?'USER_ESTIMATED':'EXACT',preparation_state:preparation.input.value};
-        const sameSavedCapacity=cap && Number(capacity.input.value)===cap.amount && capacityUnit.input.value===cap.unit &&
-          perUnit.input.value===cap.per_unit && source.input.value===cap.source;
-        if (capacity.input.value.trim() && !sameSavedCapacity) body.package_capacity=packageInput();
-        const result=await api.previewUsage(item.id,body), c=result.conversion;
-        output.replaceChildren(note(`입력한 사용량: ${displayNumber.format(c.original_quantity)}${c.original_unit}`));
-        if (c.quantity!=null) output.append(note(`${c.quantity_status==='EXACT'?'':'약 '}${ingredientAmount(c.quantity, c.unit)} · ${
-          {EXACT:'확인된 수량',USER_ESTIMATED:'사용자 추정량',SYSTEM_ESTIMATED:'일반 환산표 추정량'}[c.quantity_status]}`));
-        if (c.warning) output.append(note(c.warning));
-        for (const assumption of c.assumptions || []) output.append(note(assumption));
-        if (/^https:\/\//.test(c.source_reference || '')) {
-          const evidence=node('a','환산 기준 출처'); evidence.href=c.source_reference;
-          evidence.target='_blank'; evidence.rel='noopener noreferrer'; output.append(evidence);
-        }
-        output.append(note(result.message));
-        if (result.nutrition_status==='partially_available') output.append(note('자료가 없는 영양 항목은 계산 대기로 표시합니다.'));
-        nutrition(output,result.nutrition_per_usage,[...reportNutrients,['sugar_g','당류','g']]);
-        output.append(note('이 결과만으로 재고를 차감하거나 식사를 기록하지 않아요.'));
-      } catch(error) {output.replaceChildren(note(error.message));}
-      finally {preview.disabled=false;}
-    };
-    openDialog(`${formatIngredientName(item.name)} 사용량 환산`,form,output);
-  }
   function showStockQuestion() {
     const q = field("질문"), form = node("form"), answer = node("p", "", "data-note");
     const send = button("질문 보내기", () => {}, "primary");
@@ -2552,29 +2566,6 @@
       });
     };
     openDialog("식재료 추가", form);
-  }
-  function manualStockOut(item) {
-    const form = node("form");
-    const native = window.KINI_DB_CONTRACT === 'lg_kini_v2';
-    const unit = native ? item.unit : 'g';
-    const balance = native ? item.quantity : item.quantity_g;
-    const quantity = field(`출고 수량 (${unit})`, { type: "number", min: 0.000001, max: balance, step: "any" });
-    const confirmed = checkbox("출고할 식재료와 수량을 확인했어요");
-    const save = button("출고 확정", () => {}, "primary");
-    save.type = "submit";
-    quantity.input.required = confirmed.input.required = true;
-    form.append(quantity.wrap, confirmed.wrap, save);
-    form.onsubmit = (event) => {
-      event.preventDefault();
-      if (!form.reportValidity() || !confirmed.input.checked) return;
-      run(async () => {
-        await api.takeStockOut(item, Number(quantity.input.value), native ? unit : undefined);
-        closeDialog();
-        inventoryMessage = "출고를 반영했어요.";
-        await api.inventory();
-      });
-    };
-    openDialog(`${formatIngredientName(item.name)} 출고`, note(`현재 ${ingredientAmount(balance, unit, " ")}`), form);
   }
   function openVisionConfirmation(event, ingredient) {
     const draft = api.visionConfirmation(event.event_id);
@@ -2720,7 +2711,6 @@
         ["수정", () => inventoryEdit(item)],
         ["삭제", () => inventoryEdit(item, true)],
         ["영양 조회", () => showNutrition(item)],
-        ["사용량 환산", () => showQuantityPreview(item)],
       ];
       for (const [label, action] of lgKini ? [controls[2]] : controls) {
         const control = button(label, action, "text-button");
@@ -2729,9 +2719,6 @@
           control.disabled = busy || active() || s.session.role === "viewer";
         manage.append(control);
       }
-      if (item.ingredient_id && (window.KINI_DB_CONTRACT === 'lg_kini_v2' ? item.quantity > 0
-          : lgKini && item.unit === 'g' && item.quantity_g > 0))
-        manage.append(button("출고", () => manualStockOut(item), "text-button"));
       actions.append(manage);
       const cells = [name, category, quantity, storage, actions];
       cells.forEach((cell, i) => { cell.dataset.label = columns[i]; });
@@ -3784,16 +3771,10 @@
     if (history.has_more) pages.append(button("다음 기록", () => loadViewData(() => reloadReports(history.offset + 20))));
     root.append(pages);
   }
-  const activityLevels = {
-    sedentary: ["비활동적", "대부분 앉아서 지내고, 걷거나 운동하는 시간이 적어요."],
-    low_active: ["저활동적", "주로 앉아서 지내지만, 출퇴근이나 산책으로 꾸준히 걸어요."],
-    active: ["활동적", "평소 많이 걷거나 몸을 움직이는 시간이 길고, 운동도 꾸준히 해요."],
-    very_active: ["매우 활동적", "몸을 많이 쓰는 일을 하거나 강도 높은 훈련을 자주 해요."],
-    "": ["잘 모르겠어요", "평소 활동량을 정하기 어려울 때 고르세요."],
-  };
+  const { activityLevels, activityHint } = window.KiniFamilySetup;
   function activityField(selected) {
     const group = node("fieldset", undefined, "activity-field");
-    const hint = note("평소 일주일을 떠올려 보세요. 출퇴근, 집안일, 업무 중 움직임과 운동을 모두 포함해 주세요.");
+    const hint = note(activityHint);
     hint.id = `field-label-${++fieldId}`;
     group.setAttribute("aria-describedby", hint.id);
     group.append(node("legend", "평소 활동량 (선택)"), hint);
@@ -3961,17 +3942,38 @@
     return { form, save, values: profile.values };
   }
   function openMemberForm() {
+    if (window.KINI_DB_CONTRACT === "lg_kini_v2") {
+      openDialog("가족 구성원 추가", window.KiniFamilySetup.create({
+        onCancel: closeDialog,
+        onSave: addMember,
+        nutritionPreview: nutritionTargetPreview,
+      }));
+      return;
+    }
     const { form, values } = memberProfileForm("구성원 추가");
     form.onsubmit = e => {
       e.preventDefault();
-      run(async () => {
-        const member = await api.addMember(values());
-        familyMessage = `${member.name} 구성원을 추가했습니다.`;
-        closeDialog();
-        if (current === "report") await reloadReports();
-      });
+      addMember(values());
     };
     openDialog("가족 구성원 추가", form);
+  }
+  function openHouseholdSettings() {
+    openDialog("집 설정", window.KiniFamilySetup.create({
+      household: s.household,
+      onCancel: closeDialog,
+      onHouseholdSave: settings => run(async () => {
+        await api.saveHouseholdSettings(settings);
+        closeDialog();
+      }),
+    }));
+  }
+  function addMember(values) {
+    return run(async () => {
+      const member = await api.addMember(values);
+      familyMessage = `${member.name} 구성원을 추가했습니다.`;
+      closeDialog();
+      if (current === "report") await reloadReports();
+    });
   }
   function openMemberEdit(member) {
     const { form, save, values } = memberProfileForm("저장", member);
@@ -4200,6 +4202,9 @@
     const root = views.find(view => view.dataset.view === current);
     const section = root.dataset.parentView || current;
     shell.classList.toggle("signed-in", Boolean(s.session));
+    const homeSettings = $("#home-settings");
+    homeSettings.hidden = !s.session || window.KINI_DB_CONTRACT !== "lg_kini_v2";
+    homeSettings.disabled = busy || active() || s.session?.role === "viewer";
     history.replaceState(null, "", screenUrl(shell.dataset.device, current));
     document.title = `KINI · ${screenNames[section]}`;
     main.setAttribute("aria-label", screenNames[section]);
@@ -4282,6 +4287,7 @@
   window.addEventListener("pagehide", stopMenuVoice);
   const dialog = $("#scenario-dialog");
   $("#dialog-close").onclick = closeDialog;
+  $("#home-settings").onclick = openHouseholdSettings;
   $("#recipe-steps-close").onclick = () => $("#recipe-steps-dialog").close();
   dialog.addEventListener("cancel", event => {
     if (busy) event.preventDefault();

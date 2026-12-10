@@ -424,6 +424,35 @@ def http(db,monkeypatch):
     return client,headers
 
 
+def test_household_settings_save_and_restore_without_replacing_other_settings(http, db):
+    client, headers = http
+    path = f'/api/households/{ACCOUNT}'
+    existing = {'inventory_storage_classes': {'synthetic-lot': 'long_term'}}
+    db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?', (json.dumps(existing), ACCOUNT))
+    db.connection.commit()
+    before = client.get(path, headers=headers).json
+    assert before['name'] == 'Synthetic household'
+    assert before['meal_times'] == {}
+
+    meals = {'breakfast': {'enabled': True, 'time': '07:30'},
+             'lunch': {'enabled': False, 'time': None},
+             'dinner': {'enabled': True, 'time': '18:30'}}
+    setup = {'name': '  햇살네 집  ', 'meal_times': meals}
+    assert client.put(path + '/settings', json=setup).status_code == 401
+    assert client.put(f'/api/households/{OTHER}/settings', json=setup, headers=headers).status_code == 403
+    for invalid in ('24:00', '08:60', None):
+        wrong = {**setup, 'meal_times': {**meals, 'breakfast': {'enabled': True, 'time': invalid}}}
+        assert client.put(path + '/settings', json=wrong, headers=headers).status_code == 400
+    updated = client.put(path + '/settings', json=setup, headers=headers)
+    assert updated.status_code == 200
+    assert updated.json == {'name': '햇살네 집', 'meal_times': meals}
+    restored = client.get(path, headers=headers).json
+    assert restored['name'] == '햇살네 집' and restored['meal_times'] == meals
+    row = db.execute('SELECT household_name,settings FROM kini_private.accounts WHERE id=?', (ACCOUNT,)).fetchone()
+    assert row['household_name'] == 'Synthetic household'
+    assert json.loads(row['settings']) == {**existing, 'household_setup': updated.json}
+
+
 def test_manre_demo_flow_reads_a_shortlist_and_requires_cooking_confirmation(http, db, monkeypatch, tmp_path):
     client, headers = http
     monkeypatch.setenv('KINI_RECIPE_SOURCE', '10000recipe')
