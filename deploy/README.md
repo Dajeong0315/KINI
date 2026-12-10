@@ -1,5 +1,29 @@
 # API 서버 배포·점검·복구
 
+## OPS-MAIN-UI-PERF-LIVE-1210 · 최종 main 운영 전환 완료
+
+상위 OPS-MAIN-UI-PERF-1210·KPI-MAIN-UI-PERF-LIVE-1210. 작성/실제 확인 Codex(전다정 작업 지원), 2026-12-10. 사용자가 남은 작업 처리를 재지시해, 확보되지 않은 Storage 키에 의존하는 사진503 안내는 유지하고 최종main `a994caa424e379e184deac1e3ec12356e695d12d`의 UI/성능 코드를 운영에 전환했다. 아래 준비/설정 선택 대기는 당시 이력이며 현재 상태는 이 항목을 따른다.
+
+- 운영 current는 `/opt/kini-b/releases/main-20261210-a994caa`다. 후보/제한 DB gate·회귀·원자적 링크 전환/앱 재시작 뒤 live/ready200, PC·mobile·fridge200, 정적8파일 바이트 일치, 미인증401·음성시험404를 확인했다. 실제 인증조회16경로200·묶음/목록 동등성·gzip/no-store·잘못된토큰401·타가구403도 통과했다. 실제 로그인1회377.7ms는 장기 SLA 수치가 아니다.
+- **남은 제한:** `/api/fridges/latest-photos`는 서버의 SUPABASE_URL/SECRET_KEY 누락으로 기존503/code=fridge_photo_unavailable 안내를 유지한다. 사진 연결 성공으로 계산하지 않는다. DB사진/권한/메타데이터는 정상이다. 키 확보 후 [66번 ENV-FRIDGE-PHOTO-01](../docs/03_실행가이드/66_environment.md)에 따라 서버 전용 설정·별도 검수가 필요하다. 키/버킷 공개·권한 확대·대체 인증 우회는 하지 않았다.
+- 서버 자체 MagicDNS 이름 조회가 실패해 서버 HTTPS 검수에는 `curl --resolve`로 기존 Tailscale IP만 지정했다. TLS 인증서·호스트명 검증은 유지했고 시스템 DNS/네트워크 설정은 바꾸지 않았다. 실제 PC의 정상 DNS/HTTPS로 세 화면·live와 정적5파일의 배포artifact 해시 일치·미인증401을 따로 통과했다. 최초 PC 검사의 Git blob 대조는 CRLF/LF 차이로 실패했으며, Git archive artifact 원바이트 해시로 재검수했다.
+- 사후 Git파일2787개 해시를 다시 확인했고 기존 보호 파일·실효 환경 해시가 동일하다. SQLite3개(OpenAI/Tavily 원장·합성DB)는 일관 사본과 논리값이 같고 신규 유료호출은 없다. 앱 active/NRestarts0·약765MiB/Tasks13, 기존 두 모델 서비스 active다. 임시후보는 정지했고 후보용 `/run` 환경/읽기전용 hook을 제거했다. 운영 DB/권한·동의·모델/tier·예산·보관/예약 설정은 그대로다.
+- 복구: `/var/backups/kini-b/main-20261210-a994caa`에 이전release4a5f852·보호 설정·SQLite사본·manifest·검수 결과·배포 helper를 보존했다. `sudo python3 /var/backups/kini-b/main-20261210-a994caa/rollback.py`로 dry-run, `--apply`로 코드 링크/앱만 복귀한다. DB·원장·모델/기존 설정은 되돌리지 않는다. 이번 배포는 코드 전환이므로 과거 모델 전환용 activate_shared rollback을 사용하지 않는다.
+
+사람이 결정해야 할 것: 코드 운영 반영은 완료했다. **사진 연결을 완료하려면 기존 Storage 서버 전용 연결 정보의 안전한 제공/설정이 필요**하며 키는 채팅·커밋·프론트 설정에 넣지 않는다. 물리 기기 음성·실제AI·대규모 부하/장기 SLA는 이번 배포 검수 범위 밖이다.
+
+## OPS-MAIN-UI-PERF-1210 · 최종 main 운영 배포 검수
+
+상위 OPS-QUERY-PERF-FREE-1210, API-FRIDGE-PHOTO-01, NFR-001·003·007. 작성/검수 Codex(전다정 작업 지원), 2026-12-10. 사용자가 병합된 브랜치 정리와 최신main 기준 운영 배포를 승인했다. UI PR215와 성능 PR214를 포함한 `a994caa424e379e184deac1e3ec12356e695d12d`가 대상이다. 준비/후보 검수와 운영 전환은 구분한다.
+
+- **OPS-MAIN-UI-PERF-PREPARE:** 새 릴리스 `/opt/kini-b/releases/main-20261210-a994caa`, 복구본 `/var/backups/kini-b/main-20261210-a994caa`. 기존 current4a5f852·보호 설정/unit/drop-in·일관 SQLite 사본·실효 환경 해시를 보존했다. 원본/실제.env를 제외한 Git 추적2,787파일 전체SHA256과 delta SHA256 `5608467a049447f2130809965264521fc20bb4bcdac03ca301d1670625e9b7ca`를 대조했고 기존 불변venv/lock·pip check를 유지했다. 신규 패키지·DB DDL/DML·권한·모델/tier·예산 변경은 없다.
+- **OPS-MAIN-UI-PERF-CANDIDATE:** 임시 `kini-preflight-a994caa`/loopback5102는 기존 실행 환경을 보호된 `/run/kini-deploy-a994caa`에서 읽고 기존 startup hook으로 준비한다. 별도 sitecustomize는 후보에만 적용해 spawn 자식의 PostgreSQL 연결도 read_only=True로 강제한다. 운영 소스/venv/env에는 hook을 설치하지 않는다. User/Group kini-b·MemoryMax2GiB·TasksMax64·RuntimeMaxSec1200·기존 sandbox를 유지한다. 종료 시 임시unit을 정지한다.
+- **OPS-MAIN-UI-PERF-GATE:** 로컬 Python196·UI로직132·Chrome 합성8개, 서버Python145·DB gate·실제 로그인/조회·summary/보고서 묶음 동등성·gzip·401/403·화면/정적8파일 검수 통과. Chrome8개는 사진창390/1280·구매 제안·냉장고 사진 팝업·알림 묶음·추천 사진 배치이며 실제 운영 Storage 연결 검증과 구분한다. Aside 필수업데이트의 Windows 판별 오류로 저장소 Chrome/Playwright 검사를 사용했다.
+- **OPS-MAIN-UI-PERF-PHOTO:** 최초 후보의 `/api/fridges/latest-photos`는503이다. 기존 DB에는 해당 검수가구 냉장고1개·사진1개가 있고 형식/소유 범위가 정상이나, 운영 실효 환경에 SUPABASE_URL/SECRET_KEY가 없다. `/etc/kini-b`의 기존 보호 설정과 현재 제공된 로컬 환경에서도 확인되지 않았다. Vision PC의 키는 서버에 자동 전달되지 않는다. 키를 로그/채팅/프론트로 노출하거나 버킷을 공개하지 않는다. 원인은 [66번 ENV-FRIDGE-PHOTO-01](../docs/03_실행가이드/66_environment.md)의 준비 조건이다.
+- **OPS-MAIN-UI-PERF-ROLLBACK:** `sudo python3 /var/backups/kini-b/main-20261210-a994caa/rollback.py`는 기본 dry-run이다. `--apply`는 기존current로 코드만 복귀·앱 재시작·ready 확인을 수행한다. DB·예산 원장·모델/검사 서비스·기존 설정을 되돌리지 않는다. 현재 준비 단계에서 기존 운영은 유지됐다. 실제 전환과 HTTPS 사후 검증은 후속 기록을 따른다.
+
+사람이 결정해야 할 것: **[먼저 결정] Storage의 서버 전용 연결 설정을 준비해 전체 기능을 검수할지, 사진 조회의 기존503 안내를 유지하는 현재 main 배포를 허용할지**. 선택을 요청했고 응답 전 운영을 전환하지 않았다.
+
 ## OPS-QUERY-PERF-FREE-1210 · 무비용 후속 변경과 main 반영
 
 상위 API-QUERY-PERF-FREE-01~04, KPI-QUERY-PERF-FREE-1210. 작성/확인 Codex(전다정 작업 지원), 2026-12-10. 사용자는 추가 비용 없는 보완과 완료 후 커밋·push·main 반영을 승인했다. 이전 V2의 커밋 승인 대기 문구는 당시 이력이다. 대상 B API, 관리 앱/통합·배포 담당이며 운영 재배포 상태는 [확인 필요]다.
