@@ -19,13 +19,14 @@ def public_case(http,db,monkeypatch):
     facts=json.loads(FACTS.read_text(encoding='utf-8'))
     catalog=facts['catalog'];recipes=[facts['source'],facts['variant']]
     for row in catalog.values():
-        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+        db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',
             (row['id'],row['name'],row['category'],json.dumps(row['nutrition']),json.dumps(row.get('details',{})),row.get('storage_type','unknown')))
     release=next(catalog[i]['details']['release_id'] for i in facts['food_choice_ids'].values())
     db.execute('INSERT INTO sources.registry VALUES (?,?)',('mfds_raw_nutrition','approved'))
     db.execute('INSERT INTO sources.releases VALUES (?,?,?)',(release,'mfds_raw_nutrition','published'))
     db.execute('INSERT INTO sources.active_data_releases VALUES (?,?,?,?)',('mfds_raw_nutrition',release,1,'published'))
-    monkeypatch.setattr(Repository,'recipes',lambda repo:deepcopy(recipes))
+    monkeypatch.setattr(Repository,'recipes',lambda repo, *, ids=None:
+                        deepcopy([recipe for recipe in recipes if ids is None or recipe['id'] in ids]))
     # This isolated fixture contains the active raw-food release only.
     # The separate public.foods catalog adapter has its own integration tests.
     from app.services import lg_kini_external_nutrition

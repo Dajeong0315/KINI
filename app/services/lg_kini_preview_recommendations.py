@@ -11,7 +11,12 @@ from .postgres_repository import PostgresConnection
 
 
 class PreviewRepository(Repository):
-    def release(self, source="mfds_recipe"):
+    def release(self, source=None):
+        if source is None:
+            from .lg_kini_repository import recipe_source
+            source = recipe_source()
+        if source == '10000recipe':
+            return super().release(source)
         active = self.db.execute(
             """SELECT release_id,cache_version FROM sources.active_data_releases
                WHERE source_code=? AND release_status='published'""", (source,),

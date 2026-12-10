@@ -27,7 +27,8 @@ def isolated_accounts():
         assert db.execute("SELECT to_regnamespace('kini_private')").fetchone()[0] is None
         for role in ('anon', 'authenticated', 'service_role', 'kini_app'):
             db.execute(psycopg.sql.SQL('CREATE ROLE {} NOLOGIN').format(psycopg.sql.Identifier(role)))
-        for filename in ('20261203060210_kini_greenfield.sql', '20261203120000_kini_app_access.sql'):
+        for filename in ('20261203060210_kini_greenfield.sql', '20261203120000_kini_app_access.sql',
+                         '20261204080908_kini_ingredient_images.sql'):
             db.execute((root / 'deploy/lg-kini-greenfield' / filename).read_text(encoding='utf-8'))
         for index, account_id in enumerate(ids):
             db.execute('INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name,active) '

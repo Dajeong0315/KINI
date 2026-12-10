@@ -1,5 +1,5 @@
 """Read-only public catalog adapter for sources.* and JSON nutrition."""
-from .lg_kini_repository import Repository, recipe, nutrients, obj, number
+from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, PUBLIC_RECIPE_SOURCES, Repository, recipe, nutrients, obj, number, recipe_source
 from .public_catalog import ReadResult, PublicRecordMissing, _recipe_image_url
 from .recipe_ingredient_display import recipe_ingredient_display
 
@@ -27,12 +27,14 @@ class LGPublicCatalog:
             'external_id':external_id,'name':raw['name']}
         if kind=='recipe':
             from .lg_kini_cooking import missing_cooking_weights
-            r=recipe(raw,p['version']); basis=r['nutrition_basis']
+            r=recipe(raw,p['version'],p['source']); basis=r['nutrition_basis']
             item.update(servings=r['servings'],cook_time_minutes=r['cook_time_minutes'],
                 cook_time_status=r['cook_time_status'],ingredients_text=r['ingredients_text'],steps=r['steps'],
                 missing_cooking_weights=missing_cooking_weights(r['ingredients']),
                 nutrition={k:{'amount':v,'basis_amount':basis['amount'],'basis_unit':basis['unit']}
                     for k,v in r['nutrition'].items()},image_url=_recipe_image_url(r['image_url']))
+            if r.get('nutrition_status'):
+                item['nutrition_status']=r['nutrition_status']
             display = recipe_ingredient_display(obj(raw.get('cooking')))
             if display:
                 item['ingredients_display_text'] = display
@@ -47,9 +49,14 @@ class LGPublicCatalog:
         return ReadResult(item,'uncached','lg_kini_v2')
 
     def combination_recipe_rows(self,db):
-        p=self.pointer(db,'mfds_recipe')
+        p=self.pointer(db,recipe_source())
         if not p: return None,[]
-        rows=db.execute('SELECT id AS external_id,name,ingredients_text,cooking FROM public.recipes WHERE release_id=? ORDER BY id',(p['release_id'],))
+        query='SELECT id AS external_id,name,ingredients_text,cooking FROM public.recipes WHERE release_id=? ORDER BY id'
+        args=(p['release_id'],)
+        if p['source']=='10000recipe':
+            query+=' LIMIT ?'
+            args+=(MANRE_CANDIDATE_LIMIT,)
+        rows=db.execute(query,args)
         return p['release_id'],[{'external_id':r['external_id'],'name':r['name'],
             'ingredients_text':r['ingredients_text'] or obj(r['cooking']).get('재료원문','')} for r in rows]
 
@@ -67,14 +74,15 @@ class LGPublicCatalog:
 def family_context(db,recipe_id, *, draft=None):
     from .family_meals import NUTRIENTS,food_category
     from .lg_kini_cooking import cooking_ingredient_lines
-    catalog=LGPublicCatalog(); p=catalog.pointer(db,'mfds_recipe')
+    source=obj(draft.get('recipe_ref')).get('source') if draft else None
+    catalog=LGPublicCatalog(); p=catalog.pointer(db,source if source in PUBLIC_RECIPE_SOURCES else recipe_source())
     if not p: raise ValueError('공개 레시피 출처 확인 필요')
     raw=db.execute('SELECT * FROM public.recipes WHERE id=? AND release_id=?',(recipe_id,p['release_id'])).fetchone()
     if not raw: raise ValueError('선택한 레시피가 현재 공개 릴리스에 없습니다.')
-    r=recipe(raw,p['version']); basis=r['nutrition_basis']; values=dict.fromkeys(NUTRIENTS)
+    r=recipe(raw,p['version'],p['source']); basis=r['nutrition_basis']; values=dict.fromkeys(NUTRIENTS)
     if basis['unit']=='serving' and basis['amount']:
         values={k:(r['nutrition'][k]/basis['amount'] if r['nutrition'][k] is not None else None) for k in NUTRIENTS}
-    ingredient_rows={row['id']:dict(row) for row in db.execute('SELECT * FROM public.ingredients')}
+    ingredient_rows={row['id']:dict(row) for row in db.execute('SELECT id,name,nutrition FROM public.ingredients')}
     entries=[]; gaps=[]; tags=['allergen_label_confirmation_required']
     lines=cooking_ingredient_lines(draft) if draft else r['ingredients']
     servings=draft.get('planned_servings') if draft else r['servings']
@@ -104,4 +112,4 @@ def family_context(db,recipe_id, *, draft=None):
         'ingredients':[{k:e[k] for k in ('ingredient_code','public_title','category','grams_per_serving','numeric_change_supported')} for e in entries]},
         'ingredients':entries,'public_ingredient_terms':[e['public_title'] for e in entries],
         'calculation_gaps':sorted(set(gaps)),'tags':tags,'display_recipe_title':r['name'],
-        'provenance':{'source':'mfds_recipe','release_id':r['release_id'],'recipe_external_id':r['id'],'version':r['version']}}
+        'provenance':{'source':p['source'],'release_id':r['release_id'],'recipe_external_id':r['id'],'version':r['version']}}
