@@ -1687,6 +1687,7 @@
       loadReports,
       async purchaseSuggestions() {
         const epoch = sessionEpoch;
+        state.purchases = null;
         const result = await request('/api/purchase-suggestions', undefined, true);
         if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
         state.purchases = result;

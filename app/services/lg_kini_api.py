@@ -198,6 +198,15 @@ def scoped(fn):
     return wrapper
 
 
+@api.get('/api/purchase-suggestions')
+@scoped
+def purchase_suggestions(repo, account):
+    from .purchase_suggestions import lg_suggestions
+    if request.args:
+        return jsonify(error='구매 제안은 현재 가구의 최근 30일 기준으로 조회합니다.'), 400
+    return jsonify(lg_suggestions(repo))
+
+
 def session_response(account):
     token=signer().dumps({'account_id':uid(account['id']),'auth_version':account['auth_version']})
     response=jsonify(access_token=token,token_type='Bearer',expires_in=3600,

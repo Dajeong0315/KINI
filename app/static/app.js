@@ -745,13 +745,16 @@
 
     const purchases = panel(grid, "KINI 맞춤 구매 제안");
     purchases.classList.add("purchase-suggestions");
-    purchases.append(note("최근 30일 확정 출고 이력이 있고 등록된 잔량이 0g인 식재료를 사용 빈도순으로 제안해요."),
+    purchases.append(note("최근 30일 동안 자주 사용한 재료 중 다 떨어진 식재료를 제안해요."),
       button("구매 제안 확인", () => run(() => api.purchaseSuggestions())));
     if (s.purchases) {
+      purchases.append(note(`${s.purchases.start_date} ~ ${s.purchases.end_date} · 자주 사용한 재료순, 같으면 최근 사용순 · 최대 20개`));
       purchases.append(note(s.purchases.notice));
-      if (!s.purchases.items.length) purchases.append(connectionState("empty", "현재 기준에 해당하는 구매 제안이 없어요."));
+      if (!s.purchases.items.length) purchases.append(connectionState("empty", "최근 30일 사용 기록이 있고 다 떨어진 재료가 없어요. 잔량이 있거나 수량이 미확인인 재료는 제외해요."));
       for (const item of s.purchases.items) {
-        purchases.append(node("h3", formatIngredientName(item.name)), note(`확정 출고 ${item.use_count}회 · 최근 ${item.last_used_at.slice(0, 10)} · 잔량 0g`), note(item.reason));
+        const suggestion = node("article", undefined, "purchase-suggestion-item");
+        suggestion.append(node("h3", formatIngredientName(item.name)), note(`최근 30일 사용 ${item.use_count}회 · 최근 사용 ${item.last_used_at.slice(0, 10)} · 등록 잔량 ${item.current_quantity_g}g`), note(item.reason));
+        purchases.append(suggestion);
       }
     }
     recentMeals(root);

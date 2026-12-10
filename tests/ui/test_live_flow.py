@@ -80,6 +80,46 @@ def open_recommend(page, base, name='browser-owner', *, from_home=False, token=N
         request_recommend(page)
 
 
+@pytest.mark.parametrize('width', [390, 1440])
+def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_page, width):
+    from uuid import uuid4
+    from playwright.sync_api import expect
+    from app.services import inventory_events
+    from app.services.recommendation_repository import open_db
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': width, 'height': 900})
+    page.goto(base + '/mobile')
+    token = sign_in(page)
+    with closing(open_db()) as db:
+        lot = db.execute('''SELECT * FROM inventory_items WHERE household_id=1
+            AND quantity_g>0 ORDER BY id LIMIT 1''').fetchone()
+        name = db.execute('SELECT name FROM ingredients WHERE id=?', (lot['ingredient_id'],)).fetchone()['name']
+        event = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_out', detected_label=name))
+        inventory_events.confirm(db, token, event['event_id'], dict(ingredient_id=lot['ingredient_id'], inventory_item_id=lot['id'], quantity_g=lot['quantity_g']))
+    panel = page.locator('.purchase-suggestions')
+    check = panel.get_by_role('button', name='구매 제안 확인', exact=True)
+    with page.expect_response(lambda r: '/api/purchase-suggestions' in r.url) as result:
+        check.click()
+    assert result.value.status == 200
+    row = panel.locator('article').filter(has_text=name)
+    expect(row).to_contain_text('최근 30일 사용 1회')
+    expect(row).to_contain_text('등록 잔량 0g')
+    expect(panel).to_contain_text('외부 구매 연결·주문·결제는 제공하지 않습니다.')
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    with closing(open_db()) as db:
+        event = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_in', detected_label=name))
+        inventory_events.confirm(db, token, event['event_id'], dict(ingredient_id=lot['ingredient_id'], quantity_g=1))
+    check.click()
+    expect(row).to_have_count(0)
+    expect(panel).to_contain_text('다 떨어진 재료가 없어요')
+    page.route('**/api/purchase-suggestions', lambda route: route.fulfill(status=503, json={'error':'구매 제안 조회 실패. 다시 시도해 주세요.'}))
+    check.click()
+    expect(page.get_by_text('구매 제안 조회 실패. 다시 시도해 주세요.', exact=True)).to_be_visible()
+    expect(check).to_be_enabled()
+    expect(panel).not_to_contain_text('다 떨어진 재료가 없어요')
+
+
 def request_recommend(page):
     page.locator('.picker-actions .primary').click()
     page.locator('body[aria-busy=false]').wait_for()

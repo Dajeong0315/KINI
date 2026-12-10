@@ -411,3 +411,12 @@ API-PREP-02·04·06은 원본 레시피의 재료를 그대로 쓰는 경우 추
 **API-ADAPT-PRODUCT-20261209-01 · 공식 제품 참조 확장** — 상위 API-ADAPT-FOOD-01, FR-029-SUB-12~14. reviewed_food_references에 Hikari Red Miso 캐나다용500g과 Clearspring CS492 영국용4×15g의 공식 표시 정보를 추가했다. 원래18g당 영양표를100g으로 강제 바꾸지 않고 양수g기준을 허용한다. nutrition_reference에 nutrition_evidence·사용법usage·출처스냅샷 종류를 보존한다. Clearspring의 제조사15g+물200ml 사용법은 공개 모델 입력의 최대3개 source프레임에 요약해 전달하고, AI 조정 분량과 구분한다. 표시 소금13.8g에서 계산한 나트륨5520mg/100g은 EU1169/2011 Annex I.11의 salt=sodium×2.5에 따른 파생값이며 직접 측정값으로 표시하지 않는다. 레시피에서 제거할 원재료는 제품 확인/최종 성분 검사 대상으로 다시 요구하지 않아, 제거할 된장의 대두 때문에 대체 작성 자체가 막히지 않는다. 유지/추가할 제품은 모든 가족의 조건을 검사한다. 원본 레시피/업무DB 갱신은 없다.
 
 **API-ADAPT-PRODUCT-20261209-02 · 제품 형태 변경의 분량 출처** — 상위 API-ADAPT-PRODUCT-20261209-01, FR-029-SUB-12~14. 선택한 제품 참조가 있고 기존 재료명과 최종 식품명이 달라지면 같은 식자재ID·같은 g이더라도 `quantity_basis=ai_adjustment`, `quantity_status=ai_proposed`로 표시한다. 원본 된장1g을 농축 미소 수프1g으로 작성한 값은 AI가 요리 간을 위해 제안한 수치다. 제조사 표준1봉15g+뜨거운물 약200ml의 원문 수치를 준수한 완성 수프나 원본에 게시된 제품량으로 표현하지 않는다. 영양은 실제 선택 제품의100g기준에 최종1g을 곱해 계산하고 제조사 사용법/출처를 별도 보존한다. 검수 전용 메모리 연결은 공용 DB 등록·운영 연결 완료를 뜻하지 않는다.
+
+
+## API-PURCHASE-01 · 구매 제안 조회 · 2026-12-10
+
+상위: FR-PURCHASE-01~03, SCR-PURCHASE-01. 작성: Codex, 사용자 인터뷰 반영. `GET /api/purchase-suggestions`를 기존 정수형 저장소와 LG_KINI v2 UUID/JSON 저장소에 연결한다. Bearer 세션 인증 후 서버가 가구를 결정한다. 쿼리 인자는 받지 않는다(400); 미인증은 401, 다른 가구 요청은 403이다. 외부 호출·쓰기·스키마 변경은 없다.
+
+**AI-PURCHASE-01 · 상위 API-PURCHASE-01:** 규칙 계산이며 LLM을 호출하지 않는다. LG_KINI는 현재 가구의 `kini_private.inventory_events`에서 KST 30일의 applied stock_out/cooking을 읽고 음수 delta만 센다. 각 줄의 inventory_item_id를 같은 가구 lot와 연결하여 식자재 ID를 확인한다. 식자재 ID가 명시되어 있으면 lot와 일치해야 한다. 한 이벤트의 같은 재료는 한 번만 집계한다. 전체 lot 중 원단위 잔량이 양수 또는 미확인이면 소진으로 보지 않는다. 공개 식자재 카탈로그의 ID·이름을 사용하며 이름 유사도로 합치지 않는다. 기존 저장소는 applied stock_out와 inventory_event_changes의 양수 출고량을 이벤트별로 집계한다. 횟수·최근 시각·ID 순 최대 20개다.
+
+**API-PURCHASE-02 · 상위 API-PURCHASE-01:** 응답은 policy_version, window_days(30), start_date/end_date(KST 날짜), items, automatic_ordering(false), notice다. items는 ingredient_id(기존 저장소 정수/LG_KINI 문자열), name, use_count(이벤트 수), last_used_at(KST ISO 시각), current_quantity_g(0), suggested_purchase_quantity_g(null), reason을 가진다. 빈 결과도 동일 형태의 items=[]이며 오류를 빈 정상 결과로 바꾸지 않는다. 프론트는 매 조회 전 이전 결과를 비우고 세션 변경 후 늦게 도착한 결과를 폐기한다. 업체·상품·결제 관련 필드는 없다. API의 use_count와 집계 기준은 유지하되 사용자 화면·reason·notice에는 ‘자주 사용한 재료’와 ‘사용’ 표현을 사용한다.
