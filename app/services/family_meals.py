@@ -449,7 +449,8 @@ def adjustments(db, obj, inspector, planner):
     # base preparation. Adjusting amounts of its existing ingredients does not
     # invent a new ingredient combination. New substitutes still need repeated
     # DB/external co-use evidence in substitution_discovery.
-    existing_public_recipe=context['provenance'].get('source')=='mfds_recipe'
+    from .lg_kini_repository import PUBLIC_RECIPE_SOURCES
+    existing_public_recipe=context['provenance'].get('source') in PUBLIC_RECIPE_SOURCES
     support['existing_published_recipe']=existing_public_recipe
     if not support['supported'] and not existing_public_recipe:
         return {'status':'meal_combination_unverified','adjustments':[],'combination_support':support,

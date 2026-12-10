@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from typing import Annotated,Literal
 from werkzeug.security import check_password_hash
 
-from .lg_kini_repository import Repository, uid, obj, number, CONTRACT
+from .lg_kini_repository import Repository, uid, obj, number, recipe_source, CONTRACT, MANRE_CANDIDATE_LIMIT
 from .recommendation_models import RecommendationRequest, FamilyMealRequest, DiscoveryRequest, DiscoveryPreviewRequest
 from .recommendation_repository import open_db
 from .meal_reporting import kst_today
@@ -189,6 +189,9 @@ def scoped(fn):
             return jsonify(error='로그인 또는 접근 권한을 확인해 주세요.'),403
         except (ValueError,ValidationError,KeyError,TypeError) as exc:
             from .recipe_adaptation import AdaptationUnavailable
+            from .lg_kini_recommendations import RecipeCatalogUnavailable
+            if isinstance(exc, RecipeCatalogUnavailable):
+                return jsonify(error=str(exc),code='recipe_catalog_unavailable'),503
             if isinstance(exc, AdaptationUnavailable):
                 return jsonify(error=str(exc),code=exc.code),503 if exc.code.startswith(('ai_','privacy_')) or exc.code=='verification_budget_exhausted' else 400
             return jsonify(error='요청 항목과 조건을 확인해 주세요.'),400
@@ -616,19 +619,21 @@ def catalog(repo,account):
     if len(term)>100: raise ValueError()
     limit=min(100,max(1,int(request.args.get('limit',30))))
     offset=max(0,int(request.args.get('offset',0)))
-    rows=[r for r in repo.recipes() if term.casefold() in r['name'].casefold()]
+    rows,total,release=repo.recipe_page(term,limit,offset)
     return jsonify(items=[{**r,'external_id':r['id'],'source_external_id':r['external_id'],
         'estimated_cook_time_minutes':r['cook_time_minutes'] if r['cook_time_status']=='estimated' else None}
-        for r in rows[offset:offset+limit]],total=len(rows),release=repo.release(),offset=offset,limit=limit,has_more=offset+limit<len(rows))
+        for r in rows],total=total,release=release,offset=offset,limit=limit,has_more=offset+limit<total)
 
 
 @api.get('/api/data/catalog/recipes/<path:recipe_id>')
 @scoped
 def recipe_get(repo,account,recipe_id):
-    row=next((r for r in repo.recipes() if r['id']==recipe_id),None)
-    if not row: return jsonify(error='레시피를 찾지 못했습니다.'),404
     from .lg_kini_catalog import LGPublicCatalog
-    item=LGPublicCatalog().read(repo.db,'mfds_recipe','recipe',recipe_id).item
+    from .public_catalog import PublicRecordMissing
+    try:
+        item=LGPublicCatalog().read(repo.db,recipe_source(),'recipe',recipe_id).item
+    except PublicRecordMissing:
+        return jsonify(error='레시피를 찾지 못했습니다.'),404
     return jsonify(item=item,cooking_available=True)
 
 
@@ -826,7 +831,8 @@ def meal_save(repo,account):
         if item['quantity_type']=='ratio' and item['quantity']>1: raise ValueError()
     # Nutrition supplied by a browser is not trusted as a verified intake.
     # Recompute from the current release/recipe, or store explicit pending facts.
-    recipes={r['id']:r for r in repo.recipes()}
+    ids={ref for item in items if isinstance(ref:=obj(item.get('recipe_ref')).get('id'),str)}
+    recipes={r['id']:r for r in repo.recipes(ids=sorted(ids))}
     from .lg_kini_recommendations import reference,fiber_from_ingredients
     from .lg_kini_repository import WEEK_NUTRIENTS
     ingredient_rows=repo.ingredients()
@@ -838,7 +844,7 @@ def meal_save(repo,account):
         ref=obj(item.get('recipe_ref')); recipe=recipes.get(ref.get('id'))
         facts=dict.fromkeys(WEEK_NUTRIENTS)
         quantity=item['quantity']
-        if recipe and ref==reference(recipe):
+        if recipe and ref==reference(recipe) and recipe.get('nutrition_status') != 'estimated':
             basis=recipe['nutrition_basis']
             servings=quantity if item['quantity_type']=='servings' else quantity*recipe['servings'] if recipe['servings'] else None
             if servings is not None and basis['unit']=='serving' and basis['amount']:
@@ -891,12 +897,22 @@ def data_status(repo,account):
 @api.get('/api/data-releases')
 @scoped
 def releases(repo,account):
-    return jsonify(releases=[p for source in ('mfds_recipe','mfds_food_csv') if (p:=repo.release(source))])
+    return jsonify(releases=[p for source in (recipe_source(),'mfds_food_csv') if (p:=repo.release(source))])
 
 
 @api.get('/api/data-quality/summary')
 @scoped
 def quality(repo,account):
+    if recipe_source() == '10000recipe':
+        release = repo.release()
+        if not release:
+            return jsonify(recipes=0,estimated_cook_time_count=0,missing_cook_time_count=0,recipe_fiber_count=0)
+        row = repo.db.execute('''SELECT count(*) AS recipes,
+            count(*) FILTER (WHERE estimated_cook_time_minutes BETWEEN 1 AND 600) AS estimated_cook_time_count,
+            count(*) FILTER (WHERE COALESCE(estimated_cook_time_minutes,0) NOT BETWEEN 1 AND 600) AS missing_cook_time_count,
+            count(*) FILTER (WHERE COALESCE(nutrition->>'식이섬유_g',nutrition->>'fiber_g',nutrition->>'dietary_fiber_g') IS NOT NULL) AS recipe_fiber_count
+            FROM public.recipes WHERE release_id=?''', (release['release_id'],)).fetchone()
+        return jsonify(dict(row))
     recipes=repo.recipes()
     return jsonify(recipes=len(recipes),estimated_cook_time_count=sum(r['cook_time_status']=='estimated' for r in recipes),
         missing_cook_time_count=sum(r['cook_time_minutes'] is None for r in recipes),
@@ -926,7 +942,8 @@ def inventory_recipes(repo,account):
     stock_ids = available.keys() | unknown_weight
 
     ready, review = [], []
-    recipes = repo.recipes()
+    recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT, stock_ids=sorted(stock_ids), require_stock=True)
+               if recipe_source() == '10000recipe' else repo.recipes())
     for recipe in recipes:
         lines = []
         for line in recipe['ingredients']:
@@ -1054,7 +1071,7 @@ def event_reject(repo,account,event_id):
 @api.get('/api/recipes/<path:recipe_id>/instructions')
 @scoped
 def instructions(repo,account,recipe_id):
-    r=next((r for r in repo.recipes() if r['id']==recipe_id),None)
+    r=next(iter(repo.recipes(ids=[recipe_id])),None)
     if not r: raise ValueError()
     from .lg_kini_recommendations import reference
     ref=reference(r)
