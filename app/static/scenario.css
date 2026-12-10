@@ -687,14 +687,21 @@
 }
 .inventory-card:hover:not(:disabled) { border-color: var(--accent); background: var(--soft); }
 .inventory-popup-details {
-  grid-template-columns: minmax(0, 4.5rem) minmax(0, 1fr);
-  gap: 10px 14px;
-  align-items: start;
+  grid-template-columns: minmax(0, clamp(2.5rem, 12vw, 4.5rem)) minmax(0, 1fr);
+  gap: 10px clamp(8px, 2vw, 14px);
+  align-items: baseline;
   padding: 14px;
   border-radius: 12px;
   background: var(--soft);
 }
-.inventory-popup-storage { display: grid; justify-items: start; gap: 4px; }
+.inventory-popup-storage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.inventory-popup-storage > time { white-space: nowrap; }
+.inventory-popup-storage > .scenario-field { margin-inline: auto 10px; }
 .inventory-thumbnail {
   position: relative;
   display: grid;
