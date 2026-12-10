@@ -1,51 +1,57 @@
-"""인식 결과를 LG_KINI 고내 재고 DB(kini_private 스키마)에 반영 — main.py 가 쓰는 창구.
+"""인식 결과를 LG_KINI 재고 원장(kini_private.inventory_items + inventory_events)에 반영 — main.py 가 쓰는 창구.
 
 이 프로그램이 하는 일 (실제 DB 작업은 db/repository.py, 연결은 db/pg_client.py — Postgres 직접 연결)
-  1) 인식 결과가 나오면        kini_private.stock_event(pending) 재료·칸별 1행씩 저장 (capture_id 는 이벤트에만,
-                               result.json·사진은 로컬에만)
-  2) 재고에 반영하면(자동/y)    그 촬영의 pending 이벤트마다 kini_private.confirm_stock_event()
-     거절하면(n)               kini_private.reject_stock_event()
-     config.SUPABASE_CONFIRM_MODE = "ipad" 이면 2)는 하지 않고 iPad 확인을 기다림
-     재고보다 많이 빼는 결과(stock mismatch)는 재고를 바꾸지 않고 pending 으로 남김 → alerts 로 '확인 필요' 알림
-  3) (영상 파일 시험 등) 첫 촬영 때 DB 재고가 카메라가 본 before 와 다르면
-     source='manual' 이벤트로 맞춘 뒤 시작 (config.SUPABASE_BASELINE_ON_START). DB 초기화 함수는 없음
-  인식 품목은 public.ingredients 로 매핑해서 저장. 재료 목록에 없는 품목은 저장하지 않고 로그 + alerts('unmapped')
+  1) 인식 결과가 나오면      재료·칸별 변경 후보를 만들고(재료 매핑은 읽기만) 재료 목록에 없는 품목을 알림.
+                             DB 에는 아무것도 쓰지 않음 (원장은 미확정 후보를 받지 않음)
+  2) 재고에 반영하면(자동/y)  후보마다 kini_private.apply_inventory_event() 로 확정 이벤트(source='vision', 단위 '개')
+                             입고 = 새 lot(수량 0) + stock_in, 출고 = 같은 냉장고 '개' lot 에서 stock_out.
+                             잔량은 DB 트리거가 바꿈. 재고 부족·g 단위만 있음·요청 키 충돌은 쓰지 않고 '확인 필요' 알림
+                             + state/vision_review.jsonl 에 남김
+     거절하면(n)             DB 에 쓰지 않음
+     config.SUPABASE_CONFIRM_MODE = "ipad" 이면 2)는 하지 않고 후보를 state/vision_review.jsonl 에 남김
+  3) (영상 파일 시험 등) 첫 촬영 때 DB '개' 재고와 카메라 before 가 다르면 로그로만 알림 (자동으로 맞추지 않음)
+  인식 품목은 public.ingredients 로 매핑. 재료 목록에 없는 품목은 저장하지 않고 로그 + alerts('unmapped')
 
 DB 가 안 될 때도 시연은 멈추지 않음: 전송은 별도 스레드 1개에서 순서대로 하고, 연결 오류면
 state/db_outbox.jsonl 에 쌓았다가 다음 촬영 때(또는 tools/flush_outbox.py) 먼저 다시 보냄.
-모든 작업은 다시 보내도 결과가 같음 (같은 촬영의 이벤트는 한 번만, pending 이 아닌 이벤트는 건너뜀).
+모든 작업은 다시 보내도 결과가 같음 (같은 촬영·재료·칸 = 같은 요청 키 → 원장에 한 번만).
+예전 구조(stock_event) 작업은 보내지 않고 state/db_outbox_legacy.jsonl 로 옮김.
 """
 from __future__ import annotations
 
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
 import config
 from db.repository import DbError, Repository
 
-JOB_VERSION = 2                    # 대기열 작업 형식 (kini_private 구조). 이 값이 없는 작업은 예전 형식 → legacy 파일로
+JOB_VERSION = 3                    # 대기열 작업 형식 (3 = inventory 원장). 다른 값은 예전 형식 → legacy 파일로
 
 
 def baseline_capture_id(capture_id: str | None) -> str | None:
-    """시작 재고 맞추기 이벤트의 capture_id (재전송해도 두 번 만들지 않도록 고정값)."""
+    """시작 재고 비교 작업의 이름 (로그용)."""
     return f"{capture_id}:baseline" if capture_id else None
 
 
 class Worker:
     """작업 1개 실행 (모두 멱등)."""
 
-    def __init__(self, repo: Repository, log: Callable[[str], None], alert: Callable[[dict], None]) -> None:
+    def __init__(self, repo: Repository, log: Callable[[str], None], alert: Callable[[dict], None],
+                 review: Callable[[list[dict]], None], confirm_here: bool = True) -> None:
         self.repo = repo
         self.log = log
         self.alert = alert
+        self.review = review
+        self.confirm_here = confirm_here
         self._storage = None
 
     def _upload_photos(self, cid: str) -> None:
         """UPLOAD_PHOTOS 가 켜져 있으면 Storage 에 올림 (supabase-py). 경로는 DB 에 쓰지 않음.
-        실패해도 재고 이벤트 저장은 계속함 (로그만)."""
+        실패해도 재고 반영은 계속함 (로그만)."""
         if not config.UPLOAD_PHOTOS:
             return
         try:
@@ -58,105 +64,107 @@ class Worker:
                     self._storage.from_(config.SUPABASE_PHOTO_BUCKET).upload(
                         f"{cid}/{name}", f.read_bytes(), {"content-type": "image/jpeg", "upsert": "true"})
         except Exception as e:  # noqa: BLE001
-            self.log(f"DB: 사진 업로드 실패 ({cid}) — {type(e).__name__} (재고 이벤트 저장은 계속)")
+            self.log(f"DB: 사진 업로드 실패 ({cid}) — {type(e).__name__} (재고 반영은 계속)")
 
-    def baseline(self, before: dict, locations: dict, names: dict | None, capture_id: str | None) -> None:
-        """DB 재고를 카메라가 본 before 개수에 맞춤 (source='manual' 이벤트 → 바로 확인)."""
+    def baseline(self, before: dict, names: dict | None) -> None:
+        """DB '개' 재고와 카메라가 본 before 개수를 비교해 다른 품목을 로그로 알림 (읽기만).
+        inventory_items 는 앱과 같이 쓰는 실제 가구 재고이므로 자동으로 맞추지 않음."""
         names = names or {}
-        current: dict[str, int] = {}
-        for r in self.repo.get_current_stock():                     # 재료·칸별 → 재료별 합계
-            current[r["ingredient_id"]] = current.get(r["ingredient_id"], 0) + int(r["qty"])
-        # before 에는 0개인 품목도 들어 있음 (카메라가 '없다'고 본 품목 → DB 재고도 0 으로 맞춤)
-        want: dict[str, dict] = {}                                  # ingredient_id → {n, item_id, locations}
-        unmapped = []
+        current = self.repo.count_stock()
+        want: dict[str, int] = {}
         for k, n in before.items():
             if k in config.SUPABASE_EXCLUDE_LABELS:
                 continue
             m = self.repo.resolve(k, names.get(k))
-            if not m.ok:
-                if n:
-                    unmapped.append(f"{m.name or k}({k})")
-                continue
-            w = want.setdefault(m.ingredient_id, {"n": 0, "item_id": k, "locations": []})
-            w["n"] += int(n or 0)
-            w["locations"] += list(locations.get(k, []))
-        if unmapped:
-            self.log("DB: 시작 재고 맞추기 — 재료 목록에 없음(건너뜀): " + ", ".join(unmapped))
-        added, removed = [], []
-        for ing, w in want.items():                    # 인식 품목이 아닌 재료(앱에서 넣은 것 등)는 건드리지 않음
-            diff = w["n"] - current.get(ing, 0)
-            if diff == 0:
-                continue
-            (added if diff > 0 else removed).append(
-                {"item_id": w["item_id"], "name": names.get(w["item_id"]), "quantity": abs(diff),
-                 "locations": w["locations"] if diff > 0 else []})
-        if not added and not removed:
-            self.log("DB: DB 재고가 첫 before 사진과 같음 → 맞출 것 없음")
+            if m.ok:
+                want[m.ingredient_id] = want.get(m.ingredient_id, 0) + int(n or 0)
+        diff = [f"{ing} DB {current.get(ing, 0)} / 카메라 {n}" for ing, n in sorted(want.items())
+                if current.get(ing, 0) != n]
+        if not diff:
+            self.log(f"DB: '{config.VISION_COUNT_UNIT}' 재고가 첫 before 사진과 같음")
             return
-        events, _ = self.repo.create_events(capture_id, added, removed, source="manual", names=names)
-        self.log("DB: 시작 재고를 카메라(before)에 맞춤 — "
-                 + ", ".join(f"{r['ingredient_id']} {r['delta_qty']:+d}" for r in events))
-        for ev in events:
-            if ev.get("status", "pending") != "pending":
-                continue
-            res = self.repo.confirm_event(ev["event_id"])
-            if not res["ok"]:
-                self.log(f"DB: 시작 재고 맞추기 실패 {ev['ingredient_id']} {ev['delta_qty']:+d}: {res['reason']}")
+        self.log(f"DB: 시작 재고가 카메라(before)와 다름 — {', '.join(diff)}. 자동으로 맞추지 않음 "
+                 f"(앱에서 재고를 고치거나 그대로 진행. 없는 재고를 꺼내면 '확인 필요'로 남음)")
 
     def run(self, job: dict) -> None:
         if job["type"] == "baseline":
-            self.baseline(job["before"], job.get("locations", {}), job.get("names"), job.get("capture_id"))
+            self.baseline(job["before"], job.get("names"))
             return
         result = job["result"]
         cid = result["capture_id"]
-        if job.get("decision") is None:
+        decision = job.get("decision")
+        if decision is None:                                   # 인식 직후: 후보만 (DB 에 쓰지 않음)
             self._upload_photos(cid)
-        events, unmapped = self.repo.create_events(cid, result.get("added"), result.get("removed"))
-        if unmapped and job.get("decision") is None:
-            self.alert({"type": "unmapped", "capture_id": cid, "items": unmapped, "reason": "재료 목록에 없음"})
-        if not events and not unmapped:
-            self.log(f"DB: 재고 변화 없음 ({cid}) — 저장할 이벤트 없음")
-        if job.get("decision") and events:
-            for res in self.repo.decide_capture(cid, job["decision"]):
-                if not res["ok"] and res.get("needs_confirmation"):
-                    self.alert({"type": "mismatch", "capture_id": cid, **res})
+            changes, unmapped = self.repo.plan(cid, result.get("added"), result.get("removed"))
+            if unmapped:
+                self.alert({"type": "unmapped", "capture_id": cid, "items": unmapped, "reason": "재료 목록에 없음"})
+            if not changes:
+                self.log(f"DB: 재고 변화 없음 ({cid}) — 원장에 넣을 것 없음")
+            elif not self.confirm_here:
+                self.review([{**c, "reason": "iPad 확인 대기 — 새 원장과 연결된 확인 화면 없음 (DB 에 쓰지 않음)"}
+                             for c in changes])
+                self.log(f"DB: 후보 {len(changes)}건을 확인 대기로 남김 (state/{config.VISION_REVIEW_FILE.name})")
+            return
+        if decision == "reject":
+            self.log(f"DB: 결과 거절 ({cid}) — 원장에 쓰지 않음")
+            return
+        results, _ = self.repo.apply_capture(cid, result.get("added"), result.get("removed"))
+        bad = [r for r in results if not r["ok"]]
+        for r in bad:
+            self.alert({"type": r["kind"], **r})
+        if bad:
+            self.review(bad)
 
 
 class InventorySync:
     """main.py 에서 쓰는 창구. 호출은 바로 돌아오고 실제 전송은 백그라운드 스레드 1개에서 순서대로."""
 
     def __init__(self, log: Callable[[str], None] = print, repo: Repository | None = None,
-                 baseline: bool = False, outbox: Path | None = None) -> None:
+                 baseline: bool = False, outbox: Path | None = None, review_file: Path | None = None) -> None:
         from db import pg_client
         self.log = log
-        self.alerts: list[dict] = []                     # stock mismatch·재료 목록에 없음 (main 화면이 꺼내 감)
+        self.alerts: list[dict] = []                     # 확인 필요·재료 목록에 없음 (main 화면이 꺼내 감)
         self._alock = threading.Lock()
         problems = [] if repo is not None else (pg_client.write_gate_problems() + pg_client.connection_problems()
                                                  + pg_client.identity_problems())
         self.enabled = not problems
         if not self.enabled:
             log("DB 연동 끔 — .env 설정이 비었거나 잘못됨: " + ", ".join(problems)
-                + " (재고 DB 없이 계속 실행. 설정 방법: README 6장)")
+                + " (재고 DB 없이 계속 실행. 설정 방법: docs/02_기술문서/90_Vision_모듈_참조.md 6장)")
             return
         self.repo = repo or Repository(pg_client.Clients(), log)
         if repo is None:
-            log(f"DB 연동: LG_KINI Postgres {pg_client.describe_target()} (kini_private)")
-        self.worker = Worker(self.repo, log, self._alert)
+            log(f"DB 연동: LG_KINI Postgres {pg_client.describe_target()} (kini_private 재고 원장)")
         self.outbox = Path(outbox or config.SUPABASE_QUEUE_FILE)
+        self.review_file = Path(review_file or (self.outbox.with_name(config.VISION_REVIEW_FILE.name)
+                                                if outbox else config.VISION_REVIEW_FILE))
         self.legacy = self.outbox.with_name(Path(config.SUPABASE_LEGACY_QUEUE_FILE).name)
+        self.confirm_here = config.SUPABASE_CONFIRM_MODE != "ipad"
+        self.worker = Worker(self.repo, log, self._alert, self._review, self.confirm_here)
         self._move_legacy_jobs()
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.lock = threading.Lock()
         self.need_baseline = baseline
-        self.confirm_here = config.SUPABASE_CONFIRM_MODE != "ipad"
 
     def _alert(self, a: dict) -> None:
         with self._alock:
             self.alerts.append(a)
 
+    def _review(self, rows: list[dict]) -> None:
+        """사람이 확인할 후보 (촬영 ID·재료·개수·칸·이유만. 사진·토큰·비밀번호 없음)."""
+        keep = ("capture_id", "action", "ingredient_id", "name", "quantity", "delta_qty", "loc_x", "loc_y", "expires_on",
+                "labels", "kind", "reason", "request_key")
+        at = datetime.now().isoformat(timespec="seconds")
+        self.review_file.parent.mkdir(parents=True, exist_ok=True)
+        with self.review_file.open("a", encoding="utf-8") as fp:
+            for r in rows:
+                fp.write(json.dumps({"v": JOB_VERSION, "at": at, "fridge_id": str(self.repo.fridge_id),
+                                     "unit": config.VISION_COUNT_UNIT, **{k: r[k] for k in keep if k in r}},
+                                    ensure_ascii=False) + "\n")
+
     # -- 대기열 (state/db_outbox.jsonl) -----------------------------------
     def _move_legacy_jobs(self) -> None:
-        """예전 형식(food_id·capture 테이블 시절) 작업은 보내지 않고 legacy 파일로 옮김."""
+        """예전 형식(food_id·capture 테이블, stock_event 시절) 작업은 보내지 않고 legacy 파일로 옮김."""
         old_files = [Path(config.SUPABASE_OLD_QUEUE_FILE)]
         legacy, keep = [], []
         for job in self._load(self.outbox):
@@ -169,7 +177,7 @@ class InventorySync:
             return
         self._to_legacy(legacy)
         self._save(keep)
-        self.log(f"DB: 예전 형식 대기 작업 {len(legacy)}건은 새 DB 구조와 맞지 않아 보내지 않고 "
+        self.log(f"DB: 예전 형식 대기 작업 {len(legacy)}건은 지금 DB 구조(재고 원장)와 맞지 않아 보내지 않고 "
                  f"{self.legacy} 로 옮김 (필요하면 사람이 확인)")
 
     def _to_legacy(self, jobs: list[dict]) -> None:
@@ -241,7 +249,7 @@ class InventorySync:
 
     # -- main.py 가 부르는 함수 ------------------------------------------
     def record(self, result: dict):
-        """인식 결과가 나왔을 때: pending 이벤트 저장 (iPad 가 바로 볼 수 있게)."""
+        """인식 결과가 나왔을 때: 후보 확인(재료 매핑, 재료 목록에 없음 알림). DB 에 쓰지 않음."""
         if not self.enabled:
             return None
         jobs = []
@@ -249,14 +257,14 @@ class InventorySync:
             self.need_baseline = False
             before = result.get("before", {})
             jobs.append(self._job(type="baseline", capture_id=baseline_capture_id(result.get("capture_id")),
-                                  before=before, locations=result.get("before_locations", {}),
+                                  before=before,
                                   names={k: config.ITEMS[k]["name"] for k, n in before.items()
                                          if n and k in config.ITEMS}))
         jobs.append(self._job(type="capture", result=result, decision=None))
         return self._submit(jobs)
 
     def decide(self, result: dict, decision: str):
-        """재고에 반영(confirm) 또는 거절(reject)했을 때."""
+        """재고에 반영(confirm) → 원장에 확정 이벤트, 거절(reject) → DB 에 쓰지 않음."""
         if not self.enabled or not self.confirm_here:
             return None
         return self._submit([self._job(type="capture", result=result, decision=decision)])

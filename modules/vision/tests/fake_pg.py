@@ -1,12 +1,15 @@
 """가짜 Postgres 연결·커서 (실제 LG_KINI 에 접속하지 않음).
 
-kini_private 스키마 규칙을 흉내 냄:
-  - stock_event: (account_id, fridge_id) → fridges 외래키, ingredient_id → public.ingredients 외래키,
-    loc_x ∈ {L,R}, loc_y ∈ {1,2}, 둘 다 NULL 이거나 둘 다 값, delta_qty ≠ 0, expire_date 는 추가(+)만
-  - confirm_stock_event: 추가 = 재고 행 생성, 제거 = 같은 칸 우선 → 오래된 것부터, 부족하면 'stock mismatch' (전체 취소)
-    처리된 이벤트 → 'event % is already %', 없으면 'event % not found'
-  - reject_stock_event: pending 아니면 'event % is not pending'
-  - fridge_stock.user_note: NULL 또는 1~500자(공백만 불가)
+kini_private 재고 원장 규칙을 흉내 냄 (2026-12-08 실제 DB 를 읽기 전용으로 확인한 내용 기준):
+  - inventory_items: (account_id, fridge_id) → fridges 외래키, ingredient_id → public.ingredients 외래키,
+    ingredient_id NULL 허용 (재료 목록에 없는 사용자 입력 이름 lot, name 1~160자), loc_x ∈ {L,R}, loc_y ∈ {1,2}, 둘 다 NULL 이거나 둘 다 값, quantity ≥ 0, user_note NULL 또는 1~500자
+  - apply_inventory_event: 같은 (account_id, request_key) 가 있으면 내용(payload_hash)이 다르면
+    'request_key_payload_mismatch', applied 가 아니면 'request_already_pending_or_rejected', 같으면 그 id.
+    없으면 applied 로 INSERT → 검증 트리거(validate_private_row)
+  - 검증 트리거: 항목마다 id(uuid)·inventory_item_id·delta(숫자)·unit, 같은 가구의 lot, lot 단위와 같음,
+    stock_in 은 +, stock_out 은 −, applied 는 before = lot 잔량 · after = before + delta ≥ 0 → lot 잔량 = after
+    ('event_balance_mismatch' 등은 CheckViolation, 실제 DB 와 같은 SQLSTATE 23514)
+  - source ∈ {manual, vision, cooking, migration}, payload_hash 는 소문자 16진 64자리
   - 읽기 전용 연결에서 쓰기 → ReadOnlySqlTransaction
   - 트랜잭션 블록 안에서 예외 → 그 트랜잭션의 변경을 모두 되돌림 (연결은 계속 씀)
 SQL 은 db/repository.py 등의 고정 문자열과 '같은 문자열인지'로 구분 (모르는 SQL 이면 시험 실패).
@@ -15,10 +18,13 @@ from __future__ import annotations
 
 import copy
 import itertools
+import json
+import re
 import sys
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,67 +40,85 @@ from db import repository as R  # noqa: E402
 
 ACC = "33440d7e-0000-4000-8000-000000000001"       # 시험용 가짜 uuid (실제 LG_KINI 값 아님)
 FRIDGE = "f5dc893a-0000-4000-8000-000000000002"
-OTHER_FRIDGE = "f5dc893a-0000-4000-8000-000000000099"
+OTHER_FRIDGE = "f5dc893a-0000-4000-8000-000000000099"   # 같은 가구의 다른 냉장고
+OTHER_ACC = "880ad7d6-0000-4000-8000-000000000003"      # 다른 가구
+FOREIGN_FRIDGE = "ed825bff-0000-4000-8000-000000000004"  # 다른 가구의 냉장고
 
 DEFAULT_INGREDIENTS = [
-    # (id, name, 대표코드, 기본단위)
-    ("ingredient:apple", "사과", "apple", "개"),
-    ("ingredient:broccoli", "브로콜리", "broccoli", "개"),
-    ("ingredient:egg", "달걀", "egg", "개"),
-    ("ingredient:orange", "오렌지", "orange", "개"),
-    ("ingredient:watermelon", "수박", "watermelon", "개"),
-    ("ingredient:milk", "우유", None, "개"),          # 대표코드 없음 → 이름으로 매핑
-    ("ingredient:tofu", "두부", None, "모"),
-    ("ingredient:chicken", "닭고기", None, "g"),
-    ("ingredient:butter", "버터", None, "개"),
-    ("ingredient:grape", "포도", "grape", "송이"),
-    ("ingredient:juice", "주스", None, "병"),
-    ("ingredient:dup_a", "중복이름", None, "개"),      # 같은 이름 2개 → 매핑 실패 (모호)
-    ("ingredient:dup_b", "중복이름", None, "개"),
+    # (id, name, 대표코드)
+    ("ingredient:apple", "사과", "apple"),
+    ("ingredient:broccoli", "브로콜리", "broccoli"),
+    ("ingredient:egg", "달걀", "egg"),
+    ("ingredient:orange", "오렌지", "orange"),
+    ("ingredient:watermelon", "수박", "watermelon"),
+    ("ingredient:milk", "우유", None),          # 대표코드 없음 → 이름으로 매핑
+    ("ingredient:tofu", "두부", None),
+    ("ingredient:chicken", "닭고기", None),
+    ("ingredient:butter", "버터", None),
+    ("ingredient:grape", "포도", "grape"),
+    ("ingredient:juice", "주스", None),
+    ("ingredient:dup_a", "중복이름", None),      # 같은 이름 2개 → 매핑 실패 (모호)
+    ("ingredient:dup_b", "중복이름", None),
 ]
 
-WRITE_SQL = {R.SQL_INSERT_EVENTS, R.SQL_SET_NOTE, R.SQL_CONFIRM, R.SQL_REJECT}
+WRITE_SQL = set(R.WRITE_SQL)
+SOURCES = ("manual", "vision", "cooking", "migration")
+
+
+def _check(ok, message):
+    if not ok:
+        raise pe.CheckViolation(message)
 
 
 class FakeDB:
-    def __init__(self, ingredients=DEFAULT_INGREDIENTS, stock=None):
-        self.ingredients = [{"id": i, "name": n, "details": ({"대표코드": c} if c else {}) | {"기본단위": u},
-                             "category": "기타"} for i, n, c, u in ingredients]
-        self.fridges = {(ACC, FRIDGE): "시험 냉장고", (ACC, OTHER_FRIDGE): "다른 냉장고"}
-        self.stock_event: list[dict] = []
-        self.fridge_stock: list[dict] = []
-        self.ids = {"event": 1, "stock": 1}
+    def __init__(self, ingredients=DEFAULT_INGREDIENTS, lots=()):
+        """lots: [(ingredient_id, 수량, 단위, (loc_x, loc_y) 또는 None)] — 이 가구·이 냉장고."""
+        self.ingredients = [{"id": i, "name": n, "details": ({"대표코드": c} if c else {}), "category": "기타"}
+                            for i, n, c in ingredients]
+        self.accounts = {ACC, OTHER_ACC}
+        self.fridges = {(ACC, FRIDGE): "시험 냉장고", (ACC, OTHER_FRIDGE): "다른 냉장고",
+                        (OTHER_ACC, FOREIGN_FRIDGE): "남의 냉장고"}
+        self.items: list[dict] = []          # kini_private.inventory_items
+        self.events: list[dict] = []         # kini_private.inventory_events
         self.clock = itertools.count()
         self.down = False
         self.calls: list[tuple] = []          # (role, txn, sql, params)
         self.txn = 0
         self.connects = 0
-        for ing, n, loc in (stock or []):
-            for _ in range(n):
-                self._add_stock(ACC, FRIDGE, ing, *(loc or (None, None)), None)
+        for ing, q, unit, loc in lots:
+            self.add_lot(ing, q, unit, loc)
 
     # -- 상태 ----------------------------------------------------------------
     def snapshot(self):
-        return copy.deepcopy((self.stock_event, self.fridge_stock, self.ids))
+        return copy.deepcopy((self.items, self.events))
 
     def restore(self, snap):
-        self.stock_event, self.fridge_stock, self.ids = copy.deepcopy(snap)
+        self.items, self.events = copy.deepcopy(snap)
 
     def now(self):
-        return datetime(2026, 12, 3, 12, 0) + timedelta(seconds=next(self.clock))
+        return datetime(2026, 12, 8, 12, 0) + timedelta(seconds=next(self.clock))
 
-    def _add_stock(self, acc, fr, ing, x, y, exp):
-        self.fridge_stock.append({"stock_id": self.ids["stock"], "account_id": acc, "fridge_id": fr,
-                                  "ingredient_id": ing, "loc_x": x, "loc_y": y, "date_in": self.now(),
-                                  "date_out": None, "expire_date": exp, "out_reason": None, "user_note": None})
-        self.ids["stock"] += 1
+    def add_lot(self, ing, q, unit="개", loc=None, acc=ACC, fridge=FRIDGE, exp=None, received=None):
+        lot = {"id": str(uuid.uuid4()), "account_id": acc, "fridge_id": fridge, "ingredient_id": ing,
+               "name": (self.ingredient(ing) or {}).get("name", ing), "quantity": Decimal(str(q)), "unit": unit,
+               "weight_info": {"status": "unknown", "grams": None}, "expires_on": exp,
+               "received_at": received or self.now(), "loc_x": (loc or (None, None))[0],
+               "loc_y": (loc or (None, None))[1], "date_out": None, "out_reason": None, "user_note": None}
+        self.items.append(lot)
+        return lot["id"]
 
-    def qty(self, fridge=FRIDGE) -> dict:
-        out = {}
-        for s in self.fridge_stock:
-            if s["date_out"] is None and s["fridge_id"] == fridge:
-                out[s["ingredient_id"]] = out.get(s["ingredient_id"], 0) + 1
-        return out
+    def lot(self, lot_id):
+        return next(x for x in self.items if x["id"] == lot_id)
+
+    def qty(self, fridge=FRIDGE, unit="개", acc=ACC) -> dict:
+        """재료별 잔량 합계 (정수면 int)."""
+        out: dict = {}
+        for s in self.items:
+            if s["account_id"] == acc and s["fridge_id"] == fridge and s["unit"] == unit and s["date_out"] is None \
+                    and s["quantity"] > 0:
+                k = s["ingredient_id"] or f"name:{s['name']}"          # 재료 ID 없는 lot 은 이름으로
+                out[k] = out.get(k, Decimal(0)) + s["quantity"]
+        return {k: (int(v) if v == v.to_integral_value() else v) for k, v in out.items()}
 
     def sqls(self, role=None):
         return [c[2] for c in self.calls if role is None or c[0] == role]
@@ -105,134 +129,182 @@ class FakeDB:
     # -- SQL ---------------------------------------------------------------
     def execute(self, role, sql, params):
         p = tuple(str(v) if isinstance(v, uuid.UUID) else v for v in (params or ()))
-        if sql in (im.SQL_BY_CODE,):
+        if sql == im.SQL_BY_CODE:
             key, code = p
             return [{"id": x["id"]} for x in sorted(self.ingredients, key=lambda x: x["id"])
                     if x["details"].get(key) == code][:2], 0
         if sql == im.SQL_BY_NAME:
             return [{"id": x["id"]} for x in sorted(self.ingredients, key=lambda x: x["id"]) if x["name"] == p[0]][:2], 0
-        if sql == R.SQL_EVENTS_FOR_CAPTURE:
-            acc, fr, cid = p
-            return [self._ev_out(e) for e in self.stock_event
-                    if e["account_id"] == acc and e["fridge_id"] == fr and e["capture_id"] == cid], 0
-        if sql == R.SQL_INSERT_EVENTS:
-            return self._insert(*p), 0
-        if sql == R.SQL_EVENT_OWNED:
-            eid, acc, fr = p
-            return [{"status": e["status"]} for e in self.stock_event
-                    if e["event_id"] == eid and e["account_id"] == acc and e["fridge_id"] == fr], 0
-        if sql == R.SQL_CONFIRM:
-            return [{"confirm_stock_event": self._confirm(p[0])}], 1
-        if sql == R.SQL_REJECT:
-            self._reject(p[0])
-            return [{"reject_stock_event": None}], 1
+        if sql == R.SQL_FRIDGE_OWNED or sql == cs.SQL_FRIDGE:
+            name = self.fridges.get((p[0], p[1]))
+            return ([{"name": name}] if name else []), 0
+        if sql == R.SQL_LOCK_ACCOUNT:
+            return ([{"id": p[0]}] if p[0] in self.accounts else []), 0
+        if sql == R.SQL_LOCK_LEDGER:
+            return [{"pg_advisory_xact_lock": None}], 0
+        if sql == R.SQL_PRIOR_EVENT:
+            acc, key = p
+            return [{k: e[k] for k in ("id", "payload_hash", "event_type", "source", "status")}
+                    for e in self.events if e["account_id"] == acc and e["request_key"] == key], 0
+        if sql == R.SQL_INGREDIENT_NAME:
+            i = self.ingredient(p[0])
+            return ([{"name": i["name"]}] if i else []), 0
+        if sql == R.SQL_INSERT_LOT:
+            return [{"id": self._insert_lot(*p)}], 1
+        if sql == R.SQL_LOTS_FOR_UPDATE:
+            acc, fr, ing, unit, x, y = p
+            rows = [s for s in self.items if s["account_id"] == acc and s["fridge_id"] == fr
+                    and s["ingredient_id"] == ing and s["unit"] == unit and s["date_out"] is None and s["quantity"] > 0]
+            rows.sort(key=lambda s: (not (s["loc_x"] == x and s["loc_y"] == y), s["expires_on"] is None,
+                                     s["expires_on"] or date.max, s["received_at"] is None,
+                                     s["received_at"] or datetime.max, s["id"]))
+            return [{k: s[k] for k in ("id", "quantity", "unit", "loc_x", "loc_y", "expires_on")} for s in rows], 0
+        if sql == R.SQL_NAMED_LOTS_FOR_UPDATE:
+            acc, fr, name, unit, x, y = p
+            rows = [s for s in self.items if s["account_id"] == acc and s["fridge_id"] == fr
+                    and s["ingredient_id"] is None and s["name"] == name and s["unit"] == unit
+                    and s["date_out"] is None and s["quantity"] > 0]
+            rows.sort(key=lambda s: (not (s["loc_x"] == x and s["loc_y"] == y), s["expires_on"] is None,
+                                     s["expires_on"] or date.max, s["received_at"] is None,
+                                     s["received_at"] or datetime.max, s["id"]))
+            return [{k: s[k] for k in ("id", "quantity", "unit", "loc_x", "loc_y", "expires_on")} for s in rows], 0
+        if sql in (R.SQL_LOT_UNITS, R.SQL_NAMED_LOT_UNITS):
+            acc, fr, key = p
+            named = sql == R.SQL_NAMED_LOT_UNITS
+            sums: dict = {}
+            for s in self.items:
+                hit = (s["ingredient_id"] is None and s["name"] == key) if named else s["ingredient_id"] == key
+                if s["account_id"] == acc and s["fridge_id"] == fr and hit \
+                        and s["date_out"] is None and s["quantity"] > 0:
+                    sums[s["unit"]] = sums.get(s["unit"], Decimal(0)) + s["quantity"]
+            return [{"unit": u, "quantity": q} for u, q in sorted(sums.items())], 0
+        if sql == R.SQL_APPLY:
+            return [{"event_id": self._apply(*p)}], 1
         if sql == R.SQL_SET_NOTE:
-            note, sid, fr = p
-            if note is not None and not 1 <= len(note.strip()) <= 500:
-                raise pe.CheckViolation('new row for relation "fridge_stock" violates check constraint '
-                                        '"fridge_stock_user_note_check"')
+            note, lid, acc, fr = p
             n = 0
-            for s in self.fridge_stock:
-                if s["stock_id"] == sid and s["fridge_id"] == fr and s["date_out"] is None:
+            for s in self.items:
+                if s["id"] == lid and s["account_id"] == acc and s["fridge_id"] == fr and s["date_out"] is None:
+                    _check(note is None or 1 <= len(note.strip()) <= 500, "inventory_merge_note")
                     s["user_note"] = note
                     n += 1
             return [], n
-        if sql in (R.SQL_CURRENT_STOCK, cs.SQL_PROBE["kini_private.current_stock"]):
-            rows = self._current(p[-1] if sql != R.SQL_CURRENT_STOCK else p[1])
-            return (rows if sql == R.SQL_CURRENT_STOCK else [{"n": len(rows)}]), 0
-        if sql == R.SQL_PENDING_EVENTS:
-            acc, fr = p
-            return [self._ev_out(e) | {"capture_id": e["capture_id"], "created_at": e["created_at"]}
-                    for e in self.stock_event if e["fridge_id"] == fr and e["account_id"] == acc
-                    and e["status"] == "pending"], 0
+        if sql == R.SQL_EVENTS_FOR_CAPTURE:
+            acc, want = p
+            cid = json.loads(want)[0]["capture_id"]
+            return [copy.deepcopy({k: e[k] for k in ("id", "event_type", "source", "status", "items",
+                                                       "created_at", "applied_at")})
+                    for e in self.events if e["account_id"] == acc and e["source"] == "vision"
+                    and any(i.get("capture_id") == cid for i in e["items"])], 0
+        if sql == R.SQL_CURRENT_STOCK:
+            return self._current(*p), 0
         if sql == R.SQL_STOCK_ITEMS:
             acc, fr = p
-            return [{k: s[k] for k in ("stock_id", "ingredient_id", "loc_x", "loc_y", "date_in", "expire_date", "user_note")}
-                    for s in self.fridge_stock if s["fridge_id"] == fr and s["date_out"] is None], 0
+            return [{k: s[k] for k in ("id", "ingredient_id", "name", "quantity", "unit", "loc_x", "loc_y",
+                                       "received_at", "expires_on", "user_note")}
+                    for s in self.items if s["account_id"] == acc and s["fridge_id"] == fr
+                    and s["date_out"] is None and s["quantity"] > 0], 0
         # 점검 도구 (tools/check_supabase.py)
         if sql == cs.SQL_READ_ONLY:
             return [{"transaction_read_only": "on" if role == "reader" else "off"}], 0
-        if sql == cs.SQL_PROBE["kini_private.stock_event"]:
-            return [{"n": sum(e["fridge_id"] == p[0] for e in self.stock_event)}], 0
-        if sql == cs.SQL_PROBE["kini_private.fridge_stock"]:
-            return [{"n": sum(s["fridge_id"] == p[0] and s["date_out"] is None for s in self.fridge_stock)}], 0
+        if sql == cs.SQL_PROBE["kini_private.inventory_items"]:
+            return [{"n": sum(s["fridge_id"] == p[0] and s["date_out"] is None and s["quantity"] > 0
+                              for s in self.items)}], 0
+        if sql == cs.SQL_PROBE["kini_private.inventory_events"]:
+            accs = {a for a, f in self.fridges if f == p[0]}
+            return [{"n": sum(e["account_id"] in accs and e["source"] == "vision" for e in self.events)}], 0
+        if sql == cs.SQL_PROBE["kini_private.current_stock"]:
+            accs = [a for a, f in self.fridges if f == p[0]]
+            return [{"n": sum(len(self._current(a, p[0])) for a in accs)}], 0
         if sql == cs.SQL_FUNCTIONS:
-            have = {"confirm_stock_event": ("p_event_id bigint", "integer"), "reject_stock_event": ("p_event_id bigint", "void")}
+            have = {"apply_inventory_event": ("p_account uuid, p_request uuid, p_hash text, p_type text, "
+                                              "p_source text, p_cooking uuid, p_items jsonb", "uuid")}
             return [{"name": k, "args": a, "result": r} for k, (a, r) in have.items() if k in p[0]], 0
-        if sql == cs.SQL_FRIDGE:
-            name = self.fridges.get((p[0], p[1]))
-            return ([{"name": name}] if name else []), 0
+        if sql == cs.SQL_SOURCE_CHECK:
+            return [{"def": "CHECK ((source = ANY (ARRAY['manual'::text, 'vision'::text, 'cooking'::text, "
+                            "'migration'::text])))"}], 0
         if sql == cs.SQL_FRIDGE_ANY:
             return [{"n": sum(f == p[0] for _, f in self.fridges)}], 0
         raise AssertionError(f"알 수 없는 SQL: {sql[:80]}")
 
-    @staticmethod
-    def _ev_out(e):
-        return {k: e[k] for k in ("event_id", "ingredient_id", "delta_qty", "loc_x", "loc_y", "expire_date", "source", "status")}
-
-    def _insert(self, acc, fr, cid, source, ings, deltas, xs, ys, exps):
+    # -- 쓰기 규칙 -----------------------------------------------------------
+    def _insert_lot(self, acc, fr, ing, name, unit, exp, x, y):
         if (acc, fr) not in self.fridges:
-            raise pe.ForeignKeyViolation('insert or update on table "stock_event" violates foreign key constraint '
-                                         '"stock_event_fridge_fkey"')
+            raise pe.ForeignKeyViolation('insert or update on table "inventory_items" violates foreign key '
+                                         'constraint "inventory_items_account_id_fridge_id_fkey"')
+        if ing is not None and self.ingredient(ing) is None:            # NULL 은 외래키 검사 안 함 (Postgres 와 같음)
+            raise pe.ForeignKeyViolation('violates foreign key constraint "inventory_items_ingredient_id_fkey"')
+        _check(isinstance(name, str) and 1 <= len(name.strip()) <= 160, "inventory_items_name_check")
+        _check((x is None) == (y is None), "inventory_merge_loc_pair")
+        _check(x is None or x in ("L", "R"), "inventory_merge_loc_x")
+        _check(y is None or y in (1, 2), "inventory_merge_loc_y")
+        lot = {"id": str(uuid.uuid4()), "account_id": acc, "fridge_id": fr, "ingredient_id": ing, "name": name,
+               "quantity": Decimal(0), "unit": unit, "weight_info": {"status": "unknown", "grams": None},
+               "expires_on": date.fromisoformat(exp) if exp else None, "received_at": self.now(),
+               "loc_x": x, "loc_y": y, "date_out": None, "out_reason": None, "user_note": None}
+        self.items.append(lot)
+        return lot["id"]
+
+    def _apply(self, acc, key, digest, etype, items):
+        items = json.loads(json.dumps(getattr(items, "obj", items)))      # Jsonb → JSON (Decimal 이면 여기서 실패)
+        prior = next((e for e in self.events if e["account_id"] == acc and e["request_key"] == key), None)
+        if prior is not None:
+            if prior["payload_hash"] != digest:
+                raise pe.InvalidParameterValue("request_key_payload_mismatch")
+            if prior["status"] != "applied":
+                raise pe.InvalidParameterValue("request_already_pending_or_rejected")
+            return prior["id"]
+        _check(re.fullmatch(r"[0-9a-f]{64}", digest or ""), "inventory_events_payload_hash_check")
+        _check(etype in ("stock_in", "stock_out", "adjust", "cooking", "restore"), "inventory_events_event_type_check")
+        _check(isinstance(items, list) and items, "inventory_events_items_check")
+        ids, line_ids = [], []
+        for v in items:
+            _check(isinstance(v, dict) and isinstance(v.get("id"), str) and isinstance(v.get("inventory_item_id"), str)
+                   and isinstance(v.get("delta"), (int, float)) and isinstance(v.get("unit"), str),
+                   "invalid_inventory_event_item")
+            uuid.UUID(v["id"])
+            _check(v["id"] not in line_ids, "duplicate_inventory_event_line")
+            line_ids.append(v["id"])
+            _check(v["inventory_item_id"] not in ids, "duplicate_stock_in_event")
+            ids.append(v["inventory_item_id"])
+            stock = next((s for s in self.items if s["account_id"] == acc and s["id"] == v["inventory_item_id"]), None)
+            _check(stock is not None, "event_stock_account_mismatch")
+            _check(v["unit"] == stock["unit"], "event_stock_unit_mismatch")
+            d = Decimal(str(v["delta"]))
+            _check(etype not in ("stock_in", "restore") or d > 0, "incoming_delta_must_be_positive")
+            _check(etype not in ("stock_out", "cooking") or d < 0, "outgoing_delta_must_be_negative")
+            _check(isinstance(v.get("before"), (int, float)) and isinstance(v.get("after"), (int, float)),
+                   "event_balance_mismatch")
+            b, a = Decimal(str(v["before"])), Decimal(str(v["after"]))
+            _check(b >= 0 and a >= 0 and a == b + d and stock["quantity"] == b, "event_balance_mismatch")
+            stock["quantity"] = a
+        ev = {"id": str(uuid.uuid4()), "account_id": acc, "request_key": key, "payload_hash": digest,
+              "event_type": etype, "source": "vision", "status": "applied", "cooking_session_id": None,
+              "items": items, "created_at": self.now(), "applied_at": self.now()}
+        _check(ev["source"] in SOURCES, "inventory_events_source_check")
+        self.events.append(ev)
+        return ev["id"]
+
+    def _current(self, acc, fr):
+        groups: dict = {}
+        for s in self.items:
+            if s["account_id"] == acc and s["fridge_id"] == fr and s["date_out"] is None and s["quantity"] > 0:
+                nm = None if s["ingredient_id"] else s["name"]          # 재료 ID 없는 lot 은 이름별로
+                groups.setdefault((s["ingredient_id"], nm, s["unit"], s["loc_x"], s["loc_y"]), []).append(s)
         out = []
-        for ing, d, x, y, exp in zip(ings, deltas, xs, ys, exps):
-            if self.ingredient(ing) is None:
-                raise pe.ForeignKeyViolation('violates foreign key constraint "stock_event_ingredient_id_fkey"')
-            if d == 0 or (x is None) != (y is None) or (x is not None and x not in ("L", "R")) \
-                    or (y is not None and y not in (1, 2)) or (exp is not None and d < 0) \
-                    or source not in ("vision", "manual"):
-                raise pe.CheckViolation('new row for relation "stock_event" violates check constraint')
-            e = {"event_id": self.ids["event"], "account_id": acc, "fridge_id": fr, "capture_id": cid,
-                 "ingredient_id": ing, "delta_qty": d, "loc_x": x, "loc_y": y, "expire_date": exp,
-                 "source": source, "status": "pending", "created_at": self.now(), "decided_at": None}
-            self.ids["event"] += 1
-            self.stock_event.append(e)
-            out.append(self._ev_out(e))
-        return out
-
-    def _confirm(self, eid):
-        e = next((x for x in self.stock_event if x["event_id"] == eid), None)
-        if e is None:
-            raise pe.RaiseException(f"event {eid} not found")
-        if e["status"] != "pending":
-            raise pe.RaiseException(f"event {eid} is already {e['status']}")
-        if e["delta_qty"] > 0:
-            for _ in range(e["delta_qty"]):
-                self._add_stock(e["account_id"], e["fridge_id"], e["ingredient_id"], e["loc_x"], e["loc_y"], e["expire_date"])
-            moved = e["delta_qty"]
-        else:
-            n = -e["delta_qty"]
-            have = sorted((s for s in self.fridge_stock if s["fridge_id"] == e["fridge_id"]
-                           and s["ingredient_id"] == e["ingredient_id"] and s["date_out"] is None),
-                          key=lambda s: (not (s["loc_x"] == e["loc_x"] and s["loc_y"] == e["loc_y"]), s["date_in"], s["stock_id"]))
-            for s in have[:n]:
-                s["date_out"], s["out_reason"] = self.now(), "consumed"
-            moved = min(n, len(have))
-            if moved < n:
-                raise pe.RaiseException(f"stock mismatch: {e['ingredient_id']} has {moved} in fridge, tried to remove {n}")
-        e["status"], e["decided_at"] = "confirmed", self.now()
-        return moved
-
-    def _reject(self, eid):
-        e = next((x for x in self.stock_event if x["event_id"] == eid and x["status"] == "pending"), None)
-        if e is None:
-            raise pe.RaiseException(f"event {eid} is not pending")
-        e["status"], e["decided_at"] = "rejected", self.now()
-
-    def _current(self, fr):
-        groups = {}
-        for s in self.fridge_stock:
-            if s["date_out"] is None and s["fridge_id"] == fr:
-                groups.setdefault((s["ingredient_id"], s["loc_x"], s["loc_y"]), []).append(s)
-        out = []
-        for (ing, x, y), ss in sorted(groups.items(), key=lambda kv: (kv[0][0], str(kv[0][1]), str(kv[0][2]))):
-            i = self.ingredient(ing)
+        for (ing, _, unit, x, y), ss in sorted(groups.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "",
+                                                                                 kv[0][2], str(kv[0][3]),
+                                                                                 str(kv[0][4]))):
+            i = self.ingredient(ing) or {"name": ss[0]["name"], "category": None}
+            total = sum((s["quantity"] for s in ss), Decimal(0))
             notes = sorted({s["user_note"] for s in ss if s["user_note"]})
-            out.append({"fridge_name": self.fridges[(ACC, fr)], "ingredient_id": ing, "ingredient_name": i["name"],
-                        "ingredient_category": i["category"], "unit": i["details"].get("기본단위"),
-                        "loc_x": x, "loc_y": y, "slot": f"{x}{y}" if x else "미지정", "qty": len(ss),
-                        "nearest_expire": min((s["expire_date"] for s in ss if s["expire_date"]), default=None),
-                        "first_in": min(s["date_in"] for s in ss), "user_notes": " / ".join(notes) or None})
+            out.append({"fridge_name": self.fridges[(acc, fr)], "ingredient_id": ing, "ingredient_name": i["name"],
+                        "ingredient_category": i["category"], "unit": unit, "loc_x": x, "loc_y": y,
+                        "slot": f"{x}{y}" if x else "미지정",
+                        "qty": int(total) if unit == "개" and total == total.to_integral_value() else None,
+                        "total_quantity": total, "lot_count": len(ss),
+                        "nearest_expire": min((s["expires_on"] for s in ss if s["expires_on"]), default=None),
+                        "first_in": min(s["received_at"] for s in ss), "user_notes": " / ".join(notes) or None})
         return out
 
 
@@ -247,12 +319,10 @@ class FakeCursor:
         if db.down:
             self.conn.broken = True
             raise psycopg.OperationalError("server closed the connection unexpectedly")
-        if self.conn.read_only and sql in WRITE_SQL:
+        if self.conn.read_only and (sql in WRITE_SQL or sql == R.SQL_LOCK_ACCOUNT):
             raise pe.ReadOnlySqlTransaction("cannot execute statement in a read-only transaction")
         self._rows, self.rowcount = db.execute(self.conn.role, sql, params)
-        if sql not in WRITE_SQL or sql in (R.SQL_CONFIRM, R.SQL_REJECT):
-            self.rowcount = len(self._rows)
-        if sql == R.SQL_INSERT_EVENTS:
+        if sql != R.SQL_SET_NOTE:
             self.rowcount = len(self._rows)
 
     def fetchall(self):

@@ -64,6 +64,17 @@ def location_of(xyxy, frame_shape) -> str:
     return f"{x},{y}"
 
 
+def cell_rect(xyxy, frame_shape) -> list[float]:
+    """상자 중심이 속한 냉장고 칸의 사진 좌표 영역 [x1, y1, x2, y2] (location_of 와 같은 나눔)."""
+    h, w = frame_shape[:2]
+    cx, cy = (xyxy[0] + xyxy[2]) / 2 / w, (xyxy[1] + xyxy[3]) / 2 / h
+    n = len(config.FRIDGE_X_LABELS)
+    col = min(n - 1, int(cx * n))
+    ys = [0.0] + sorted(config.FRIDGE_FLOOR_SPLITS) + [1.0]
+    row = sum(cy >= s for s in config.FRIDGE_FLOOR_SPLITS)
+    return [col / n * w, ys[row] * h, (col + 1) / n * w, ys[row + 1] * h]
+
+
 def find_or_add_item(text: str) -> str:
     """사용자가 입력한 이름 → item_id. 기존 품목(한글 이름·영문 id·검색어)과 같으면 그 품목, 없으면 새 품목 추가."""
     t = text.strip().lower().replace(" ", "")
@@ -145,12 +156,16 @@ def register_package_item(name: str) -> str:
             v = config.ITEMS[k]                 #   (id 는 그대로 → 전/후 사진에서 한쪽만 짧게 읽혀도 같은 품목)
             v["name"] = name.strip()
             v["description"] = f"packaged food read by OCR: {name.strip()}"
+            if mine:
+                v["food"] = mine
         return k
     if len(contained_in) == 1:
         return contained_in[0]
     k = "pkg_" + hashlib.sha1(t.encode("utf-8")).hexdigest()[:8]
     config.ITEMS[k] = {"name": name.strip(), "description": f"packaged food read by OCR: {name.strip()}",
                        "user": True, "package": True}       # user: 검색어가 없는 품목 (YOLOE 에 넣지 않음)
+    if mine:
+        config.ITEMS[k]["food"] = mine          # 이름 안의 식품 단어 ('연세두유' → 두유): 재고 DB 재료 매핑에 씀
     ITEM_IDS.append(k)
     _build_models()
     return k
@@ -587,7 +602,7 @@ class YoloComparer:
 
     def _log(self, entry) -> None:
         path = config.DETECTION_LOG
-        if not path:
+        if not path or not self._p("log", True):     # 실시간 화면(설정 묶음 live)은 기록하지 않음
             return
         try:
             path = Path(path)
@@ -741,6 +756,7 @@ class YoloComparer:
             for b in boxes:
                 if b[0] == UNKNOWN:
                     self._recall_legacy(frame, b)
+            self._drop_inside_user(boxes)
             return
         self._remember_boxes(frame, boxes)
         gal = self._reid()[1]
@@ -760,11 +776,47 @@ class YoloComparer:
                     b.append(f"reid {dec['gallery_id']}")
                 elif dec["decision"] == "confirm" and b[0] == UNKNOWN and not any(str(t).startswith("hint ") for t in b[3:]):
                     b.append(f"hint {gal.name(dec['gallery_id'])}")
-                self._reid_log({"kind": "recall", "box": [round(float(x), 1) for x in b[2]], "before": before,
-                                "decision": dec, "label": ITEM_IDS[b[0]] if b[0] != UNKNOWN else "unknown"})
+                if self._p("log", True):
+                    self._reid_log({"kind": "recall", "box": [round(float(x), 1) for x in b[2]], "before": before,
+                                    "decision": dec, "label": ITEM_IDS[b[0]] if b[0] != UNKNOWN else "unknown"})
         for b in boxes:                         # 갤러리에 없는 예전 등록(user_labels.json)도 계속 알아보게
             if b[0] == UNKNOWN:
                 self._recall_legacy(frame, b)
+        self._drop_inside_user(boxes)
+
+    def _drop_inside_user(self, boxes) -> None:
+        """사용자가 이름을 붙인 물체 상자 안에 거의 다 들어간 다른 상자는 그 물체의 일부로 보고 뺌 (boxes 를 바꿈).
+        예: 치즈 장난감의 둥근 주황 구멍이 '오렌지'로 잡혀, 사진마다 나왔다 안 나왔다 하며 오렌지 추가·제거로 세지던 문제."""
+        users = [b for b in boxes if self._box_source(b) == "user"]
+        if not users:
+            return
+        area = lambda x: max(0.0, x[2] - x[0]) * max(0.0, x[3] - x[1])
+        keep = [b for b in boxes if b in users or not any(
+            self._inside(b[2], u[2]) >= config.USER_BOX_SWALLOW_RATIO and area(b[2]) < area(u[2]) for u in users)]
+        if len(keep) != len(boxes):
+            gone = [ITEM_IDS[b[0]] if b[0] != UNKNOWN else "unknown" for b in boxes if not any(b is k for k in keep)]
+            if self._p("log", True):
+                self._reid_log({"kind": "inside_user_box", "dropped": gone})
+            boxes[:] = keep
+
+    # 같은 촬영을 다시 분석(이름표 적용)하거나 결과를 거절·다시하기 할 때 트랙(냉장고 안 물체 목록)을 되돌리기 위한 스냅숏
+    def track_snapshot(self):
+        if not self._reid_on():
+            return None
+        store = self._reid()[2]
+        from dataclasses import asdict
+        return json.dumps({"next_id": store.next_id, "frame_size": store.frame_size,
+                           "tracks": [asdict(t) for t in store.tracks]}, ensure_ascii=False)
+
+    def track_restore(self, snap) -> None:
+        if snap is None or not self._reid_on():
+            return
+        from reid.tracks import Track
+        store = self._reid()[2]
+        d = json.loads(snap)
+        store.tracks = [Track(**t) for t in d["tracks"]]
+        store.next_id, store.frame_size = d["next_id"], d["frame_size"]
+        store.save()
 
     @staticmethod
     def _frame_key(frame):
@@ -840,6 +892,13 @@ class YoloComparer:
             if r.get("hint") and not any(str(t).startswith("hint ") for t in a[3:]) and r["hint"] in config.ITEMS:
                 a.append(f"hint {config.ITEMS[r['hint']]['name']}")
         # 탐지가 잠깐 놓친 물체(자리 변화 없음) → after 에 다시 넣음 / 변화 있는 자리에서 사라진 물체 → before 에 있게
+        #   단, 그 자리 사진이 정말 그 물체일 때만 (지난 실행에서 남은 트랙이 빈 자리를 '그대로'·'제거'로 세지 않게)
+        stale = self._stale_tracks(out, before_frame, after_frame, tracker)
+        if stale:
+            gone = {s["track_id"] for s in stale}
+            store.tracks = [t for t in store.tracks if t.track_id not in gone]
+            out["kept"] = [t for t in out["kept"] if t.track_id not in gone]
+            out["removed"] = [r for r in out["removed"] if r["track_id"] not in gone]
         for t in out["kept"]:
             for side in (a_boxes, b_boxes):
                 if not any(self._iou(x[2], t.bbox) >= 0.5 for x in side):
@@ -852,7 +911,31 @@ class YoloComparer:
                         "changed_ratio": round(float(mask.mean()), 4), "dets": out["dets"],
                         "removed": [{k: v for k, v in r.items() if k != "emb"} for r in out["removed"]],
                         "moved": out["moved"], "kept": [t.track_id for t in out["kept"]],
-                        "tracks": len(store.tracks)})
+                        "stale": stale, "tracks": len(store.tracks)})
+
+    def _stale_tracks(self, out, before_frame, after_frame, tracker) -> list[dict]:
+        """탐지되지 않은 트랙 중 그 자리 사진에 그 물체가 없는 것 (생김새 유사도 < REID_KEEP_MIN_SIM).
+        그대로(kept)는 after 사진, 제거(removed)는 before 사진의 그 자리를 봄. 돌려주는 값: [{track_id, label, why, sim}]."""
+        if config.REID_KEEP_MIN_SIM <= 0:
+            return []
+        from types import SimpleNamespace
+        stale = []
+        for why, frame, tracks in (("kept", after_frame, out["kept"]),
+                                   ("removed", before_frame, [SimpleNamespace(**r) for r in out["removed"]])):
+            if not tracks:
+                continue
+            vecs = self._reid_vecs(frame, [t.bbox for t in tracks])
+            for t, v in zip(tracks, vecs):
+                if v is None or (t.emb is None and not t.gallery_id):
+                    continue                     # 비교할 수 없으면 예전처럼 둠
+                s = tracker._sim(t, v)
+                if s < config.REID_KEEP_MIN_SIM:
+                    stale.append({"track_id": t.track_id, "label": t.label, "why": why, "sim": round(s, 3)})
+        if stale:
+            print("재인식: 목록에만 남아 있고 사진 그 자리에는 없는 물체 → 목록에서 지움 (개수에 넣지 않음): "
+                  + ", ".join(f"{config.ITEMS.get(s['label'], {}).get('name', s['label'])}(트랙 {s['track_id']}, "
+                              f"{'그대로' if s['why'] == 'kept' else '제거'} 후보, 유사도 {s['sim']:.2f})" for s in stale))
+        return stale
 
     def _apply_track(self, b, tid, label, source) -> None:
         if tid is None:
@@ -904,8 +987,9 @@ class YoloComparer:
         if skip_same_label:
             groups = {r: g for r, g in groups.items() if len({b[0] for b in g}) > 1}
         grouped = [x for g in groups.values() if len(g) > 1 for x in g]
-        # 묶이지 않은 상자는 그대로, 단 YOLO_CONF 미만의 약한 조각은 혼자서는 버림
-        out = [b for b in boxes if not any(b is x for x in grouped) and b[1] >= keep_min]
+        # 묶이지 않은 상자는 그대로, 단 YOLO_CONF 미만의 약한 조각은 혼자서는 버림 (Unknown 은 YOLO_UNKNOWN_CONF 부터 남김)
+        out = [b for b in boxes if not any(b is x for x in grouped)
+               and (b[1] >= keep_min or (b[0] == UNKNOWN and b[1] >= config.YOLO_UNKNOWN_CONF))]
         for g in groups.values():
             if len(g) > 1:
                 xs = [b[2] for b in g]
@@ -919,9 +1003,38 @@ class YoloComparer:
         item_index 는 ITEM_IDS 의 번호, UNKNOWN(-1) 이면 목록에 없는 물체. (두 방식 모두 같은 형식)"""
         if self.backend == "kaggle":
             return self._detect_legacy(frame)
-        if config.TEXT_FIRST:
-            return self._detect_textfirst(frame)
-        return self._detect_openvocab(frame)
+        boxes, hand, img = self._detect_textfirst(frame) if config.TEXT_FIRST else self._detect_openvocab(frame)
+        return self._one_per_cell(boxes, frame.shape), hand, img
+
+    def _one_per_cell(self, boxes, shape):
+        """시연 방식(ONE_ITEM_PER_CELL): 2×2 칸마다 물체 최대 1개. 한 칸에 상자가 여럿이면 하나만 남김
+        (칸 안에 맞는 상자 > 사용자 이름표 > 포장 글씨 > 모델 라벨 > Unknown → 점수 → 크기).
+        칸 밖으로 크게 넘치는 상자(선반 전체 등)는 같은 칸에 칸 안에 맞는 상자가 있으면 짐.
+        남긴 상자와 같은 품목 상자들(칸 안에 맞는 것만)은 합친 영역으로."""
+        if not config.ONE_ITEM_PER_CELL or len(boxes) < 2:
+            return boxes
+        rank = {"user": 3, "ocr": 2, "detector": 1, "unknown": 0}
+        area = lambda x: max(0.0, x[2] - x[0]) * max(0.0, x[3] - x[1])
+        fits = lambda b: self._inside(b[2], cell_rect(b[2], shape)) >= config.CELL_FIT_MIN
+        cells: dict[str, list] = {}
+        for b in boxes:
+            cells.setdefault(location_of(b[2], shape), []).append(b)
+        keep, dropped = {}, []
+        for cell, bs in cells.items():
+            best = max(bs, key=lambda b: (fits(b), rank[self._box_source(b)], b[1], area(b[2])))
+            same = [b for b in bs if b[0] == best[0] and best[0] != UNKNOWN and fits(b)]
+            winner = best
+            if len(same) > 1:                   # 한 물체가 여러 상자로 나뉨 → 합친 영역
+                best = list(best)
+                best[2] = [min(b[2][0] for b in same), min(b[2][1] for b in same),
+                           max(b[2][2] for b in same), max(b[2][3] for b in same)]
+            keep[id(bs[0])] = best
+            dropped += [(cell, box_name(b) + ("" if fits(b) else "(칸 밖으로 넘침)"))
+                        for b in bs if b is not winner and not any(b is s for s in same)]
+        out = [keep[id(bs[0])] for bs in cells.values()]
+        if dropped and self._p("log", True):
+            print("칸당 1개: " + ", ".join(f"{c} {n}" for c, n in dropped) + " 상자는 같은 칸의 다른 물체와 겹쳐 뺌")
+        return out
 
     # ------------------------------------------------------------------
     # 글씨 우선 + Unknown (config.TEXT_FIRST)
@@ -964,12 +1077,12 @@ class YoloComparer:
 
     def _pick_owner(self, owners):
         """글자를 줄 상자 고르기: 포장류 우선, 그다음 가장 작은 상자.
-        단 신뢰도 낮은 상자(OBJECT_MIN_CONF 미만)가 신뢰도 높은 상자에 '걸쳐' 있으면(대부분이 그 안에 들어 있지 않음
+        단 신뢰도 낮은 상자(TEXT_OWNER_MIN_CONF 미만)가 신뢰도 높은 상자에 '걸쳐' 있으면(대부분이 그 안에 들어 있지 않음
         = 안쪽의 다른 물건이 아니라 헛잡은 부분 상자) 높은 상자를 씀
         (실측: 'Custard Cake' 포장 위쪽 절반 + 뒤 배경을 'box' 0.21 로 잡아 'Custard' 를 가져감)"""
-        strong = [d for d in owners if d["s"] >= config.OBJECT_MIN_CONF]
+        strong = [d for d in owners if d["s"] >= config.TEXT_OWNER_MIN_CONF]
         if strong:
-            owners = strong + [d for d in owners if d["s"] < config.OBJECT_MIN_CONF
+            owners = strong + [d for d in owners if d["s"] < config.TEXT_OWNER_MIN_CONF
                                and any(self._inside(d["box"], o["box"]) >= 0.8 for o in strong)]
         produce = lambda d: d["kind"] == "item" and ITEM_IDS[d["ref"]] in config.PRODUCE_LABELS
         return min(owners, key=lambda d: (produce(d), (d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1])))
@@ -977,20 +1090,40 @@ class YoloComparer:
     def _assign_fragments(self, cands, whole):
         """사진 전체 OCR 조각 → 후보 상자. 붙어 있는 글씨 덩어리(두 줄 제목 'Custard' / 'Cake')는 나누지 않고
         덩어리 전체를 감싸는 상자에 줌 → 다른 물건이 겹쳐 있어도 'Custard' 와 'Cake' 가 서로 다른 물건이 되지 않음.
-        덩어리를 다 감싸는 상자가 없으면 예전처럼 조각마다 감싸는 상자에."""
+        덩어리를 다 감싸는 상자가 없으면 예전처럼 조각마다 감싸는 상자에.
+        주인이 '최근 OCR 결과를 다시 쓰는 상자'(cached)이면 그 글씨는 이미 그 상자에 있으므로 버림
+        → 예전처럼 cached 상자를 빼고 고르면 그 글씨가 바깥의 큰 상자로 넘어감
+        (12/10 실측: 연세두유 상자가 cached 라서 위 칸 전체 'box' 가 '연세두유' 가 됨)."""
         import ocr_names
 
-        free = [d for d in cands if d["ocr"] != "cached"]
+        def give(owners, frags):
+            o = self._pick_owner(owners)
+            if o["ocr"] != "cached":
+                o["frags"].extend(frags)
+
         for block in ocr_names.text_blocks(whole, min_conf=config.OCR_MIN_CONF):
             if len(block) > 1:
-                owners = [d for d in free if all(self._inside(f.box, d["box"]) >= 0.7 for f in block)]
+                owners = [d for d in cands if all(self._inside(f.box, d["box"]) >= 0.7 for f in block)]
                 if owners:
-                    self._pick_owner(owners)["frags"].extend(block)
+                    give(owners, block)
                     continue
             for f in block:
-                owners = [d for d in free if self._inside(f.box, d["box"]) >= 0.7]
+                owners = [d for d in cands if self._inside(f.box, d["box"]) >= 0.7]
                 if owners:
-                    self._pick_owner(owners)["frags"].append(f)
+                    give(owners, [f])
+
+    def _scene_boxes(self, cands, frame_area):
+        """선반·묶음 영역 상자(물체 아님) 찾기 → 그 후보 목록. (config.SCENE_BOX_*)
+        1) 사진의 큰 부분을 덮는 약한 상자  2) 자기보다 훨씬 강한 상자를 여럿 감싸는 상자"""
+        out = []
+        for d in cands:
+            x1, y1, x2, y2 = d["box"]
+            big = (x2 - x1) * (y2 - y1) >= config.SCENE_BOX_AREA_RATIO * frame_area
+            kids = sum(1 for o in cands if o is not d and o["s"] >= d["s"] + config.SCENE_BOX_CHILD_MARGIN
+                       and self._inside(o["box"], d["box"]) >= 0.7)
+            if (big and d["s"] < config.SCENE_BOX_KEEP_CONF) or kids >= config.SCENE_BOX_MIN_CHILDREN:
+                out.append(d)
+        return out
 
     def _distinct_hits(self, hits):
         """같은 위치(겹치는 조각)는 하나로 → 서로 다른 위치에 쓰인 횟수."""
@@ -1024,6 +1157,11 @@ class YoloComparer:
             elif kind == "item":
                 small.append([ref, s, list(xyxy)])          # 약한 조각: 묶음(Unknown) 찾기에만
         cands.sort(key=lambda d: -d["s"])
+        # 선반·묶음 영역 상자는 물체·글씨 주인·포장 영역 어디에도 쓰지 않음 (안쪽 물체를 지우거나 글씨를 가져가지 않게)
+        scene = self._scene_boxes(cands, H * W)
+        cands = [d for d in cands if not any(d is s for s in scene)]
+        info = [{"prompt": d["prompt"], "yoloe": round(d["s"], 3), "box": [round(v, 1) for v in d["box"]],
+                 "decision": "선반·묶음 영역 (물체 아님)"} for d in scene]
         n_clip = self._p("clip_max_boxes", config.CLIP_VERIFY_MAX_BOXES)
         hints = self._clip_verify(frame, [d["box"] for d in cands[:n_clip]]) if self._verifier else []
         for d, h in zip(cands, hints + [(None, 0.0)] * (len(cands) - len(hints))):
@@ -1067,8 +1205,11 @@ class YoloComparer:
             if d["frags"] and not d["partial"]:
                 d["name"], d["tconf"], d["hits"] = ocr_names.compose_text_name(
                     d["frags"], config.FOOD_WORDS, config.BRAND_WORDS, min_sim=config.OCR_FUZZY_MIN,
-                    max_len=config.OCR_NAME_MAX_LEN, fallback_min=config.OCR_FALLBACK_MIN_CONF, **rule)
+                    max_len=config.OCR_NAME_MAX_LEN, fallback_min=config.OCR_FALLBACK_MIN_CONF,
+                    title_ratio=config.OCR_TITLE_SIZE_RATIO, **rule)
                 d["food"] = ocr_names.find_word(d["frags"], config.FOOD_WORDS, config.OCR_FUZZY_MIN)
+                if d["food"] and d["name"] and ocr_names._squash(d["food"][0]) not in ocr_names._squash(d["name"]):
+                    d["food"] = None            # 식품 단어가 작은 설명 글씨라 이름에 안 씀 ('더단백' 의 '우유 단백질')
         # 식품 단어 없이 큰 글씨로만 지은 이름('JUST 저스트', '신선')이 같은 사진의 식품 이름 상자에도 쓰여 있으면 그 이름으로
         named = [d for d in cands if d["food"] and d["name"] and not d["price"]]
         for d in cands:
@@ -1082,7 +1223,7 @@ class YoloComparer:
                         break
 
         # ---- 상자별 라벨 ----
-        boxes, info = [], []
+        boxes = []
         for d in cands:
             top, p = d["clip"]
             if d["price"]:
@@ -1098,9 +1239,11 @@ class YoloComparer:
                 parts = [d["box"]]
                 if config.OCR_SPLIT_REPEATS and food_text and not d.get("adopted"):
                     # 개수는 상자 안의 모든 글자로 셈 (안쪽 캔 상자에 배정된 글자 포함) → 겹치는 캔 상자는 아래에서 하나로
-                    distinct = self._distinct_hits(ocr_names.repeat_fragments(
+                    reps = ocr_names.repeat_fragments(
                         [f for f in whole if self._inside(f.box, d["box"]) >= 0.7] or d["frags"],
-                        food_text[0], config.FOOD_WORDS, config.OCR_FUZZY_MIN))
+                        food_text[0], config.FOOD_WORDS, config.OCR_FUZZY_MIN)
+                    tall = max((f.height for f in reps), default=0.0)       # 같은 크기 라벨만 (작은 '순수두유' 제외)
+                    distinct = self._distinct_hits([f for f in reps if f.height >= config.OCR_REPEAT_HEIGHT_RATIO * tall])
                     if len(distinct) > 1:
                         parts = self._split_by_fragments(d["box"], distinct)
                 for pb in parts:
@@ -1351,7 +1494,17 @@ class YoloComparer:
         # 사람이 움직이면 카메라 자동 노출로 화면 전체 밝기가 바뀜 → 영역 평균 밝기를 빼고 비교
         diff = np.abs((a - a.mean()) - (b - b.mean()))
         ratio = float(np.count_nonzero(diff > config.PIXEL_DIFF_THRESHOLD)) / diff.size
-        return ratio >= config.YOLO_REGION_CHANGE_RATIO
+        if ratio >= config.YOLO_REGION_CHANGE_RATIO:
+            return True
+        # 평균 밝기를 빼면 무늬 없는 물체(노란 치즈)와 무늬 없는 벽은 둘 다 평평해져 '안 바뀜'으로 보임
+        # → 색(Lab 의 a·b)도 비교. 화면 전체 색 차이(자동 화이트밸런스)는 빼고 봄
+        def ab(f):
+            return cv2.cvtColor(f, cv2.COLOR_BGR2LAB)[..., 1:].astype(np.float32)
+        small = lambda f: cv2.resize(f, (160, max(1, int(160 * h / w))), interpolation=cv2.INTER_AREA)
+        shift = ab(small(after_frame)).mean(axis=(0, 1)) - ab(small(before_frame)).mean(axis=(0, 1))
+        d = ab(after_frame[y1:y2, x1:x2]) - ab(before_frame[y1:y2, x1:x2]) - shift
+        color = float(np.count_nonzero(np.hypot(d[..., 0], d[..., 1]) > config.YOLO_REGION_COLOR_DIFF)) / d[..., 0].size
+        return color >= config.YOLO_REGION_CHANGE_RATIO
 
     def _reconcile(self, before, after, before_frame, after_frame) -> None:
         """카메라가 고정이라는 점을 이용한 보정.
@@ -1374,9 +1527,11 @@ class YoloComparer:
         after.extend(list(x) for x in missing_in_after)
         before.extend(list(x) for x in missing_in_before)
         # 3) 그래도 한쪽에만 있는 물건(=추가/제거로 셀 물건)은 점수가 충분히 높을 때만 인정, 낮으면 잡음으로 버림
+        #    Unknown 은 재고 개수에 들어가지 않고 사용자가 이름·취소를 정하므로 YOLO_UNKNOWN_CHANGE_MIN_CONF 부터
+        need = lambda x: config.YOLO_UNKNOWN_CHANGE_MIN_CONF if x[0] == UNKNOWN else config.YOLO_CHANGE_MIN_CONF
         for side, other in ((before, after), (after, before)):
             side[:] = [x for x in side
-                       if x[1] >= config.YOLO_CHANGE_MIN_CONF or self._match(x, other) is not None]
+                       if x[1] >= need(x) or self._match(x, other) is not None]
 
     def _count(self, boxes):
         """(품목별 개수, 불확실 품목, Unknown 개수). Unknown 은 재고 개수에 넣지 않고 따로 셈."""
@@ -1400,7 +1555,47 @@ class YoloComparer:
         # 매번 다른 장면이라 track_enabled=False 로 끔 (이전 장면의 트랙이 '그대로 있는 물체'로 끼어들지 않게)
         if self._reid_on() and getattr(self, "track_enabled", True):
             self._reid_track(b_boxes, a_boxes, before_frame, after_frame, capture_id)
+        for box in self._dismissed.get(capture_id, []):     # 같은 촬영을 다시 분석해도 사용자가 취소한 상자는 계속 뺌
+            self._remove_box(b_boxes, a_boxes, box)
+        b_boxes[:] = self._one_per_cell(b_boxes, before_frame.shape)   # 트랙이 다시 넣은 상자까지 칸당 1개
+        a_boxes[:] = self._one_per_cell(a_boxes, after_frame.shape)
         self.last_compare_boxes = {"before": b_boxes, "after": a_boxes}   # 화면에 상자를 그리는 쪽(phone_live)용
+        return self._compare_result(b_boxes, a_boxes, hand, before_frame, after_frame, capture_id)
+
+    @property
+    def _dismissed(self) -> dict:
+        """촬영별로 사용자가 '물체 아님'으로 취소한 상자 {capture_id: [xyxy, ...]} (최근 촬영 몇 개만 기억)."""
+        d = self.__dict__.setdefault("_dismissed_boxes", {})
+        while len(d) > 16:
+            del d[next(iter(d))]
+        return d
+
+    def _remove_box(self, b_boxes, a_boxes, box) -> int:
+        """취소한 상자와 같은 자리(IoU≥0.5)의 상자를 before·after 양쪽에서 빼고, 그 자리 트랙(냉장고 안 물체 목록)도 지움.
+        양쪽에서 빼야 '그대로 있던 가짜 물체'를 after 에서만 빼서 '꺼냄'으로 잘못 세지 않음."""
+        n = 0
+        for side in (b_boxes, a_boxes):
+            keep = [x for x in side if self._iou(x[2], box) < 0.5]
+            n += len(side) - len(keep)
+            side[:] = keep
+        if self._reid_on() and getattr(self, "track_enabled", True):
+            store = self._reid()[2]
+            left = [t for t in store.tracks if self._iou(t.bbox, box) < 0.5]
+            if len(left) != len(store.tracks):
+                store.tracks = left
+                store.save()
+        return n
+
+    def dismiss_box(self, capture_id: str, box, before_frame, after_frame, hand: bool = False) -> dict:
+        """결과 화면에서 사용자가 '물체 아님'으로 취소한 상자를 빼고 결과를 다시 만듦 (탐지는 다시 하지 않음)."""
+        box = [float(v) for v in box]
+        self._dismissed.setdefault(capture_id, []).append(box)
+        bx = self.last_compare_boxes
+        self._remove_box(bx["before"], bx["after"], box)
+        return self._compare_result(bx["before"], bx["after"], hand, before_frame, after_frame, capture_id)
+
+    def _compare_result(self, b_boxes, a_boxes, hand, before_frame, after_frame, capture_id: str) -> dict:
+        """정리된 before/after 상자 → 결과(개수·추가·제거·Unknown·화면 상자 목록)."""
         b_counts, b_low, b_unk = self._count(b_boxes)
         a_counts, a_low, a_unk = self._count(a_boxes)
         out = config.CAPTURE_DIR / capture_id
@@ -1442,7 +1637,19 @@ class YoloComparer:
         regions += [{"side": "before", "box": [round(v, 1) for v in b[2]], "conf": round(b[1], 3)}
                     for b in b_boxes if b[0] == UNKNOWN and self._match(b, a_boxes) is None]
         result["unknown_regions"] = regions
+        # 결과 화면에 그릴 상자 전부 (클릭 → 이름 입력 / 물체 아님 취소): after 상자(그대로·넣음) + before 에만 있던 상자(꺼냄)
+        def entry(x, side, change):
+            return {"side": side, "box": [round(float(v), 1) for v in x[2]], "conf": round(float(x[1]), 3),
+                    "item_id": None if x[0] == UNKNOWN else ITEM_IDS[x[0]], "name": box_name(x), "change": change}
+        result["boxes"] = ([entry(a, "after", "kept" if self._match(a, b_boxes) is not None else "added") for a in a_boxes]
+                           + [entry(b, "before", "removed") for b in b_boxes if self._match(b, a_boxes) is None])
+        result["dismissed_boxes"] = [[round(v, 1) for v in x] for x in self._dismissed.get(capture_id, [])]
         return result
+
+
+def box_name(b) -> str:
+    """상자 [품목번호, 점수, xyxy, ...] 의 한글 이름 (Unknown 은 'Unknown')."""
+    return "Unknown" if b[0] == UNKNOWN else config.ITEMS[ITEM_IDS[b[0]]]["name"]
 
 
 class MockComparer:
