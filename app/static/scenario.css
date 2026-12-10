@@ -868,3 +868,10 @@
 }
 .external-meal-amount .scenario-field { flex: 1 1 11rem; }
 .external-meal-nutrition [hidden] { display: none; }
+
+.purchase-suggestion-item {
+  padding-block: 12px;
+  border-top: 1px solid var(--line, #e3e5ec);
+  overflow-wrap: anywhere;
+}
+.purchase-suggestion-item h3 { margin: 0 0 6px; }

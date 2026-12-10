@@ -103,6 +103,118 @@ def rules(req,result):
     return result
 
 
+def purchase_lot(db, ingredient='ingredient:bean', *, quantity=0, account=ACCOUNT, unit='g'):
+    lot = str(uuid4())
+    db.execute('''INSERT INTO kini_private.inventory_items
+        (id,account_id,ingredient_id,name,quantity,unit,weight_info) VALUES (?,?,?,?,?,?,?)''',
+        (lot, account, ingredient, '합성 재고', quantity, unit, '{"status":"unknown"}'))
+    return lot
+
+
+def purchase_event(db, lots, *, at='2030-01-30T12:00:00+09:00', kind='stock_out', status='applied', account=ACCOUNT):
+    identifier = str(uuid4())
+    db.execute('''INSERT INTO kini_private.inventory_events
+        (id,account_id,request_key,event_type,status,items,applied_at) VALUES (?,?,?,?,?,?,?)''',
+        (identifier, account, identifier, kind, status,
+         json.dumps([{'inventory_item_id': lot, 'delta': -1} for lot in lots]), at))
+    return identifier
+
+
+@pytest.fixture
+def purchase_today(monkeypatch):
+    from app.services import purchase_suggestions
+    monkeypatch.setattr(purchase_suggestions, 'kst_today', lambda: date(2030, 1, 30))
+
+
+def test_purchase_lg_counts_events_once_per_ingredient_and_ranks(db, purchase_today):
+    from app.services.purchase_suggestions import lg_suggestions
+    bean1, bean2 = purchase_lot(db), purchase_lot(db)
+    db.execute("INSERT INTO public.ingredients VALUES ('ingredient:egg','달걀','protein','{}','{}','ambient')")
+    egg = purchase_lot(db, 'ingredient:egg')
+    purchase_event(db, [bean1, bean2])  # Two lots, one use; no ingredient_id in the journal.
+    purchase_event(db, [bean1], kind='cooking', at='2030-01-29T12:00:00+09:00')
+    purchase_event(db, [egg])
+    result = lg_suggestions(Repository(db, ACCOUNT))
+    assert [(item['name'], item['use_count']) for item in result['items']] == [('콩', 2), ('달걀', 1)]
+    assert result['automatic_ordering'] is False
+    assert all(item['current_quantity_g'] == 0 and item['suggested_purchase_quantity_g'] is None for item in result['items'])
+    assert result['start_date'] == '2030-01-01' and result['end_date'] == '2030-01-30'
+    assert '외부 구매 연결' in result['notice']
+
+
+def test_purchase_lg_excludes_pending_adjustments_and_kst_window_boundaries(db, purchase_today):
+    from app.services.purchase_suggestions import lg_suggestions
+    lot = purchase_lot(db)
+    purchase_event(db, [lot], at='2029-12-31T14:59:59+00:00')  # Before Jan 1 KST.
+    purchase_event(db, [lot], at='2030-01-30T15:00:00+00:00')  # Jan 31 KST.
+    for kind in ('stock_in', 'adjust', 'restore'):
+        purchase_event(db, [lot], kind=kind)
+    for status in ('pending', 'rejected'):
+        purchase_event(db, [lot], status=status)
+    assert lg_suggestions(Repository(db, ACCOUNT))['items'] == []
+    purchase_event(db, [lot], at='2029-12-31T15:00:00+00:00')  # Inclusive first midnight.
+    purchase_event(db, [lot], at='2030-01-30T14:59:59+00:00')
+    item, = lg_suggestions(Repository(db, ACCOUNT))['items']
+    assert item['use_count'] == 2 and item['last_used_at'] == '2030-01-30T23:59:59+09:00'
+
+
+@pytest.mark.parametrize('quantity,unit', [(1, 'g'), (1, '개'), (None, 'g')])
+def test_purchase_lg_checks_every_lot_in_original_units(db, purchase_today, quantity, unit):
+    from app.services.purchase_suggestions import lg_suggestions
+    depleted = purchase_lot(db)
+    purchase_event(db, [depleted])
+    # Even an unweighed positive count is stock, never zero grams.
+    purchase_lot(db, quantity=quantity, unit=unit)
+    assert lg_suggestions(Repository(db, ACCOUNT))['items'] == []
+
+
+def test_purchase_lg_is_household_scoped_and_resolves_only_owned_lots(http, db, purchase_today):
+    from app.services.lg_kini_api import permitted_route
+    client, headers = http
+    lot = purchase_lot(db)
+    other = purchase_lot(db, account=OTHER, quantity=10)
+    purchase_event(db, [lot])
+    purchase_event(db, [other])  # A malformed cross-household reference never counts.
+    purchase_event(db, [lot], account=OTHER)
+    before = db.connection.total_changes
+    assert client.get('/api/purchase-suggestions').status_code == 401
+    result = client.get('/api/purchase-suggestions', headers=headers)
+    assert result.status_code == 200 and result.json['items'][0]['use_count'] == 1
+    assert db.connection.total_changes == before
+    assert client.get('/api/purchase-suggestions?days=7', headers=headers).status_code == 400
+    assert client.get(f'/api/purchase-suggestions?household_id={OTHER}', headers=headers).status_code == 403
+    assert permitted_route('GET', '/api/purchase-suggestions')
+
+
+def test_purchase_lg_tiebreaks_recent_use_and_limits_twenty(db, purchase_today):
+    from app.services.purchase_suggestions import lg_suggestions
+    for index in range(22):
+        key = f'ingredient:purchase-{index:02}'
+        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)', (key, key, '', '{}', '{}', 'ambient'))
+        lot = purchase_lot(db, key)
+        purchase_event(db, [lot], at=f'2030-01-{index + 1:02}T12:00:00+09:00')
+    result = lg_suggestions(Repository(db, ACCOUNT))['items']
+    assert len(result) == 20
+    assert result[0]['ingredient_id'] == 'ingredient:purchase-21'
+    assert result[-1]['ingredient_id'] == 'ingredient:purchase-02'
+
+
+def test_purchase_lg_confirmation_retry_does_not_duplicate_usage(http, db):
+    client, headers = http
+    lot = purchase_lot(db, quantity=10)
+    draft = dict(source='manual', action='stock_out', client_event_id=str(uuid4()),
+                 detected_label='콩', ingredient_id='ingredient:bean', inventory_item_id=lot, quantity_g=10)
+    created = client.post('/api/data/inventory/events', headers=headers, json=draft)
+    assert created.status_code == 201
+    event_id = created.json['event_id']
+    assert client.post('/api/data/inventory/events', headers=headers, json=draft).json['event_id'] == event_id
+    confirmation = dict(ingredient_id='ingredient:bean', inventory_item_id=lot, quantity_g=10)
+    for _ in range(2):
+        assert client.post(f'/api/data/inventory/events/{event_id}/confirm', headers=headers, json=confirmation).status_code == 200
+    result = client.get('/api/purchase-suggestions', headers=headers)
+    assert result.status_code == 200 and result.json['items'][0]['use_count'] == 1
+
+
 def test_featured_ingredient_filters_garnish_before_any_ranker_and_never_writes(db):
     db.execute("UPDATE public.recipes SET name=?,ingredients=? WHERE id='recipe:beans'",('브로콜리 견과류볶음',json.dumps([
         {'이름':'브로콜리','중량_g':70},{'이름':'호두','중량_g':10}])))

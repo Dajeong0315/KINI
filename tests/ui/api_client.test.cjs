@@ -319,6 +319,27 @@ test('purchase, daily needs and inventory questions use the household token and 
   assert.equal(api.state.dailyNeeds,null);
 });
 
+test('purchase refresh clears stale results on failure and rejects replies after logout', async () => {
+  let fail=false, release;
+  const {api}=client(path => identity(path) || (fail
+    ? response({error:'구매 제안을 불러오지 못했어요.'},503)
+    : new Promise(resolve => {release=resolve;})));
+  await api.login('synthetic','synthetic-password',1);
+  const first=api.purchaseSuggestions();
+  release(response({items:[{name:'콩'}]}));
+  await first;
+  assert.equal(api.state.purchases.items.length,1);
+  fail=true;
+  await assert.rejects(api.purchaseSuggestions(), /구매 제안을 불러오지 못했어요/);
+  assert.equal(api.state.purchases,null);
+  fail=false;
+  const late=api.purchaseSuggestions();
+  api.clearSession();
+  release(response({items:[{name:'콩'}]}));
+  await assert.rejects(late,/가구 또는 세션이 변경/);
+  assert.equal(api.state.purchases,null);
+});
+
 test('a delayed daily-needs response cannot populate a different session', async () => {
   let release;
   const {api}=client(path => identity(path) || new Promise(resolve => {release=resolve;}));
