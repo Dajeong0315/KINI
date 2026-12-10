@@ -86,7 +86,7 @@
   const s = api.state;
   const views = [...document.querySelectorAll("[data-view]")];
   const intakeDraft = {};
-  const mealReminderState = {owner:null,items:[],loading:false,error:''};
+  const mealReminderState = {owner:null,items:[],loading:false,request:null};
   let reminderVoice=null,reminderVoiceOwner=null,reminderVoiceStatus='';
   let reminderVoiceDeviceMuted=false;
   function reminderVoiceMuted(value){
@@ -108,36 +108,70 @@
       !busy && current==='home' && !active() && !hasStandaloneGuide() && !menuVoice.capture &&
       !cookingGuide?.voice && !document.querySelector('dialog[open]'));
   }
+  function updateReminderVoiceStatus(text) {
+    reminderVoiceStatus = text;
+    const status = $('#reminder-voice-status');
+    if (status) status.textContent = text;
+  }
+  function reminderVoiceLabel() {
+    if (reminderVoice) return '이 기기 음성 알림 끄기';
+    return featureConsent('voice_reminders') ? '이 기기 음성 알림 켜기' : '음성 알림 동의 설정';
+  }
+  function updateReminderVoiceToggle() {
+    const toggle = $('[data-reminder-voice-toggle]');
+    if (toggle) toggle.textContent = reminderVoiceLabel();
+  }
   async function toggleReminderVoice() {
-    if(reminderVoice){reminderVoiceMuted(true);await reminderVoice.stop();reminderVoice=null;reminderVoiceOwner=null;render();return;}
-    if(!featureConsent('voice_reminders')){go('profile');return;}
+    if (reminderVoice) {
+      const voice = reminderVoice;
+      reminderVoiceMuted(true);
+      reminderVoice=null;reminderVoiceOwner=null;
+      updateReminderVoiceStatus('이 기기의 음성 식사 알림이 꺼졌어요.');
+      await voice.stop();
+      updateReminderVoiceToggle();
+      return;
+    }
+    if(!featureConsent('voice_reminders')){closeDialog();go('profile');return;}
     reminderVoiceMuted(false);
     reminderVoiceOwner=s.household.id;
-    reminderVoice=window.createReminderVoice({api,eligible:reminderVoiceEligible,
-      onStatus:text=>{reminderVoiceStatus=text;const status=$('#reminder-voice-status');if(status)status.textContent=text;},
+    const voice=window.createReminderVoice({api,eligible:reminderVoiceEligible,
+      onStatus:text=>{if(reminderVoice===voice)updateReminderVoiceStatus(text);},
       onAction:(reminder,action)=>{
         const member=s.household.members.find(p=>p.id===reminder.member_id);
         if(action==='record')run(async()=>{await api.respondMealReminder(reminder,action);reminderRecordForm(reminder,member);});
         else {
           const box=node('div');box.append(note(action==='not_eaten'?'이 끼니를 먹지 않음으로 저장할까요?':action==='later'?'30분 뒤에 다시 알려 드릴까요?':'이번 식사 알림을 그만할까요?'),
-            button('확인',()=>run(async()=>{await api.respondMealReminder(reminder,action);closeDialog();})),button('취소',closeDialog));
+            button('확인',()=>run(async()=>{await api.respondMealReminder(reminder,action);removeMealReminder(reminder);closeDialog();})),button('취소',closeDialog));
           openDialog('음성 응답 확인',box);
         }
       }});
-    try{await reminderVoice.enable();render();await refreshMealReminders();}
-    catch{await reminderVoice.stop();reminderVoice=null;reminderVoiceStatus='마이크·소리 권한을 확인해 주세요.';render();}
+    reminderVoice=voice;
+    updateReminderVoiceStatus('마이크와 소리 권한을 확인하고 있어요.');
+    try {
+      await voice.enable();
+      if (reminderVoice !== voice) return;
+      updateReminderVoiceToggle();
+      await refreshMealReminders();
+    } catch (error) {
+      await voice.stop();
+      if (reminderVoice !== voice) return;
+      reminderVoice=null;reminderVoiceOwner=null;
+      updateReminderVoiceToggle();
+      updateReminderVoiceStatus(error.name==='NotAllowedError'
+        ? '주소창 옆 사이트 설정에서 마이크 권한을 허용해 주세요.'
+        : '마이크·소리 권한을 확인해 주세요.');
+    }
   }
   // Stored service consent survives sessions. A browser gesture merely unlocks
   // local playback; it is not another consent request.
   function prepareConsentedReminderVoice(event){
-    if(event.target?.closest?.('[data-reminder-voice-toggle]'))return;
+    if(event.target?.closest?.('dialog, [data-reminder-voice-toggle], [data-meal-reminder-check]'))return;
     if(!reminderVoice && featureConsent('voice_reminders') && current==='home' && !busy &&
        !document.hidden && !active() && !hasStandaloneGuide() && !menuVoice.capture && !document.querySelector('dialog[open]') &&
        s.household?.meal_reminder_voice_enabled && !reminderVoiceMuted())
       void toggleReminderVoice();
   }
-  document.addEventListener('pointerdown',prepareConsentedReminderVoice);
-  document.addEventListener('keydown',prepareConsentedReminderVoice);
+  document.addEventListener('click',prepareConsentedReminderVoice);
   const openInventoryRecipeGroups = new Set();
   const inventoryRecipeGroups = {
     ready: { title: "냉장고 속 재료로 만들 수 있는 메뉴", empty: "확인된 재고와 분량을 모두 충족하는 메뉴가 없어요." },
@@ -636,27 +670,61 @@
     }
     root.append(list);
   }
+  function updateMealReminderMenu() {
+    const menu = $('#meal-reminder-menu');
+    const badge = $('#meal-reminder-count');
+    menu.hidden = !s.session || !s.household?.meal_reminders_enabled;
+    menu.disabled = busy;
+    const count = !menu.hidden && mealReminderState.owner === s.household.id ? mealReminderState.items.length : 0;
+    badge.hidden = !count;
+    badge.textContent = count > 99 ? '99+' : count;
+    if (count) menu.setAttribute('aria-description', `확인할 알림 ${count}건`);
+    else menu.removeAttribute('aria-description');
+  }
+
+  function readMealReminders() {
+    const owner = s.household.id;
+    if (mealReminderState.owner === owner && mealReminderState.request) return mealReminderState.request;
+    if (mealReminderState.owner !== owner) mealReminderState.items = [];
+    mealReminderState.owner = owner;
+    const request = api.mealReminders().then(value => {
+      if (mealReminderState.request === request && s.household?.id === owner) {
+        mealReminderState.items = value.reminders;
+        updateMealReminderMenu();
+      }
+      return value;
+    }).finally(() => {
+      if (mealReminderState.request === request) mealReminderState.request = null;
+    });
+    mealReminderState.request = request;
+    return request;
+  }
+
+  function removeMealReminder(reminder) {
+    mealReminderState.request = null;
+    mealReminderState.items = mealReminderState.items.filter(item =>
+      item.member_id !== reminder.member_id || item.meal_date !== reminder.meal_date || item.meal_slot !== reminder.meal_slot);
+    updateMealReminderMenu();
+  }
+
   async function refreshMealReminders() {
     if(reminderVoice && !featureConsent('voice_reminders')){
       const previous=reminderVoice;reminderVoice=null;reminderVoiceOwner=null;void previous.stop();
-      reminderVoiceStatus='음성 알림 이용 동의를 가족 관리에서 갱신해 주세요.';
+      updateReminderVoiceToggle();
+      updateReminderVoiceStatus('음성 알림 이용 동의를 가족 관리에서 갱신해 주세요.');
     }
     if (!s.session || !s.household?.meal_reminders_enabled || mealReminderState.loading) return;
     const owner = s.household.id;
-    mealReminderState.owner = owner; mealReminderState.loading = true;
+    mealReminderState.loading = true;
     try {
-      const value = await api.mealReminders();
+      const value = await readMealReminders();
       if (s.household?.id !== owner) return;
-      mealReminderState.items = value.reminders; mealReminderState.error = '';
       if(reminderVoiceEligible() && value.voice_delivery_enabled)
         for(const reminder of value.reminders){await reminderVoice?.announce(reminder);if(!reminderVoiceEligible())break;}
-    } catch (error) {
-      if (s.household?.id === owner) {
-        mealReminderState.items = []; mealReminderState.error = '식사 알림을 확인하지 못했어요. 잠시 후 다시 확인해 주세요.';
-      }
+    } catch {
+      // The bell retries the request and displays errors in the notification dialog.
     } finally {
       mealReminderState.loading = false;
-      if (!busy && s.household?.id === owner) render();
     }
   }
   setInterval(() => { if (!document.hidden) refreshMealReminders(); }, 60000);
@@ -675,56 +743,106 @@
       event.preventDefault();
       run(async () => {
         await api.saveReminderMeal(reminder, menu.input.value.trim(), amount.input.valueAsNumber, requestKey);
+        removeMealReminder(reminder);
         closeDialog();
       });
     };
     openDialog('식사 기록 확인', form);
   }
 
+  function mealReminderRow(list, reminder, member) {
+    const row = node('div', undefined, 'meal-reminder-row');
+    const title = node('div', undefined, 'meal-reminder-row-title');
+    const date = node('time', reminder.meal_date);
+    date.dateTime = reminder.meal_date;
+    title.append(node('strong', reminder.meal_slot_label), date);
+    const actions = node('div', undefined, 'meal-reminder-actions');
+    const respond = action => run(async () => {
+      await api.respondMealReminder(reminder, action);
+      if (action === 'record') reminderRecordForm(reminder, member);
+      else {
+        removeMealReminder(reminder);
+        if (list.isConnected) renderMealReminderGroups(list);
+      }
+    });
+    const didNotEat = button('먹지 않음', () => {
+      const confirmation = node('div', undefined, 'meal-reminder-confirmation');
+      const save = button('먹지 않음 저장', () => respond('not_eaten'), 'primary');
+      const cancel = button('취소', () => {
+        confirmation.replaceWith(actions);
+        didNotEat.focus();
+      });
+      const controls = node('div', undefined, 'button-row');
+      controls.append(cancel, save);
+      confirmation.append(note('이 끼니를 먹지 않음으로 저장할까요?'), controls);
+      actions.replaceWith(confirmation);
+      cancel.focus();
+    });
+    actions.append(button('기록하기', () => respond('record'), 'primary'), didNotEat,
+      button('30분 뒤에', () => respond('later')), button('이번 알림 그만', () => respond('decline')));
+    // Rows can be rebuilt after a response, before run() releases its saved controls.
+    for (const control of actions.children) control.disabled = false;
+    row.append(title, actions);
+    return row;
+  }
+
+  function renderMealReminderGroups(list) {
+    const expanded = new Set([...list.querySelectorAll('details[open]')].map(group => group.dataset.memberId));
+    const firstView = !list.querySelector('details');
+    const hadFocus = list.contains(document.activeElement);
+    list.replaceChildren();
+    if (!mealReminderState.items.length) {
+      list.append(connectionState('empty', '현재 식사 알림이 없어요.'));
+      return;
+    }
+    const groups = new Map();
+    for (const reminder of mealReminderState.items) {
+      if (!groups.has(reminder.member_id)) groups.set(reminder.member_id, []);
+      groups.get(reminder.member_id).push(reminder);
+    }
+    for (const [id, reminders] of groups) {
+      const member = s.household.members.find(person => person.id === id);
+      const group = node('details', undefined, 'meal-reminder-family');
+      group.dataset.memberId = id;
+      group.open = expanded.has(String(id)) || (firstView && !list.childElementCount);
+      const summary = node('summary');
+      summary.append(node('strong', member?.name || '가족'), badge(`${reminders.length}건`));
+      group.append(summary, ...reminders.map(reminder => mealReminderRow(list, reminder, member)));
+      list.append(group);
+    }
+    if (hadFocus) (list.querySelector('details[open] > summary') || list.querySelector('summary')).focus();
+  }
+
+  async function openMealReminderDialog() {
+    errorMessage = '';
+    errorStatus = 0;
+    const list = node('div', undefined, 'meal-reminder-groups');
+    list.append(connectionState('loading', '식사 알림을 불러오고 있어요.'));
+    const content = node('div', undefined, 'meal-reminder-dialog');
+    content.append(list);
+    if (s.household.meal_reminder_voice_enabled && window.createReminderVoice) {
+      const controls = node('div', undefined, 'meal-reminder-voice');
+      const toggle = button(reminderVoiceLabel(), toggleReminderVoice);
+      toggle.dataset.reminderVoiceToggle = '1';
+      const status = note(reminderVoiceStatus);
+      status.id = 'reminder-voice-status';
+      status.setAttribute('role', 'status');
+      controls.append(toggle, status);
+      content.append(controls);
+    }
+    openDialog('식사 알림', content);
+    try {
+      await readMealReminders();
+      if (list.isConnected) renderMealReminderGroups(list);
+    } catch (error) {
+      if (!list.isConnected) return;
+      if (!s.session) closeDialog();
+      else list.replaceChildren(connectionState('error', error.message), button('다시 확인', openMealReminderDialog));
+    }
+  }
+
   function home(root) {
     heading(root, "오늘은 무엇을 먹을까요?", "냉장고 속 재료와 최근 식사 기록을 확인해 보세요.");
-    if (s.household.meal_reminders_enabled) {
-      if(s.household.meal_reminder_voice_enabled && window.createReminderVoice){
-        const toggle=button(reminderVoice?'이 기기 음성 알림 끄기':featureConsent('voice_reminders')?'이 기기 음성 알림 켜기':'음성 알림 동의 설정',toggleReminderVoice);
-        toggle.dataset.reminderVoiceToggle='1';root.append(toggle);
-        const status=note(reminderVoiceStatus);status.id='reminder-voice-status';status.setAttribute('role','status');root.append(status);
-      }
-      root.append(button('식사 알림 확인', () => run(async () => {
-        const owner = s.household.id;
-        const value = await api.mealReminders();
-        if (s.household?.id !== owner) return;
-        const box = node('div');
-        for (const reminder of value.reminders) {
-          const member = s.household.members.find(p => p.id === reminder.member_id);
-          const row = node('section');
-          row.append(node('h3', `${member?.name || '가족'} · ${reminder.meal_date} ${reminder.meal_slot_label}`));
-          row.append(note('식사 기록이 비어 있어요. 기록을 남길까요?'));
-          for (const [action,label] of [['record','기록하기'],['not_eaten','먹지 않음'],['later','30분 뒤에'],['decline','이번 알림 그만']]) {
-            row.append(button(label, () => {
-              if (action === 'not_eaten') {
-                const confirmation = node('div');
-                confirmation.append(note(`${member?.name || '가족'}의 ${reminder.meal_slot_label}을 먹지 않음으로 저장할까요?`));
-                confirmation.append(button('먹지 않음 저장', () => run(async () => {
-                  await api.respondMealReminder(reminder, action); closeDialog();
-                })));
-                openDialog('먹지 않음 확인', confirmation);
-              } else run(async () => {
-                await api.respondMealReminder(reminder, action);
-                if (action === 'record') reminderRecordForm(reminder, member);
-                else { row.remove(); if (!box.children.length) box.append(note('현재 식사 알림이 없어요.')); }
-              });
-            }));
-          }
-          // These controls are created after run() captured the old page's
-          // controls. run() guards clicks until completion; don't leave the
-          // newly opened dialog permanently disabled.
-          row.querySelectorAll('button').forEach(control => { control.disabled = false; });
-          box.append(row);
-        }
-        if (!value.reminders.length) box.append(note('현재 식사 알림이 없어요.'));
-        openDialog('식사 알림', box);
-      })));
-    }
     const browse = button("", () => go("recommend"), "home-recommendation-link");
     const image = node("img");
     image.src = "/static/images/ingredients/tomato.webp";
@@ -4454,6 +4572,7 @@
     const homeSettings = $("#home-settings");
     homeSettings.hidden = !s.session || window.KINI_DB_CONTRACT !== "lg_kini_v2";
     homeSettings.disabled = busy || active() || s.session?.role === "viewer";
+    updateMealReminderMenu();
     history.replaceState(null, "", screenUrl(shell.dataset.device, current));
     document.title = `KINI · ${screenNames[section]}`;
     main.setAttribute("aria-label", screenNames[section]);
@@ -4488,7 +4607,7 @@
     }
     if (!s.session) {
       reminderVoice?.stop();reminderVoice=null;reminderVoiceOwner=null;reminderVoiceStatus='';
-      mealReminderState.owner = null; mealReminderState.items = []; mealReminderState.error = '';
+      mealReminderState.owner = null; mealReminderState.items = []; mealReminderState.request = null;
       stopMenuVoice();
       stopCookingVoice();
       cookingGuide = null;
@@ -4499,16 +4618,7 @@
       return;
     }
     ({ home, inventory, recommend: recommendation, recipe, cook, record, report, profile })[current](root);
-    if (s.household.meal_reminders_enabled) {
-      if (mealReminderState.owner !== s.household.id) refreshMealReminders();
-      if (mealReminderState.items.length) {
-        const alert = node('div'); alert.setAttribute('role','status');
-        alert.append(note(`확인할 식사 알림이 ${mealReminderState.items.length}건 있어요.`),
-          button('홈에서 식사 알림 보기', () => go('home')));
-        root.append(alert);
-      }
-      if (mealReminderState.error) root.append(note(mealReminderState.error));
-    }
+    if (s.household.meal_reminders_enabled && mealReminderState.owner !== s.household.id) refreshMealReminders();
   }
 
   document.addEventListener("click", e => {
@@ -4537,6 +4647,7 @@
   const dialog = $("#scenario-dialog");
   $("#dialog-close").onclick = closeDialog;
   $("#home-settings").onclick = openHouseholdSettings;
+  $("#meal-reminder-menu").onclick = openMealReminderDialog;
   $(".nav-voice").onclick = toggleBottomVoice;
   $("#recipe-steps-close").onclick = () => $("#recipe-steps-dialog").close();
   dialog.addEventListener("cancel", event => {
@@ -4545,6 +4656,7 @@
   dialog.addEventListener("close", () => {
     const trigger = dialogTrigger;
     if (dialog.open) return;
+    const hadMealReminders = Boolean($(".meal-reminder-dialog", dialog));
     dialogTrigger = null;
     dialog.append($("#dialog-error"));
     $("#dialog-body").replaceChildren();
@@ -4552,6 +4664,7 @@
       const target = trigger?.isConnected && !trigger.disabled ? trigger : $("#main-content");
       target.focus({ preventScroll: true });
     }
+    if (hadMealReminders && reminderVoiceEligible()) refreshMealReminders();
   });
   function setDevice(device) {
     $("#app-shell").dataset.device = device;

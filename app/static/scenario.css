@@ -817,6 +817,47 @@
 #dialog-error { margin: 0 24px 24px; }
 #dialog-body > form { display: grid; gap: 13px; }
 .dialog-actions { justify-content: flex-end; }
+.meal-reminder-dialog, .meal-reminder-groups { display: grid; gap: 10px; }
+.meal-reminder-family {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 0;
+}
+.meal-reminder-family > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 9px 14px;
+  border-radius: 11px;
+  background: var(--soft);
+  cursor: pointer;
+  list-style: none;
+}
+.meal-reminder-family > summary::-webkit-details-marker { display: none; }
+.meal-reminder-family > summary > .badge { margin-inline-start: auto; background: var(--selected); }
+.meal-reminder-family > summary::after {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-inline-start: 4px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.meal-reminder-family[open] > summary::after { transform: rotate(45deg); }
+.meal-reminder-row { display: grid; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
+.meal-reminder-row-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.meal-reminder-row-title time { color: var(--muted); font-size: .84rem; }
+.meal-reminder-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.meal-reminder-actions > button { min-height: 44px; padding: 6px 7px; font-size: .84rem; }
+.meal-reminder-confirmation, .meal-reminder-voice { display: grid; gap: 8px; }
+.meal-reminder-voice { padding-top: 12px; border-top: 1px solid var(--line); }
+#reminder-voice-status:empty { display: none; }
+@media (min-width: 520px) {
+  .meal-reminder-actions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 .meal-feedback-form { display: grid; gap: 12px; }
 .meal-feedback-form > section { display: grid; gap: 5px; }
 @keyframes reveal { from { opacity: 0; transform: translateY(6px); } }

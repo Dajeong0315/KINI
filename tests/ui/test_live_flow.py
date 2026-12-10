@@ -589,6 +589,91 @@ def test_home_is_usable_while_inventory_and_recent_meals_are_loading(live, brows
     expect(page.get_by_text('저장된 식사 기록을 확인하고 있어요.', exact=True)).to_have_count(0)
 
 
+def test_header_groups_meal_reminders_without_requiring_microphone(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    account = '10000000-0000-4000-8000-000000000001'
+    mother = '10000000-0000-4000-8000-000000000002'
+    father = '10000000-0000-4000-8000-000000000003'
+    members = [{'id': mother, 'name': '엄마'}, {'id': father, 'name': '아빠'}]
+    profile = {'id': account, 'name': '합성 가구', 'members': members, 'meal_reminders_enabled': True,
+               'meal_reminder_voice_enabled': True, 'feature_consents': {
+                   'voice_reminders': {'granted': True, 'expires_at': '2099-01-01T00:00:00Z'}}}
+    reminders = {'enabled': True, 'voice_delivery_enabled': True, 'reminders': [
+        {'member_id': member, 'meal_date': '2026-12-10', 'meal_slot': slot, 'meal_slot_label': label, 'attempt': 1}
+        for member, slot, label in [(mother, 'breakfast', '아침'), (mother, 'lunch', '점심'), (father, 'lunch', '점심')]
+    ]}
+    responses = {'auth/login': {'access_token': 'synthetic-token', 'household_id': account,
+                                'role': 'owner', 'expires_at': 4102444800}, f'households/{account}': profile}
+    manual_requests = []
+    defer_reminders = False
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path == 'meal-reminders':
+            if defer_reminders:
+                manual_requests.append(route)
+            else:
+                route.fulfill(json=reminders)
+        elif path == 'meal-reminders/respond':
+            answer = route.request.post_data_json
+            assert answer['action'] == 'not_eaten'
+            assert answer['member_id'] == mother and answer['meal_slot'] == 'breakfast'
+            reminders['reminders'].pop(0)
+            route.fulfill(json={'status': 'resolved'})
+        else:
+            route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
+
+    page.add_init_script('''
+        window.KINI_DB_CONTRACT = 'lg_kini_v2';
+        window.AudioContext = class { async resume() {} async close() {} };
+        window.testMicAttempts = 0;
+        navigator.mediaDevices.getUserMedia = async () => {
+          window.testMicAttempts++;
+          if (!window.testMicAllowed) throw new DOMException('Denied for test', 'NotAllowedError');
+          return { getTracks: () => [] };
+        };
+    ''')
+    page.route('**/api/**', synthetic_api)
+    page.goto(f'{base}/mobile#home')
+    with page.expect_response(lambda response: '/api/meal-reminders' in response.url):
+        sign_in(page)
+
+    bell = page.get_by_role('banner').get_by_role('button', name='식사 알림', exact=True)
+    expect(bell.locator('#meal-reminder-count')).to_have_text('3')
+    expect(page.get_by_role('button', name='식사 알림 확인', exact=True)).to_have_count(0)
+    expect(page.get_by_role('button', name='이 기기 음성 알림 켜기', exact=True)).to_have_count(0)
+    defer_reminders = True
+    with page.expect_request(lambda request: '/api/meal-reminders' in request.url):
+        bell.click(delay=160)
+    popup = page.get_by_role('dialog', name='식사 알림', exact=True)
+    expect(popup.get_by_text('식사 알림을 불러오고 있어요.', exact=True)).to_be_visible()
+    manual_requests[0].fulfill(json=reminders)
+    defer_reminders = False
+    groups = popup.locator('.meal-reminder-family')
+    expect(groups.locator('summary strong')).to_have_text(['엄마', '아빠'])
+    expect(groups.locator('summary .badge')).to_have_text(['2건', '1건'])
+    breakfast = groups.first.locator('.meal-reminder-row').filter(has_text='아침')
+    breakfast.get_by_role('button', name='먹지 않음', exact=True).click()
+    breakfast.get_by_role('button', name='먹지 않음 저장', exact=True).click()
+    expect(bell.locator('#meal-reminder-count')).to_have_text('2')
+    expect(groups.first.get_by_text('아침', exact=True)).to_have_count(0)
+    groups.last.locator('summary').click()
+    expect(groups.last.get_by_role('button', name='기록하기', exact=True)).to_be_visible()
+    assert page.evaluate('window.testMicAttempts') == 0
+
+    enable = popup.get_by_role('button', name='이 기기 음성 알림 켜기', exact=True)
+    enable.click()
+    expect(page.get_by_text('주소창 옆 사이트 설정에서 마이크 권한을 허용해 주세요.', exact=True)).to_be_visible()
+    assert page.evaluate('window.testMicAttempts') == 1
+
+    page.evaluate('window.testMicAllowed = true')
+    enable.click()
+    expect(popup.get_by_role('button', name='이 기기 음성 알림 끄기', exact=True)).to_be_visible()
+
+
 def test_family_profile_defers_inventory_and_data_status_until_requested(live, browser_page):
     from playwright.sync_api import expect
 
