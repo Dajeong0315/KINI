@@ -297,6 +297,8 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 ## ENV-FRIDGE-PHOTO-01 · 앱의 냉장고 최근 사진
 
+**ENV-FRIDGE-PHOTO-LIVE-1210** — 상위 OPS-MAIN-UI-PERF-LIVE-1210·KPI-MAIN-UI-PERF-LIVE-1210. 실제 확인2026-12-10 Codex. 운영a994caa의 DB사진/메타데이터는 정상이나, 실효 환경에 SUPABASE_URL/SECRET_KEY가 없어 사진GET은503안내다. 코드 배포와 실제사진 연결 완료를 구분한다. 기존 제공 작업환경/보호파일에도 키가 없어 새 값을 추측하거나 버킷을 공개하지 않았다. 기존 키를 안전한 서버전용 환경에 준비한 뒤 별도 검수해야 한다. 이번 운영 전환에서 보호 환경은 변경하지 않았다.
+
 상위 API-FRIDGE-PHOTO-01·TBL-LGK-FRIDGE-PHOTO-01. 대상: LG_KINI 앱 서버. 관리: 앱/서버 담당. 작성·코드 확인: 2026-12-10 Codex. 운영 설정 재검증은 [확인 필요].
 
 - 준비: 기존 Vision 사진 migration과 비공개 `fridge-photos` 버킷, 가구에 속한 냉장고의 사진 기록이 필요하다. 앱 서버에 해당 Storage 프로젝트의 `SUPABASE_URL=https://<project>.supabase.co`와 서버 전용 `SUPABASE_SECRET_KEY`를 설정한다. Vision PC에만 설정한 키는 앱 서버에 자동 전달되지 않는다. 프론트 환경변수에는 넣지 않는다.
