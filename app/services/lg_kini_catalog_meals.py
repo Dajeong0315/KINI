@@ -131,6 +131,11 @@ def measured_records(records, member_id=None):
 
 def save_external_meal(db, account, body):
     from psycopg.types.json import Jsonb
+    from .lg_kini_repository import Repository
+    from .private_deletion import assert_not_deleted
+
+    db.execute('SELECT id FROM kini_private.accounts WHERE id=%s FOR UPDATE',(account,)).fetchone()
+    assert_not_deleted(Repository(db,str(account)),body.request_id)
 
     ids = sorted(set(body.participant_ids))
     portions = {portion.member_id: portion for portion in body.portions}
