@@ -875,7 +875,7 @@
     body.replaceChildren();
     const { status, data } = s.inventoryRecipes;
     if (!inventoryRecipeLookupStarted || status === "idle" || status === "loading") {
-      body.append(connectionState("loading", "식약처 레시피의 분량과 재고를 확인하고 있어요."));
+      body.append(connectionState("loading", "레시피의 분량과 재고를 확인하고 있어요."));
       return;
     }
     const retry = button("재고 기준 메뉴 새로고침", refreshInventoryRecipes);
