@@ -8,6 +8,8 @@
 
 전용 service 후보는 `deploy/api/kini-privacy-inspector.service`, 앱 opt-in 후보는 같은 폴더의 `kini-privacy-inspector.conf`다. 새 프로세스는 기존 모델 경로를 read-only로 사용하며 localhost 외 통신을 차단하고 stdout/stderr를 보관하지 않는다. 모델 파일을 다운로드하거나 기존 Ollama 설정을 바꾸지 않는다. 메모리 상한 3GiB·Tasks128이므로 실제 여유와 OOM/재시작을 먼저 확인한다. 준비/실행/성공·실패 대응은 [서버 기준](../../deploy/README.md#ops-ai-isolation-1210--검사-전용-컨텍스트-후보)을 따른다. 사람이 결정해야 할 것: **[먼저 결정] DB 이관 후 실제 추천 종단 확인과 운영 opt-in 시점**. 추가 메모리 사용을 운영에 허용할지도 실측 자원과 함께 결정한다.
 
+**ENV-AI-CAPACITY-1210** — 상위 KPI-AI-CAPACITY-1210. 2026-12-10 메모리/제한 동시 호출 검수 후 기본shared와 운영환경을 유지했다. 가용약1.41GiB·검사기3GiB 상한 도달 및 기존AI 과거 최고치 때문에 현재사양의 상시isolated 전환은 보류 권장이다. 자원 예산/상주 구조와 실제 부하 검수를 먼저 결정한다. 실제 메모리·시험 보호와 영구unit의 차이는 [배포 기준](../../deploy/README.md)의 OPS-AI-CAPACITY-1210을 따른다.
+
 ## ENV-PERF-1210 · 조회 프로세스 재사용 후보
 
 > 아래 후보·승인 대기 설명은 최초 측정 시점의 이력이다. 2026-12-10 사용자가 PR #193 검토 후 main 병합·운영 배포를 승인했다. 최신 배포 결과는 후속 운영 기록을 따른다.
