@@ -32,7 +32,7 @@ def enabled():
 
 
 def recipe_source():
-    source = os.getenv('KINI_RECIPE_SOURCE', 'mfds_recipe').strip()
+    source = os.getenv('KINI_RECIPE_SOURCE', '10000recipe').strip()
     if source not in PUBLIC_RECIPE_SOURCES:
         raise ValueError('지원하는 레시피 출처를 설정해 주세요.')
     return source
