@@ -2641,8 +2641,10 @@
     return typeof value === "string" && /^\/static\/images\/ingredients\/[a-z0-9]+(?:-[a-z0-9]+)*\.webp$/.test(value);
   }
   function inventoryCard(item) {
-    const card = node("li", undefined, "inventory-card");
-    const thumbnail = node("div", undefined, "inventory-thumbnail");
+    const entry = node("li");
+    const card = button(undefined, () => openInventoryDetail(item), "inventory-card");
+    const thumbnail = node("span", undefined, "inventory-thumbnail");
+    card.setAttribute("aria-haspopup", "dialog");
     thumbnail.setAttribute("aria-hidden", "true");
     thumbnail.append(node("span", undefined, "ui-icon icon-inventory"));
     if (isIngredientImage(item.image_url)) {
@@ -2655,7 +2657,8 @@
       thumbnail.append(photo);
     }
     card.append(thumbnail, node("strong", item.displayName), badge(item.storage?.label || "보관일 미확인"));
-    return card;
+    entry.append(card);
+    return entry;
   }
   function compactInventoryColumns(grid) {
     const styles = getComputedStyle(grid);
@@ -2669,6 +2672,64 @@
     if (grid && compactInventoryColumns(grid) !== Number(grid.style.getPropertyValue("--inventory-card-columns")))
       stockRows(target);
   });
+  function inventoryDetailQuantity(item) {
+    if (window.KINI_DB_CONTRACT === "lg_kini_v2") return storedInventoryAmount(item);
+    if (item.quantity_g != null) return ingredientAmount(item.quantity_g, "g", " ");
+    return lgKini ? `${ingredientAmount(item.quantity, item.unit, " ")} · 중량 미확인` : "중량 미확인";
+  }
+  function appendInventoryStorage(root, item) {
+    if (item.storage) {
+      const date = node("time", item.storage.date);
+      date.dateTime = item.storage.date;
+      root.append(date);
+    }
+    root.append(badge(item.storage?.label || "보관일 미확인"));
+    if (window.KINI_DB_CONTRACT === "lg_kini_v2") {
+      const longTerm = checkbox("장기보관 식재료");
+      let saved = (item.storage_class_override ?? item.storage_class) === "long_term";
+      longTerm.input.checked = saved;
+      longTerm.input.disabled = busy || active() || s.session.role === "viewer";
+      longTerm.input.onchange = () => run(async () => {
+        const requested = longTerm.input.checked;
+        try {
+          await api.setStorageClass(item.id, requested ? "long_term" : "regular");
+          saved = requested;
+        } finally {
+          longTerm.input.checked = saved;
+        }
+      });
+      root.append(longTerm.wrap);
+    }
+  }
+  function inventoryActions(item, className) {
+    const manage = node("div", undefined, className);
+    const controls = [
+      ["수정", () => inventoryEdit(item)],
+      ["삭제", () => inventoryEdit(item, true)],
+      ["영양 조회", () => showNutrition(item)],
+    ];
+    for (const [label, action] of lgKini ? [controls[2]] : controls) {
+      const control = button(label, action, "text-button");
+      if (label !== "영양 조회") {
+        control.setAttribute("aria-label", `${item.displayName} ${label}`);
+        if (window.KINI_DB_CONTRACT === "lg_kini_v2")
+          control.disabled = busy || active() || s.session.role === "viewer";
+      }
+      manage.append(control);
+    }
+    return manage;
+  }
+  function openInventoryDetail(item) {
+    const details = node("dl", undefined, "readout inventory-popup-details");
+    const storage = node("dd", undefined, "inventory-popup-storage");
+    appendInventoryStorage(storage, item);
+    details.append(
+      node("dt", "분류"), node("dd", inventoryCategory(item.category) || "미제공"),
+      node("dt", "수량"), node("dd", inventoryDetailQuantity(item)),
+      node("dt", "보관일"), storage,
+    );
+    openDialog(item.displayName, details, inventoryActions(item, "dialog-actions"));
+  }
   function inventoryTable(items) {
     const table = node("table", undefined, "inventory-table");
     const thead = node("thead"), labels = node("tr"), tbody = node("tbody");
@@ -2685,41 +2746,11 @@
       const row = node("tr");
       const name = node("td", item.displayName, "item-name");
       const category = node("td", inventoryCategory(item.category) || "미제공");
-      const stockAmount = window.KINI_DB_CONTRACT === "lg_kini_v2" ? storedInventoryAmount(item) : item.quantity_g == null
-        ? (lgKini ? `${ingredientAmount(item.quantity, item.unit, " ")} · 중량 미확인` : "중량 미확인")
-        : ingredientAmount(item.quantity_g, "g", " ");
-      const quantity = node("td", stockAmount);
+      const quantity = node("td", inventoryDetailQuantity(item));
       const storage = node("td");
-      if (item.storage) {
-        const date = node("time", item.storage.date);
-        date.dateTime = item.storage.date;
-        storage.append(date);
-      }
-      storage.append(badge(item.storage?.label || "보관일 미확인"));
-      if (window.KINI_DB_CONTRACT === "lg_kini_v2") {
-        const longTerm = checkbox("장기보관 식재료");
-        longTerm.input.checked = (item.storage_class_override ?? item.storage_class) === "long_term";
-        longTerm.input.disabled = busy || active() || s.session.role === "viewer";
-        longTerm.input.onchange = () => run(() =>
-          api.setStorageClass(item.id, longTerm.input.checked ? "long_term" : "regular"),
-        );
-        storage.append(longTerm.wrap);
-      }
+      appendInventoryStorage(storage, item);
       const actions = node("td");
-      const manage = node("div", undefined, "table-actions");
-      const controls = [
-        ["수정", () => inventoryEdit(item)],
-        ["삭제", () => inventoryEdit(item, true)],
-        ["영양 조회", () => showNutrition(item)],
-      ];
-      for (const [label, action] of lgKini ? [controls[2]] : controls) {
-        const control = button(label, action, "text-button");
-        if (label !== "영양 조회") control.setAttribute("aria-label", `${item.displayName} ${label}`);
-        if ((label === "수정" || label === "삭제") && window.KINI_DB_CONTRACT === "lg_kini_v2")
-          control.disabled = busy || active() || s.session.role === "viewer";
-        manage.append(control);
-      }
-      actions.append(manage);
+      actions.append(inventoryActions(item, "table-actions"));
       const cells = [name, category, quantity, storage, actions];
       cells.forEach((cell, i) => { cell.dataset.label = columns[i]; });
       row.append(...cells);

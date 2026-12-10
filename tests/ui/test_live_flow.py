@@ -1934,14 +1934,17 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
 
 
 @pytest.mark.parametrize('device', ['fridge', 'mobile'])
-def test_operating_inventory_detail_shows_edit_delete_and_nutrition(live, browser_page, device):
+def test_operating_inventory_card_and_table_show_lot_details(live, browser_page, device):
     from playwright.sync_api import expect
     base, _ = live
     page = browser_page
     page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
     account = '10000000-0000-4000-8000-000000000001'
     item = {'id':'10000000-0000-4000-8000-000000000002','ingredient_id':'ingredient:bean',
-            'name':'콩','quantity':3,'unit':'개','quantity_g':None,'received_at':'2026-12-06'}
+            'name':'콩','category':'두류','quantity':3,'unit':'개','quantity_g':None,'received_at':'2026-12-06'}
+    another_lot = {**item, 'id':'10000000-0000-4000-8000-000000000003', 'quantity':9, 'received_at':'2026-12-09'}
+    storage_updates = []
+
     def synthetic_api(route):
         path = route.request.url.split('/api/',1)[1].split('?',1)[0]
         if path == 'auth/login':
@@ -1949,16 +1952,60 @@ def test_operating_inventory_detail_shows_edit_delete_and_nutrition(live, browse
         elif path == f'households/{account}':
             route.fulfill(json={'id':account,'name':'합성 가구','members':[]})
         elif path == 'data/inventory':
-            route.fulfill(json={'items':[item]})
+            route.fulfill(json={'items':[item, another_lot]})
+        elif path == f"data/inventory/items/{item['id']}/storage-class" and route.request.method == 'PUT':
+            storage_updates.append(route.request.post_data_json)
+            if len(storage_updates) == 1:
+                route.fulfill(status=503, json={'error':'장기보관 설정을 저장하지 못했어요.'})
+            else:
+                item['storage_class_override'] = storage_updates[-1]['storage_class']
+                route.fulfill(json=item)
+        elif path == 'nutrition':
+            route.fulfill(json={'food_name':'콩','energy_kcal':112,'source':'테스트 영양 응답','serving_size':'100g'})
         else:
             route.fulfill(status=401 if path=='auth/session' else 200,json={})
     page.route('**/api/**',synthetic_api)
     page.goto(f'{base}/{device}#inventory')
     sign_in(page)
+
+    card = page.locator('.inventory-card-grid').get_by_role('button', name='콩').first
+    storage_badge = card.locator('.badge').inner_text()
+    card.press('Enter')
+    detail = page.get_by_role('dialog', name='콩', exact=True)
+    for value in ('두류', '3개', '2026-12-06'):
+        expect(detail.get_by_text(value, exact=True)).to_be_visible()
+    expect(detail.locator('.inventory-popup-storage .badge')).to_have_text(storage_badge)
+    storage = detail.get_by_role('checkbox', name='장기보관 식재료', exact=True)
+    expect(storage).not_to_be_checked()
+    storage.click()
+    expect(detail.get_by_text('장기보관 설정을 저장하지 못했어요.')).to_be_visible()
+    expect(storage).not_to_be_checked()
+    storage.click()
+    expect(storage).to_be_checked()
+    expect(detail.get_by_role('button', name='콩 수정', exact=True)).to_be_enabled()
+    assert storage_updates == [{'storage_class':'long_term'}] * 2
+
+    detail.get_by_role('button', name='콩 수정', exact=True).click()
+    edit = page.get_by_role('dialog', name='식재료 수정', exact=True)
+    expect(edit.get_by_label('수량', exact=True)).to_have_value('3')
+    page.locator('#dialog-close').click()
+    card.click()
+    detail.get_by_role('button', name='콩 삭제', exact=True).click()
+    delete = page.get_by_role('dialog', name='식재료 삭제 확인', exact=True)
+    expect(delete.get_by_role('button', name='재고에서 삭제', exact=True)).to_be_visible()
+    delete.get_by_role('button', name='취소', exact=True).click()
+    card.click()
+    detail.get_by_role('button', name='영양 조회', exact=True).click()
+    nutrition = page.get_by_role('dialog', name='영양 조회', exact=True)
+    expect(nutrition.get_by_text('기준량: 100g', exact=True)).to_be_visible()
+    page.locator('#dialog-close').click()
+
     page.get_by_role('button',name='상세보기',exact=True).click()
     table = page.get_by_role('table', name='보유 식재료 목록')
-    expect(table.locator('td[data-label="관리"]').get_by_role('button')).to_have_text(['수정', '삭제', '영양 조회'])
-    expect(table.get_by_role('checkbox', name='장기보관 식재료', exact=True)).to_be_visible()
+    row = table.get_by_role('row').filter(has_text='3개')
+    expect(row.locator('td[data-label="관리"]').get_by_role('button')).to_have_text(['수정', '삭제', '영양 조회'])
+    expect(row.get_by_role('checkbox', name='장기보관 식재료', exact=True)).to_be_checked()
+    expect(table.get_by_role('row').filter(has_text='9개').get_by_role('checkbox')).not_to_be_checked()
 
 
 def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live, browser_page):
