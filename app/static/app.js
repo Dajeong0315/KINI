@@ -3000,7 +3000,7 @@
     const message = node('p', '최근 사진을 불러오고 있어요.');
     message.setAttribute('role', 'status');
     content.append(message);
-    openDialog('냉장고 최근 사진', content);
+    openDialog('냉장고 보기', content);
     const session = s.session;
     try {
       const result = await api.latestFridgePhotos();
@@ -3019,7 +3019,10 @@
             figure.append(note('사진을 불러오지 못했어요. 새로고침해 주세요.'));
         };
         image.src = photo.url;
-        const caption = node('figcaption', `촬영: ${new Date(photo.captured_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}`);
+        const caption = node('figcaption', undefined, 'data-note');
+        const timestamp = node('time', new Date(photo.captured_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }));
+        timestamp.dateTime = photo.captured_at;
+        caption.append('촬영 시각 · ', timestamp);
         figure.append(image, caption);
         content.append(figure);
       }
@@ -3033,9 +3036,14 @@
   function inventory(root) {
     const add = button("+ 식재료 추가", openInventoryForm, "primary");
     add.disabled = busy || active() || s.session.role === "viewer";
-    heading(root, "식재료 관리", "냉장고 속 식재료의 수량과 보관일을 확인하세요.", add);
-    if (window.KINI_DB_CONTRACT === 'lg_kini_v2')
-      root.append(button('냉장고 최근 사진 보기', openFridgePhotos));
+    const actions = node('div', undefined, 'button-row');
+    if (window.KINI_DB_CONTRACT === 'lg_kini_v2') {
+      const photo = button('냉장고 보기', openFridgePhotos);
+      photo.setAttribute('aria-haspopup', 'dialog');
+      actions.append(photo);
+    }
+    actions.append(add);
+    heading(root, "식재료 관리", "냉장고 속 식재료의 수량과 보관일을 확인하세요.", actions);
     if (inventoryMessage) {
       const confirmation = node("p", inventoryMessage, "inline-success");
       confirmation.setAttribute("role", "status");

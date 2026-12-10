@@ -2165,6 +2165,46 @@ def test_operating_inventory_card_and_table_show_lot_details(live, browser_page,
     expect(table.get_by_role('row').filter(has_text='9개').get_by_role('checkbox')).not_to_be_checked()
 
 
+def test_inventory_fridge_photo_popup_displays_latest_image_and_empty_state(live, browser_page):
+    from base64 import b64decode
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    image_url = 'https://storage.example.test/storage/v1/object/sign/captures/after.jpg?token=synthetic'
+    responses = {
+        'auth/login': {'access_token': 'synthetic-token', 'household_id': account,
+                       'role': 'owner', 'expires_at': 4102444800},
+        f'households/{account}': {'id': account, 'name': '합성 가구', 'members': []},
+        'data/inventory': {'items': []},
+        'fridges/latest-photos': {'photos': [{'url': image_url, 'captured_at': '2026-12-10T09:00:00Z'}]},
+    }
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
+
+    pixel = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6F0AAAAASUVORK5CYII=')
+    page.route('**/api/**', synthetic_api)
+    page.route(image_url, lambda route: route.fulfill(body=pixel, content_type='image/png'))
+    page.goto(f'{base}/mobile#inventory')
+    sign_in(page)
+    inventory_actions = page.locator('[data-view="inventory"] .heading-row .button-row')
+    expect(inventory_actions.get_by_role('button')).to_have_text(['냉장고 보기', '+ 식재료 추가'])
+    popup = page.get_by_role('dialog', name='냉장고 보기', exact=True)
+    show = inventory_actions.get_by_role('button', name='냉장고 보기', exact=True)
+    show.click()
+    expect(popup.get_by_role('img', name='문이 닫힌 후 촬영된 냉장고 내부')).to_be_visible()
+    expect(popup.locator('time')).to_have_attribute('datetime', '2026-12-10T09:00:00Z')
+    page.get_by_role('button', name='닫기', exact=True).click()
+
+    responses['fridges/latest-photos'] = {'photos': []}
+    show.click()
+    expect(popup.get_by_text('아직 촬영된 사진이 없어요. 냉장고 문을 닫은 뒤 다시 확인해 주세요.', exact=True)).to_be_visible()
+
+
 def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live, browser_page):
     base, _ = live
     page = browser_page

@@ -179,5 +179,5 @@
 }
 /* SCR-FRIDGE-PHOTO-01: private interior photo dialog */
 .fridge-photos figure { margin: 0 0 1rem; }
-.fridge-photos img { display: block; width: 100%; max-height: 65vh; object-fit: contain; border-radius: 12px; }
+.fridge-photos img { display: block; width: 100%; max-height: 62dvh; object-fit: contain; border-radius: 12px; background: var(--soft); }
 .fridge-photos figcaption { margin-top: .5rem; }
