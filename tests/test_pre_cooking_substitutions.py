@@ -76,7 +76,7 @@ def setup(http,db):
     facts={'기준량':100,'기준단위':'g','열량_kcal':100,'단백질_g':10,'탄수화물_g':10,
            '지방_g':2,'나트륨_mg':10,'식이섬유_g':1}
     for iid,name,category in [('shrimp','새우','protein'),('chicken','닭고기','protein'),('rice','쌀','grain'),('yogurt','요거트','dairy')]:
-        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',('ingredient:'+iid,name,category,json.dumps(facts),'{}','refrigerated'))
+        db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',('ingredient:'+iid,name,category,json.dumps(facts),'{}','refrigerated'))
     def recipe(iid,name,protein,steps):
         rows=[{'식자재ID':'ingredient:'+protein,'이름':{'shrimp':'새우','chicken':'닭고기','yogurt':'요거트'}[protein],'중량_g':100,'연결상태':'이름 일치'},
               {'식자재ID':'ingredient:rice','이름':'쌀','중량_g':200,'연결상태':'이름 일치'}]
@@ -350,7 +350,7 @@ def test_actual_alternative_recipe_can_start_without_direct_or_equal_texture_cla
 @pytest.mark.parametrize('additional_allergy',[False,True])
 def test_shrimp_to_squid_recipe_change_keeps_allergy_and_duplicate_guards(setup,db,additional_allergy):
     facts=json.loads(db.execute("SELECT nutrition FROM public.ingredients WHERE id='ingredient:chicken'").fetchone()[0])
-    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',
         ('ingredient:squid','오징어','protein',json.dumps(facts),'{}','refrigerated'))
     rows=json.loads(db.execute("SELECT ingredients FROM public.recipes WHERE id='recipe:chicken'").fetchone()[0])
     rows[0].update(식자재ID='ingredient:squid',이름='오징어')
@@ -590,7 +590,7 @@ def test_plain_water_does_not_require_food_selection_when_changing_recipe_amount
         setup, db, water_grams, sodium_limit, expected_sodium):
     client, headers, *_ = setup
     water = 'ingredient:water'
-    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)', (water, '물', 'other', json.dumps({
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)', (water, '물', 'other', json.dumps({
         '기준량': 100, '기준단위': 'g', '기준형태': '무첨가 물',
         '열량_kcal': 0, '단백질_g': 0, '탄수화물_g': 0, '지방_g': 0,
     }), '{}', 'ambient'))
@@ -763,7 +763,7 @@ def test_public_search_food_name_is_inspected_before_transport(monkeypatch):
 def test_second_allergen_in_retained_ingredients_vetoes_whole_alternative(setup,db):
     db.execute('UPDATE kini_private.members SET allergies=?',(json.dumps(['새우','달걀']),))
     facts=json.loads(db.execute("SELECT nutrition FROM public.ingredients WHERE id='ingredient:chicken'").fetchone()[0])
-    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',('ingredient:egg','달걀','protein',json.dumps(facts),'{}','refrigerated'))
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',('ingredient:egg','달걀','protein',json.dumps(facts),'{}','refrigerated'))
     rows=json.loads(db.execute("SELECT ingredients FROM public.recipes WHERE id='recipe:chicken'").fetchone()[0])
     rows.append({'식자재ID':'ingredient:egg','이름':'달걀','중량_g':50,'연결상태':'이름 일치'})
     db.execute("UPDATE public.recipes SET ingredients=? WHERE id='recipe:chicken'",(json.dumps(rows),))

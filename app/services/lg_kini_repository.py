@@ -14,6 +14,7 @@ from .meal_reporting import kst_today
 from .recommendation_context import WEEK_NUTRIENTS, REGULAR_MEALS, valid_number
 
 CONTRACT = 'lg_kini_v2'
+INGREDIENT_FIELDS = 'id,name,category,nutrition,details,storage_type'
 PUBLIC_RECIPE_SOURCES = frozenset({'mfds_recipe', '10000recipe'})
 MANRE_CANDIDATE_LIMIT = 80
 NUTRIENT_KEYS = {'energy_kcal':'열량_kcal', 'protein_g':'단백질_g',
@@ -263,9 +264,10 @@ class Repository:
         return rows, total, release
 
     def ingredients(self, *, include_images=True, ids=None):
+        """Read catalog facts and, when requested, the public image URL."""
         if ids is not None and not ids:
             return {}
-        fields = '*' if include_images else 'id,name,category,nutrition,details,storage_type'
+        fields = f'{INGREDIENT_FIELDS},image_url' if include_images else INGREDIENT_FIELDS
         query = f'SELECT {fields} FROM public.ingredients'
         if ids is not None:
             query += ' WHERE id IN (' + ','.join('?' for _ in ids) + ')'
