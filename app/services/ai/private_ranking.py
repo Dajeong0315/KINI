@@ -144,6 +144,52 @@ def _inspection_number(value):
     return int(value) if type(value) is float and value.is_integer() else value
 
 
+def valid_inspection_frame(frame):
+    """Revalidate the lossless wire frame before local inference, not a clearance.
+
+    Unknown fields must not be ignored by an LLM interpreting a tabular schema.
+    All valid frames still require the unchanged local model's fresh approval.
+    """
+    try:
+        common = {'inspection_schema','shared_columns','shared_values','candidate_count',
+                  'candidate_columns','candidate_rows'}
+        header = {'request_values','participant_rows'}
+        if set(frame) not in (common | header, common | {'schema_version'}): return False
+        if frame['inspection_schema'] != RANKING_INSPECTION_SCHEMA: return False
+        columns = RANKING_INSPECTION_SCHEMA['candidate_columns']
+        shared, varying = frame['shared_columns'], frame['candidate_columns']
+        if not isinstance(shared,list) or not isinstance(varying,list): return False
+        if any(type(i) is not int for i in shared + varying): return False
+        if sorted(shared + varying) != list(range(len(columns))): return False
+        if len(shared) != len(frame['shared_values']): return False
+        count, rows = frame['candidate_count'], frame['candidate_rows']
+        if type(count) is not int or not 1 <= count <= 4 or len(rows) != count: return False
+        candidates = []
+        for row in rows:
+            if not isinstance(row,list) or len(row) != len(varying): return False
+            candidate = {**dict(zip((columns[i] for i in shared),frame['shared_values'],strict=True)),
+                         **dict(zip((columns[i] for i in varying),row,strict=True))}
+            facts = candidate['nutrition_per_serving']
+            if not isinstance(facts,list) or len(facts) != len(NutrientFacts.model_fields): return False
+            candidate['nutrition_per_serving'] = dict(zip(NutrientFacts.model_fields,facts,strict=True))
+            candidates.append(CandidateFacts.model_validate(candidate).model_dump())
+        if 'schema_version' in frame:
+            return frame['schema_version'] == 'private-ranking-v1'
+        request = dict(zip(RANKING_INSPECTION_SCHEMA['request_columns'],frame['request_values'],strict=True))
+        people = [dict(zip(RANKING_INSPECTION_SCHEMA['participant_columns'],row,strict=True))
+                  for row in frame['participant_rows']]
+        payload = RankingPayload.model_validate({**request,'participant_context':people,'candidates':candidates}).model_dump()
+        if payload['schema_version'] != 'private-ranking-v1': return False
+        if set(payload['goal_codes']) - GOALS or _contains_forbidden(payload): return False
+        for person in payload['participant_context']:
+            if set(person['goal_codes']) - GOALS: return False
+            if person['age_band_start'] is not None and person['age_band_start'] % 10: return False
+            if person['bmi_interval_start'] is not None and person['bmi_interval_start'] % 5: return False
+        return True
+    except (KeyError,TypeError,ValueError):
+        return False
+
+
 def prepare_payload(request, result, inspector):
     if _unsafe_source_field(request):
         raise ValueError('private_source_rejected')
@@ -217,7 +263,7 @@ def prepare_payload(request, result, inspector):
                                 if k == 'nutrition_per_serving' else _inspection_number(candidate[k])) for k in varying]
                                for candidate in batch]})
     try:
-        if len(payload['participant_context']) >= 3:
+        if len(payload['participant_context']) >= 3 and getattr(inspector, 'requires_request_prime', True):
             prime = getattr(inspector, 'prime', None)
             if callable(prime): prime()
         for frame in frames:
