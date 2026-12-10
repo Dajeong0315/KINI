@@ -1,4 +1,4 @@
-"""Bounded, reusable read processes. Never cache identity or private responses."""
+"""Bounded read/login processes. Never cache credentials or private responses."""
 import atexit
 import logging
 import multiprocessing as mp
@@ -14,13 +14,24 @@ PATHS = frozenset({
     '/api/data/inventory', '/api/data/status', '/api/meal-records',
     '/api/reports/nutrition', '/api/reports/nutrition/needs',
     '/api/reports/period/weekly', '/api/reports/period/monthly',
+    '/api/members', '/api/households', '/api/meal-reminders',
+    '/api/recommendation-conversations',
+    '/api/purchase-suggestions', '/api/nutrition',
 })
 
 
-def accepts(data):
-    return (isinstance(data, tuple) and len(data) == 8 and data[0] == 'GET'
-            and isinstance(data[1], str) and (data[1] in PATHS or re.fullmatch(
-                r'/api/(?:households/[a-fA-F0-9-]{36}|data/catalog/recipes/[A-Za-z0-9_:.-]{1,160})', data[1]))
+def accepts(data, *, allow_login=False):
+    if not isinstance(data, tuple) or len(data) != 8 or not isinstance(data[1], str):
+        return False
+    if allow_login and data[0] == 'POST' and data[1] in {'/api/auth/login', '/api/auth/account-login'}:
+        return data[2] == '' and isinstance(data[3], bytes) and len(data[3]) <= 16384
+    return (data[0] == 'GET' and (data[1] in PATHS or re.fullmatch(
+                r'/api/(?:households/[a-fA-F0-9-]{36}(?:/members)?|'
+                r'data/catalog/recipes/[A-Za-z0-9_:.-]{1,160}|'
+                r'meal-records/[a-fA-F0-9-]{36}(?:/feedback)?|'
+                r'recommendations/[a-fA-F0-9-]{36}|'
+                r'cooking-sessions/[a-fA-F0-9-]{36}|'
+                r'recipes/[A-Za-z0-9_:.-]{1,160}/instructions)', data[1]))
             and data[3] == b'')
 
 
@@ -43,7 +54,7 @@ def serve(pipe):
                         db.execute('SELECT 1')
                     pipe.send((True, True))
                     continue
-                if not accepts(data):
+                if not accepts(data, allow_login=True):
                     raise ValueError('unsupported_read')
                 method, path, query, body, authorization, cookie, secure, content_type = data
                 # A new client/context on each read rechecks token version, RLS
@@ -118,7 +129,7 @@ class ReadPool:
             self.available.put_nowait(worker)
 
     def call(self, data, *, timeout):
-        if not accepts(data):
+        if not accepts(data, allow_login=True):
             raise ValueError('unsupported_read')
         deadline = time.monotonic() + max(0, min(timeout, 30))
         try:

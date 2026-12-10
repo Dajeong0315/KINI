@@ -347,7 +347,8 @@
       const pending = { status: "loading" };
       state.inventoryRecipes = pending;
       try {
-        const data = await request("/api/data/inventory/recipes", undefined, true);
+        const data = await request("/api/data/inventory/recipes" +
+          (globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' ? '?view=summary' : ''), undefined, true);
         if (state.session !== session || state.inventoryRecipes !== pending) return;
         if (typeof data.catalog_available !== "boolean" || !Array.isArray(data.ready) || !Array.isArray(data.needs_review))
           throw new APIError("재고 기준 메뉴 응답을 확인할 수 없습니다.");
@@ -393,12 +394,18 @@
         params.set("end_date", end_date);
       }
       try {
-        const [history, report] = await Promise.all([
-          request(`/api/meal-records?${params}&limit=20&offset=${offset}`, undefined, true),
-          request(`/api/reports/nutrition?${params}`, undefined, true),
-        ]);
+        let history, report;
+        if (globalThis.KINI_DB_CONTRACT === 'lg_kini_v2') {
+          const bundled = await request(`/api/reports/nutrition?${params}&include_history=1&limit=20&offset=${offset}`, undefined, true);
+          ({history, ...report} = bundled);
+        } else {
+          [history, report] = await Promise.all([
+            request(`/api/meal-records?${params}&limit=20&offset=${offset}`, undefined, true),
+            request(`/api/reports/nutrition?${params}`, undefined, true),
+          ]);
+        }
         if (id !== reportEpoch) throw new APIError("가구 또는 조회 기간이 변경되었습니다.", 409);
-        if (history.household_id !== state.household.id || report.household_id !== state.household.id ||
+        if (!history || history.household_id !== state.household.id || report.household_id !== state.household.id ||
             !Array.isArray(history.records) || !report.nutrition_totals)
           throw new APIError("식사 기록 응답을 확인해 주세요.");
         state.history = history;
@@ -1534,7 +1541,8 @@
       loadRecentMeals,
       loadInventoryRecipes,
       publicRecipes(offset) {
-        return request(`/api/data/catalog/recipes?offset=${offset}`, undefined, true);
+        return request(`/api/data/catalog/recipes?offset=${offset}` +
+          (globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' ? '&view=summary' : ''), undefined, true);
       },
       publicRecipe(id) {
         return request(`/api/data/catalog/recipes/${encodeURIComponent(id)}`, undefined, true);

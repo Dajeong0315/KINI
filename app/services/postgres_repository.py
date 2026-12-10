@@ -57,6 +57,17 @@ class PostgresConnection:
                 "set_config('kini.login_name', %s, true)", self._lg_scope)
             self._lg_scope_pending = False
 
+    def scoped_query(self, query, params=(), *, account_id=None, login_name=None):
+        """Send BEGIN, transaction-local RLS and the first read in one flight.
+
+        The result is consumed only after pipeline sync, so a scope failure
+        aborts the query rather than returning an unscoped authentication row.
+        """
+        with self._connection.pipeline():
+            self.set_lg_scope(account_id=account_id, login_name=login_name)
+            cursor = self._connection.execute(_qmark_to_postgres(query), params)
+        return PostgresCursor(cursor)
+
     def execute(self, query, params=()):
         self._ensure_lg_scope()
         query = _qmark_to_postgres(query)
@@ -64,6 +75,16 @@ class PostgresConnection:
         if match and "RETURNING" not in query.upper() and match.group(1) in {"households", "members", "ingredients", "inventory_items", "inventory_events", "meal_sessions", "recipes", "recommendation_requests", "recommendation_feedback", "preference_evidence", "inferred_preferences", "meal_records", "meal_record_items", "cooking_sessions"}:
             query += " RETURNING id"
         return PostgresCursor(self._connection.execute(query, params))
+
+    def read_batch(self, statements):
+        """Run independent SELECTs in one flight; consume only after sync."""
+        if not statements or any(not re.match(r'\s*SELECT\b', sql, re.I) for sql, _ in statements):
+            raise ValueError('read_batch requires SELECT statements')
+        with self._connection.pipeline():
+            self._ensure_lg_scope()
+            cursors = [self._connection.execute(_qmark_to_postgres(sql), params)
+                       for sql, params in statements]
+        return [PostgresCursor(cursor) for cursor in cursors]
 
     def executemany(self, query, params_seq):
         self._ensure_lg_scope()

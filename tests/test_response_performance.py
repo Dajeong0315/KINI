@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import threading
 import time
 from uuid import uuid4
+import json
 
 import pytest
 
@@ -50,6 +51,16 @@ def test_read_pool_reuses_process_but_rechecks_authentication(tmp_path, monkeypa
         assert pool.call(read_args(), timeout=15)[1] == 401
         assert pool.call(read_args(authorization='Bearer invalid'), timeout=15)[1] == 401
         assert pool.call(args, timeout=15)[1] == 200
+        login_args = ('POST', '/api/auth/login', '', json.dumps({
+            'login_name':'synthetic-b', 'password':'synthetic-password-only', 'household_id':1}).encode(),
+            '', '', False, 'application/json')
+        assert not accepts(login_args) and accepts(login_args, allow_login=True)
+        assert pool.call(login_args, timeout=15)[1] == 200
+        invalid = list(login_args)
+        invalid[3] = json.dumps({'login_name':'synthetic-b','password':'wrong','household_id':1}).encode()
+        assert pool.call(tuple(invalid), timeout=15)[1] == 401
+        assert pool.call(login_args, timeout=15)[1] == 200
+        assert pool.workers[0].process.pid == pid
         print(f'synthetic inventory: spawn={spawn_ms:.1f}ms warm={warm_ms:.1f}ms')
     finally:
         pool.close()
@@ -64,6 +75,19 @@ def test_read_pool_cannot_dispatch_writes_or_unknown_routes(data):
     assert not accepts(data)
     with pytest.raises(ValueError):
         ReadPool(size=1).call(data, timeout=1)
+
+
+@pytest.mark.parametrize('path', [
+    '/api/meal-reminders', '/api/members', '/api/households',
+    '/api/meal-records/00000000-0000-0000-0000-000000000001',
+    '/api/cooking-sessions/00000000-0000-0000-0000-000000000001',
+    '/api/recipes/10000recipe:1003235/instructions',
+])
+def test_additional_reads_reuse_process_without_accepting_writes(path):
+    args = read_args(path)
+    assert accepts(args)
+    assert not accepts(('POST', *args[1:]))
+    assert not accepts(read_args(path + '/unknown'))
 
 
 def test_pool_queue_time_counts_toward_deadline():

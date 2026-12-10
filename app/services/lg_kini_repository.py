@@ -137,9 +137,31 @@ def recipe(row, version, source='mfds_recipe'):
         'steps':[s for s in steps if s], 'image_url':row.get('image_url') or cooking.get('이미지')}
 
 
+def recipe_summary(value):
+    """List cards fetch ingredients/nutrition/steps through the detail endpoint."""
+    fields = ('id', 'external_id', 'name', 'release_id', 'version', 'category',
+              'servings', 'servings_status', 'estimated_weight_per_serving_g',
+              'weight_estimate_status', 'weight_estimate_confidence',
+              'weight_estimate_basis', 'catalog_source', 'nutrition_status',
+              'cook_time_minutes', 'cook_time_status', 'image_url')
+    return {key: value[key] for key in fields if key in value}
+
+
 def recipe_ingredient_ids(recipes):
     return {line['ingredient_id'] for recipe in recipes for line in recipe['ingredients']
             if line['ingredient_id']}
+
+
+def recipe_fields(summary, postgres):
+    if not (summary and postgres):
+        return 'recipes.*'
+    return '''id,external_id,name,release_id,category,servings,
+        (to_jsonb(recipes)->>'cook_time_minutes')::integer AS cook_time_minutes,
+        estimated_cook_time_minutes,image_url,
+        jsonb_build_object('인분추정',cooking->'인분추정',
+            '중량추정',cooking->'중량추정','인분검토필요',cooking->'인분검토필요',
+            '영양추정',cooking->'영양추정','조리시간_분',cooking->'조리시간_분',
+            '이미지',cooking->'이미지') AS cooking'''
 
 
 def meal_snapshot(item_id,name,quantity,quantity_type,facts,*,recipe_ref=None,basis):
@@ -228,7 +250,7 @@ class Repository:
         return {'release_id':str(row['release_id']), 'version':row['cache_version'], 'source':source}
 
     def recipes(self, *, ids=None, term='', max_minutes=None, limit=None, offset=0,
-                stock_ids=(), require_stock=False, release=None):
+                stock_ids=(), require_stock=False, release=None, summary=False):
         release = self.release() if release is None else release
         if not release or (ids is not None and not ids) or (require_stock and not stock_ids):
             return []
@@ -253,19 +275,30 @@ class Repository:
             else:
                 order = f'CASE WHEN {stock_match} THEN 0 ELSE 1 END,id'
             parameters.extend(stock_ids)
-        sql = 'SELECT recipes.* FROM public.recipes WHERE ' + ' AND '.join(conditions) + ' ORDER BY ' + order
+        fields = recipe_fields(summary, getattr(self.db, 'is_postgres', False))
+        sql = 'SELECT ' + fields + ' FROM public.recipes WHERE ' + ' AND '.join(conditions) + ' ORDER BY ' + order
         if limit is not None:
             sql += ' LIMIT ? OFFSET ?'
             parameters.extend((limit, offset))
         return [recipe(row, release['version'], release['source']) for row in self.db.execute(sql, parameters)]
 
-    def recipe_page(self, term, limit, offset):
+    def recipe_page(self, term, limit, offset, *, summary=False):
         release = self.release()
         if not release:
             return [], 0, None
+        if hasattr(self.db, 'read_batch'):
+            where = " FROM public.recipes WHERE release_id=? AND lower(name) LIKE lower(?) ESCAPE '!'"
+            args = (release['release_id'], recipe_name_pattern(term))
+            count, page = self.db.read_batch([
+                ('SELECT count(*) AS total' + where, args),
+                ('SELECT ' + recipe_fields(summary, getattr(self.db, 'is_postgres', False)) + where + ' ORDER BY id LIMIT ? OFFSET ?',
+                 (*args, limit, offset)),
+            ])
+            return ([recipe(row, release['version'], release['source']) for row in page],
+                    count.fetchone()['total'], release)
         total = self.db.execute("SELECT count(*) AS total FROM public.recipes WHERE release_id=? AND lower(name) LIKE lower(?) ESCAPE '!'",
                                 (release['release_id'], recipe_name_pattern(term))).fetchone()['total']
-        rows = self.recipes(term=term, limit=limit, offset=offset, release=release) if offset < total else []
+        rows = self.recipes(term=term, limit=limit, offset=offset, release=release, summary=summary) if offset < total else []
         return rows, total, release
 
     def ingredients(self, *, include_images=True, ids=None):
@@ -287,25 +320,36 @@ class Repository:
 
     def inventory(self, *, ingredient_catalog=None):
         if ingredient_catalog is None:
-            ingredient_catalog = {row['id']: dict(row) for row in self.db.execute('''
-                SELECT id,name,category,details,storage_type,image_url FROM public.ingredients WHERE id IN (
-                    SELECT ingredient_id FROM kini_private.inventory_items
-                    WHERE account_id=? AND quantity>0
-                )
-            ''', (self.account_id,))}
-        account = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)).fetchone()
-        overrides = obj(obj(account['settings']).get('inventory_storage_classes')) if account else {}
+            rows = self.db.execute('''SELECT i.*, c.id AS catalog_id,
+                c.name AS catalog_name,c.category AS catalog_category,c.details AS catalog_details,
+                c.storage_type AS catalog_storage_type,c.image_url AS catalog_image_url
+                FROM kini_private.inventory_items i
+                LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
+                WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id''', (self.account_id,))
+        else:
+            rows = self.db.execute(
+                'SELECT * FROM kini_private.inventory_items WHERE account_id=? AND quantity>0 ORDER BY id',
+                (self.account_id,))
+        if hasattr(self, 'account_settings'):
+            settings = self.account_settings
+        else:
+            account = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)).fetchone()
+            settings = obj(account['settings']) if account else {}
+        overrides = obj(settings.get('inventory_storage_classes'))
         stock = []
-        for row in self.db.execute(
-            'SELECT * FROM kini_private.inventory_items WHERE account_id=? AND quantity>0 ORDER BY id',
-            (self.account_id,),
-        ):
+        for row in rows:
             item = dict(row); item['id'] = uid(item['id'])
+            if ingredient_catalog is None:
+                ingredient = {key.removeprefix('catalog_'): item.pop(key)
+                              for key in tuple(item) if key.startswith('catalog_')}
+                if ingredient.get('id') is None:
+                    ingredient = {}
+            else:
+                ingredient = ingredient_catalog.get(item.get('ingredient_id'), {})
             for key in ('received_at','opened_at','updated_at'):
                 if item.get(key) is not None: item[key]=item[key].isoformat() if hasattr(item[key],'isoformat') else str(item[key])
             item['quantity']=number(item['quantity'])
             info = obj(item.get('weight_info'))
-            ingredient = ingredient_catalog.get(item.get('ingredient_id'), {})
             item['quantity_g'] = number(info.get('grams')) if info.get('status') in {'known','measured','confirmed'} else None
             if item['unit'] in {'g','kg'} and info.get('status')!='estimated':
                 item['quantity_g'] = number(item['quantity'])*(1000 if item['unit']=='kg' else 1) if number(item['quantity']) is not None else None
@@ -326,6 +370,36 @@ class Repository:
         rows = self.db.execute('''SELECT * FROM kini_private.meals WHERE account_id=?
             AND meal_date>=? AND meal_date<=?''' + clause + ' ORDER BY meal_date,id',
             (self.account_id,start,end, *(sorted(wanted) if wanted else ())))
+        return self._meal_rows(rows, wanted)
+
+    def report_inputs(self, start, end, member_id=None):
+        """Fetch independent report inputs together, within this request only."""
+        wanted = uid(member_id) if member_id else None
+        if not hasattr(self.db, 'read_batch'):
+            people = self.members([wanted] if wanted else None)
+            return people, self.meals(start, end, [p['id'] for p in people]), None
+        member_sql = 'SELECT * FROM kini_private.members WHERE account_id=?'
+        meal_sql = 'SELECT * FROM kini_private.meals WHERE account_id=? AND meal_date>=? AND meal_date<=?'
+        member_args = (self.account_id,)
+        meal_args = (self.account_id, start, end)
+        if wanted:
+            member_sql += ' AND id=?'
+            meal_sql += ' AND member_id=?'
+            member_args += (wanted,)
+            meal_args += (wanted,)
+        members, meals, external = self.db.read_batch([
+            (member_sql + ' ORDER BY id', member_args),
+            (meal_sql + ' ORDER BY meal_date,id', meal_args),
+            ("SELECT to_regclass('kini_private.external_meals') IS NOT NULL "
+             "AND to_regclass('kini_private.external_meal_members') IS NOT NULL AS available", ()),
+        ])
+        people = [profile(row) for row in members]
+        if wanted and not people:
+            raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
+        return people, self._meal_rows(meals, {p['id'] for p in people}), external.fetchone()['available']
+
+    @staticmethod
+    def _meal_rows(rows, wanted):
         result = []
         for raw in rows:
             row = dict(raw); row['id'],row['member_id'] = uid(row['id']),uid(row['member_id'])

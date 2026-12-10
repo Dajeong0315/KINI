@@ -78,8 +78,8 @@ def recorded_totals(items):
     return {key: _sum(values) if values else None for key, values in known.items()}
 
 
-def external_records(db, account, first=date.min, last=date.max, *, member_id=None, record_id=None):
-    if not external_meals_available(db):
+def external_records(db, account, first=date.min, last=date.max, *, member_id=None, record_id=None, available=None):
+    if not (external_meals_available(db) if available is None else available):
         return []
     rows = db.execute(
         """SELECT e.id,e.menu_name,e.meal_date,e.created_at,e.input_method,
