@@ -28,6 +28,8 @@ def _no_real_db(monkeypatch):
     for k in ("DB_HOST", "DB_USER", "DB_PASSWORD", "SUPABASE_ACCOUNT_ID", "SUPABASE_FRIDGE_ID"):
         monkeypatch.setattr(config, k, "", raising=False)
     monkeypatch.setattr(config, "VISION_ALLOW_LEGACY_SUPABASE_WRITE", False, raising=False)
+    # 시연용 '칸당 1개'는 끈 상태가 기본 (한 칸에 여러 물체를 두는 예전 시험). 켠 경우는 tests/test_ocr_cell.py
+    monkeypatch.setattr(config, "ONE_ITEM_PER_CELL", False, raising=False)
     for k in ("KINI_API_URL", "KINI_A_API_URL"):
         monkeypatch.delenv(k, raising=False)
     yield

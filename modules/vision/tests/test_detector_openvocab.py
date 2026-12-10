@@ -327,7 +327,8 @@ def test_compare_result_keys_same_as_before():
     res = comp.compare(FRAME, FRAME.copy(), "test-cap")
     assert set(res) == {"capture_id", "created_at", "source", "before", "after", "added", "removed",
                         "uncertain_items", "hand_or_open_door_visible", "needs_confirmation",
-                        "confirmation_reasons", "note", "unknown", "before_locations", "unknown_regions"}
+                        "confirmation_reasons", "note", "unknown", "before_locations", "unknown_regions",
+                        "boxes", "dismissed_boxes"}
     assert set(res["before"]) == set(vision.ITEM_IDS) and res["after"]["butter"] == 1
     assert res["source"] == "yolo:yoloe-v8m-seg.pt"
     pkg = [k for k, v in res["after"].items() if k.startswith("pkg_") and v]
@@ -367,7 +368,7 @@ def test_tf_similarity_and_price_rules():
 def test_tf_compose_name_brand_and_food():
     F, B = config.FOOD_WORDS, config.BRAND_WORDS
     name, conf, _ = ocr_names.compose_text_name([frag("동원", 40), frag("고주참지", 60, conf=0.3)], F, B)
-    assert name == "동원 고추참치" and conf >= 0.75
+    assert name == "고추참치" and conf >= 0.75                                # 가장 큰 글자만 (작은 브랜드 '동원' 은 안 넣음), 오인식 보정
     name, conf, _ = ocr_names.compose_text_name([frag("DoNC WON", 40)], F, B)
     assert name == "DoNC WON" and conf == 0.0                                 # 브랜드만 → 식재료 이름 아님
     name, conf, _ = ocr_names.compose_text_name([frag("이모기도", 40, conf=0.81)], F, B)
@@ -375,12 +376,12 @@ def test_tf_compose_name_brand_and_food():
 
 
 def test_tf_visible_text_beats_appearance():
-    # CLIP 은 '김치' 0.99 라고 하지만 상자에 '유동 번데기' 글씨 → 글씨 이름
+    # CLIP 은 '김치' 0.99 라고 하지만 상자에 '번데기' 글씨 → 글씨 이름 (작은 '유동' 은 이름에 안 넣음)
     comp = tf_comparer([("kimchi container", 0.5, (100, 100, 300, 260))],
                        [fragment_at("유동", 120, 110, 160, 130), fragment_at("번데기", 120, 140, 260, 190)],
                        clip=[("kimchi", 0.99)])
     boxes, _, _ = comp._detect(FRAME)
-    assert names_of(boxes) == ["유동 번데기"]
+    assert names_of(boxes) == ["번데기"]
 
 
 def test_tf_ocr_misread_is_corrected_and_stacked_cans_counted():
@@ -435,9 +436,9 @@ def test_tf_live_profile_reuses_full_analysis_text():
     preds = [("food package", 0.5, (100, 100, 300, 300))]
     comp = tf_comparer(preds, [fragment_at("비비고", 120, 120, 220, 160), fragment_at("왕교자", 120, 170, 260, 220)])
     boxes, _, _ = comp.detect_frame(FRAME, "full")
-    assert names_of(boxes) == ["비비고 만두"] and comp._ocr_engine.calls == 1
+    assert names_of(boxes) == ["비비고 왕교자"] and comp._ocr_engine.calls == 1      # 포장에 쓰인 그대로
     boxes, _, _ = comp.detect_frame(FRAME, "live")                            # 실시간: OCR 없이 재사용
-    assert names_of(boxes) == ["비비고 만두"] and comp._ocr_engine.calls == 1
+    assert names_of(boxes) == ["비비고 왕교자"] and comp._ocr_engine.calls == 1
 
 
 # ---------------------------------------------------------------------------
@@ -453,7 +454,8 @@ def test_tf_two_line_title_not_split_by_weak_partial_box():
     preds = [("food package", 0.92, (525, 143, 940, 632)), ("box", 0.206, (665, 13, 1071, 301))]
     comp = tf_comparer(preds, [CUSTARD, CAKE], clip=[("__package__", 0.57), ("__package__", 0.74)])
     boxes, _, _ = comp._detect(FRAME_HD)
-    assert names_of(boxes) == ["Custard Cake"]
+    # 12/10: Unknown 기준 0.2 → 약한 'box' 0.206 도 Unknown 으로 보임 (사용자가 '물체 아님'으로 취소). 글씨는 포장 상자가 가짐
+    assert [n for n in names_of(boxes) if n != "Unknown"] == ["Custard Cake"]
 
 
 def test_tf_two_line_title_not_split_by_overlapping_object():
@@ -489,3 +491,37 @@ def test_generic_package_name_does_not_absorb_others():
     # 흔한 낱말만 새로 읽힘: 들어 있는 포장이 하나면 그 품목, 여럿이면 따로
     cookie = vision.register_package_item("Lunox Cookie")
     assert vision.register_package_item("cookie") == cookie
+
+
+# ---------------------------------------------------------------------------
+# 12/10 실측 (capture-20261210-144326-683): 위 칸 전체를 잡은 약한 'box' 상자
+# ---------------------------------------------------------------------------
+SOY = [fragment_at("연세", 120, 120, 180, 150, conf=1.0), fragment_at("두유", 120, 152, 180, 182, conf=1.0)]
+
+
+def test_tf_weak_scene_box_does_not_take_text_or_hide_objects():
+    preds = [("milk carton", 0.75, (100, 100, 200, 260)),       # 연세두유
+             ("snack bag", 0.65, (500, 150, 800, 260)),          # 글씨 없는 통 → Unknown
+             ("box", 0.26, (0, 0, 960, 265))]                    # 위 칸 전체 (사진의 49%)
+    boxes, _, _ = tf_comparer(preds, SOY)._detect(FRAME)
+    assert names_of(boxes) == ["Unknown", "연세두유"]
+    soy = next(b for b in boxes if b[0] != vision.UNKNOWN)
+    assert soy[2] == [100, 100, 200, 260]                        # 위 칸 전체가 아니라 팩 상자
+
+
+def test_tf_box_holding_several_strong_objects_is_a_region():
+    preds = [("milk carton", 0.75, (100, 100, 200, 260)), ("snack bag", 0.7, (300, 150, 420, 260)),
+             ("food package", 0.3, (80, 80, 450, 280))]          # 작아도 강한 물체 2개를 감싼 약한 상자
+    boxes, _, _ = tf_comparer(preds, SOY)._detect(FRAME)
+    assert names_of(boxes) == ["Unknown", "연세두유"]
+
+
+def test_tf_cached_text_does_not_move_to_outer_box():
+    """두 번째 분석에서 팩 상자는 최근 OCR 결과(cached)를 다시 씀 → 새 OCR 글씨가 바깥 상자로 넘어가면 안 됨."""
+    preds = [("milk carton", 0.75, (100, 100, 200, 260)), ("food package", 0.6, (80, 80, 400, 300))]
+    comp = tf_comparer(preds, SOY)
+    first, _, _ = comp._detect(FRAME)
+    comp._ocr_engine.table.append(list(SOY))
+    second, _, _ = comp._detect(FRAME)
+    for boxes in (first, second):
+        assert [(vision.box_name(b), b[2]) for b in boxes if b[0] != vision.UNKNOWN] == [("연세두유", [100, 100, 200, 260])]

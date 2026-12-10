@@ -45,7 +45,8 @@ def _id(row):
 
 def candidate_names(item_id: str, display_name: str | None = None) -> list[str]:
     """② 단계에서 찾을 이름: config.ITEMS 이름 → 결과의 표시 이름 (중복·빈 값 제외)."""
-    names = [config.ITEMS.get(item_id, {}).get("name"), display_name]
+    item = config.ITEMS.get(item_id, {})
+    names = [item.get("name"), display_name, item.get("food")]     # food: OCR 이름 안의 식품 단어 ('연세두유' → 두유)
     out = []
     for n in names:
         n = (n or "").strip()

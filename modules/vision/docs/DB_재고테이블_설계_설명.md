@@ -1,5 +1,7 @@
 # 고내 식재료 재고 DB 설계 (LG_KINI · kini_private 스키마)
 
+> **2026-12-08 대체됨 — 기록용.** LG_KINI 재고가 `kini_private.inventory_items`·`inventory_events` 원장으로 합쳐져 이 문서의 `stock_event`·`fridge_stock` 은 삭제됐습니다. 지금 구조와 Vision 연동 방식은 [90번 6장](../../../docs/02_기술문서/90_Vision_모듈_참조.md) 을 보세요.
+
 > 대상: DB·ERD 담당 팀원, 화면(iPad·모니터) 개발자, 노트북 프로그램 담당
 > 기준 SQL: `supabase/lg_kini_fridge_vision.sql` — **LG_KINI 에 이미 적용돼 있음.** 코드는 DB 를 바꾸지 않고 이 구조에 맞춰 씁니다.
 > 연동 코드: [`db/`](../db)(psycopg 3 로 Postgres 직접 연결) + [`supabase_sync.py`](../supabase_sync.py)(main.py 창구)
@@ -148,11 +150,11 @@ erDiagram
 
 ```text
             L (왼쪽)   R (오른쪽)
-1 (위 칸)     L1          R1
-2 (아래 칸)   L2          R2
+2 (위 칸)     L2          R2
+1 (아래 칸)   L1          R1
 ```
 
-- `loc_x`: `L`, `R` / `loc_y`: `1`(위 칸), `2`(아래 칸). 예전의 `C`(가운데)는 **없습니다** (DB 가 거부).
+- `loc_x`: `L`, `R` / `loc_y`: 층 번호 `1`(아래 칸 = 1층), `2`(위 칸 = 2층) — 2026-12-10 변경 (예전: 1 = 위 칸). 예전의 `C`(가운데)는 **없습니다** (DB 가 거부).
 - 인식 코드는 사진 속 상자 중심이 **화면 가로 2등분** 중 어디인지(`config.FRIDGE_X_LABELS = ["L", "R"]`), 세로 경계(`config.FRIDGE_FLOOR_SPLITS`, 기본 화면 절반) 위·아래인지로 칸을 정합니다. **부스 카메라를 설치한 뒤 경계를 맞춰야 합니다.**
 - 위치를 모르면(또는 예전 결과에 `C` 가 들어 있으면) 위치 없이(`loc_x`·`loc_y` 둘 다 NULL) 저장하고, `C` 는 경고 로그를 남깁니다.
 
@@ -191,7 +193,7 @@ AI 결과는 `stock_event` 에 `pending` 으로만 저장됩니다. 확인해야
   3. `select kini_private.confirm_stock_event(%s)`
   4. `select kini_private.reject_stock_event(%s)`
 - 조회·재료 매핑·점검 도구는 **읽기 전용 연결**(`conn.read_only = True` + 서버 설정 `default_transaction_read_only=on`)을 씁니다.
-- `public.ingredients`, `kini_private.fridges`·`accounts`·`inventory_items` 등 다른 테이블에는 쓰지 않습니다. DDL·GRANT·역할 생성도 하지 않습니다.
+- `public.ingredients`, `kini_private.accounts` 등 다른 테이블에는 쓰지 않습니다. `kini_private.fridges` 는 `latest_photo` 한 컬럼만 바꿉니다(원격 보기 사진 위치). 프로그램은 DDL·GRANT·역할 생성을 하지 않습니다.
 - **`DB_PASSWORD` 는 노트북의 `.env` 에만** 두세요. `.env` 는 공유·커밋·업로드하지 않습니다 (`.gitignore` 에 들어 있음). 로그·오류 메시지에는 host:port 만 나오고 패스워드·연결 문자열·사용자 이름은 지워서 남깁니다.
 
 ---
@@ -230,6 +232,9 @@ AI 결과는 `stock_event` 에 `pending` 으로만 저장됩니다. 확인해야
 1. `ingredients.details->>'대표코드' = item_id`
 2. `ingredients.name = config.ITEMS[item_id]["name"]` (없으면 결과에 들어 있던 표시 이름)
 3. 못 찾거나 2개 이상 일치하면 **매핑 실패 → DB 에 쓰지 않음.** 로그와 화면 알림에 '재료 목록에 없음'으로 표시합니다. `ingredients` 에 자동 등록하지 않습니다 (예전 `food_item` 자동 등록은 없앰).
+4. 예외 (2026-12-10): **사용자가 Unknown 상자에 직접 입력한 이름**(`user_*`)은 3에서 못 찾아도 `inventory_items` 에 `ingredient_id` = NULL,
+   `name` = 입력한 이름인 lot 으로 저장합니다 (`config.SUPABASE_SAVE_USER_NAMED_ITEMS`). 출고는 같은 이름·`ingredient_id` 없는 lot 에서만 뺍니다.
+   `ingredients` 에는 쓰지 않습니다. OCR 포장 이름(`pkg_*`)은 대상이 아닙니다. 이 lot 은 앱의 추천·영양 계산(재료 ID 로 연결)에는 쓰이지 않을 수 있습니다.
 
 `unknown`·`unknown_package`·`packaged_food` 는 어떤 경우에도 저장하지 않습니다. 매핑 결과는 실행 중 메모리에 캐시합니다.
 
@@ -241,12 +246,23 @@ AI 결과는 `stock_event` 에 `pending` 으로만 저장됩니다. 확인해야
 
 사진은 기본으로 올리지 않습니다 (`UPLOAD_PHOTOS=false`). 켜면 Supabase Storage 에 올리지만(supabase-py, `SUPABASE_URL`·`SUPABASE_SECRET_KEY` 필요) **사진 경로는 DB 에 쓰지 않습니다.**
 
+**원격 보기용 최근 내부 사진 (2026-12-10)** — 위와 별개 기능입니다 (`FRIDGE_PHOTO_ENABLED`, 기본 켬, Storage 키 필요).
+문이 닫혀 분석할 때마다 원본 사진 1장을 비공개 버킷 `fridge-photos` 에 올리고 `kini_private.fridges.latest_photo`(jsonb) 에 위치를 적습니다.
+
+| 컬럼 | 형식 | 뜻 |
+|---|---|---|
+| `latest_photo` | jsonb, NULL 허용 | `{"bucket": "fridge-photos", "path": "<냉장고 id>/<촬영 id>.jpg", "capture_id": "...", "captured_at": "2026-12-10T07:30:00+00:00"}`. NULL = 아직 사진 없음. CHECK: 객체이고 네 키가 모두 있음 |
+
+- 쓰기: `update kini_private.fridges set latest_photo = %s::jsonb where account_id = %s and id = %s` (이 가구·이 냉장고 행만, 행 잠금 후 더 최근 촬영일 때만)
+- 냉장고마다 사진은 1장만 남깁니다 (새 사진을 적은 뒤 이전 사진 파일을 지움)
+- 추가·원복 SQL: `deploy/lg-kini-greenfield/20261210072407_kini_fridge_latest_photo.sql` · `..._rollback.sql`
+
 ---
 
 ## 9. [결정 필요] 팀에서 정할 것
 
 1. **재료 목록에 없는 인식 품목:** 매핑 점검(`tools/check_supabase.py`)에서 실패로 나온 품목은 DB 에 기록되지 않습니다. `public.ingredients` 에 대표코드를 추가할지(DB 담당), 인식 품목 이름을 바꿀지 정해 주세요.
 2. **소비기한:** 인식 결과에는 소비기한이 없어 `expire_date` 가 비어 있습니다 (결과에 `expire_date` 가 있으면 추가 이벤트에 넣음). 기본 보관 일수로 채울지 정해 주세요.
-3. **층 번호:** 1 = 위 칸, 2 = 아래 칸. 인식 코드도 같은 규칙입니다 (`config.FRIDGE_FLOOR_NUMBER_FROM_TOP = True`).
+3. **층 번호:** 1 = 아래 칸(1층), 2 = 위 칸(2층) — 2026-12-10 변경. 인식 코드도 같은 규칙입니다 (`config.FRIDGE_FLOOR_NUMBER_FROM_TOP = False`).
 4. **확인 주체:** 지금은 노트북 프로그램이 확인합니다(`local`). iPad 에서 확인한다면 `SUPABASE_CONFIRM_MODE=ipad` 로 두고, iPad 확인 버튼이 노트북 서버 API 를 거쳐 함수를 호출하는 구조가 필요합니다.
 5. **위치 이동:** 재인식에서 칸만 바뀐 경우는 전용 함수가 없어 DB 에 쓰지 않고 로그(`logs/reid.jsonl`)에만 남깁니다.

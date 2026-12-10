@@ -152,8 +152,10 @@ class Detector:
         return res
 
     def commit(self, cid: str, decision: str) -> dict:
-        """비교 결과를 LG_KINI 재고 DB(kini_private) 에: stock_event(pending) 저장 → confirm(재고 반영) 또는 reject(거절).
-        Unknown·재료 목록에 없는 품목은 저장하지 않음 ('unmapped'). 재고보다 많이 빼는 결과는 재고를 바꾸지 않고 '확인 필요'로 돌려줌."""
+        """비교 결과를 LG_KINI 재고 원장(kini_private.inventory_items·inventory_events) 에: confirm 이면
+        apply_inventory_event 로 확정 이벤트('개' 단위, source='vision'), reject 이면 DB 에 쓰지 않음.
+        Unknown·재료 목록에 없는 품목은 저장하지 않음 ('unmapped'). 재고보다 많이 빼거나 g 단위 재고만 있는 결과는
+        원장에 쓰지 않고 '확인 필요'로 돌려줌."""
         s = self.sessions.get(cid)
         if s is None or "result" not in s:
             raise ValueError("그 비교가 너무 오래됨 — 다시 찍어 주세요")
@@ -164,7 +166,7 @@ class Detector:
                              "SUPABASE_ACCOUNT_ID·SUPABASE_FRIDGE_ID 를 확인하세요")
         result = s["result"]
         self.sync.record(result).result()                # 기다림 (전송은 supabase_sync 의 스레드에서)
-        fut = self.sync.decide(result, decision)         # SUPABASE_CONFIRM_MODE=ipad 이면 None (pending 으로만 저장)
+        fut = self.sync.decide(result, decision)         # SUPABASE_CONFIRM_MODE=ipad 이면 None (후보는 state/vision_review.jsonl 에만)
         if fut is not None:
             fut.result()
         out = {"cid": cid, "decision": decision if fut is not None else "pending",

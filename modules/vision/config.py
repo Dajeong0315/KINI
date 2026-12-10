@@ -91,12 +91,17 @@ BASELINE_ADAPT_RATE = 0.02    # 대기 중 기준 밝기를 천천히 따라가�
 # ---------------------------------------------------------------------------
 CAMERA_WIDTH = 1920
 CAMERA_HEIGHT = 1080
+# 카메라 화면 회전 (시계 방향 0/90/180/270). 창에서 t 키로 90도씩 돌리면 아래 파일에 기억되어 다음 실행에도 씀.
+#   우선순위: --rotate 옵션 > 기억된 값(state/camera_rotation.txt) > .env 의 CAMERA_ROTATION > 0
+CAMERA_ROTATION = int(os.getenv("CAMERA_ROTATION", "0") or 0)
+CAMERA_ROTATION_FILE = BASE_DIR / "state" / "camera_rotation.txt"
+# 사용자가 이름을 붙인 물체 상자 안에 이 비율 이상 들어간 다른(더 작은) 상자는 그 물체의 일부로 보고 뺌
+#   (예: 치즈 장난감의 주황 구멍이 '오렌지'로 잡히던 문제)
+USER_BOX_SWALLOW_RATIO = 0.8
 
-# 카메라가 연결되어 있지 않을 때 대신 재생할 실사 영상 (없으면 더미 영상 사용)
-FALLBACK_VIDEO = Path(r"C:\Users\aicam\Videos\video_preview_h265.mp4")
-# --source 없이 python main.py 로 실행할 때의 입력. 지금은 시험용으로 h265 영상.
-#   부스에서 카메라로 돌릴 때는 "0" 으로 바꾸세요 (카메라 0번, 없으면 FALLBACK_VIDEO)
-DEFAULT_SOURCE = str(FALLBACK_VIDEO)
+# --source 없이 python main.py 로 실행할 때의 입력: USB 카메라 0번 (2026-12-08부터).
+#   카메라가 열리지 않으면 시험 영상으로 대신 재생하지 않고 종료합니다. 영상 파일은 --source 경로로만 재생.
+DEFAULT_SOURCE = "0"
 # 영상 앞·뒤의 검은 로고 화면은 밝기로 자동으로 찾아 분석에서 뺍니다 (화면에는 끝까지 재생)
 FALLBACK_DARK_LEVEL = 40            # (모든 영상 파일에 적용) 평균 밝기(0~255)가 이보다 어두운 프레임은 로고/검은 화면으로 봄
 FALLBACK_EDGE_MARGIN_SECONDS = 0.5  # 밝아지기 시작/어두워지기 직전의 페이드 구간도 이만큼 더 뺌
@@ -118,8 +123,10 @@ VISION_ENGINE = os.getenv("VISION_ENGINE", "yolo")
 YOLO_MODEL = BASE_DIR / "models" / "yoloe-v8m-seg.pt"  # 없으면 자동 다운로드
 YOLO_CONF = 0.2               # 이 점수 이상인 것만 개수로 셈 (0~1, 낮추면 더 많이 잡지만 오인식 증가)
 YOLO_UNCERTAIN_BELOW = 0.35   # 이 점수보다 낮게 잡힌 품목은 '불확실'로 표시
+YOLO_REGION_COLOR_DIFF = 12.0    # 위 판단에서 색(Lab a·b 거리)이 이보다 많이 바뀐 픽셀도 '바뀐 픽셀'로 셈 (무늬 없는 물체를 뺐을 때)
 YOLO_REGION_CHANGE_RATIO = 0.15  # 한쪽 사진에서만 잡힌 물건 자리의 픽셀이 이 비율 미만으로 바뀌었으면 '그대로 있음'으로 봄
 YOLO_CHANGE_MIN_CONF = 0.35      # 새로 생기거나 사라진 물건은 이 점수 이상일 때만 추가/제거로 인정 (낮으면 잡음으로 무시)
+YOLO_UNKNOWN_CHANGE_MIN_CONF = 0.2   # Unknown 은 이 점수부터 (재고 개수에 안 들어가고 사용자가 이름을 붙이거나 취소하므로 낮게)
 # 품목별 YOLO 검색어 (영어, 짧게). 없으면 item_id 를 그대로 사용 (예: green_onion → "green onion")
 YOLO_PROMPTS = {
     "milk": "milk carton", "watermelon": "watermelon wedge",
@@ -134,7 +141,9 @@ YOLO_PROMPTS = {
 #   빈 리스트로 두면 기능 꺼짐. 예: ["object", "item", "obstacle"]
 YOLO_GENERIC_PROMPTS = ["object", "item"]
 # 배경(벽·선반)까지 object 로 잡히는 것을 막기 위해 Unknown 은 평소(YOLO_CONF)보다 높은 점수에서만 인정
-YOLO_UNKNOWN_CONF = 0.5
+#   12/8: 0.5 → 0.35, 12/10: → 0.2 (처음 보는 물체를 더 많이 Unknown 으로 띄우고, 물체가 아니면 결과 화면에서 사용자가 하나씩 취소)
+#   ※ 글씨 우선 방식(TEXT_FIRST, 기본)의 Unknown 기준은 아래 OBJECT_MIN_CONF
+YOLO_UNKNOWN_CONF = 0.2
 # 한 물체가 작은 상자 여러 개로 쪼개져 잡히는 경우(예: 포도 한 송이 → 사과 여러 개) 하나로 묶어 Unknown 처리
 #   점수가 이보다 낮은 상자들이 서로 겹치거나 붙어 있으면(2개 이상) 한 묶음으로 봄
 YOLO_GROUP_MAX_CONF = 0.45
@@ -184,6 +193,11 @@ REID_CHANGE_DIFF = 25          # 회색조 밝기 차이가 이 값보다 크면
 REID_CHANGE_KERNEL = 5         # 모폴로지(열기)로 지우는 잡음 크기 (픽셀)
 UNCHANGED_RATIO = 0.05         # 상자 안 바뀐 픽셀 비율이 이 값 미만이면 '그대로'
 KEEP_IOU = 0.5                 # ① 그대로: 기존 트랙과 이 IoU 이상
+# 탐지되지 않은 트랙을 '그대로(놓친 인식)' 또는 '제거'로 결과에 넣기 전에, 그 자리 사진이 정말 그 물체인지 생김새로 확인.
+#   그대로: after 사진 그 자리 ↔ 트랙 생김새 / 제거: before 사진 그 자리 ↔ 트랙 생김새. 이 값 미만이면 그 자리에 물체가 없음
+#   → 지난 실행에서 남은 트랙(예: 기준 사진은 빈 냉장고인데 목록에만 귤)으로 보고 목록에서 지우고 개수에 넣지 않음.
+#   12/10 실측 (귤): 실제로 있을 때 0.93~1.00, 빈 자리 0.17~0.22. 0 이면 확인하지 않음
+REID_KEEP_MIN_SIM = 0.5
 NEAR_IOU = 0.2                 # ② 살짝 이동: 같은 칸이고 IoU 이 이상
 NEAR_DIST = 0.5                #    또는 중심 거리가 박스 대각선의 이 배수 이내
 NEAR_SIM = 0.80                #    + 그 트랙과의 생김새 유사도 이 이상 (임시값 — 실제 용기 사진으로 tools/eval_reid.py 재평가 필요)
@@ -291,9 +305,10 @@ CLIP_VERIFY_MIN_PX = 24              # 이보다 작은 상자(짧은 변 px)는
 #             960 으로 올리면 우유·포장을 놓치고 레몬 오인식이 늘었음)
 #   reid_detector_boxes: 재인식 갤러리(4-5)와 비교할 상자에 탐지 품목 상자까지 넣을지 (False 면 Unknown 상자만)
 #            실시간은 False — 실측(상자 9개, 등록 3개): 넣으면 한 장 0.49 → 1.31초
+#   log: 인식 기록(logs/detections.jsonl·reid.jsonl)에 남길지 (실시간 화면은 매번 검출하므로 False)
 DETECT_PROFILES = {
     "default": {},
-    "live": {"ocr": False, "clip_max_boxes": 10, "reid_detector_boxes": False},
+    "live": {"ocr": False, "clip_max_boxes": 10, "reid_detector_boxes": False, "log": False},
     "full": {"fresh": True, "clip_max_boxes": 60, "ocr_max_per_frame": 30},
 }
 # 포장 식품 검색어: 이 검색어로 잡힌 상자는 OCR 로 포장 글자를 읽어 이름을 만듦
@@ -363,11 +378,28 @@ OCR_MAX_PER_FRAME = 6                # 한 장에서 OCR 할 포장 최대 개�
 # ---------------------------------------------------------------------------
 TEXT_FIRST = True
 LABEL_MIN_CONF = 0.75                # 라벨을 붙이는 최소 신뢰도 (글씨: 사전 일치도·OCR 신뢰도, 그 외: CLIP·YOLOE)
-OBJECT_MIN_CONF = 0.25               # 이 이상이면 '물체'로 보고 잡음 (라벨 못 붙이면 Unknown)
+OBJECT_MIN_CONF = 0.2                # 이 이상이면 '물체'로 보고 잡음 (라벨 못 붙이면 Unknown). 12/10: 0.25 → 0.2
+TEXT_OWNER_MIN_CONF = 0.25           # 글씨를 어느 상자에 줄지 고를 때 '약한 상자'로 보는 기준 (OBJECT_MIN_CONF 를 낮춰도 글씨 배정은 그대로)
+# 선반·묶음 영역 상자 (물체 아님): YOLOE 가 '선반 전체'·'냉장고 위 칸 전체'를 'box' 같은 약한 상자로 잡는 경우.
+#   이런 상자가 글씨를 가져가거나(연세두유 상자가 위 칸 전체로 커짐) 안쪽 물체를 '포장 안 그림'으로 지우면 안 됨
+#   (12/10 실측: 'box' 0.26 이 위 칸 전체(사진의 47%)를 잡아 연세두유 글씨를 가져가고 치이카와 통을 지움).
+#   1) 사진의 SCENE_BOX_AREA_RATIO 이상을 덮고 점수가 SCENE_BOX_KEEP_CONF 미만 → 영역
+#   2) 자기보다 SCENE_BOX_CHILD_MARGIN 이상 점수가 높은 다른 상자를 SCENE_BOX_MIN_CHILDREN 개 이상 감쌈 → 영역
+SCENE_BOX_AREA_RATIO = 0.3
+SCENE_BOX_KEEP_CONF = 0.5
+SCENE_BOX_MIN_CHILDREN = 2
+SCENE_BOX_CHILD_MARGIN = 0.2
 OCR_FULL_MAX_SIDE = 1600             # 사진 전체 OCR 때 긴 변 (1280 폭 핸드폰 사진은 그대로)
 OCR_FUZZY_MIN = 0.75                 # 사전 단어와 이 이상 비슷하면 같은 단어로 봄 (자모 단위, 3글자 이상만)
 OCR_FALLBACK_MIN_CONF = 0.85         # 사전에 없는 글씨로 이름을 지을 때 필요한 OCR 신뢰도 (실측: '이모기도'(아보카도 오인식) 0.81)
 OCR_SPLIT_REPEATS = True             # 한 상자 안에 같은 식품 이름이 여러 번 보이면 그 수만큼 셈 (쌓인 캔)
+# 위 반복 세기에 쓰는 조각은 가장 큰 식품 이름 글씨의 이 비율 이상 크기만 (쌓인 캔은 같은 크기 라벨이 반복됨).
+#   12/10 실측: 연세두유 한 팩의 '두유'(높이 72) 아래 작은 '순수두유'(48, 0.67배)를 2번째 두유로 세서 2개로 나눴음
+OCR_REPEAT_HEIGHT_RATIO = 0.8
+# 상품명은 보통 가장 크게 씀 → 이름은 **가장 큰 글자**와, 그에 붙어 있는 이 비율 이상 크기의 글자(두 줄 로고)로만 지음.
+#   더 작은 글씨(성분 문구 '우유 단백질', '100%' 오인식 'IOOs', 작은 브랜드)는 이름에 넣지 않음
+#   12/10 실측: '연세'(67)/'두유'(72) → '연세두유' (아래 '순수두유' 48 = 0.67배 는 뺌), '더단백'(89) → '더단백'
+OCR_TITLE_SIZE_RATIO = 0.75
 # CLIP 이 이것으로 보면 식재료가 아닌 것으로 버림 (글씨 사전 단어가 있으면 제외)
 CLIP_BACKGROUND_PROMPTS = ["price tag", "shelf label with barcode and price", "empty store shelf",
                            "refrigerator shelf", "wall", "sign board", "person", "human hand"]
@@ -471,11 +503,12 @@ DEMO_SCENARIO = [
 ]
 
 # ---------------------------------------------------------------------------
-# 7. 고내 재고 DB 연동 — LG_KINI(Supabase) 의 kini_private 스키마 (db/ 폴더 + supabase_sync.py)
-#    구조: supabase/lg_kini_fridge_vision.sql (예전 supabase/schema.sql 은 쓰지 않음)
+# 7. 고내 재고 DB 연동 — LG_KINI(Supabase) 의 kini_private 재고 원장 (db/ 폴더 + supabase_sync.py)
+#    구조: kini_private.inventory_items(lot 별 현재 잔량) + kini_private.inventory_events(변경 원장)
+#          (12/8 부터. 예전 stock_event·fridge_stock 은 삭제됨, confirm/reject_stock_event 는 호출하면 오류)
 #    연결: Postgres 직접 연결 (psycopg 3, Supabase Session pooler). supabase-py(Data API)는 DB 연동에 쓰지 않음
-#    인식 결과 → kini_private.stock_event(pending) 저장 → 재고 반영 시 kini_private.confirm_stock_event()
-#                                                     / 거절 시 kini_private.reject_stock_event()
+#    인식 결과 → 후보는 로컬에만 (DB 에 쓰지 않음) → 재고 반영(자동/y) 때만 kini_private.apply_inventory_event()
+#                 로 확정 이벤트(source='vision', 단위 '개')를 넣고, DB 트리거가 lot 잔량을 바꿈. 거절(n)은 DB 에 쓰지 않음
 #    값은 .env 에만 (코드·로그·git 에 남기지 않음). 하나라도 비어 있으면 연동하지 않고 로그만 남김.
 #      DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD   Session pooler 접속 정보 (DB_PASSWORD 는 사람이 직접 입력)
 #      SUPABASE_ACCOUNT_ID / SUPABASE_FRIDGE_ID             이 냉장고의 가구·냉장고 uuid (kini_private.fridges)
@@ -511,24 +544,83 @@ SUPABASE_OLD_QUEUE_FILE = CAPTURE_DIR / "supabase_queue.jsonl"   # 더 예전 �
 #   원본 사진이 외부로 나가므로 팀 합의 후에만
 UPLOAD_PHOTOS = os.getenv("UPLOAD_PHOTOS", "false").strip().lower() in ("1", "true", "yes")
 SUPABASE_PHOTO_BUCKET = os.getenv("SUPABASE_PHOTO_BUCKET", "captures").strip()
+# 원격 보기: 문이 닫혀 분석할 때마다 그 냉장고의 '최근 내부 사진'(원본 after.jpg)을 Storage 비공개 버킷에 올리고
+#   kini_private.fridges.latest_photo 에 위치를 적음 (이전 사진은 지움). 앱 서버가 서명 URL 을 만들어 화면에 보여 줌.
+#   필요: .env 의 SUPABASE_URL·SUPABASE_SECRET_KEY, 마이그레이션 deploy/lg-kini-greenfield/20261210072407_kini_fridge_latest_photo.sql (컬럼·버킷)
+#   키나 컬럼이 없으면 이 기능만 꺼지고(로그 1번) 재고 반영은 그대로
+FRIDGE_PHOTO_ENABLED = os.getenv("FRIDGE_PHOTO_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+FRIDGE_PHOTO_BUCKET = os.getenv("FRIDGE_PHOTO_BUCKET", "fridge-photos").strip()
+FRIDGE_PHOTO_FILE = "after.jpg"                # 촬영 폴더 안의 원본 사진 (상자 그림 없는 것)
 # 어떤 경우에도 DB 에 넣지 않는 라벨 (사용자가 이름을 붙이기 전의 모르는 물체)
 SUPABASE_EXCLUDE_LABELS = {"unknown", "unknown_package", "packaged_food"}
 # 재고 확인을 어디서 하나
-#   "local": 이 프로그램이 확인 (자동 반영 또는 창에서 y/n) → confirm/reject 함수 호출
-#   "ipad" : 이벤트를 pending 으로만 저장하고 iPad 화면에서 확인을 기다림
+#   "local": 이 프로그램이 확인 (자동 반영 또는 창에서 y/n) → 반영이면 원장에 확정 이벤트, 거절이면 DB 에 쓰지 않음
+#   "ipad" : DB 에 쓰지 않고 후보를 VISION_REVIEW_FILE 에 남김 (새 원장과 연결된 iPad 확인 화면은 아직 없음)
 SUPABASE_CONFIRM_MODE = os.getenv("SUPABASE_CONFIRM_MODE", "local")
-# 첫 촬영 때 DB 재고를 카메라가 본 before 개수에 맞출지 (source='manual' 이벤트를 만들고 바로 확인)
-#   "auto": 영상 파일로 시험할 때만 맞춤. DB 초기화 함수는 없으므로 부스 카메라도 재고를 맞추려면 이 방식(manual 이벤트)을 씀
+# 첫 촬영 때 DB 재고('개' 단위)와 카메라가 본 before 개수를 비교해 다른 품목을 로그로 알릴지 (읽기만, DB 를 바꾸지 않음).
+#   inventory_items 는 앱과 같이 쓰는 실제 가구 재고이므로 자동으로 맞추지 않음 (영상 시험 결과가 실제 재고를 덮지 않게)
+#   "auto": 영상 파일로 시험할 때만 비교
 SUPABASE_BASELINE_ON_START = "auto"          # "auto" | True | False
+# Vision 이 세는 재고 단위. 사진 속 개수는 이 단위의 lot 에만 더하고 뺌 (g 사용량·소비/폐기로 바꾸지 않음)
+VISION_COUNT_UNIT = "개"
+# 재고에 반영하지 못한 후보(재고 부족·g 단위만 있음·요청 키 충돌·iPad 확인 대기)를 사람이 확인하도록 남기는 파일.
+#   사진·토큰·비밀번호는 넣지 않음 (촬영 ID·재료·개수·칸·이유만)
+VISION_REVIEW_FILE = BASE_DIR / "state" / "vision_review.jsonl"
 # 인식 품목(item_id) → public.ingredients.id 매핑 (db/ingredient_map.py)
 #   ① ingredients.details->>'대표코드' = item_id  ② ingredients.name = config.ITEMS 이름(또는 결과의 표시 이름)
 #   ③ 못 찾으면 DB 에 쓰지 않고 로그·알림에 '재료 목록에 없음'. ingredients 에 자동 등록하지 않음
 INGREDIENT_CODE_KEY = "대표코드"
+# 사용자가 Unknown 물체에 직접 입력한 이름(user_* 품목)이 재료 목록에 없을 때도 그 이름으로 재고에 저장할지.
+#   True: inventory_items lot 을 ingredient_id 없이(NULL) name = 입력한 이름으로 넣음 (public.ingredients 는 건드리지 않음).
+#         같은 이름의 ingredient_id 없는 lot 끼리 출고·재고가 이어짐. 앱의 레시피 추천·영양 계산은 재료 ID 로 찾으므로
+#         이 lot 은 추천·영양에 쓰이지 않을 수 있음 (재고 목록에는 이름으로 보임)
+#   OCR 로 읽은 포장 이름(pkg_*)·기본 품목은 대상이 아님 (예전처럼 재료 목록에 없으면 저장하지 않음)
+SUPABASE_SAVE_USER_NAMED_ITEMS = True
 
 # 위치(loc_x, loc_y) 계산: 사진 속 물체 상자 중심이 어느 칸인지 (DB 규칙: 2×2 격자, 가운데 칸 없음)
 #   X: 화면을 가로로 2칸으로 나눈 칸 이름 (왼쪽부터) L=왼쪽, R=오른쪽
-#   Y: 냉장고 층. FRIDGE_FLOOR_SPLITS = 층 경계(화면 위에서부터 0~1 비율). 2층이면 경계 1개 (1 = 위 칸, 2 = 아래 칸)
+#   Y: 냉장고 층 번호. FRIDGE_FLOOR_SPLITS = 층 경계(화면 위에서부터 0~1 비율). 2층이면 경계 1개 (2 = 위 칸(2층), 1 = 아래 칸(1층))
 #      카메라 각도에 맞게 부스에서 조정하세요 (captures/*/after_yolo.jpg 로 확인)
 FRIDGE_X_LABELS = ["L", "R"]
-FRIDGE_FLOOR_SPLITS = [0.5]                # 화면 위 절반 = 1층(위 칸), 아래 절반 = 2층(아래 칸)
-FRIDGE_FLOOR_NUMBER_FROM_TOP = True        # DB 규칙: 1 = 위 칸, 2 = 아래 칸
+FRIDGE_FLOOR_SPLITS = [0.5]                # 화면 위 절반 = 2층(위 칸), 아래 절반 = 1층(아래 칸)
+# 시연 방식 (12/10 사용자 지정): 2×2 칸(L·R × 1·2층)마다 식재료를 하나씩 둠 → 한 칸에는 물체가 최대 1개라고 보고 인식.
+#   한 칸에 상자가 여러 개 나오면 하나만 남김: 사용자 이름표 > 포장 글씨(OCR) > 모델 라벨 > Unknown, 그다음 점수·크기 순.
+#   남긴 상자와 같은 품목으로 나뉜 상자(한 팩이 위아래 2개로 잡힘 등)는 합친 영역을 씀. False 면 예전처럼 상자마다 1개
+#   칸 밖으로 크게 넘치는 상자(상자 넓이의 CELL_FIT_MIN 미만이 자기 칸 안)는 같은 칸에 칸 안에 맞는 상자가 있으면 그쪽을 남김
+ONE_ITEM_PER_CELL = True
+CELL_FIT_MIN = 0.6
+FRIDGE_FLOOR_NUMBER_FROM_TOP = False       # 12/10: 실제 층수로 저장 (아래 칸 = 1층 = loc_y 1, 위 칸 = 2층 = loc_y 2). True 면 예전처럼 위 칸 = 1
+
+# 시험 모드(키보드) 실시간 화면: 이 간격(초)마다 지금 화면을 검출해 상자·이름을 그림 (설정 묶음 'live', 글씨 인식 없음)
+#   분석(c) 중·결과 확인 중에는 멈춤. 0 이면 끔
+LIVE_DETECT_INTERVAL = float(os.getenv("LIVE_DETECT_INTERVAL", "0.5"))
+
+# ---------------------------------------------------------------------------
+# 문 닫힘 판단: 학습한 '문 닫힘 배경'과 같은 장면인지 (closed_scene.py, 2026-12-10~ 카메라 시험 모드 기본)
+#   학습: python tools/learn_closed_scene.py  (문 닫은 빈 냉장고에서 몇 초간) → state/closed_scene.*
+#   내부가 무늬 없는 흰 벽이라 특징점 정합 대신 격자 칸별 색(Lab)을 비교
+# ---------------------------------------------------------------------------
+CLOSED_SCENE_DIR = BASE_DIR / "state"
+CLOSED_GRID = (12, 20)              # 격자 칸 수 (가로, 세로) — 세로로 돌린 화면 기준. 바꾸면 다시 학습
+CLOSED_CELL_TOL = 14.0              # 칸 색 허용 오차 최솟값 (Lab 거리)
+CLOSED_TOL_JITTER_K = 3.0           # 학습 중 칸 색 흔들림 × 이 값이 더 크면 그만큼 허용
+CLOSED_L_WEIGHT = 0.7               # 밝기(L) 차이 가중치 (색보다 조금 덜 봄)
+CLOSED_MAX_EXPOSURE_SHIFT = 20.0    # 화면 전체 밝기 차이(자동 노출)를 이만큼까지는 빼고 비교
+CLOSED_MAX_COLOR_SHIFT = 12.0       # 화면 전체 색 차이(자동 화이트밸런스, Lab a·b)를 이만큼까지는 빼고 비교
+CLOSED_MATCH_RATIO = 0.5            # 전체 배경 일치율 최소 (방·책상 0.00~0.01 을 걸러냄, 식재료가 많아도 통과하게 낮게).
+#                                     12/10 실측: 식재료 넣은 닫힘 0.82~0.97, 비슷한 다른 스티로폼 상자 ≤0.51
+# 고정 구조 = 가운데 층을 나누는 스티로폼 선반 블록 (12/10 사용자 지정: 고정 구조 영역만 0.9)
+CLOSED_BAND_MATCH_RATIO = 0.9       # 선반 블록 안쪽 칸 색 일치율이 이 이상이어야 닫힘
+CLOSED_BAND_GRID = (16, 2)          # 선반 블록 안쪽 칸 수 (가로, 세로)
+CLOSED_BAND_WORK_WIDTH = 540        # 가장자리 찾기용 축소 폭 (속도)
+CLOSED_BAND_SEARCH = 0.03           # 학습 위치에서 위아래로 이만큼(화면 높이 비율) 안에서 가장자리를 다시 찾음 (실측 이동 17px/1920)
+CLOSED_BAND_EDGE_MIN = 0.3          # 찾은 가장자리 세기가 학습 때의 이 비율 이상이어야 함
+CLOSED_BAND_CANDIDATES = 3          # 위·아래 가장자리 후보 수 (선반 바로 위 식재료가 만든 가장자리와 구분 — 안쪽 색이 가장 잘 맞는 쌍을 씀)
+CLOSED_BAND_EDGE_PROMINENCE = 4.0   # 학습 때 가장자리 후보 = 가운데 구간 중앙값의 이 배 이상 (실측 13배)
+CLOSED_SHELF_BAND = None            # 자동으로 못 찾으면 (위, 아래) 화면 높이 비율로 직접 지정. 예: (0.467, 0.544)
+CLOSED_OPEN_RATIO = 0.45            # 배경 일치율이 이 미만이 CLOSED_OPEN_SECONDS 이어지면 열림
+CLOSED_OPEN_SECONDS = 0.3
+CLOSED_SETTLE_SECONDS = 3.0         # 닫힘(일치 + 멈춤)이 이만큼 이어지면 촬영 (12/10 사용자 지정 1 → 3초)
+CLOSED_STILL_DIFF = 8.0             # 직전 프레임과 칸 색 거리가 이보다 크면 '움직인 칸'
+CLOSED_STILL_RATIO = 0.03           # 움직인 칸 비율이 이 이하이면 멈춤
+CLOSED_NO_CHANGE_RATIO = 0.003      # 문 닫힘 촬영이 기준 화면과 거의 같으면(바뀐 픽셀 비율) 분석 생략 — 문만 열었다 닫은 경우

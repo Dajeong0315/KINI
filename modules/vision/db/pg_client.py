@@ -1,9 +1,9 @@
 """LG_KINI Postgres 직접 연결 (psycopg 3, Supabase Session pooler).
 
   reader: 조회 전용 연결 — conn.read_only = True + 서버 설정 default_transaction_read_only=on
-          (현재 재고·대기 이벤트·재료 매핑·점검 도구)
-  writer: 쓰기 연결 — kini_private.stock_event INSERT, fridge_stock.user_note UPDATE,
-          confirm/reject 함수 호출만 (db/repository.py 의 고정 SQL 만 실행됨)
+          (현재 재고·이 촬영의 원장 항목·재료 매핑·점검 도구)
+  writer: 쓰기 연결 — kini_private.inventory_items INSERT(입고 lot)·user_note UPDATE,
+          kini_private.apply_inventory_event 호출만 (db/repository.py 의 고정 SQL 만 실행됨)
 
 접속은 URI 가 아니라 키워드 인자로 함 (패스워드 특수문자 인코딩 문제 방지).
 패스워드·연결 문자열은 이 모듈의 오류 메시지·repr·로그에 넣지 않습니다 (로그에는 host:port 만).

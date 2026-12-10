@@ -99,11 +99,12 @@ def drop_reason(f: Fragment, min_conf: float, exclude_words, min_chars: int = 2)
 
 
 def make_name(fragments, min_conf: float = 0.4, exclude_words=(), max_parts: int = 2,
-              max_len: int = 20, min_chars: int = 2) -> str | None:
+              max_len: int = 20, min_chars: int = 2, min_height_ratio: float = 0.0) -> str | None:
     """대표 이름. 만들 수 없으면 None.
     1) 신뢰도 낮음·숫자만·용량/영양·안내 문구·너무 짧은 조각을 버림
     2) 남은 조각을 글자 높이가 큰 순으로 max_parts 개 고름 (포장에서 가장 크게 쓰인 글자)
-    3) 고른 조각을 읽는 순서(위→아래, 왼쪽→오른쪽)로 이어 붙이고 max_len 자로 자름"""
+    3) 고른 조각을 읽는 순서(위→아래, 왼쪽→오른쪽)로 이어 붙이고 max_len 자로 자름
+    min_height_ratio: 가장 큰 글자보다 이 비율 이상 작은 조각은 이름에 붙이지 않음 ('더단백' + 작은 잡글자 'ige' → '더단백')"""
     kept, seen = [], set()
     for f in fragments:
         if drop_reason(f, min_conf, exclude_words, min_chars):
@@ -115,6 +116,8 @@ def make_name(fragments, min_conf: float = 0.4, exclude_words=(), max_parts: int
         kept.append(f)
     if not kept:
         return None
+    tallest = max(f.height for f in kept)
+    kept = [f for f in kept if f.height >= min_height_ratio * tallest]
     top = sorted(kept, key=lambda f: -f.height)[:max_parts]
     # 같은 줄(세로로 겹침)이면 왼쪽부터, 아니면 위부터
     line_h = max(f.height for f in top)
@@ -238,31 +241,83 @@ def repeat_fragments(fragments, canon: str, lexicon: dict[str, list[str]], min_s
     return max(groups.values(), key=len)
 
 
+def _title_fragments(cands, size_ratio: float, line_gap: float = 0.8) -> list:
+    """가장 큰 글자 조각 + 그와 붙어 있는 같은 크기 조각들 (두 줄 로고 '연세' / '두유', 같은 줄 '서울 우유').
+    작은 글씨(가장 큰 글씨의 size_ratio 배 미만)는 넣지 않음. 같은 글씨가 또 나오면(쌓인 캔) 넣지 않음."""
+    top = max(cands, key=lambda f: f.height)
+    title, seen = [top], {_squash(top.text)}
+    grown = True
+    while grown:
+        grown = False
+        for c in cands:
+            if any(c is t for t in title) or c.height < size_ratio * top.height or _squash(c.text) in seen:
+                continue
+            if any(_adjacent(c, t, line_gap, 1.0 / size_ratio) for t in title):
+                title.append(c)
+                seen.add(_squash(c.text))
+                grown = True
+    return title
+
+
+def _title_text(parts: list) -> str:
+    """읽는 순서로 이어 붙임: 같은 줄은 띄어 쓰고, 한글 위아래 줄은 붙여 씀 ('연세' / '두유' → '연세두유',
+    'Custard' / 'Cake' → 'Custard Cake')."""
+    lines: list[list] = []
+    for p in sorted(parts, key=lambda q: (q[0].box[1] + q[0].box[3]) / 2):
+        f = p[0]
+        line = next((ln for ln in lines
+                     if min(f.box[3], ln[0][0].box[3]) - max(f.box[1], ln[0][0].box[1]) >= 0.5 * min(f.height, ln[0][0].height)),
+                    None)
+        (line.append(p) if line is not None else lines.append([p]))
+    out = ""
+    for ln in lines:
+        text = " ".join(t for _, t in sorted(ln, key=lambda q: q[0].box[0]))
+        glue = "" if re.search(r"[가-힣]$", out) and re.match(r"[가-힣]", text) else " "   # 한글 두 줄 로고만 붙여 씀
+        out = text if not out else out + glue + text
+    return out
+
+
 def compose_text_name(fragments, foods: dict, brands: dict, *, min_sim: float = 0.75, min_conf: float = 0.4,
-                      exclude_words=(), max_len: int = 20, min_chars: int = 2, fallback_min: float = 0.85):
-    """객체에 쓰인 글자 → (이름, 신뢰도, 식품 단어가 나온 조각들).
-    1) 식품 사전 단어가 있으면 '브랜드 + 식품 단어' (예: '동원 고추참치'), 신뢰도 = 사전 일치도
-    2) 없으면 가장 큰 글자 2개 (make_name), 신뢰도 = 그 조각들의 OCR 신뢰도
-    3) 이름을 못 만들면 (None, 0, [])"""
-    food = find_word(fragments, foods, min_sim)
-    if food:
-        canon, sim, hits = food
-        brand = find_word(fragments, brands, min_sim)
-        name = canon if not brand or _squash(brand[0]) in _squash(canon) else f"{brand[0]} {canon}"
-        ocr_conf = max(h.conf for h in hits)
-        return name[:max_len], round(max(sim, ocr_conf) if sim >= 0.999 else sim, 3), hits
-    name = make_name(fragments, min_conf=min_conf, exclude_words=exclude_words, max_len=max_len, min_chars=min_chars)
-    if not name:
+                      exclude_words=(), max_len: int = 20, min_chars: int = 2, fallback_min: float = 0.85,
+                      title_ratio: float = 0.75):
+    """객체에 쓰인 글자 → (이름, 신뢰도, 이름에 쓴 조각들). 상품명은 보통 가장 크게 쓰므로 **가장 큰 글자만** 읽음.
+    1) 이름 후보 조각: 버릴 이유가 없는 조각(숫자·단위·안내 문구·낮은 신뢰도 제외) + 식품 사전 단어와 맞는 조각(오인식 보정용)
+    2) 그중 가장 큰 조각 + 붙어 있는 같은 크기(title_ratio 배 이상) 조각 = 이름 ('연세' / '두유' → '연세두유')
+       그보다 작은 글씨(성분 문구 '우유 단백질', '100%' 오인식 'IOOs', 작은 브랜드 '동원')는 이름에 넣지 않음
+    3) 이름 조각이 식품 사전 단어를 잘못 읽은 것이면 사전 표기로 고침 ('고주참지' → '고추참치')
+    4) 신뢰도 = 이름 조각들 중 가장 낮은 값. 사전 단어 조각은 사전 일치도, 그 밖의 조각은 OCR 신뢰도
+       (사전에 없는 글씨는 오인식이 그대로 이름이 되므로 fallback_min 미만이면 절반 → Unknown + 입력 힌트)
+    5) 이름이 브랜드뿐이면 ('DONG WON', '백설') 신뢰도 0 (Unknown + 입력 힌트로만 씀)
+    6) 이름을 못 만들면 (None, 0, [])"""
+    cands = [f for f in fragments
+             if not drop_reason(f, min_conf, exclude_words, min_chars) or (f.conf >= 0.2 and find_word([f], foods, min_sim))]
+    if not cands:
         return None, 0.0, []
-    # 브랜드 이름만 있으면 식재료 이름이 아님 ('DONG WON') → 신뢰도 0 (Unknown + 입력 힌트로만 씀)
+    title = _title_fragments(cands, title_ratio)
     brand_alias = [a for al in brands.values() for a in al]
-    if (max(similarity(name, a) for a in brand_alias) >= min_sim
-            or all(max(similarity(t, a) for a in brand_alias) >= min_sim for t in name.split())):
+    parts, confs, brand_only = [], [], True
+    for f in title:
+        text = re.sub(r"\s+", " ", clean_text(f.text)).strip() or f.text.strip()
+        fw = find_word([f], foods, min_sim)
+        is_brand = not fw and any(similarity(text, a) >= min_sim for a in brand_alias)
+        brand_only = brand_only and is_brand
+        if is_brand:
+            text += " "                                         # 사전 브랜드는 띄어 씀 ('동원' / '고추참치' → '동원 고추참치')
+        if fw:
+            canon, sim, _ = fw
+            if sim < 0.999 and len(_squash(text)) <= len(_squash(canon)) + 1:
+                text = canon                                    # 사전 단어 오인식 보정
+            confs.append(max(sim, f.conf) if sim >= 0.999 else sim)
+        else:
+            confs.append(f.conf if f.conf >= fallback_min else f.conf * 0.5)
+        if text:
+            parts.append((f, text))
+    if not parts:
+        return None, 0.0, []
+    name = re.sub(r"\s+", " ", _title_text(parts)).strip()[:max_len].strip()
+    if brand_only:
         return name, 0.0, []
-    used = [f for f in fragments if f.conf >= min_conf and clean_text(f.text) and clean_text(f.text) in name]
-    # 사전에 없는 이름은 오인식이 그대로 이름이 되므로 더 높은 OCR 신뢰도 필요 (부족하면 Unknown + 입력 힌트)
-    conf = min((f.conf for f in used), default=0.0)
-    return name, round(conf if conf >= fallback_min else conf * 0.5, 3), used
+    return name, round(min(confs), 3), [f for f, _ in parts]
 
 
 def _adjacent(a: Fragment, b: Fragment, line_gap: float, max_h_ratio: float) -> bool:
