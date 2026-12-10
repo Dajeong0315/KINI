@@ -478,3 +478,12 @@ sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
 성공 확인: 운영 서비스 active, `/health/live`·`/health/ready` 200. 기존 보호 자격 증명으로 정상 로그인 후 목록 total=15000·source=10000recipe, `10000recipe:1003235`(콩나물 대하찜)의 상세·조리 단계 10개, 제목 검색, offset=14998 마지막 2개·has_more=false를 실제 HTTP로 확인했다. 무인증 목록은 401이다. 추천·조리·재고·식사 쓰기와 유료 AI 호출은 실행하지 않았다. Android·브라우저 화면의 직접 조작 검수는 [확인 필요]다. 기존 `/etc/kini-b/smoke.env` 자격 증명은 401이었으며, 해당 파일은 변경하지 않고 기존 step2 보호 파일의 정상 자격 증명으로 검수했다.
 
 실패 대응: 만개의레시피 승인·활성 연결·행 존재를 우선 확인한다. 이번 변경 전체를 복구해야 하면 보호된 `runtime.env.before`를 기존 runtime.env의 소유자·권한을 유지해 복원하고 current를 `/opt/kini-b/releases/main-20261210-455549f`로 원자 복귀한 뒤 kini-b를 재시작한다. 이전 MFDS 데이터는 0개이므로 복구 시 새 레시피 조회도 돌아가지 않는다는 점을 고려한다. 기존 release와 재사용 `.venv`는 삭제하지 않는다. DB 복구·권한 변경은 이 절차에 포함하지 않는다. 이전 release 경로와 실제 검수 결과는 같은 백업 폴더의 `previous-release`·`result.json`에 보존했다.
+
+## ENV-FRIDGE-PHOTO-DEPLOY-01 · 앱 최근 사진 조회
+
+상위 API-FRIDGE-PHOTO-01·ENV-FRIDGE-PHOTO-01. 대상: LG_KINI 앱 서버. 관리: 서버 배포 담당. 작성·코드 확인 2026-12-10 Codex, 실제 운영 적용은 [확인 필요].
+
+- 준비: 기존 `fridges.latest_photo` migration·읽기 권한과 비공개 `fridge-photos`의 사진이 있어야 한다. 앱 서버의 보호 환경에 해당 Storage 프로젝트의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`가 있는지 확인한다. 키를 소스·프론트 설정·로그에 넣지 않는다.
+- 실행: 이 문서의 기존 후보 검사·릴리스 전환 절차로 코드와 서버 환경을 함께 반영한다. 이 기능은 DDL·GRANT·사진 쓰기·공개 버킷 전환을 실행하지 않는다.
+- 성공 확인: 로그인 후 식재료의 ‘냉장고 최근 사진 보기’에서 사진과 촬영 시각 확인, `GET /api/fridges/latest-photos`의 no-store·미인증401 확인. 촬영 전에는 빈 목록이 정상이다.
+- 실패 대응: 503이면 [66번 환경 안내](../docs/03_실행가이드/66_environment.md)의 ENV-FRIDGE-PHOTO-01을 점검한다. 이미지 만료/교체는 새로고침한다. 기존 복구 절차로 이전 릴리스를 복구할 수 있으며 사진 DB/Storage 원본은 앱 조회 작업으로 변경되지 않는다.

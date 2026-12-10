@@ -1,0 +1,69 @@
+"""Storage signing uses synthetic metadata and mocked HTTP only."""
+import pytest
+import requests
+
+from app.services import fridge_photos as photos
+
+
+@pytest.fixture
+def storage(monkeypatch):
+    monkeypatch.setenv('SUPABASE_URL', 'https://synthetic.supabase.co')
+    monkeypatch.setenv('SUPABASE_SECRET_KEY', 'synthetic-server-key')
+
+
+def test_short_lived_server_only_signing(storage, monkeypatch):
+    def post(url, **kwargs):
+        assert url == 'https://synthetic.supabase.co/storage/v1/object/sign/fridge-photos/fridge/capture.jpg'
+        assert kwargs['json'] == {'expiresIn':120}
+        assert kwargs['timeout'] == (3, 5)
+        assert kwargs['allow_redirects'] is False
+        assert kwargs['headers']['apikey'] == 'synthetic-server-key'
+        return type('Response', (), {'status_code':200,
+            'json':lambda self: {'signedURL':'/object/sign/fridge-photos/fridge/capture.jpg?token=synthetic'}})()
+    monkeypatch.setattr(photos.requests, 'post', post)
+    signed = photos.sign_photo('fridge/capture.jpg')
+    assert signed == 'https://synthetic.supabase.co/storage/v1/object/sign/fridge-photos/fridge/capture.jpg?token=synthetic'
+    assert 'server-key' not in signed
+
+
+@pytest.mark.parametrize('value', ['https://evil.invalid/photo', '//evil.invalid/photo',
+    '/object/sign/fridge-photos/other/capture.jpg?token=synthetic'])
+def test_unexpected_storage_link_is_rejected(storage, monkeypatch, value):
+    monkeypatch.setattr(photos.requests, 'post', lambda *a, **k: type('Response', (), {
+        'status_code':200, 'json':lambda self:{'signedURL':value}})())
+    with pytest.raises(photos.PhotoUnavailable):
+        photos.sign_photo('fridge/capture.jpg')
+
+
+def test_storage_timeout_is_sanitized(storage, monkeypatch):
+    def post(*args, **kwargs):
+        raise requests.Timeout('synthetic-server-key private-request')
+    monkeypatch.setattr(photos.requests, 'post', post)
+    with pytest.raises(photos.PhotoUnavailable) as error:
+        photos.sign_photo('fridge/capture.jpg')
+    assert 'server-key' not in str(error.value)
+
+
+def test_missing_key_never_calls_storage(storage, monkeypatch):
+    monkeypatch.delenv('SUPABASE_SECRET_KEY')
+    monkeypatch.setattr(photos.requests, 'post', lambda *a, **k: pytest.fail('must not call storage'))
+    with pytest.raises(photos.PhotoUnavailable):
+        photos.sign_photo('fridge/capture.jpg')
+
+
+def test_deployed_runtime_forwards_photo_get_and_disables_caching(monkeypatch):
+    import app.b_runtime as runtime
+    monkeypatch.setenv('KINI_DB_CONTRACT', 'lg_kini_v2')
+    monkeypatch.setattr(runtime, 'settings', lambda: ('synthetic-fake', 'synthetic-sqlite', 20))
+    calls = []
+    monkeypatch.setattr(runtime, 'bounded', lambda operation, args, budget:
+        (calls.append((operation, args)) or ({'photos':[]}, 200)))
+    client = runtime.create_app().test_client()
+    response = client.get('/api/fridges/latest-photos', headers={'Authorization':'Bearer synthetic'})
+    assert response.status_code == 200 and response.json == {'photos':[]}
+    assert response.headers['Cache-Control'] == 'no-store'
+    assert response.headers['Pragma'] == 'no-cache'
+    assert calls[-1][0] == 'http'
+    assert calls[-1][1][1] == '/api/fridges/latest-photos'
+    assert calls[-1][1][4] == 'Bearer synthetic'
+    assert client.post('/api/fridges/latest-photos', json={}).status_code == 404

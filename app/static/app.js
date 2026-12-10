@@ -2857,10 +2857,47 @@
     pagination.append(range, change("이전", -1, inventoryView.page <= 1), change("다음", 1, inventoryView.page >= pages));
     root.append(pagination);
   }
+  async function openFridgePhotos() {
+    const content = node('div', undefined, 'fridge-photos');
+    const message = node('p', '최근 사진을 불러오고 있어요.');
+    message.setAttribute('role', 'status');
+    content.append(message);
+    openDialog('냉장고 최근 사진', content);
+    const session = s.session;
+    try {
+      const result = await api.latestFridgePhotos();
+      if (!content.isConnected || s.session !== session) return;
+      content.replaceChildren();
+      if (!result.photos.length) content.append(note('아직 촬영된 사진이 없어요. 냉장고 문을 닫은 뒤 다시 확인해 주세요.'));
+      for (const photo of result.photos) {
+        const figure = node('figure');
+        const image = node('img');
+        image.alt = '문이 닫힌 후 촬영된 냉장고 내부';
+        image.referrerPolicy = 'no-referrer';
+        image.onload = () => { if (s.session !== session) image.remove(); };
+        image.onerror = () => {
+          image.remove();
+          if (content.isConnected && s.session === session)
+            figure.append(note('사진을 불러오지 못했어요. 새로고침해 주세요.'));
+        };
+        image.src = photo.url;
+        const caption = node('figcaption', `촬영: ${new Date(photo.captured_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}`);
+        figure.append(image, caption);
+        content.append(figure);
+      }
+      content.append(button('새로고침', openFridgePhotos));
+    } catch (error) {
+      if (!content.isConnected || s.session !== session) return;
+      message.textContent = error.message || '냉장고 사진을 불러오지 못했어요.';
+      content.append(button('다시 시도', openFridgePhotos));
+    }
+  }
   function inventory(root) {
     const add = button("+ 식재료 추가", openInventoryForm, "primary");
     add.disabled = busy || active() || s.session.role === "viewer";
     heading(root, "식재료 관리", "냉장고 속 식재료의 수량과 보관일을 확인하세요.", add);
+    if (window.KINI_DB_CONTRACT === 'lg_kini_v2')
+      root.append(button('냉장고 최근 사진 보기', openFridgePhotos));
     if (inventoryMessage) {
       const confirmation = node("p", inventoryMessage, "inline-success");
       confirmation.setAttribute("role", "status");

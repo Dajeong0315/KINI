@@ -628,3 +628,13 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 - iPad 확인 화면·옆 모니터 연동(Socket.IO)은 아직 없습니다. 지금은 `y`/`n` 키가 iPad 확인 버튼 역할을 합니다.
 
 **DEC-REF-001 · 사람이 결정해야 할 것:** 새 제품 정책 결정은 없다. 모델·기기별 실제 성능과 운영 연결 상태는 원문 조건 및 현재 실행 검수로 확인한다.
+
+## API-FRIDGE-PHOTO-01 · 앱 최근 사진 조회 (2026-12-10)
+
+- 상위: REQ-11, UC-02, TBL-LGK-FRIDGE-PHOTO-01. 작성: Codex, 사용자 요청에 따른 앱 연결.
+- `GET /api/fridges/latest-photos`: 기존 Bearer 인증으로 현재 가구의 `fridges.latest_photo`만 읽는다. 가구·냉장고·버킷·경로를 요청 인자로 받지 않는다. 타 가구 접근은 기존 인증·가구 격리 규칙으로 거절한다.
+- 응답: `{"photos":[{"fridge_id":"<UUID>","captured_at":"<시간대 포함 ISO 시각>","url":"<서명 URL>","expires_in":120}]}`. 촬영 기록이 없으면 `{"photos":[]}`. `Cache-Control: no-store`, `Pragma: no-cache`를 적용한다.
+- 앱 서버는 비공개 `fridge-photos` 버킷과 `<해당 냉장고 UUID>/<capture_id>.jpg` 형식을 검증한 후 Storage에 120초 서명을 요청한다. 서버의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`를 사용하며 키는 응답·프론트 설정에 넣지 않는다. 사용자 정의 다른 버킷은 이 앱 조회에서 지원하지 않는다.
+- 설정·컬럼·Storage 장애는 `503`, `code=fridge_photo_unavailable`과 재시도 안내를 반환한다. Storage 연결/읽기 timeout은 각각 3/5초이며 자동 재시도·리다이렉트는 하지 않는다. 원문 장애·키·경로를 오류 메시지에 노출하지 않는다.
+- **SCR-FRIDGE-PHOTO-01** — 상위 API-FRIDGE-PHOTO-01. LG_KINI 식재료 화면의 ‘냉장고 최근 사진 보기’에서 각 냉장고 사진과 한국 시간 촬영 시각을 표시한다. 사진 없음·조회 실패·이미지 만료/삭제는 안내하며 새로고침으로 새 URL을 받는다. 창 닫힘·세션 변경 뒤 도착한 응답은 표시하지 않는다. 재고 변경·사진 저장·삭제 API는 추가하지 않는다.
+- 환경은 [66번](../03_실행가이드/66_environment.md), 검증 범위는 [69번](../03_실행가이드/69_시연_및_검수.md)을 따른다. 사람 결정: 추가 없음. 운영 적용 여부는 별도 배포 기록으로 확인한다.
