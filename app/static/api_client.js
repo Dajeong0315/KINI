@@ -162,6 +162,15 @@
       if (!allowed) state.recommendationConversation=null;
       return value;
     }
+    async function setFeatureConsent(scope,granted) {
+      if(!['voice_reminders','report_ai'].includes(scope) || typeof granted!=='boolean')
+        throw new APIError('이용 동의 항목을 확인해 주세요.');
+      const value=await request(`/api/account/feature-consents/${scope}`,{granted},true,'PUT');
+      if(typeof value.consent?.granted!=='boolean')throw new APIError('동의 상태를 확인해 주세요.');
+      state.household.feature_consents ||= {};
+      state.household.feature_consents[scope]=value.consent;
+      return value;
+    }
     function clearSession() {
       state.externalDialogueConsent=false;
       clearPreCooking();
@@ -1420,11 +1429,30 @@
     return {
       state,
       request,
-      async periodReport(kind, memberId) {
+      async periodReport(kind, memberId, {aiConsent=false}={}) {
         const epoch = sessionEpoch;
-        const value = await request(`/api/reports/period/${kind}?member_id=${encodeURIComponent(memberId)}`, undefined, true);
+        const value = aiConsent === true
+          ? await request(`/api/reports/period/${kind}`, {member_id:memberId,report_ai_consent:true}, true)
+          : await request(`/api/reports/period/${kind}?member_id=${encodeURIComponent(memberId)}`, undefined, true);
         if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
         return value;
+      },
+      async claimReminderVoice(reminder, signal) {
+        return request('/api/meal-reminders/voice/claim', {
+          member_id:reminder.member_id,meal_date:reminder.meal_date,meal_slot:reminder.meal_slot,
+          attempt:reminder.attempt,device_ready:true,
+        },true,undefined,{signal});
+      },
+      async reminderVoiceResult(reminder, status) {
+        return request('/api/meal-reminders/voice/result', {
+          member_id:reminder.member_id,meal_date:reminder.meal_date,meal_slot:reminder.meal_slot,
+          attempt:reminder.attempt,claim_id:reminder.claim_id,status,
+        },true);
+      },
+      async transcribeReminderVoice(reminder, recording, signal) {
+        const params=new URLSearchParams({member_id:reminder.member_id,meal_date:reminder.meal_date,
+          meal_slot:reminder.meal_slot,attempt:reminder.attempt,claim_id:reminder.claim_id});
+        return request(`/api/meal-reminders/voice/transcribe?${params}`,recording,true,undefined,{signal});
       },
       async mealReminders() {
         const epoch = sessionEpoch;
@@ -1473,6 +1501,7 @@
       recommendByVoice,
       refineRecommendation,
       setDialogueConsent,
+      setFeatureConsent,
       startRecommendationConversation,
       recoverRecommendationConversation,
       retryRecommendationConversation,

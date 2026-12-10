@@ -8,6 +8,57 @@
   const views = [...document.querySelectorAll("[data-view]")];
   const intakeDraft = {};
   const mealReminderState = {owner:null,items:[],loading:false,error:''};
+  let reminderVoice=null,reminderVoiceOwner=null,reminderVoiceStatus='';
+  let reminderVoiceDeviceMuted=false;
+  function reminderVoiceMuted(value){
+    if(value!==undefined)reminderVoiceDeviceMuted=value;
+    try{
+      if(value!==undefined)localStorage.setItem('kini_reminder_voice_muted',value?'1':'0');
+      const stored=localStorage.getItem('kini_reminder_voice_muted');
+      if(stored!==null)reminderVoiceDeviceMuted=stored==='1';
+    }catch{}
+    return reminderVoiceDeviceMuted;
+  }
+  function featureConsent(scope) {
+    const value=s.household?.feature_consents?.[scope];
+    return value?.granted===true && Date.parse(value.expires_at)>Date.now();
+  }
+  function reminderVoiceEligible() {
+    return Boolean(s.session && s.household?.id===reminderVoiceOwner && !document.hidden &&
+      featureConsent('voice_reminders') &&
+      !busy && current==='home' && !active() && !hasStandaloneGuide() && !menuVoice.capture &&
+      !cookingGuide?.voice && !document.querySelector('dialog[open]'));
+  }
+  async function toggleReminderVoice() {
+    if(reminderVoice){reminderVoiceMuted(true);await reminderVoice.stop();reminderVoice=null;reminderVoiceOwner=null;render();return;}
+    if(!featureConsent('voice_reminders')){go('profile');return;}
+    reminderVoiceMuted(false);
+    reminderVoiceOwner=s.household.id;
+    reminderVoice=window.createReminderVoice({api,eligible:reminderVoiceEligible,
+      onStatus:text=>{reminderVoiceStatus=text;const status=$('#reminder-voice-status');if(status)status.textContent=text;},
+      onAction:(reminder,action)=>{
+        const member=s.household.members.find(p=>p.id===reminder.member_id);
+        if(action==='record')run(async()=>{await api.respondMealReminder(reminder,action);reminderRecordForm(reminder,member);});
+        else {
+          const box=node('div');box.append(note(action==='not_eaten'?'이 끼니를 먹지 않음으로 저장할까요?':action==='later'?'30분 뒤에 다시 알려 드릴까요?':'이번 식사 알림을 그만할까요?'),
+            button('확인',()=>run(async()=>{await api.respondMealReminder(reminder,action);closeDialog();})),button('취소',closeDialog));
+          openDialog('음성 응답 확인',box);
+        }
+      }});
+    try{await reminderVoice.enable();render();await refreshMealReminders();}
+    catch{await reminderVoice.stop();reminderVoice=null;reminderVoiceStatus='마이크·소리 권한을 확인해 주세요.';render();}
+  }
+  // Stored service consent survives sessions. A browser gesture merely unlocks
+  // local playback; it is not another consent request.
+  function prepareConsentedReminderVoice(event){
+    if(event.target?.closest?.('[data-reminder-voice-toggle]'))return;
+    if(!reminderVoice && featureConsent('voice_reminders') && current==='home' && !busy &&
+       !document.hidden && !active() && !hasStandaloneGuide() && !menuVoice.capture && !document.querySelector('dialog[open]') &&
+       s.household?.meal_reminder_voice_enabled && !reminderVoiceMuted())
+      void toggleReminderVoice();
+  }
+  document.addEventListener('pointerdown',prepareConsentedReminderVoice);
+  document.addEventListener('keydown',prepareConsentedReminderVoice);
   const openInventoryRecipeGroups = new Set();
   const inventoryRecipeGroups = {
     ready: { title: "냉장고 속 재료로 만들 수 있는 메뉴", empty: "확인된 재고와 분량을 모두 충족하는 메뉴가 없어요." },
@@ -507,6 +558,10 @@
     root.append(list);
   }
   async function refreshMealReminders() {
+    if(reminderVoice && !featureConsent('voice_reminders')){
+      const previous=reminderVoice;reminderVoice=null;reminderVoiceOwner=null;void previous.stop();
+      reminderVoiceStatus='음성 알림 이용 동의를 가족 관리에서 갱신해 주세요.';
+    }
     if (!s.session || !s.household?.meal_reminders_enabled || mealReminderState.loading) return;
     const owner = s.household.id;
     mealReminderState.owner = owner; mealReminderState.loading = true;
@@ -514,6 +569,8 @@
       const value = await api.mealReminders();
       if (s.household?.id !== owner) return;
       mealReminderState.items = value.reminders; mealReminderState.error = '';
+      if(reminderVoiceEligible() && value.voice_delivery_enabled)
+        for(const reminder of value.reminders){await reminderVoice?.announce(reminder);if(!reminderVoiceEligible())break;}
     } catch (error) {
       if (s.household?.id === owner) {
         mealReminderState.items = []; mealReminderState.error = '식사 알림을 확인하지 못했어요. 잠시 후 다시 확인해 주세요.';
@@ -548,6 +605,11 @@
   function home(root) {
     heading(root, "오늘은 무엇을 먹을까요?", "냉장고 속 재료와 최근 식사 기록을 확인해 보세요.");
     if (s.household.meal_reminders_enabled) {
+      if(s.household.meal_reminder_voice_enabled && window.createReminderVoice){
+        const toggle=button(reminderVoice?'이 기기 음성 알림 끄기':featureConsent('voice_reminders')?'이 기기 음성 알림 켜기':'음성 알림 동의 설정',toggleReminderVoice);
+        toggle.dataset.reminderVoiceToggle='1';root.append(toggle);
+        const status=note(reminderVoiceStatus);status.id='reminder-voice-status';status.setAttribute('role','status');root.append(status);
+      }
       root.append(button('식사 알림 확인', () => run(async () => {
         const owner = s.household.id;
         const value = await api.mealReminders();
@@ -3456,6 +3518,7 @@
     menu.input.placeholder = "예: 돈가스";
     const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
     const date = field("식사 날짜", { type: "date", value: today, max: today });
+    const mealSlot=field('식사 끼니',{options:[['breakfast','아침'],['lunch','점심'],['dinner','저녁']]});
     date.input.required = true;
     const people = node("fieldset", undefined, "external-meal-people");
     people.append(node("legend", "먹은 사람"));
@@ -3516,7 +3579,7 @@
     save.disabled = !participants.length;
     const actions = node("div", undefined, "button-row");
     actions.append(button("입력 방법 변경", openExternalMeal, "outline"), save);
-    form.append(menu.wrap, date.wrap, people, mealNutrition.root, actions);
+    form.append(menu.wrap, date.wrap, mealSlot.wrap, people, mealNutrition.root, actions);
     form.onsubmit = event => {
       event.preventDefault();
       if (mealNutrition.loading()) return;
@@ -3524,7 +3587,8 @@
       return run(async () => {
         if (!participantIds.length) throw Error("먹은 사람을 한 명 이상 선택해 주세요.");
         const { record_id } = await api.saveExternalMeal({ request_id: requestId, menu_name: menu.input.value.trim(),
-          meal_date: date.input.value, participant_ids: participantIds, input_method: method, ...mealNutrition.payload() });
+          meal_date: date.input.value, meal_slot:mealSlot.input.value,
+          participant_ids: participantIds, input_method: method, ...mealNutrition.payload() });
         closeDialog();
         const record = await api.mealDetail(record_id);
         reportPeriod = "week";
@@ -3553,9 +3617,11 @@
     root.append(filter);
     if (s.household.period_reports_enabled && reportMember !== 'all') {
       const actions = node('div', undefined, 'button-row');
+      root.append(note(featureConsent('report_ai')?'저장된 이용 동의에 따라 AI 해설을 함께 제공해요.':'AI 해설 동의 전에는 외부 전달 없이 기본 보고서를 제공해요.'),
+        button('보고서 AI 동의 관리',()=>go('profile')));
       for (const [kind,label] of [['weekly','지난주 보고서'],['monthly','지난달 보고서']])
         actions.append(button(label, () => run(async () => {
-          const value = await api.periodReport(kind, reportMember);
+          const value = await api.periodReport(kind, reportMember,{aiConsent:featureConsent('report_ai')});
           const report = value.reports[0], box = node('div');
           box.append(note(`${report.period.start} ~ ${report.period.end} · 기록된 날 기준`));
           const text = value => String(value).replaceAll('(AI 추정 포함)', '');
@@ -3587,6 +3653,11 @@
           for (const notice of report.notices)
             if (!notice.includes('AI가 추정') && !notice.includes('AI 설명')) box.append(note(notice));
           box.append(note(value.notice), note(report.disclaimer));
+          if(report.analysis.unassigned_external?.record_count){
+            const extra=report.analysis.unassigned_external;
+            box.append(node('h3','끼니 미지정 외식'),note(`${extra.record_count}건 · 하루 기록 완전성 판단에서는 제외해요.`));
+            nutrition(box,extra.nutrition_totals,[...reportNutrients,['sugar_g','당류','g'],['fiber_g','식이섬유','g']]);
+          }
           openDialog(report.title, box);
         })));
       root.append(actions);
@@ -3908,6 +3979,25 @@
     const add = button("+ 구성원 추가", openMemberForm, "primary");
     add.disabled = busy || active() || s.session.role === "viewer";
     heading(root, "가족 관리", `${s.household.name}의 구성원과 식사 조건을 확인하세요.`, add);
+      const serviceChoices=panel(root,'선택 기능 이용 동의');
+      const choiceNotices={
+        voice_reminders:['음성 식사 알림','식사 기록 안내와 응답을 위해 마이크 음성을 서버의 로컬 음성 인식으로 처리해요. OpenAI로 원음·전사를 보내거나 저장하지 않아요. 안내 뒤 10초 동안만 발화 시작을 기다리고, 조리·다른 대화 중에는 안내하지 않아요.'],
+        report_ai:['보고서 AI 해설','영양 집계·메뉴·알레르기 및 기피 음식 정보를 OpenAI에 보내 보고서 해설을 만들어요. 이름·ID·질환명·원본 음성은 전송 항목에서 제외해요.'],
+      };
+      for(const [scope,[label,notice]] of Object.entries(choiceNotices)){
+        const choice=checkbox(`${label} 이용에 동의합니다`),value=s.household.feature_consents?.[scope];
+        choice.input.checked=featureConsent(scope);
+        choice.input.disabled=busy || active() || s.session.role==='viewer';
+        choice.input.onchange=()=>run(async()=>{
+          await api.setFeatureConsent(scope,choice.input.checked);
+          if(scope==='voice_reminders' && !choice.input.checked){await reminderVoice?.stop();reminderVoice=null;reminderVoiceOwner=null;}
+          familyMessage=choice.input.checked?'이용 동의를 1년간 저장했습니다. 매번 다시 묻지 않습니다.':'이용 동의를 철회했습니다.';
+        });
+        serviceChoices.append(choice.wrap,note(notice),note('최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.'));
+        if(value?.renewal_required)serviceChoices.append(note('동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'));
+        else if(featureConsent(scope))serviceChoices.append(note(`다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR',{timeZone:'Asia/Seoul'})}`));
+      }
+      root.append(serviceChoices);
     if (window.KINI_EXTERNAL_DIALOGUE) {
       const privacy = panel(root, "AI 문맥 해석 동의");
       privacy.append(note("음성 인식 결과의 텍스트만 OpenAI에 보내 조리 조건을 해석합니다. 원본 음성과 가족 프로필은 보내지 않으며, 직접 말한 문장에 개인정보가 들어가면 그 텍스트는 전송될 수 있어요."));
@@ -4057,6 +4147,7 @@
         root.append(button("다시 로그인", signOut));
     }
     if (!s.session) {
+      reminderVoice?.stop();reminderVoice=null;reminderVoiceOwner=null;reminderVoiceStatus='';
       mealReminderState.owner = null; mealReminderState.items = []; mealReminderState.error = '';
       stopMenuVoice();
       stopCookingVoice();

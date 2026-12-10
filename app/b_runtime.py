@@ -442,7 +442,8 @@ def create_app():
         external_analysis = revised and request.path in {
             '/api/external-meals/analyze', '/api/external-meals/identify', '/api/external-meals/catalog/identify',
         }
-        if request.path != VOICE_TRANSCRIBE_PATH and len(body)>(VOICE_MAX_BYTES if external_analysis else 16384):
+        reminder_audio=request.path=='/api/meal-reminders/voice/transcribe'
+        if request.path != VOICE_TRANSCRIBE_PATH and len(body)>(VOICE_MAX_BYTES if external_analysis or reminder_audio else 16384):
             return jsonify(error='요청 데이터가 너무 큽니다.'),413
         try:
             query = request.query_string.decode('utf-8')
@@ -451,6 +452,8 @@ def create_app():
         # Model-bearing dialogue shares inference capacity with recommendations.
         # Explicit local controls remain available while inference is busy.
         needs_gate = request.method == 'POST' and (request.path in {
+            '/api/meal-reminders/voice/claim','/api/meal-reminders/voice/transcribe',
+            '/api/reports/period/weekly','/api/reports/period/monthly',
             VOICE_TRANSCRIBE_PATH, VOICE_SPEECH_PATH, '/api/recommendations','/api/recommendations/refine','/api/meal-plans/adjustments','/api/meal-plans/substitutions',
             '/api/external-meals/analyze','/api/external-meals/identify',
             '/api/external-meals/catalog/identify','/api/external-meals/catalog/nutrition'} or
@@ -513,7 +516,7 @@ def create_app():
                 query, body, request.headers.get('Authorization', ''),
                 request.headers.get('Cookie', ''), request.is_secure or
                 request.headers.get('X-Forwarded-Proto') == 'https', request.content_type or 'application/json'),
-                min(budget,15) if request.path==VOICE_TRANSCRIBE_PATH else budget)
+                min(budget,15) if request.path in {VOICE_TRANSCRIBE_PATH,'/api/meal-reminders/voice/claim','/api/meal-reminders/voice/transcribe'} else budget)
             response = jsonify(result[0])
             response.status_code = result[1]
             for cookie in result[2] if len(result) > 2 else ():

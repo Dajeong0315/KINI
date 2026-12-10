@@ -1,0 +1,17 @@
+# Operator-reviewed reference file; no credentials or automatic production install.
+[Unit]
+Description=KINI complete pending nutrition from reviewed references
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=kini-b
+Group=kini-b
+WorkingDirectory=/opt/kini-b/current
+EnvironmentFile=/etc/kini-b/meal-reminders.env
+ExecStart=/opt/kini-b/current/.venv/bin/python -m scripts.run_meal_maintenance nutrition --accounts-file /etc/kini-b/meal-reminders.accounts --recent-days 90 --references-file /etc/kini-b/nutrition-references.json --apply
+TimeoutStartSec=60
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

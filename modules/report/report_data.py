@@ -220,15 +220,34 @@ def meal_view(meal: Mapping, policy: str) -> MealView | None:
 def _views(meals: Iterable[Mapping], member_id: str, start: date, end: date, policy: str) -> dict:
     """(날짜, 끼니) → MealView. 같은 칸이 여러 번 오면(수정·재전송) 마지막 한 건만 센다(FR-076·077)."""
     out = {}
+    external=[]
     for meal in meals:
         if str(meal.get('member_id')) != member_id:
             continue
         view = meal_view(meal, policy)
         if view is None or not start <= view.day <= end:
             continue
+        if meal.get('catalog_external'):
+            external.append((str(meal['id']),view))
+            continue
         key = (view.day, view.slot)
         if key not in out or view.order > out[key].order:
             out[key] = view
+    # Catalog outside meals are distinct dishes, not revisions of a home meal.
+    # Repeated copies of the same outside record count once.
+    seen=set()
+    for external_id,view in external:
+        if external_id in seen:continue
+        seen.add(external_id);key=(view.day,view.slot);old=out.get(key)
+        if not old or old.status=='skipped':out[key]=view;continue
+        values={n:old.values[n]+view.values[n] if old.values.get(n) is not None and view.values.get(n) is not None else None for n in NUTRIENTS}
+        basis={n:('estimated' if 'estimated' in (old.basis.get(n),view.basis.get(n)) else 'calculated')
+               if values[n] is not None else None for n in NUTRIENTS}
+        per_menu={name:dict(facts) for name,facts in old.per_menu.items()}
+        for name,facts in view.per_menu.items():
+            for n,value in facts.items():per_menu.setdefault(name,{})[n]=per_menu.get(name,{}).get(n,0)+value
+        out[key]=MealView(view.day,view.slot,'confirmed',tuple(dict.fromkeys(old.menus+view.menus)),
+                         old.foods+view.foods,values,basis,per_menu,{**old.tastes,**view.tastes},max(old.order,view.order))
     return out
 
 
