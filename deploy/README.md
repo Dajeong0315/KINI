@@ -1,5 +1,17 @@
 # API 서버 배포·점검·복구
 
+## OPS-MAIN-SHARED-DEPLOY-1210 · 최신 main 운영 전환
+
+상위 OPS-AI-SHARED-WEIGHTS-1210·OPS-AI-ISOLATION-1210, KPI-AI-SHARING-SOAK-1210. 담당 전다정, 확인 2026-12-10. 사용자가 전체 브랜치 정리와 main 운영 배포를 명시 요청해 이전 운영 보류를 해제했다. 아래 보류 문구는 후보 검증 당시 이력이며 이번 승인 이후 상태는 이 항목을 따른다.
+
+- 소스: PR #207을 병합한 main `a5d0550140b4619a1575f10d66f37b2e5babe656`, 운영 `/opt/kini-b/releases/main-20261210-a5d0550`. 원본 자료·실제 .env 없이 Git archive 2,768파일 해시를 대조했고 기존 잠금/불변 venv와 pip check를 유지했다.
+- 준비/검사: 기존 `10000recipe-20261210-455549f`와 보호 파일·일관 SQLite 사본을 `/var/backups/kini-b/main-20261210-a5d0550`에 보존했다. Linux 합성 Python 412개/JS 129개와 별도 5102 후보의 DB gate·화면·정적 8파일·인증/가구 격리·압축 응답·합성 TTS/STT를 통과했다. 최초 Linux 검사는 선택적 langchain-ollama 부재로 2개 실패했고, 운영 venv 대신 별도 검사 경로에만 langchain-ollama 1.2.0/ollama 0.6.3을 준비한 후 전체 재검사했다.
+- 적용: 검토한 privacy inspector unit과 양쪽 모델 서비스의 `LLAMA_ARG_REPACK=0`, 앱의 `KINI_PRIVACY_INSPECTOR_MODE=isolated`/`KINI_OLLAMA_SHARED_WEIGHTS=1`을 99번 drop-in으로 명시했다. 두 모델을 공개 입력으로 준비하고 current 원자 전환·서비스 재시작·실제 ready를 확인했다. 기존 보호 파일과 나머지 실효 환경은 동일하다. 모델/정책·전체 개인정보 검사·기존 실패 차단/기한은 유지했다.
+- 복구: `sudo python3 /var/backups/kini-b/main-20261210-a5d0550/activate_shared.py --rollback`은 신규 drop-in/unit을 이전 상태로 복원하고 이전 current·모델/앱 서비스를 복귀한 뒤 ready를 확인한다. 기존 설정을 함께 복구해야 하므로 이 전환에는 일반 코드 전용 rollback.py 대신 위 절차를 쓴다. DB·예산 원장은 복구 대상이 아니다. 새 unit은 앱 Wants로 기동되며 기존 타이머·네트워크·DB 권한·서버 사양·결제/정지 예약은 변경하지 않았다.
+
+운영 전환 후 운영 HTTPS/TLS·로그인/가구격리·읽기7경로·정적8파일 일치를 통과했다. 서로 다른 합성 입력6건의 전체 개인정보 검사와 공용8K 생성6회를 동시 실행해 모두 성공했고 검사2.732~8.098초, health51/51 HTTP200·최대7.8ms·최저가용5485MiB였다. 두 runner는 같은 모델 inode305993을 mmap하며 repack 비활성, 합산PSS2489462KiB(약2.37GiB), 모델 OOM/OOM kill0을 확인했다. 운영 합성TTS→STT도200/200(13.26초, 동시 검수 구간)이며 물리음성 정확도를 뜻하지 않는다. 앱/공용Ollama/검사서비스 모두active·NRestarts0이다. 추가 상세는 KPI-MAIN-SHARED-DEPLOY-1210을 따른다. 물리 마이크/스피커와 수일 운영 SLA는 이번 배포 검증에 포함하지 않는다. 사람 결정: 이번 배포는 사용자 승인 완료이며 추가 결정 없음.
+
+
 ## OPS-AI-SHARED-WEIGHTS-1210 · 모델 파일 공유 후보
 
 상위 ENV-AI-SHARED-WEIGHTS-1210, KPI-AI-SHARED-WEIGHTS-1210. 대상: B 로컬 생성·개인정보 검사. 담당: 전다정(통합)/김재웅(서버). 확인2026-12-10은 임시 후보의 합성 실측이고 운영 활성화가 아니다. **운영 적용 보류 유지.**
