@@ -433,3 +433,6 @@ sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
 
 
 **API-DEPLOY-MEAL-CONNECT-20261209** — 상위 105번 ENV-MEAL-CONNECT-01·DEC-MEAL-CONNECT-04. 알림/기간 보고서 후보는 [105번](../docs/03_실행가이드/105_식사알림_보고서_연결_검수.md)을 따른다. meal_reminder_access.candidate.sql은 자동 migration이 아니고 operation_logs의 가구/category/event_name 제한 정책 추가만 제안한다. unit/timer .example은 기본 dry-run이며 설치/enable하지 않았다. 운영 RLS 적용·보호 환경·시험 가구·예약 활성화는 별도 검토 대상이다. 비활성화→timer 중지→이전 code release 복구→필요 시 해당 정책만 rollback하며 업무 행/예산 원장은 되돌리지 않는다. 영양 재계산도 기본 dry-run이다. 대화 저장·보관은 기존 03:00 KST/Persistent=false 합의를 유지하되 DB/전용 신원/감시/백업 삭제 인수 전 활성화하지 않는다. 이번 작업에서 운영 접속/업무 쓰기/권한 변경을 수행하지 않았다.
+
+
+**OPS-BOTTOM-VOICE-1210** — 상위 SCR-BOTTOM-VOICE-1210, KPI-BOTTOM-VOICE-1210. 하단 음성 연결은 기존 app.js/cooking_review.js와 CSS의 코드 변경이며 신규 서버 플래그·API·DB 정책·모델·동의·예약을 요구하지 않는다. 배포 시 정적 내용 해시와 캐시 교체, HTTPS 로그인 후 시작/중지 상태·화면 이탈 정리를 확인한다. 기존 보호 설정·DB/SQLite 원장·권한·영양 보완 제외 범위를 유지한다. 오류 시 이전 release/current로 복구하며 운영 동의나 업무 기록을 되돌리지 않는다. 로컬 합성 검수와 실제 기기 검수 범위는 [69번](../docs/03_실행가이드/69_시연_및_검수.md#kpi-bottom-voice-1210--하단-음성-시작중지-검수)에서 구분한다. 실제 운영 배포 결과는 후속 증거를 따른다.

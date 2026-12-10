@@ -37,6 +37,7 @@
     if (options?.state.cookingDialogue) options.state.cookingDialogue.conversation_context = null;
   }
   function refreshStatus() {
+    if (current()) options.onVoiceStatus?.({message:status,answer:reply,active:Boolean(voice)});
     const n = host?.querySelector('[data-cooking-status]');
     if (n) {
       n.hidden = !status && !reply;
@@ -491,6 +492,12 @@
   }
   window.KiniCookingReviewUI = {
     stop,
+    voiceState: () => ({active:Boolean(voice),busy:busy || voiceProcessing}),
+    toggleVoice() {
+      if (!current()) return;
+      if (voice) { stop();status='음성 입력을 중지했어요.';draw(); }
+      else if (!voiceProcessing) startVoice();
+    },
     mount(root, next) {
       if (sessionId !== next.state.cooking.id) {
         stop();

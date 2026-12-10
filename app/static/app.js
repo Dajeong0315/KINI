@@ -395,6 +395,7 @@
       }
       closeDialog();
       current = next;
+      updateBottomVoice("");
       errorMessage = "";
       errorStatus = 0;
       if (historyEntry) history.pushState(null, "", screenUrl($("#app-shell").dataset.device, current));
@@ -1133,7 +1134,48 @@
     box.lastElementChild.textContent = text;
   }
 
+  let bottomVoiceText = "";
+  function updateBottomVoice(text) {
+    if (text !== undefined) bottomVoiceText = text;
+    if (!s.session) bottomVoiceText = "";
+    const review = current === "cook" && usesCookingReview()
+      ? window.KiniCookingReviewUI.voiceState() : null;
+    const listening = Boolean(menuVoice.capture || cookingGuide?.voice || review?.active);
+    const control = $(".nav-voice");
+    control.disabled = !s.session || ((busy || review?.busy) && !listening);
+    control.setAttribute("aria-pressed", String(listening));
+    control.title = listening ? "음성 입력 중지" : "현재 메뉴 또는 조리 음성 시작";
+    const bubble = $("#voice-nav-reply");
+    bubble.hidden = !s.session || !bottomVoiceText;
+    $("#voice-nav-reply-text").textContent = bottomVoiceText;
+  }
+  function toggleBottomVoice() {
+    if (!s.session) return;
+    if (menuVoice.capture) { stopMenuVoice({preserveDialogue:true,preserveTranscript:true}); updateBottomVoice("음성 입력을 중지했어요."); return; }
+    if (current === "cook" && usesCookingReview()) {
+      window.KiniCookingReviewUI.toggleVoice(); return;
+    }
+    if (cookingGuide?.voice) { stopCookingVoice(); updateBottomVoice("음성 입력을 중지했어요."); return; }
+    if (!s.session || busy) return;
+    reminderVoice?.stop();
+    if (active() || hasStandaloneGuide()) {
+      if (current !== "cook") go("cook");
+      if (usesCookingReview()) window.KiniCookingReviewUI.toggleVoice();
+      else if (cookingGuide) startCookingVoice(cookingGuide);
+      else updateBottomVoice("진행 중인 조리 화면에서 음성 안내를 확인해 주세요.");
+      return;
+    }
+    if (current !== "recommend") go("recommend");
+    const trigger = $("#menu-voice-toggle");
+    if (!trigger || trigger.disabled) {
+      updateBottomVoice("식사 대상을 선택하고 메뉴를 먼저 추천받아 주세요. 그 메뉴의 조건을 음성으로 바꿀 수 있어요.");
+      return;
+    }
+    toggleMenuVoice();
+  }
+
   function updateMenuVoice() {
+    updateBottomVoice();
     const toggle = $("#menu-voice-toggle");
     if (!toggle) return;
     toggle.setAttribute("aria-pressed", String(Boolean(menuVoice.capture)));
@@ -1176,7 +1218,7 @@
       return;
     }
     if (window.KINI_EXTERNAL_DIALOGUE && !s.externalDialogueConsent) {
-      menuVoice.message='가족 관리의 AI 문맥 해석 동의를 먼저 설정해 주세요.';updateMenuVoice();return;
+      menuVoice.message='가족 관리의 AI 문맥 해석 동의를 먼저 설정해 주세요.';updateBottomVoice(menuVoice.message);updateMenuVoice();return;
     }
     const transport = window.KiniMenuVoiceApi;
     menuVoice.message = "";
@@ -1223,7 +1265,8 @@
         menuVoice.transcript = text;
         displayVoiceTranscript("menu-voice-transcript", text);
       } : undefined,
-      onStatus(message, _answer, finished) {
+      onStatus(message, answer, finished) {
+        updateBottomVoice(answer || message);
         if (finished) {
           stopMenuVoice({ preserveTranscript: true });
           return;
@@ -1235,6 +1278,7 @@
       onError(error, stage) {
         stopMenuVoice({ preserveDialogue: true, preserveTranscript: true });
         menuVoice.message = menuVoiceError(error, stage);
+        updateBottomVoice(menuVoice.message);
         if (s.recommendationConversation?.pending) render();
         else updateMenuVoice();
       },
@@ -2047,6 +2091,7 @@
 
   function stopCookingVoice() {
     window.KiniCookingReviewUI?.stop();
+    updateBottomVoice("");
     const guide = cookingGuide;
     if (!guide) return;
     guide.voiceTranscript = "";
@@ -2079,6 +2124,7 @@
       (hasStandaloneGuide() ? window.KiniInventoryCookingVoiceApi : undefined);
     if (typeof transport !== "function") {
       guide.voiceStatus = { message: "음성 서비스 연결 대기 중", answer: "" };
+      updateBottomVoice(guide.voiceStatus.message);
       showCookingVoiceStatus(guide);
       return;
     }
@@ -2108,6 +2154,7 @@
   }
 
   function showCookingVoiceStatus(guide) {
+    if (cookingGuide === guide) updateBottomVoice(guide.voiceStatus?.answer || guide.voiceStatus?.message || "");
     const status = $("#cooking-voice-status");
     if (!status || cookingGuide !== guide) return;
     const { message = "음성 안내를 준비하고 있어요.", answer, canRetry } = guide.voiceStatus || {};
@@ -2191,7 +2238,8 @@
       heading(root, s.cooking.menu_name || guide?.name || "조리 기록", "",
         guide ? button("안내 종료", finishCookingGuide) : undefined);
       window.KiniCookingReviewUI.mount(root, {api, state:s, showMenuName:false,
-        isCurrent:()=>current === 'cook'});
+        isCurrent:()=>current === 'cook',
+        onVoiceStatus:({message,answer})=>updateBottomVoice(answer || message)});
       if (guide) {
         const instructions = node("details", undefined, "options cooking-review-recipe");
         const steps = node("div");
@@ -4177,6 +4225,7 @@
     $("#dialog-body").replaceChildren();
     stopCookingVoice();
     cookingGuide = null;
+    updateBottomVoice("");
     lastAnswer = inventoryMessage = familyMessage = "";
     reportMember = "all";
     reportPeriod = "week";
@@ -4194,6 +4243,7 @@
 
   function render() {
     inventoryResizeObserver.disconnect();
+    updateBottomVoice();
     if (!s.session)
       Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null });
     profileOptionsOpen = $("#profile-options")?.open ?? profileOptionsOpen;
@@ -4288,6 +4338,7 @@
   const dialog = $("#scenario-dialog");
   $("#dialog-close").onclick = closeDialog;
   $("#home-settings").onclick = openHouseholdSettings;
+  $(".nav-voice").onclick = toggleBottomVoice;
   $("#recipe-steps-close").onclick = () => $("#recipe-steps-dialog").close();
   dialog.addEventListener("cancel", event => {
     if (busy) event.preventDefault();
