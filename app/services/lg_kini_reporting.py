@@ -76,13 +76,26 @@ def recorded_comparison(regular, outside, member_id, goals):
     }
 
 
-def report(repo,start,end,member_id=None):
-    people=repo.members([member_id] if member_id else None)
+def history_page(account_id, records, outside, limit, offset):
+    rows = [row for row in reversed(records) if row['status'] == 'confirmed']
+    rows.extend(outside)
+    rows.sort(key=lambda row: (row['meal_date'], row['eaten_at']), reverse=True)
+    return {'household_id': account_id, 'records': rows[offset:offset + limit],
+            'total': len(rows), 'offset': offset, 'limit': limit,
+            'has_more': offset + limit < len(rows)}
+
+
+def report(repo,start,end,member_id=None, *, include_history=False, limit=20, offset=0):
+    if hasattr(repo, 'report_inputs'):
+        people, stored, available = repo.report_inputs(str(start), str(end), member_id)
+    else:
+        people=repo.members([member_id] if member_id else None)
+        stored=list(repo.meals(str(start),str(end),[p['id'] for p in people]))
+        available=None
     lookup={p['id']:p for p in people}
-    stored = list(repo.meals(str(start),str(end),list(lookup)))
     preload_legacy_estimates(repo, stored)
     rows=[hydrate(repo,r,lookup) for r in stored]
-    outside=external_records(repo.db,repo.account_id,start,end,member_id=member_id)
+    outside=external_records(repo.db,repo.account_id,start,end,member_id=member_id,available=available)
     scoped_outside=measured_records(outside,member_id)
     members=[]
     for person in people:
@@ -99,5 +112,8 @@ def report(repo,start,end,member_id=None):
             [r for r in scoped_outside if r['meal_date']==str(day)],
         )})
         day+=timedelta(days=1)
-    return {'household_id':repo.account_id,'start_date':str(start),'end_date':str(end),
+    value = {'household_id':repo.account_id,'start_date':str(start),'end_date':str(end),
         **summary(rows,scoped_outside),'daily':daily,'members':members,'basis':'recorded_intake_only','diagnosis':False}
+    if include_history:
+        value['history'] = history_page(repo.account_id, rows, outside, limit, offset)
+    return value

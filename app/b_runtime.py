@@ -514,7 +514,7 @@ def create_app():
                     request.headers.get('Authorization', ''), request.headers.get('Cookie', ''),
                     request.is_secure or request.headers.get('X-Forwarded-Proto') == 'https',
                     request.content_type or 'application/json')
-                if accepts(read_args):
+                if accepts(read_args, allow_login=True):
                     try:
                         result = pool.call(read_args, timeout=budget)
                         response = jsonify(result[0]); response.status_code = result[1]

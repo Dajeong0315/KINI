@@ -1,5 +1,27 @@
 # 음성 조리 대화 API 및 팀 연결
 
+## API-QUERY-PERF-FREE-1210 · 추가 비용 없는 후속 개선 후보
+
+상위 API-QUERY-PERF-V2-01~04, NFR-001·003·007. 작성 Codex(전다정 작업 지원), 2026-12-10. 사용자가 추가 비용 없이 최대한 개선하도록 지시한 후속 변경이다. 아래 V2 최초 후보의 GET 전용 설명은 이 항목의 로그인 예외로 보완한다. 운영 배포 완료가 아니다.
+
+- **API-QUERY-PERF-FREE-01:** 재고 조회의 식재료 메타데이터 조회와 재고 조회를 가구 조건이 있는 LEFT JOIN 하나로 합친다. 원본 이미지 바이트는 조회하지 않고, 미연결 재고·중량 미상·보관 분류 override·별도 재료 목록을 전달하는 기존 경로의 표시 결과를 유지한다.
+- **API-QUERY-PERF-FREE-02:** 목록 count/page와 보고서 구성원/식사/외식 스키마 확인은 서로 독립인 SELECT를 PostgreSQL pipeline으로 전송한다. 결과는 sync 후 사용하며, 인증 성공 뒤 현재 가구/요청 안에서만 처리한다. 인증·개인 데이터·동의·공개 릴리스 승인 결과를 요청 간 캐시하지 않는다. 별도 신원/DB권한/마이그레이션은 없다.
+- **API-QUERY-PERF-FREE-03:** `GET /api/reports/nutrition?include_history=1`은 기존 영양 응답에 `history`를 추가한다. history는 기존 `/api/meal-records`와 같은 `household_id`, `records`, `total`, `offset`, `limit`, `has_more`를 제공한다. `period`, `start_date`, `end_date`, `member_id`를 공통 적용하며 limit은1~100, offset은0이상으로 기존처럼 제한한다. 기본 응답은 유지하며 include_history의 다른 값과 `/needs`에서의 요청은400이다. LG 클라이언트의 보고서 화면만 한 번에 조회한다. legacy/미리보기의 기존 두 요청은 유지한다. 식사 저장/프로필 변경/로그아웃 뒤 기존 epoch 무효화도 유지한다.
+- **API-QUERY-PERF-FREE-04:** 기존 `KINI_PERSISTENT_READS=1`의 2개 프로세스에서 `/api/auth/login`, `/api/auth/account-login`의 POST만 명시 예외로 처리한다. login opt-in 인자 없이 GET allowlist를 검사할 때는 여전히 제외한다. 빈 query·16KiB 이하 body만 허용하고 기존 JSON/필드/비밀번호 검증을 매번 실행한다. 가구 RLS와 로그인 SELECT를 pipeline으로 묶으며 매 요청 새 client/context/DB어댑터 및 rollback 반환을 유지한다. 비밀번호/hash/토큰 응답 캐시·새 worker 증설·쓰기 API 재사용·보안 강도 완화는 없다.
+
+실측과 무비용 범위는 [69번 KPI-QUERY-PERF-FREE-1210](../03_실행가이드/69_시연_및_검수.md#kpi-query-perf-free-1210--추가-비용-없는-후속-후보)을 따른다.
+
+## API-QUERY-PERF-V2-1210 · 목록 경량화와 조회 왕복 감소 후보
+
+상위 NFR-001·003·007, KPI-PERF-LIVE-1210. 작성 Codex(전다정 작업 지원), 2026-12-10. 운영 배포 완료가 아닌 `fix/codex/server-query-performance` 후보 계약이다.
+
+- **API-QUERY-PERF-V2-01:** `GET /api/data/catalog/recipes`, `GET /api/data/inventory/recipes`에 선택적 `view=summary`를 추가한다. 기본 `full` 응답은 유지한다. summary는 목록의 ID·이름·출처·시간·인분/중량 추정 표시와 재고 일치 결과를 유지하고 `ingredients`, `role_ingredients`, `ingredients_text`, `steps`, `nutrition`, `nutrition_basis`를 생략한다. 상세 화면은 기존 `/api/data/catalog/recipes/<id>`를 새로 조회한다. 잘못된 view는 400이다. 운영 LG 클라이언트의 목록 두 경로만 summary를 요청한다.
+- **API-QUERY-PERF-V2-02:** PostgreSQL의 RLS 설정과 최초 계정 조회를 pipeline으로 묶되 동기화가 성공한 뒤에만 결과를 사용한다. 매 요청 active/auth_version·가구 범위·동의를 다시 확인하며, 반환 rollback과 기존 timeout/실패 안내는 유지한다. GET 요청 안에서 이미 읽은 settings만 재고 표시에서 재사용한다. 쓰기는 기존 fresh settings 정책이다.
+- **API-QUERY-PERF-V2-03:** 기존 opt-in 조회 풀을 알림·구성원·가구·구매 제안·영양 조회와 UUID 식사/추천/조리 상세 등 명시한 GET 경로로 확장한다. POST/PUT/PATCH/DELETE는 이 풀에 넣지 않는다. 풀 크기2·기한·프로세스 폐기·요청별 새 Flask client는 유지한다.
+- **API-QUERY-PERF-V2-04:** 성공한 비스트리밍 GET JSON은 gzip 협상 시 1KiB~1MiB 범위에서 요청별 압축한다. 인증 경로·Set-Cookie·이미 압축된 응답·범위 응답은 제외하고 `Vary: Accept-Encoding` 및 API `no-store`를 유지한다. 개인 응답을 압축 캐시나 디스크에 보관하지 않는다.
+
+실측·실패 수정·90% 목표의 한계는 [69번 KPI-QUERY-PERF-V2-1210](../03_실행가이드/69_시연_및_검수.md#kpi-query-perf-v2-1210--운영-db-조회-성능-후보)을 따른다. 신규 DB DDL·권한·모델/tier 변경은 없다.
+
 ## API-CINT-REMAIN-20261209 · 명확한 복합·정정 발화의 모델 대기 제거
 
 상위 FR-047, FR-061~063, API-CINT-CONTEXT-01~04. 사용자 잔여 업무 처리 요청으로 전다정/Codex가 origin/main2b0256e 기준으로 보완했다. API 필드·저장 확인·AI timeout/활성 설정은 변경하지 않는다.

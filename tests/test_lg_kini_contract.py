@@ -567,6 +567,21 @@ def http(db,monkeypatch):
     return client,headers
 
 
+def test_summary_cards_keep_portions_and_fetch_complete_detail_separately(http):
+    client, headers = http
+    full = client.get('/api/data/catalog/recipes', headers=headers).json
+    small = client.get('/api/data/catalog/recipes?view=summary', headers=headers).json
+    assert small['total'] == full['total']
+    assert len(small['items']) == len(full['items'])
+    for card, original in zip(small['items'], full['items']):
+        assert card == {key: original[key] for key in card}
+        assert not {'steps', 'ingredients', 'role_ingredients', 'nutrition'} & card.keys()
+        detail = client.get('/api/data/catalog/recipes/' + card['external_id'], headers=headers)
+        assert detail.status_code == 200 and detail.json['item']['steps']
+    assert client.get('/api/data/catalog/recipes?view=invalid', headers=headers).status_code == 400
+    assert client.get('/api/data/catalog/recipes?view=summary').status_code == 401
+
+
 def test_household_settings_save_and_restore_without_replacing_other_settings(http, db):
     client, headers = http
     path = f'/api/households/{ACCOUNT}'
@@ -759,14 +774,62 @@ def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
         candidate = client.get('/api/ingredients/search', query_string={'q': '콩'}, headers=headers).json['ingredients'][0]
     finally:
         db.connection.set_trace_callback(None)
-    catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
+    catalog_queries = [query for query in queries if 'FROM public.ingredients' in query or 'JOIN public.ingredients' in query]
     assert len(catalog_queries) == 2
-    assert 'WHERE id IN' in catalog_queries[0] and 'WHERE account_id=' in catalog_queries[0]
+    assert 'LEFT JOIN public.ingredients' in catalog_queries[0] and 'WHERE i.account_id=' in catalog_queries[0]
     for query in catalog_queries:
-        fields = query.partition('FROM public.ingredients')[0]
-        assert 'image_url' in fields and 'image_bytes' not in fields and '*' not in fields
+        fields = query.partition('FROM ')[0]
+        assert 'image_url' in fields and 'image_bytes' not in fields and 'c.*' not in fields
     assert (item['id'], item['image_url']) == (lot, url)
     assert (candidate['ingredient_id'], candidate['image_url']) == ('ingredient:bean', url)
+
+
+@pytest.mark.parametrize('member', [None, PERSON])
+@pytest.mark.parametrize('offset', [0, 1, 100])
+def test_bundled_history_matches_separate_queries_and_uses_batch(http, db, member, offset):
+    client, headers = http
+    insert_meal(db, date.today(), 'dinner', fiber=8)
+    # Run the PostgreSQL batching branch against isolated SQL fixtures too.
+    batches = []
+    def read_batch(statements):
+        batches.append(statements)
+        return [db.execute(sql, args) for sql, args in statements]
+    db.read_batch = read_batch
+    query = f'period=month&limit=1&offset={offset}' + (f'&member_id={member}' if member else '')
+    history = client.get('/api/meal-records?' + query, headers=headers).json
+    report = client.get('/api/reports/nutrition?' + query, headers=headers).json
+    bundled = client.get('/api/reports/nutrition?' + query + '&include_history=1', headers=headers)
+    assert bundled.status_code == 200
+    value = bundled.json
+    assert value.pop('history') == history
+    assert value == report
+    assert len(batches) == 3 and all(len(batch) == 3 for batch in batches)
+    assert client.get('/api/reports/nutrition?include_history=1').status_code == 401
+    assert client.get('/api/reports/nutrition?include_history=true', headers=headers).status_code == 400
+    assert client.get('/api/reports/nutrition/needs?include_history=1', headers=headers).status_code == 400
+    assert client.get(f'/api/reports/nutrition?include_history=1&member_id={OTHER}', headers=headers).status_code == 403
+
+
+def test_inventory_join_matches_supplied_catalog_including_unmatched_lots(db):
+    purchase_lot(db, quantity=250)
+    purchase_lot(db, ingredient='unmatched:ingredient', quantity=1, unit='개')
+    repo = Repository(db, ACCOUNT)
+    catalog = repo.ingredients()
+    assert repo.inventory() == repo.inventory(ingredient_catalog=catalog)
+    assert all(not any(key.startswith('catalog_') for key in row) for row in repo.inventory())
+
+
+@pytest.mark.parametrize(('term','offset'), [('',0),('',100),('콩',0),('%',0)])
+def test_batched_recipe_count_page_matches_regular_query(db, term, offset):
+    repo = Repository(db, ACCOUNT)
+    expected = repo.recipe_page(term, 1, offset, summary=True)
+    batches = []
+    def read_batch(statements):
+        batches.append(statements)
+        return [db.execute(sql, args) for sql, args in statements]
+    db.read_batch = read_batch
+    assert repo.recipe_page(term, 1, offset, summary=True) == expected
+    assert len(batches) == 1 and len(batches[0]) == 2
 
 
 @pytest.mark.parametrize(('params', 'lookup_column'), [

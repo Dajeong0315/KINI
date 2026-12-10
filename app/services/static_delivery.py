@@ -39,6 +39,22 @@ def configure(app):
                 values.setdefault('v', version)
 
     def deliver(response):
+        # Per-response compression only: never cache private JSON, cookies or
+        # authentication tokens. List/report payloads contain repeated keys.
+        if (request.path.startswith('/api/') and not request.path.startswith('/api/auth/')
+                and request.method == 'GET' and response.status_code == 200
+                and response.mimetype == 'application/json'
+                and not response.is_streamed and not response.headers.getlist('Set-Cookie')
+                and not response.headers.get('Content-Encoding')
+                and not response.headers.get('Content-Range')):
+            response.vary.add('Accept-Encoding')
+            if (request.accept_encodings['gzip'] > 0
+                    and 1024 <= (response.content_length or 0) <= 1024 * 1024):
+                payload = gzip.compress(response.get_data(), compresslevel=5, mtime=0)
+                if len(payload) < response.content_length:
+                    response.set_data(payload)
+                    response.headers['Content-Encoding'] = 'gzip'
+                    response.headers.pop('ETag', None)
         if request.endpoint != 'static' or response.status_code not in (200, 304):
             return response
         filename = (request.view_args or {}).get('filename', '')

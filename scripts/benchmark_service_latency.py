@@ -53,7 +53,6 @@ def endpoints(auth, household):
         ('inventory', '/api/data/inventory'),
         ('inventory_menus', '/api/data/inventory/recipes'),
         ('catalog', '/api/data/catalog/recipes?limit=10&offset=0'),
-        ('recipe_detail', '/api/data/catalog/recipes/510'),
         ('ingredient_search', '/api/ingredients/search?q=' + urlencode({'q': '콩'}).split('=', 1)[1]),
         ('recent_meals', '/api/meal-records?period=week&limit=3'),
         ('history', '/api/meal-records?period=week&limit=20'),
@@ -75,7 +74,21 @@ def summary(samples):
 def http_probe(runs, base='http://127.0.0.1:5101'):
     session, auth, household, login_ms = authenticate(base)
     emit({'kind': 'login', 'ms': round(login_ms, 1)})
-    for label, path in endpoints(auth, household):
+    paths = endpoints(auth, household)
+    # Use a published recipe rather than treating an obsolete ID's 404 as speed.
+    catalog = session.get(base + '/api/data/catalog/recipes?limit=1', timeout=40)
+    catalog.raise_for_status()
+    items = catalog.json().get('items', [])
+    if items:
+        from urllib.parse import quote
+        paths.append(('recipe_detail', '/api/data/catalog/recipes/' + quote(str(items[0]['external_id']), safe='')))
+    else:
+        emit({'kind': 'unavailable', 'endpoint': 'recipe_detail', 'reason': 'empty_catalog'})
+    paths.extend([
+        ('catalog_summary', '/api/data/catalog/recipes?limit=10&offset=0&view=summary'),
+        ('inventory_menus_summary', '/api/data/inventory/recipes?view=summary'),
+    ])
+    for label, path in paths:
         samples, statuses, sizes = [], [], []
         for _ in range(runs):
             started = time.perf_counter()
@@ -87,7 +100,7 @@ def http_probe(runs, base='http://127.0.0.1:5101'):
                 statuses.append(type(error).__name__)
             samples.append((time.perf_counter() - started) * 1000)
         emit({'kind': 'http', 'endpoint': label, **summary(samples), 'http': statuses,
-              'bytes': sizes})
+              'bytes': sizes, 'valid': all(status == 200 for status in statuses)})
 
 
 def dialogue_probe(runs, base):
