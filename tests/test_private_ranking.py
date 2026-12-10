@@ -244,3 +244,82 @@ def test_ranking_inspection_starts_with_the_constant_primer_prefix(rules):
     prefix=json.dumps({'inspection_schema':RANKING_INSPECTION_SCHEMA},ensure_ascii=False,separators=(',',':'))[:-1]
     assert all(json.dumps(frame,ensure_ascii=False,separators=(',',':')).startswith(prefix+',') for frame in frames)
     assert 'person_1' not in prefix and 'candidate_1' not in prefix
+
+
+def test_isolated_context_skips_only_repeated_prime_not_full_inspection(rules):
+    events=[]
+    rules['profile_snapshot']=[deepcopy(rules['profile_snapshot'][0]) for _ in range(4)]
+    class Inspector:
+        requires_request_prime=False
+        def prime(self):pytest.fail('startup-only isolated preparation repeated')
+        def inspect(self,frame):events.append(deepcopy(frame));return True
+    first=prepare_payload(REQUEST,rules,Inspector())
+    rules['recommendations'][0]['nutrition_per_serving']['energy_kcal']=125.
+    second=prepare_payload(REQUEST,rules,Inspector())
+    assert len(events)==2 and events[0]!=events[1]
+    assert first['candidates'][0]['nutrition_per_serving']['energy_kcal']==100.
+    assert second['candidates'][0]['nutrition_per_serving']['energy_kcal']==125.
+    class Deny(Inspector):
+        def inspect(self,frame):return False
+    with pytest.raises(ValueError,match='required_inspector_rejected'):
+        prepare_payload(REQUEST,rules,Deny())
+
+
+def test_inspection_frame_revalidation_rejects_unknown_or_malformed_private_values(rules):
+    from app.services.ai.private_ranking import valid_inspection_frame
+    frames=[]
+    class Capture:
+        def inspect(self,frame):frames.append(deepcopy(frame));return True
+    prepare_payload(REQUEST,rules,Capture())
+    frame=frames[0]
+    assert valid_inspection_frame(frame)
+    unknown=deepcopy(frame);unknown['unexpected_sensitive_field']={'email':'synthetic@example.test'}
+    assert not valid_inspection_frame(unknown)
+    wrong=deepcopy(frame);wrong['candidate_count']+=1
+    assert not valid_inspection_frame(wrong)
+    duplicate=deepcopy(frame);duplicate['candidate_columns'][0]=duplicate['shared_columns'][0]
+    assert not valid_inspection_frame(duplicate)
+    invalid=deepcopy(frame);invalid['participant_rows'][0][1]=47
+    assert not valid_inspection_frame(invalid)
+    invalid=deepcopy(frame);invalid['participant_rows'][0][-1]=['private-diagnosis']
+    assert not valid_inspection_frame(invalid)
+    invalid=deepcopy(frame);invalid['inspection_schema']['extra_column']='password'
+    assert not valid_inspection_frame(invalid)
+
+
+@pytest.mark.parametrize('count',[1,4,5,24])
+def test_all_complete_bounded_frames_pass_local_revalidation(rules,count):
+    from app.services.ai.private_ranking import valid_inspection_frame
+    rules['recommendations']=[deepcopy(rules['recommendations'][0]) for _ in range(count)]
+    rules['weekly_nutrition_directions']=[{'nutrient':'sodium_mg','direction':'decrease'}]
+    frames=[]
+    class Capture:
+        def inspect(self,frame):frames.append(frame);return True
+    prepare_payload(REQUEST,rules,Capture())
+    assert all(valid_inspection_frame(frame) for frame in frames)
+
+
+@pytest.mark.parametrize('failure',['connection','timeout'])
+def test_isolated_failure_stops_external_ranking_without_shared_fallback(rules,monkeypatch,failure):
+    from flask import Flask
+    import requests
+    from app.services.ai.recommendation_chain import enrich_with_ai
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE','langchain')
+    monkeypatch.setenv('KINI_PRIVACY_INSPECTOR_MODE','isolated')
+    monkeypatch.setenv('OLLAMA_MODEL','synthetic-model')
+    called=[]
+    class Unavailable:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def get(self,url,**kwargs):
+            called.append(url)
+            if failure=='timeout':raise requests.ReadTimeout('synthetic private endpoint timeout')
+            raise requests.ConnectionError('synthetic private endpoint unavailable')
+    monkeypatch.setattr(requests,'Session',Unavailable)
+    class Ranker:
+        def rank(self,*args):pytest.fail('external AI invoked without local privacy clearance')
+    app=Flask('isolated-fail-closed');app.config['B_RANKING_CLIENT']=Ranker()
+    with app.app_context():result=enrich_with_ai(REQUEST,rules)
+    assert result['status']=='api_error' and result['recommendations']==[]
+    assert result['ai_error_code']==('inspector_read_timeout' if failure=='timeout' else 'inspector_connection_failed')
+    assert called==['http://127.0.0.1:11435/api/ps']
