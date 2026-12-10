@@ -1,7 +1,8 @@
 """Isolated B WSGI entrypoint; does not import app.main or load .env.
 
 One Gunicorn worker is required: its admission gate serializes model inference.
-Every admitted request runs in a disposable process, bounded by a wall deadline.
+Requests have wall deadlines; explicitly enabled read/refinement workers may
+reuse app processes while rechecking authentication for every request.
 """
 from contextlib import closing
 import logging
@@ -82,6 +83,7 @@ def failure(code):
     message = {
         'deadline_exceeded': '추천 처리 시간이 초과됐습니다. 선택한 가족과 조건은 유지됩니다. 다시 요청해 주세요.',
         'busy': '다른 AI 요청을 처리하고 있습니다. 잠시 후 다시 요청해 주세요.',
+        'recipe_catalog_unavailable': '승인된 활성 레시피 데이터를 확인해 주세요.',
     }.get(code, 'AI 연결 오류로 추천을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.')
     return {'status': 'api_error', 'ai_error_code': code, 'recommendations': [],
             'excluded': [], 'excluded_candidates': [],
@@ -181,6 +183,17 @@ def warm_recommendation_dialogue_at_startup():
     if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai':
         from app.services.recommendation_dialogue_worker import worker
         worker.call(timeout=25)
+
+
+def warm_reads_at_startup():
+    if os.getenv('KINI_PERSISTENT_READS') != '1': return False
+    from app.services.read_request_worker import pool
+    try:
+        pool.warm(timeout=12)
+        return True
+    except Exception:
+        pool.close()
+        return False
 
 
 def internal_app(mode):
@@ -324,6 +337,14 @@ def child(pipe, operation, args):
                     'local_accounts','auth_sessions','account_households','members','recipes','recommendation_requests','cooking_sessions')
                 for table in tables:
                     db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
+                if enabled():
+                    from app.services.lg_kini_repository import Repository, recipe_source
+                    if recipe_source() == '10000recipe':
+                        release = Repository(db, None).release()
+                        if not release or not db.execute('SELECT 1 FROM public.recipes WHERE release_id=? LIMIT 1',
+                                                        (release['release_id'],)).fetchone():
+                            pipe.send((failure('recipe_catalog_unavailable'), 503))
+                            return
             if mode not in {'synthetic-fake', 'rules-only'}:
                 inspect_readiness()
             pipe.send(({'status': 'ready', 'storage': storage, 'ai_mode': mode,
@@ -395,6 +416,8 @@ def create_app():
         from scripts.check_server_db import check
         check()  # A's read-only TLS/schema/migration/restricted-role gate.
     app = Flask('kini_b_runtime', root_path=str(Path(__file__).resolve().parent))
+    from app.services.static_delivery import configure
+    deliver_static = configure(app)
     app.register_blueprint(ingredient_images)
     app.register_blueprint(thinq_demo)
     app.config['MAX_CONTENT_LENGTH'] = VOICE_MAX_BYTES
@@ -481,6 +504,20 @@ def create_app():
         if needs_gate and not gate.acquire(blocking=False):
             return jsonify(failure('busy')), 503
         try:
+            if revised and os.getenv('KINI_PERSISTENT_READS') == '1':
+                from app.services.read_request_worker import accepts, pool
+                read_args = (request.method, request.path, query, body,
+                    request.headers.get('Authorization', ''), request.headers.get('Cookie', ''),
+                    request.is_secure or request.headers.get('X-Forwarded-Proto') == 'https',
+                    request.content_type or 'application/json')
+                if accepts(read_args):
+                    try:
+                        result = pool.call(read_args, timeout=budget)
+                        response = jsonify(result[0]); response.status_code = result[1]
+                        for cookie in result[2]: response.headers.add('Set-Cookie', cookie)
+                        return response
+                    except TimeoutError: return jsonify(failure('deadline_exceeded')), 504
+                    except RuntimeError: return jsonify(failure('dependency_unavailable')), 503
             if request.path=='/api/recommendations/refine' and os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai':
                 from app.services.recommendation_dialogue_worker import worker
                 try:
@@ -532,7 +569,7 @@ def create_app():
     def no_cache(response):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
-        return response
+        return deliver_static(response)
 
     @app.errorhandler(413)
     def too_large(_):

@@ -15,6 +15,8 @@ from .recommendation_context import WEEK_NUTRIENTS, REGULAR_MEALS, valid_number
 
 CONTRACT = 'lg_kini_v2'
 INGREDIENT_FIELDS = 'id,name,category,nutrition,details,storage_type'
+PUBLIC_RECIPE_SOURCES = frozenset({'mfds_recipe', '10000recipe'})
+MANRE_CANDIDATE_LIMIT = 80
 NUTRIENT_KEYS = {'energy_kcal':'열량_kcal', 'protein_g':'단백질_g',
     'carbohydrate_g':'탄수화물_g', 'fat_g':'지방_g', 'sodium_mg':'나트륨_mg',
     'sugar_g':'당류_g', 'fiber_g':'식이섬유_g'}
@@ -27,6 +29,17 @@ MEAL_FEEDBACK_CHOICES = {
 
 def enabled():
     return os.getenv('KINI_DB_CONTRACT') == CONTRACT
+
+
+def recipe_source():
+    source = os.getenv('KINI_RECIPE_SOURCE', 'mfds_recipe').strip()
+    if source not in PUBLIC_RECIPE_SOURCES:
+        raise ValueError('지원하는 레시피 출처를 설정해 주세요.')
+    return source
+
+
+def recipe_name_pattern(term):
+    return '%' + term.replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%'
 
 
 def uid(value):
@@ -87,7 +100,7 @@ def profile(row):
     return result
 
 
-def recipe(row, version):
+def recipe(row, version, source='mfds_recipe'):
     from .recipe_portions import display_fields
     row = dict(row)
     nutrition, basis, unit = nutrients(row.get('nutrition'))
@@ -110,10 +123,14 @@ def recipe(row, version):
         ingredients.append({'ingredient_id':line.get('식자재ID'), 'name':line.get('이름'),
             'quantity_g':number(line.get('중량_g')), 'quantity':number(line.get('수량')),
             'unit':line.get('단위'), 'mapping_status':line.get('연결상태'), 'original_text':line.get('원문')})
+        if source == '10000recipe':
+            ingredients[-1]['quantity_status'] = line.get('계량상태')
         role_ingredients.append({**ingredients[-1],'source_role':source_role,'quantity_status':line.get('계량상태')})
     return {**display_fields(row),'id':row['id'], 'external_id':row.get('external_id'), 'name':row['name'],
         'release_id':str(row['release_id']) if row.get('release_id') else None,
         'version':version, 'category':row.get('category'), 'servings':number(row.get('servings')),
+        **({'catalog_source':source} if source != 'mfds_recipe' else {}),
+        **({'nutrition_status':'estimated'} if source == '10000recipe' and obj(cooking.get('영양추정')).get('status') == 'estimated' else {}),
         'nutrition':nutrition, 'nutrition_basis':{'amount':basis,'unit':unit},
         'cook_time_minutes':minutes, 'cook_time_status':'published' if explicit is not None else 'estimated',
         'ingredients':ingredients,'role_ingredients':role_ingredients, 'ingredients_text':row.get('ingredients_text') or cooking.get('재료원문',''),
@@ -195,7 +212,8 @@ class Repository:
                 (json.dumps(updated), *key))
         return updated
 
-    def release(self, source='mfds_recipe'):
+    def release(self, source=None):
+        source = recipe_source() if source is None else source
         row = self.db.execute('''SELECT a.release_id,a.cache_version,s.rights_status,r.status
             FROM sources.active_data_releases a JOIN sources.registry s ON s.code=a.source_code
             JOIN sources.releases r ON r.id=a.release_id AND r.source_code=a.source_code
@@ -204,23 +222,68 @@ class Repository:
             return None
         return {'release_id':str(row['release_id']), 'version':row['cache_version'], 'source':source}
 
-    def recipes(self):
-        release = self.release()
-        if not release: return []
-        return [recipe(r,release['version']) for r in self.db.execute(
-            'SELECT * FROM public.recipes WHERE release_id=? ORDER BY id', (release['release_id'],))]
+    def recipes(self, *, ids=None, term='', max_minutes=None, limit=None, offset=0,
+                stock_ids=(), require_stock=False, release=None):
+        release = self.release() if release is None else release
+        if not release or (ids is not None and not ids) or (require_stock and not stock_ids):
+            return []
+        conditions = ['release_id=?']
+        parameters = [release['release_id']]
+        if ids is not None:
+            conditions.append('id IN (' + ','.join('?' for _ in ids) + ')')
+            parameters.extend(ids)
+        if term:
+            conditions.append("lower(name) LIKE lower(?) ESCAPE '!'")
+            parameters.append(recipe_name_pattern(term))
+        if max_minutes is not None:
+            conditions.append('estimated_cook_time_minutes BETWEEN 1 AND ?')
+            parameters.append(max_minutes)
+        order = 'id'
+        if stock_ids:
+            marks = ','.join('?' for _ in stock_ids)
+            stock_match = ('EXISTS (SELECT 1 FROM public.recipe_ingredients AS item '
+                           f'WHERE item.recipe_id=recipes.id AND item.ingredient_id IN ({marks}))')
+            if require_stock:
+                conditions.append(stock_match)
+            else:
+                order = f'CASE WHEN {stock_match} THEN 0 ELSE 1 END,id'
+            parameters.extend(stock_ids)
+        sql = 'SELECT recipes.* FROM public.recipes WHERE ' + ' AND '.join(conditions) + ' ORDER BY ' + order
+        if limit is not None:
+            sql += ' LIMIT ? OFFSET ?'
+            parameters.extend((limit, offset))
+        return [recipe(row, release['version'], release['source']) for row in self.db.execute(sql, parameters)]
 
-    def ingredients(self, *, include_images=True):
+    def recipe_page(self, term, limit, offset):
+        release = self.release()
+        if not release:
+            return [], 0, None
+        total = self.db.execute("SELECT count(*) AS total FROM public.recipes WHERE release_id=? AND lower(name) LIKE lower(?) ESCAPE '!'",
+                                (release['release_id'], recipe_name_pattern(term))).fetchone()['total']
+        rows = self.recipes(term=term, limit=limit, offset=offset, release=release) if offset < total else []
+        return rows, total, release
+
+    def ingredients(self, *, include_images=True, ids=None):
         """Read catalog facts and, when requested, the public image URL."""
+        if ids is not None and not ids:
+            return {}
         fields = f'{INGREDIENT_FIELDS},image_url' if include_images else INGREDIENT_FIELDS
-        rows = self.db.execute(f'SELECT {fields} FROM public.ingredients ORDER BY id')
+        query = f'SELECT {fields} FROM public.ingredients'
+        if ids is not None:
+            query += ' WHERE id IN (' + ','.join('?' for _ in ids) + ')'
+        rows = self.db.execute(query + ' ORDER BY id', tuple(ids or ()))
         return {row['id']: dict(row) for row in rows}
+
+    def inventory_ingredient_ids(self):
+        rows = self.db.execute('''SELECT DISTINCT ingredient_id FROM kini_private.inventory_items
+            WHERE account_id=? AND quantity>0 AND ingredient_id IS NOT NULL ORDER BY ingredient_id''',
+            (self.account_id,))
+        return [row['ingredient_id'] for row in rows]
 
     def inventory(self, *, ingredient_catalog=None):
         if ingredient_catalog is None:
             ingredient_catalog = {row['id']: dict(row) for row in self.db.execute('''
-                SELECT id,name,category,details,storage_type,image_url
-                FROM public.ingredients WHERE id IN (
+                SELECT id,name,category,details,storage_type,image_url FROM public.ingredients WHERE id IN (
                     SELECT ingredient_id FROM kini_private.inventory_items
                     WHERE account_id=? AND quantity>0
                 )
@@ -252,9 +315,12 @@ class Repository:
         return stock
 
     def meals(self, start, end, member_ids=None):
-        rows = self.db.execute('''SELECT * FROM kini_private.meals WHERE account_id=?
-            AND meal_date>=? AND meal_date<=? ORDER BY meal_date,id''', (self.account_id,start,end))
         wanted = {uid(i) for i in member_ids} if member_ids is not None else None
+        if wanted == set(): return []
+        clause = ' AND member_id IN (' + ','.join('?' for _ in wanted) + ')' if wanted else ''
+        rows = self.db.execute('''SELECT * FROM kini_private.meals WHERE account_id=?
+            AND meal_date>=? AND meal_date<=?''' + clause + ' ORDER BY meal_date,id',
+            (self.account_id,start,end, *(sorted(wanted) if wanted else ())))
         result = []
         for raw in rows:
             row = dict(raw); row['id'],row['member_id'] = uid(row['id']),uid(row['member_id'])

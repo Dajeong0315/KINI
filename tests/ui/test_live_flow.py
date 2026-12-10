@@ -85,6 +85,34 @@ def request_recommend(page):
     page.locator('body[aria-busy=false]').wait_for()
 
 
+@pytest.mark.parametrize('view,path', [
+    ('inventory', '**/api/data/inventory'),
+    ('report', '**/api/reports/nutrition?**'),
+])
+def test_slow_view_read_does_not_lock_navigation(live, browser_page, view, path):
+    from playwright.sync_api import expect
+    base, _ = live
+    page = browser_page
+    page.goto(base + '/mobile')
+    sign_in(page)
+    # Let the home inventory read finish before holding the next read open.
+    expect(page.locator('[data-view-link=profile]:visible')).to_be_enabled()
+    pending = []
+    page.route(path, lambda route: pending.append(route))
+    with page.expect_request(lambda request: '/api/' in request.url and
+                             ('inventory' in request.url if view == 'inventory' else '/reports/nutrition?' in request.url)):
+        page.locator(f'[data-view-link={view}]:visible').click()
+    expect(page.locator('body')).to_have_attribute('aria-busy', 'false')
+    profile = page.locator('[data-view-link=profile]:visible')
+    expect(profile).to_be_enabled()
+    profile.click()
+    expect(page).to_have_url(base + '/mobile#profile')
+    # The pending request must not pull the user back to the old screen.
+    for route in pending:
+        route.abort()
+    expect(page).to_have_url(base + '/mobile#profile')
+
+
 def test_thinq_demo_menu_opens_kini_login_even_with_existing_session(live, browser_page):
     from playwright.sync_api import expect
 
@@ -148,6 +176,11 @@ def test_mobile_hides_household_navigation_until_sign_in(live, browser_page):
     sign_in(page)
     expect(family).to_be_visible()
     expect(navigation).to_be_visible()
+    mic = navigation.get_by_role('button', name='음성 서비스', exact=True)
+    expect(mic).to_be_visible()
+    expect(mic).to_be_disabled()
+    nav_box, mic_box = navigation.bounding_box(), mic.bounding_box()
+    assert mic_box['x'] + mic_box['width'] / 2 == pytest.approx(nav_box['x'] + nav_box['width'] / 2, abs=1)
     family.click()
     expect(page).to_have_url(base + '/mobile#profile')
     page.locator('#profile-options summary').click()
@@ -182,7 +215,7 @@ def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
     expect(header.get_by_role('button', name='메뉴', exact=True)).to_have_count(0)
     expect(header.get_by_role('button', name='가족 관리', exact=True)).to_be_visible()
     navigation = page.get_by_role('navigation', name='주요 메뉴')
-    expect(navigation.get_by_role('button')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
+    expect(navigation.locator('[data-view-link]')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
     navigation.get_by_role('button', name='메뉴 추천', exact=True).click()
     expect(page).to_have_url(base + '/mobile#recommend')
     expect(page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True)).to_be_visible()
@@ -199,7 +232,7 @@ def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
     assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
     page.get_by_role('button', name='냉장고 버전').click()
     expect(page).to_have_url(base + '/fridge#recommend')
-    expect(navigation.get_by_role('button')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
+    expect(navigation.locator('[data-view-link]')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
     expect(page.get_by_role('button', name='메뉴', exact=True)).to_have_count(0)
     expect(page.get_by_label('조리 제한 시간 (분)')).to_be_visible()
     expect(page.get_by_role('button', name='토마토 수프 조리법 보기')).to_be_visible()
@@ -1346,7 +1379,8 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     assert updated.value.status == 200
     page.get_by_text('153.5 cm · 48.2 kg', exact=True).wait_for()
     page.get_by_role('button', name='둘째 삭제', exact=True).click()
-    assert page.get_by_role('button', name='삭제 확인', exact=True).is_disabled()
+    expect(page.get_by_text('현재 연결에서는 구성원 삭제를 지원하지 않아요.', exact=True)).to_be_visible()
+    assert page.get_by_role('button', name='최종 삭제', exact=True).count() == 0
     page.get_by_role('button', name='닫기', exact=True).first.click()
     page.locator('[data-view-link=home]').last.click()
     page.locator('.home-recommendation-link').click()
@@ -1842,16 +1876,15 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
     assert 'quantity_g' not in additions[0]
 
 
-@pytest.mark.parametrize('unit,balance,used', [('개', 3, .5), ('ml', 250, 12.5)])
-def test_original_unit_stock_out_requires_confirmation_and_refreshes_balance(live, browser_page, unit, balance, used):
+@pytest.mark.parametrize('device', ['fridge', 'mobile'])
+def test_operating_inventory_detail_shows_edit_delete_and_nutrition(live, browser_page, device):
     from playwright.sync_api import expect
     base, _ = live
     page = browser_page
     page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
     account = '10000000-0000-4000-8000-000000000001'
     item = {'id':'10000000-0000-4000-8000-000000000002','ingredient_id':'ingredient:bean',
-            'name':'콩','quantity':balance,'unit':unit,'quantity_g':None,'received_at':'2026-12-06'}
-    writes = []
+            'name':'콩','quantity':3,'unit':'개','quantity_g':None,'received_at':'2026-12-06'}
     def synthetic_api(route):
         path = route.request.url.split('/api/',1)[1].split('?',1)[0]
         if path == 'auth/login':
@@ -1860,30 +1893,15 @@ def test_original_unit_stock_out_requires_confirmation_and_refreshes_balance(liv
             route.fulfill(json={'id':account,'name':'합성 가구','members':[]})
         elif path == 'data/inventory':
             route.fulfill(json={'items':[item]})
-        elif path == 'data/inventory/events':
-            writes.append(route.request.post_data_json)
-            route.fulfill(status=201,json={'event_id':'event','status':'pending','requires_confirmation':True})
-        elif path == 'data/inventory/events/event/confirm':
-            writes.append(route.request.post_data_json)
-            item['quantity'] -= used
-            route.fulfill(json={'event_id':'event','status':'applied'})
         else:
             route.fulfill(status=401 if path=='auth/session' else 200,json={})
     page.route('**/api/**',synthetic_api)
-    page.goto(base+'/fridge#inventory')
+    page.goto(f'{base}/{device}#inventory')
     sign_in(page)
     page.get_by_role('button',name='상세보기',exact=True).click()
-    page.get_by_role('button',name='출고',exact=True).click()
-    dialog=page.get_by_role('dialog')
-    dialog.get_by_label(f'출고 수량 ({unit})').fill(str(used))
-    dialog.get_by_role('button',name='출고 확정',exact=True).click()
-    assert not writes and item['quantity']==balance
-    dialog.get_by_label('출고할 식재료와 수량을 확인했어요').check()
-    dialog.get_by_role('button',name='출고 확정',exact=True).click()
-    expect(dialog).not_to_be_visible()
-    expect(page.get_by_role('table',name='보유 식재료 목록').locator('td[data-label="수량"]')).to_have_text(f'{balance-used:g}{unit}')
-    assert len(writes)==2
-    assert all(body['quantity']==used and body['unit']==unit and 'quantity_g' not in body for body in writes)
+    table = page.get_by_role('table', name='보유 식재료 목록')
+    expect(table.locator('td[data-label="관리"]').get_by_role('button')).to_have_text(['수정', '삭제', '영양 조회'])
+    expect(table.get_by_role('checkbox', name='장기보관 식재료', exact=True)).to_be_visible()
 
 
 def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live, browser_page):
@@ -2056,8 +2074,12 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
     assert not page.get_by_text('KINI가 궁금해요', exact=True).is_visible()
     expect(page.locator('.home-recommendation-link')).to_be_enabled()
     nav = page.get_by_role('navigation', name='주요 메뉴')
-    assert nav.get_by_role('button').count() == 4
     portrait_tablet = 700 <= width <= 1100 and height >= width
+    assert nav.get_by_role('button').count() == (5 if portrait_tablet else 4)
+    if portrait_tablet:
+        expect(nav.get_by_role('button', name='음성 서비스', exact=True)).to_be_disabled()
+    else:
+        expect(nav.locator('.nav-voice')).to_be_hidden()
     assert nav.evaluate('(nav) => getComputedStyle(nav).position') == ('fixed' if portrait_tablet else 'sticky' if width > 760 else 'static')
     for screen in ['home', 'inventory', 'profile', 'report', 'recommend']:
         page.locator(f'button[data-view-link={screen}]').click()
@@ -2292,22 +2314,36 @@ def test_stored_history_pages_reach_older_session_and_last_turn_then_delete(live
     assert any('offset=30' in url for url in reads) and any('after_revision=50' in url for url in reads)
 
 
-def test_context_dialogue_consent_gates_input_and_resets_after_refresh(live,browser_page,monkeypatch):
-    """Synthetic household/AI only; actual production JS and DOM, no cloud call."""
+def test_context_dialogue_consent_gates_input_persists_and_can_be_revoked(live,browser_page,monkeypatch):
+    """Real DOM, synthetic persisted consent API; no cloud call or production write."""
     from playwright.sync_api import expect
     import app.main as main
     monkeypatch.setitem(main.app.config,'B_REFINEMENT_PARSER',lambda *_:dict(clarification='none',cook_time_limit_minutes=20))
-    base,_=live;page=browser_page
+    base,_=live;page=browser_page;stored={'granted':False};writes=[]
+    def household(route):
+        response=route.fetch();value=response.json()
+        value['external_dialogue_consent']=stored['granted']
+        route.fulfill(response=response,json=value)
+    def consent_api(route):
+        assert route.request.method=='PUT'
+        body=route.request.post_data_json;writes.append(body)
+        stored['granted']=body['granted']
+        route.fulfill(json={'external_dialogue_consent':stored['granted']})
+    page.route('**/api/households/1',household)
+    page.route('**/api/account/dialogue-consent',consent_api)
     page.add_init_script('window.KINI_EXTERNAL_DIALOGUE=true;')
     open_recommend(page,base);request_recommend(page)
-    consent=page.get_by_role('checkbox',name='대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다')
-    expect(consent).to_be_visible();expect(consent).not_to_be_checked()
     page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
     ask=page.get_by_role('button',name='KINI와 조건 조정',exact=True)
     expect(ask).to_be_disabled()
     page.locator('#menu-voice-toggle').click()
     expect(page.locator('#menu-voice-status')).to_contain_text('동의')
-    consent.check()
+    page.locator('#household-settings').click()
+    consent=page.get_by_role('checkbox',name='대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다')
+    expect(consent).not_to_be_checked()
+    consent.check();page.locator('body[aria-busy=false]').wait_for()
+    assert writes==[{'granted':True}]
+    page.locator('[data-view-link=recommend]:visible').click()
     page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
     expect(ask).to_be_enabled()
     page.get_by_label('바꾸고 싶은 점',exact=True).fill('요리 시간을 이십분으로')
@@ -2319,6 +2355,10 @@ def test_context_dialogue_consent_gates_input_and_resets_after_refresh(live,brow
     page.reload();page.locator('body[aria-busy=false]').wait_for()
     token=page.request.get(base+'/api/auth/session').json().get('access_token')
     open_recommend(page,base,token=token);request_recommend(page)
-    expect(consent).not_to_be_checked()
+    page.locator('#household-settings').click()
+    expect(consent).to_be_checked()
+    consent.uncheck();page.locator('body[aria-busy=false]').wait_for()
+    assert writes==[{'granted':True},{'granted':False}]
+    page.locator('[data-view-link=recommend]:visible').click()
     page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
     expect(ask).to_be_disabled()

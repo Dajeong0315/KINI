@@ -228,6 +228,48 @@ details[open] > summary { margin-bottom: 8px; }
 .nav-item:hover:not(:disabled) { background: var(--soft); }
 .nav-item:disabled { background: transparent; border-color: transparent; }
 .nav-item.active { color: var(--ink); background: var(--nav-selected); }
+.nav-voice {
+  display: none;
+  place-self: center;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border-radius: 50%;
+  transform: translateY(-7px);
+  box-shadow: 0 0 0 4px var(--paper), 0 8px 17px #3d49b34a;
+}
+.nav-voice:disabled { background: var(--accent); color: var(--paper); border-color: transparent; }
+.voice-nav-reply {
+  position: absolute;
+  z-index: 1;
+  inset-block-end: calc(100% + 17px);
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  width: min(330px, calc(100% - 10px));
+  display: none;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--paper);
+  box-shadow: 0 8px 25px #29334e27;
+}
+.voice-nav-reply strong { color: var(--accent-text); font-size: .83rem; }
+.voice-nav-reply p { max-height: min(28dvh, 170px); overflow-y: auto; overscroll-behavior: contain; }
+.voice-nav-reply::after {
+  content: "";
+  position: absolute;
+  inset-block-end: -6px;
+  inset-inline-start: calc(50% - 6px);
+  width: 12px;
+  height: 12px;
+  border: solid var(--line);
+  border-width: 0 1px 1px 0;
+  background: var(--paper);
+  transform: rotate(45deg);
+}
+.voice-reply-preview .header-actions { display: none; }
 .content { width: min(100%, 1320px); padding: clamp(24px, 3.4vw, 43px); margin-inline: auto; min-width: 0; }
 .ui-icon { position: relative; display: inline-block; width: 20px; height: 20px; flex: 0 0 20px; }
 .ui-icon::before, .ui-icon::after { content: ""; position: absolute; }
@@ -235,6 +277,9 @@ details[open] > summary { margin-bottom: 8px; }
 .icon-home::after { inset: 8px 3px 2px; border: solid currentColor; border-width: 0 2px 2px; border-radius: 0 0 3px 3px; }
 .icon-inventory::before { inset: 1px 4px; border: 2px solid currentColor; border-radius: 4px; }
 .icon-inventory::after { inset: 8px 5px auto; height: 2px; background: currentColor; }
+.icon-mic { width: 24px; height: 24px; background: linear-gradient(currentColor, currentColor) center bottom / 2px 5px no-repeat; }
+.icon-mic::before { inset: 1px 8px 8px; border-radius: 8px; background: currentColor; }
+.icon-mic::after { inset: 8px 4px 4px; border: 2px solid currentColor; border-top: 0; border-radius: 0 0 10px 10px; }
 .icon-menu::before { inset: 9px 1px 2px; border: 2px solid currentColor; border-radius: 2px 2px 9px 9px; }
 .icon-menu::after { top: 2px; left: 7px; width: 8px; height: 5px; border-inline: 2px solid currentColor; transform: skew(-15deg); }
 .icon-chart::before { inset: 3px 2px; border: solid currentColor; border-width: 0 0 2px 2px; border-radius: 0 0 0 2px; }
@@ -291,12 +336,13 @@ details[open] > summary { margin-bottom: 8px; }
     width: min(calc(100% - 2 * var(--tablet-gutter)), 680px);
     margin: 0 auto;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 62px repeat(2, minmax(0, 1fr));
     gap: 4px;
     height: 70px;
     padding: 4px;
     border-radius: 36px;
   }
+  .app-shell[data-device="fridge"] :is(.nav-voice, .voice-nav-reply) { display: grid; }
   .app-shell[data-device="fridge"] .nav-item {
     flex-direction: column;
     justify-content: center;

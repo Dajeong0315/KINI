@@ -1,0 +1,156 @@
+/* Family setup uses the same controls and color tokens as the rest of KINI. */
+.family-setup-preview {
+  background: radial-gradient(ellipse at 50% 0, #e1e9fc 0, transparent 38rem), var(--canvas);
+}
+.family-setup-preview .header-actions { display: none; }
+.family-setup-preview.family-setup-preview-home .header-actions { display: flex; }
+.family-setup-preview.family-setup-preview-home :is(#device-switcher, .sidebar) { display: none; }
+.family-setup-preview.family-setup-preview-home .app-layout { grid-template-columns: minmax(0, 1fr); }
+.family-setup-preview .content {
+  width: min(100%, 600px);
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+.family-setup-preview-nav {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+.family-setup-preview-nav a {
+  flex: 1 1 130px;
+  display: grid;
+  place-items: center;
+  min-height: 42px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: .9rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+.family-setup-preview-nav a[aria-current="page"] { background: var(--selected); color: var(--accent-text); }
+.family-setup-preview-notice { color: var(--muted); font-size: .78rem; text-align: center; }
+.family-setup {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+.family-setup-preview .content > .family-setup {
+  padding: clamp(17px, 5vw, 28px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--paper);
+  box-shadow: 0 12px 34px #252c5d0e;
+}
+.family-setup-progress-text {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  color: var(--accent-text);
+  font-size: .81rem;
+  font-weight: 750;
+}
+.family-setup-progress {
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--soft);
+  color: var(--accent);
+}
+.family-setup-progress::-webkit-progress-bar { background: var(--soft); border-radius: 99px; }
+.family-setup-progress::-webkit-progress-value { background: var(--accent); border-radius: 99px; }
+.family-setup-progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
+.family-setup-heading { margin-top: 7px; font-size: clamp(1.35rem, 5.8vw, 1.85rem); }
+.family-setup-heading:focus { outline: none; }
+.family-setup-description, .family-setup-note { color: var(--muted); font-size: .9rem; }
+.family-setup-form, .family-setup-fields, .family-setup-goals { display: grid; gap: 13px; min-width: 0; }
+.family-setup-fields { margin-top: 7px; }
+.family-setup-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.family-setup-options { min-width: 0; margin: 0; padding: 0; border: 0; }
+.family-setup-options legend:not(.sr-only) { margin-bottom: 6px; padding: 0; font-weight: 700; }
+.family-setup-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.family-setup-chips button { min-height: 42px; border-radius: 999px; font-size: .87rem; }
+.family-setup-options button[aria-pressed="true"] { color: var(--accent-text); border-color: var(--accent); background: var(--selected); }
+.family-setup-goals { gap: 7px; }
+.family-setup-goals button { display: grid; justify-items: start; text-align: left; gap: 3px; padding: 10px 12px; }
+.family-setup-choice-note { color: var(--muted); font-size: .8rem; font-weight: 500; }
+.family-setup-note { padding: 9px 11px; background: var(--soft); border-radius: 10px; }
+.family-setup-more { padding: 0 10px 4px; border: 1px solid var(--line); border-radius: 10px; }
+.family-setup-more summary { min-height: 38px; padding-block: 8px; font-size: .86rem; }
+.family-setup-more .scenario-field { margin-bottom: 8px; }
+.family-setup-activity-header { display: flex; align-items: center; gap: 3px; }
+.family-setup-help { width: 38px; min-height: 38px; padding: 0; border-radius: 50%; }
+.family-setup-activity-guide {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  color: var(--ink);
+  font-weight: 400;
+  font-size: .87rem;
+}
+.family-setup-activity-guide::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: var(--guide-arrow, 20px);
+  width: 10px;
+  height: 10px;
+  border: solid var(--line);
+  border-width: 1px 0 0 1px;
+  background: var(--paper);
+  transform: translateX(-50%) rotate(45deg);
+}
+.family-setup-activity-guide[data-placement="above"]::before {
+  top: auto;
+  bottom: -5px;
+  transform: translateX(-50%) rotate(225deg);
+}
+.family-setup-guide-content {
+  max-height: var(--guide-height, 340px);
+  padding: 9px 14px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: 0 9px 26px #171a2326;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.family-setup-guide-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.family-setup-guide-heading .icon-button { width: 36px; min-height: 36px; margin-inline-end: -6px; font-size: 1.4rem; }
+.family-setup-activity-guide dl { margin-top: 8px; }
+.family-setup-activity-guide dt { margin-top: 6px; font-weight: 700; }
+.family-setup-activity-guide dd { color: var(--muted); }
+.family-setup-meal {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  align-items: start;
+  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 11px;
+}
+.family-setup-meal > strong { padding-top: 7px; }
+.family-setup-meal-controls { display: grid; gap: 6px; min-width: 0; }
+.family-setup-meal .family-setup-chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.family-setup-meal .family-setup-chips button { border-radius: 9px; padding-inline: 4px; }
+.family-setup-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); gap: 8px; margin-top: 6px; }
+.family-setup-actions > :only-child { grid-column: 1 / -1; }
+.family-setup-review-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.family-setup-review-row > div { padding: 9px 6px; border-radius: 10px; background: var(--soft); text-align: center; }
+.family-setup-review-row dt { color: var(--muted); font-size: .82rem; }
+.family-setup-review-row dd { font-weight: 700; }
+.family-setup-people { display: grid; gap: 7px; padding: 0; list-style: none; }
+.family-setup-people li { display: flex; align-items: flex-start; gap: 10px; border: 1px solid var(--line); border-radius: 11px; padding: 10px; }
+.family-setup-avatar { display: grid; place-items: center; flex: 0 0 36px; height: 36px; border-radius: 50%; background: var(--selected); color: var(--accent-text); font-weight: 750; }

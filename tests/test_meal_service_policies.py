@@ -1,10 +1,37 @@
 """Explicit rollout policies and draft/after-hours boundary regression."""
 from datetime import datetime
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
 
 from app.services import lg_kini_reminders as service
 from modules.meal_record.meal_reminders import (
     KST, MealKey, InMemoryReminderStore, evaluate_household, list_active, respond,
 )
+
+
+def test_reminder_listing_batches_member_and_meal_status_without_changing_write_store():
+    account, member = str(uuid4()), str(uuid4())
+    day = datetime(2026,12,10,12,tzinfo=KST).date()
+    calls = []
+    rows = []
+    for slot, status in (('breakfast','confirmed'), ('lunch','draft'), ('dinner',None)):
+        rows.append({'member_id':member,'listing_member_id':member,'listing_meal_status':status,
+            'details':{'meal_date':str(day),'meal_slot':slot,'status':'notified','attempt':1,
+                'revision':1,'updated_at':'2026-12-10T12:00:00+09:00','next_due_at':None,
+                'last_action':None,'resolution':None}})
+    def execute(sql, params):
+        calls.append((sql,params)); return rows
+    repo = SimpleNamespace(account_id=account, db=SimpleNamespace(execute=execute))
+    store = service.ListingStore(repo,draft_policy='hold')
+    states = store.list_reminders(account,day)
+    assert [store.meal_status(s.key) for s in states] == ['recorded','draft','unrecorded']
+    assert len(calls) == 1 and calls[0][1] == (str(day),account,str(day))
+    assert 'p.account_id=l.account_id' in calls[0][0] and 'm.account_id=l.account_id' in calls[0][0]
+    with pytest.raises(PermissionError):
+        store.meal_status(MealKey(str(uuid4()),member,day,'lunch'))
+    assert service.ReminderStore.meal_status is not service.ListingStore.meal_status
 
 
 def test_rollout_requires_opt_in_and_defaults_match_user_decision(monkeypatch):
@@ -21,7 +48,7 @@ def test_rollout_requires_opt_in_and_defaults_match_user_decision(monkeypatch):
 def test_after_hours_hides_existing_notifications_without_resolving(monkeypatch):
     class Repo: account_id='synthetic'
     calls=[]
-    monkeypatch.setattr(service,'ReminderStore',lambda *a,**kw:None)
+    monkeypatch.setattr(service,'ListingStore',lambda *a,**kw:None)
     monkeypatch.setattr(service,'list_active',lambda *a,**kw:calls.append(kw['now']) or [])
     config={'draft':'hold','after_hours':'hide'}
     service.active(Repo(),config,now=datetime(2026,12,9,21,0,0,tzinfo=KST))
