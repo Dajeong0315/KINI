@@ -158,8 +158,38 @@ def evaluate(repo, config, *, now):
                               repo.account_id, now=now, cooking_state='unknown')
 
 
+class ListingStore(ReminderStore):
+    """One request-local snapshot for listing, never used by response/writes."""
+    def list_reminders(self, household, meal_date):
+        self._scope(household)
+        rows = list(self._query('''SELECT l.member_id,l.details,
+            p.id AS listing_member_id,m.status AS listing_meal_status
+            FROM kini_private.operation_logs l
+            LEFT JOIN kini_private.members p ON p.account_id=l.account_id AND p.id=l.member_id
+            LEFT JOIN kini_private.meals m ON m.account_id=l.account_id AND m.member_id=l.member_id
+              AND m.meal_date=? AND m.meal_slot=l.details->>'meal_slot'
+            WHERE l.account_id=? AND l.category='reminder' AND l.event_name='meal_record_reminder'
+              AND l.details->>'meal_date'=? ORDER BY l.member_id,l.dedupe_key''',
+            (str(meal_date), self.repo.account_id, str(meal_date))))
+        states = [self._state(row) for row in rows]
+        self._listing = {state.key: (row['listing_member_id'], row['listing_meal_status'])
+                         for state, row in zip(states, rows)}
+        return states
+
+    def meal_status(self, key):
+        self._scope(key.household_id)
+        member, status = self._listing[key]
+        if not member:
+            raise ReminderStoreError('member_unavailable')
+        if status == 'draft':
+            return 'draft' if self.draft == 'hold' else self.draft
+        if status not in (None, 'confirmed', 'skipped'):
+            raise ReminderStoreError('meal_status_unavailable')
+        return {'confirmed':'recorded', 'skipped':'skipped', None:'unrecorded'}[status]
+
+
 def active(repo, config, *, now):
     if config['after_hours'] == 'hide' and now.astimezone(KST).time().replace(tzinfo=None) > time(21):
         return []
-    return [r.to_dict() for r in list_active(ReminderStore(repo, draft_policy=config['draft']),
+    return [r.to_dict() for r in list_active(ListingStore(repo, draft_policy=config['draft']),
                                             repo.account_id, now=now)]

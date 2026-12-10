@@ -54,6 +54,33 @@ def named_ingredient_weights(lines, scale=1):
     return ingredient_weights(lines, scale, key_field='name')
 
 
+def _legacy_pending(item):
+    estimate = obj(item.get('estimate'))
+    servings, ratio = number(item.get('quantity')), number(estimate.get('ratio'))
+    return (estimate.get('policy_version') == LEGACY_NUTRITION_POLICY
+            and item.get('cooking_session_id') and servings and ratio and ratio <= 1
+            and item.get('quantity_type') == 'servings'
+            and any(value is None for value in meal_nutrition([item]).values()))
+
+
+def preload_legacy_estimates(repo, rows):
+    """Read historical sessions once per report, scoped to this repository/account."""
+    ids = sorted({uid(item['cooking_session_id']) for row in rows
+                  for item in obj(row['items'], list) if _legacy_pending(item)})
+    repo._legacy_estimate_rows = {}
+    # Bound SQL size for long histories, and cache missing sessions as well.
+    for offset in range(0, len(ids), 200):
+        batch = ids[offset:offset + 200]
+        placeholders = ','.join('?' for _ in batch)
+        found = repo.db.execute(f'''SELECT c.id,c.recipe_ref,c.ingredients,c.planned_servings,r.candidates
+            FROM kini_private.cooking_sessions c JOIN kini_private.recommendations r
+              ON r.id=c.recommendation_id AND r.account_id=c.account_id
+            WHERE c.account_id=? AND c.id IN ({placeholders}) AND c.status='completed' ''',
+            (repo.account_id, *batch))
+        repo._legacy_estimate_rows.update({key: None for key in batch})
+        repo._legacy_estimate_rows.update({uid(row['id']): row for row in found})
+
+
 def legacy_recipe_estimate(repo, item):
     """Fill pending values on eligible historical reads from the original recommendation."""
     estimate = obj(item.get('estimate'))
@@ -65,11 +92,13 @@ def legacy_recipe_estimate(repo, item):
     pending = {key for key, value in meal_nutrition([item]).items() if value is None}
     if not pending:
         return item
-    row = repo.db.execute('''SELECT c.recipe_ref,c.ingredients,c.planned_servings,r.candidates
+    session_id = uid(item['cooking_session_id'])
+    cached = getattr(repo, '_legacy_estimate_rows', {})
+    row = cached[session_id] if session_id in cached else repo.db.execute('''SELECT c.recipe_ref,c.ingredients,c.planned_servings,r.candidates
         FROM kini_private.cooking_sessions c JOIN kini_private.recommendations r
           ON r.id=c.recommendation_id AND r.account_id=c.account_id
         WHERE c.account_id=? AND c.id=? AND c.status='completed' ''',
-        (repo.account_id, uid(item['cooking_session_id']))).fetchone()
+        (repo.account_id, session_id)).fetchone()
     if not row or obj(row['recipe_ref']) != item.get('recipe_ref'):
         return item
     from .pre_cooking_substitutions import stored_plan

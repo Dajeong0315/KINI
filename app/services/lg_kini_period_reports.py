@@ -2,7 +2,7 @@
 from datetime import date
 
 from .lg_kini_repository import obj, uid
-from .lg_kini_cooking_review import legacy_recipe_estimate
+from .lg_kini_cooking_review import legacy_recipe_estimate, preload_legacy_estimates
 
 
 class ReportSource:
@@ -15,10 +15,11 @@ class ReportSource:
 
     def members(self, account, member_id=None):
         self._scope(account)
-        if member_id:
-            self.repo.members([member_id])
-        rows = self.repo.db.execute('SELECT * FROM kini_private.members WHERE account_id=? ORDER BY id',
-                                    (self.repo.account_id,))
+        clause = ' AND id=?' if member_id else ''
+        rows = list(self.repo.db.execute('SELECT * FROM kini_private.members WHERE account_id=?' + clause + ' ORDER BY id',
+                                    (self.repo.account_id, uid(member_id)) if member_id else (self.repo.account_id,)))
+        if member_id and not rows:
+            raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
         return [{**dict(r), 'id': uid(r['id']),
                  **{key: obj(r[key], list if key == 'allergies' else dict)
                     for key in ('profile','preferences','nutrition_targets','allergies')}} for r in rows
@@ -27,7 +28,8 @@ class ReportSource:
     def meals(self, account, start, end, member_ids):
         self._scope(account)
         # Reuse the same historical nutrition completion as the nutrition view.
-        rows = self.repo.meals(str(start), str(end), member_ids)
+        rows = list(self.repo.meals(str(start), str(end), member_ids))
+        preload_legacy_estimates(self.repo, rows)
         meals = [{**row, 'member_id': uid(row['member_id']),
                  'meal_date': date.fromisoformat(str(row['meal_date'])),
                  'feedback': obj(row['feedback']),
