@@ -436,3 +436,16 @@ sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
 
 
 **OPS-BOTTOM-VOICE-1210** — 상위 SCR-BOTTOM-VOICE-1210, KPI-BOTTOM-VOICE-1210. 하단 음성 연결은 기존 app.js/cooking_review.js와 CSS의 코드 변경이며 신규 서버 플래그·API·DB 정책·모델·동의·예약을 요구하지 않는다. 배포 시 정적 내용 해시와 캐시 교체, HTTPS 로그인 후 시작/중지 상태·화면 이탈 정리를 확인한다. 기존 보호 설정·DB/SQLite 원장·권한·영양 보완 제외 범위를 유지한다. 오류 시 이전 release/current로 복구하며 운영 동의나 업무 기록을 되돌리지 않는다. 로컬 합성 검수와 실제 기기 검수 범위는 [69번](../docs/03_실행가이드/69_시연_및_검수.md#kpi-bottom-voice-1210--하단-음성-시작중지-검수)에서 구분한다. 실제 운영 배포 결과는 후속 증거를 따른다.
+
+
+## API-DEPLOY-RECIPE-SOURCE-01 · 만개의레시피 운영 조회 전환(2026-12-10)
+
+상위: 66번 API-ENV-LG-RECIPE-01, 69번 KPI-DEMO-MANRE-01. 대상은 기존 kini-b 운영 서비스이며 관리 역할은 앱·배포 담당이다. 사용자 요청에 따라 실제 운영 설정·인증 HTTP 읽기를 확인했다. 작성·변경: Codex(전다정 작업 브랜치), 2026-12-10.
+
+준비·원인 확인: 기존 main `455549f`는 만개의레시피 어댑터를 포함하지만 출처 기본값이 `mfds_recipe`였고 운영 보호 환경에는 `KINI_RECIPE_SOURCE`가 없었다. 기존 MFDS 활성 릴리스의 레시피는 0개, 승인·게시된 `10000recipe` 활성 릴리스 `c525d5d0-295d-4468-b3e0-1423120d7c9c`에는 15,000개가 있었다. DB 데이터·릴리스 연결은 변경하지 않았다.
+
+실행: `/etc/kini-b/runtime.env`를 root 전용 `/var/backups/kini-b/recipe-source-20261210/runtime.env.before`로 보존하고 `KINI_RECIPE_SOURCE=10000recipe`를 명시했다. 새 출처에서만 실행되는 readiness 코드의 `Repository(db, None)`은 UUID 변환에 실패했으므로 공개 조회용 `LGPublicCatalog.pointer`로 수정했다. main `455549f`의 기존 release를 바탕으로 해당 수정과 레시피 기본값 변경 두 Python 파일만 반영한 `/opt/kini-b/releases/10000recipe-20261210-455549f`를 별도로 만들었다. 기존 불변 `.venv` 심볼릭 링크를 재사용하고 current를 원자 전환한 뒤 재시작했다. 이 release 이름은 두 파일의 미커밋 수정 배포를 의미한다. 이후 갱신된 main `2e0d3a0`에도 같은 공개 readiness 수정이 포함된 것을 확인해 작업 브랜치에 충돌 없이 반영했다. 레시피 기본값 변경은 사용자 승인 후 별도 브랜치에서 커밋·push하고 PR로 반영한다.
+
+성공 확인: 운영 서비스 active, `/health/live`·`/health/ready` 200. 기존 보호 자격 증명으로 정상 로그인 후 목록 total=15000·source=10000recipe, `10000recipe:1003235`(콩나물 대하찜)의 상세·조리 단계 10개, 제목 검색, offset=14998 마지막 2개·has_more=false를 실제 HTTP로 확인했다. 무인증 목록은 401이다. 추천·조리·재고·식사 쓰기와 유료 AI 호출은 실행하지 않았다. Android·브라우저 화면의 직접 조작 검수는 [확인 필요]다. 기존 `/etc/kini-b/smoke.env` 자격 증명은 401이었으며, 해당 파일은 변경하지 않고 기존 step2 보호 파일의 정상 자격 증명으로 검수했다.
+
+실패 대응: 만개의레시피 승인·활성 연결·행 존재를 우선 확인한다. 이번 변경 전체를 복구해야 하면 보호된 `runtime.env.before`를 기존 runtime.env의 소유자·권한을 유지해 복원하고 current를 `/opt/kini-b/releases/main-20261210-455549f`로 원자 복귀한 뒤 kini-b를 재시작한다. 이전 MFDS 데이터는 0개이므로 복구 시 새 레시피 조회도 돌아가지 않는다는 점을 고려한다. 기존 release와 재사용 `.venv`는 삭제하지 않는다. DB 복구·권한 변경은 이 절차에 포함하지 않는다. 이전 release 경로와 실제 검수 결과는 같은 백업 폴더의 `previous-release`·`result.json`에 보존했다.
