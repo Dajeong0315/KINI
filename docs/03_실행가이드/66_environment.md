@@ -257,3 +257,7 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 
 **ENV-MEAL-CONNECT-20261209** — 상위 105번 ENV-MEAL-CONNECT-01. 알림 기본 off: KINI_MEAL_REMINDERS_ENABLED=1만 명시 활성화한다. 합의 기본값 KINI_REMINDER_DRAFT_POLICY=hold, KINI_REMINDER_AFTER_HOURS=hide, KINI_REMINDER_PRESENTATION=individual; 잘못된 값은 off다. 기간 보고서 기본 off: KINI_PERIOD_REPORTS_ENABLED=1은 읽기 전용 수동 조회만 노출한다. 앱 원문 저장·음성 보관 플래그와 무관하며 선제 음성을 활성화하지 않는다. 운영 적용 확인 날짜가 아니다. DB 정책 후보/allowlist/dry-run/예약·복구는 [105번](105_식사알림_보고서_연결_검수.md), 서버 설치 기준은 [deploy](../../deploy/README.md)를 따른다.
+
+## ENV-MEAL-PROD-1210 · 식사 서비스 활성 설정
+
+상위 API-MEAL-CONNECT-03~06, API-MEAL-RECALC-01. 관리 역할: 통합/배포 전다정, DB 김재웅. 확인일 2026-12-10, 실제 B 서버 프로세스·운영 HTTPS·예약 실행 범위. main `7461e74`의 운영 설정은 root 전용 `/etc/kini-b/meal-services.env`와 `96-meal-services.conf`로 분리한다. 기존 runtime.env·DB 자격 증명·AI 모델/예산은 유지한다. `KINI_MEAL_REMINDERS_ENABLED=1`, `KINI_PERIOD_REPORTS_ENABLED=1`, `KINI_REMINDER_DRAFT_POLICY=hold`, `KINI_REMINDER_PRESENTATION=individual`, `KINI_REMINDER_AFTER_HOURS=hide`다. 예약 allowlist는 `/etc/kini-b/meal-reminders.accounts`의 기존 공유 시연 가구 1곳이며 root:kini-b 0640이다. 다른 가구 추가는 명시적으로 목록을 관리한다. 준비·실행·성공 확인·실패 복구는 [deploy/README.md](../../deploy/README.md)의 KPI-MEAL-DEPLOY-1210-01을 따른다. 영양 재계산에는 활성 플래그/자동 예약이 없고 기존 CLI의 적격 기록 보완만 지원한다. 이 항목은 앞선 과거 off·후보 상태와 최신 운영값을 구분한다.
