@@ -145,6 +145,8 @@ def cooking_nutrition(repo, draft, *, use_published_default=True, ingredient_cat
         return dict.fromkeys(WEEK_NUTRIENTS), 'cooking_ingredients'
     candidate = (recipe_candidate(repo.recommendation(draft['request_id']), draft['recipe_ref'])
                  if use_published_default and draft.get('request_id') else None)
+    if candidate and candidate.get('nutrition_status') == 'estimated':
+        candidate = None
     actual = ingredient_weights(lines)
     original, totals = recipe_nutrition_basis(candidate, servings)
     if candidate and not ingredient_deltas(original, actual):
@@ -180,6 +182,8 @@ def create(repo,data):
     if recommendation['status']!='completed': raise ValueError('추천을 다시 요청해 주세요.')
     candidate=next((c for c in recommendation['candidates'] if c.get('recipe_id')==data['recipe_id']),None)
     if candidate is None: raise ValueError()
+    if obj(candidate.get('recipe_ref')).get('source') == '10000recipe':
+        raise CookingWeightError('실제 사용할 식품·중량과 인분을 먼저 확인해 주세요.')
     if candidate.get('can_start_cooking') is False:
         raise ValueError('알레르기 충돌 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.')
     from .lg_kini_recommendations import recommend
@@ -191,7 +195,7 @@ def create(repo,data):
     if checked.get('servings_status') in {'estimated','needs_review'}:
         raise ValueError('추정 인분과 실제 재료 중량을 먼저 확인해 주세요.')
     from .pre_cooking_preparation import needed
-    original=next((r for r in repo.recipes() if r['id']==candidate['catalog_recipe_id']),None)
+    original=next(iter(repo.recipes(ids=[candidate['catalog_recipe_id']])),None)
     if original is None or (original.get('_reviewed_public_reference') and needed(original,repo.ingredients())):
         raise ValueError('실제 재료·분량·식품 영양 항목을 먼저 확인해 주세요.')
     if any(candidate.get(k)!=checked.get(k) for k in ('recipe_ref','ingredients','nutrition_per_serving','cook_time_minutes','stock_status')):
@@ -578,7 +582,10 @@ def complete(repo,identifier,data):
 
 def dialogue_context(repo,draft,*,ingredient_catalog=None):
     from .family_meals import known_food_conflict
-    r=next((r for r in repo.recipes() if r['id']==draft['recipe_id']),None)
+    from .lg_kini_repository import PUBLIC_RECIPE_SOURCES
+    source=obj(draft.get('recipe_ref')).get('source')
+    release=repo.release(source) if source in PUBLIC_RECIPE_SOURCES else repo.release()
+    r=next(iter(repo.recipes(ids=[draft['recipe_id']],release=release)),None) if release else None
     if not r: raise ValueError('현재 레시피를 다시 확인해 주세요.')
     recommendation=repo.recommendation(draft['request_id']); people=repo.members(recommendation['participant_ids'])
     lines = cooking_ingredient_lines(draft)

@@ -94,7 +94,8 @@ def readiness(repo, account):
     ids = request.args.getlist('recipe_id')
     if len(ids) > 20 or len(set(ids)) != len(ids):
         raise ValueError()
-    ingredients, stock, recipes = repo.ingredients(), repo.inventory(), repo.recipes()
+    ingredients = repo.ingredients(include_images=False)
+    stock, recipes = repo.inventory(ingredient_catalog=ingredients), repo.recipes(ids=ids)
     wanted = set(ids)
     selected = [r for r in recipes if r['id'] in wanted] if ids else []
     if len(selected) != len(wanted):

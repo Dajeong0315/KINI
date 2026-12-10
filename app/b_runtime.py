@@ -82,6 +82,7 @@ def failure(code):
     message = {
         'deadline_exceeded': '추천 처리 시간이 초과됐습니다. 선택한 가족과 조건은 유지됩니다. 다시 요청해 주세요.',
         'busy': '다른 AI 요청을 처리하고 있습니다. 잠시 후 다시 요청해 주세요.',
+        'recipe_catalog_unavailable': '승인된 활성 레시피 데이터를 확인해 주세요.',
     }.get(code, 'AI 연결 오류로 추천을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.')
     return {'status': 'api_error', 'ai_error_code': code, 'recommendations': [],
             'excluded': [], 'excluded_candidates': [],
@@ -324,6 +325,14 @@ def child(pipe, operation, args):
                     'local_accounts','auth_sessions','account_households','members','recipes','recommendation_requests','cooking_sessions')
                 for table in tables:
                     db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
+                if enabled():
+                    from app.services.lg_kini_repository import Repository, recipe_source
+                    if recipe_source() == '10000recipe':
+                        release = Repository(db, None).release()
+                        if not release or not db.execute('SELECT 1 FROM public.recipes WHERE release_id=? LIMIT 1',
+                                                        (release['release_id'],)).fetchone():
+                            pipe.send((failure('recipe_catalog_unavailable'), 503))
+                            return
             if mode not in {'synthetic-fake', 'rules-only'}:
                 inspect_readiness()
             pipe.send(({'status': 'ready', 'storage': storage, 'ai_mode': mode,

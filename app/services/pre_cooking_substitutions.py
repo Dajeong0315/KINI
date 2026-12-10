@@ -119,10 +119,11 @@ def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, 
     recommendation = repo.recommendation(request_id)
     if recommendation['status'] != 'completed': raise ValueError('추천을 다시 확인해 주세요.')
     candidate = next((c for c in recommendation['candidates'] if c['recipe_id'] == recipe_id), None)
-    recipes = repo.recipes()
-    recipe = next((r for r in recipes if r['id'] == recipe_id), None)
+    from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, recipe_source
+    recipe = next(iter(repo.recipes(ids=[recipe_id])), None)
     if not candidate or not recipe or candidate['recipe_ref'] != reference(recipe):
         raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
+    recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT) if recipe_source() == '10000recipe' else repo.recipes())
     people = repo.members(recommendation['participant_ids'])
     if not people or any(p['allergy_status'] == 'unknown' for p in people):
         raise ValueError('함께 먹을 가족의 알레르기 정보를 확인해 주세요.')

@@ -5,7 +5,7 @@ import math
 import os
 import unicodedata
 
-from .lg_kini_repository import weekly_memory, recipe_key, number, obj, nutrients
+from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, PUBLIC_RECIPE_SOURCES, weekly_memory, recipe_key, number, obj, nutrients, recipe_source
 from .meal_reporting import kst_today
 from .public_catalog import _recipe_image_url
 from .recommendation_context import missing_required, storage_priority, candidate_memory, focus_score, featured_ingredient_evidence
@@ -29,7 +29,8 @@ def reference(recipe):
             or not approved_recipe_url(recipe.get('_reviewed_source_url'))):
             raise ValueError('공개 레시피 출처 참조를 확인해 주세요.')
         return dict(public)
-    return {'source':'mfds_recipe','id':recipe['id'],'release_id':recipe['release_id'], 'version':str(recipe['version'])}
+    return {'source':recipe.get('catalog_source','mfds_recipe'),'id':recipe['id'],
+            'release_id':recipe['release_id'], 'version':str(recipe['version'])}
 
 
 def verified_grams(item):
@@ -48,14 +49,39 @@ def references_current(repo,candidates):
     if not candidates:return bool(release)
     for candidate in candidates:
         ref=candidate.get('recipe_ref',{})
-        if ref.get('source')=='mfds_recipe':
-            if not release or ref.get('release_id')!=release['release_id'] or ref.get('version')!=str(release['version']):return False
+        if ref.get('source') in PUBLIC_RECIPE_SOURCES:
+            if not release or (ref.get('source'),ref.get('release_id'),ref.get('version')) != (
+                release['source'],release['release_id'],str(release['version'])):return False
         elif ref.get('source')=='reviewed_public_recipe':
             if reviewed is None:reviewed={r['id']:r for r in repo.recipes() if r.get('_reviewed_public_reference')}
             current=reviewed.get(ref.get('id'))
             if not current or current.get('_adaptation_draft') or reference(current)!=ref:return False
         else:return False
     return True
+
+
+class RecipeCatalogUnavailable(ValueError):
+    pass
+
+
+def recommendation_recipes(repo, req, stock_ids, only_recipe_id):
+    ids = [only_recipe_id] if isinstance(only_recipe_id, str) else only_recipe_id
+    if recipe_source() != '10000recipe':
+        return repo.recipes(ids=ids)
+    release = repo.release()
+    if not release:
+        raise RecipeCatalogUnavailable('만개의레시피 카탈로그 승인과 활성 릴리스가 필요해요.')
+    demo_ids = os.getenv('KINI_DEMO_RECIPE_IDS', '').strip()
+    allowed = list(dict.fromkeys(value.strip() for value in demo_ids.split(',') if value.strip())) if demo_ids else None
+    if allowed is not None and (not allowed or len(allowed) > MANRE_CANDIDATE_LIMIT or
+                                not all(value.startswith('10000recipe:') and value.removeprefix('10000recipe:').isdigit()
+                                        for value in allowed)):
+        raise RecipeCatalogUnavailable('시연 레시피 ID 설정을 확인해 주세요.')
+    if ids is not None:
+        return repo.recipes(ids=ids if allowed is None else [value for value in ids if value in allowed],release=release)
+    return repo.recipes(ids=allowed, term=req.get('desired_menu') or '', max_minutes=req.get('cook_time_limit_minutes'),
+                        limit=MANRE_CANDIDATE_LIMIT, stock_ids=stock_ids,
+                        release=release)
 
 
 def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
@@ -140,9 +166,15 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     if not people: raise ValueError('참여자를 선택해 주세요.')
     allergies = {label: allergy_key(label) for person in people for label in person['allergies']
                  if isinstance(label, str)}
-    ingredients = repo.ingredients(include_images=False)
+    if recipe_source() == '10000recipe':
+        stock_ids = repo.inventory_ingredient_ids()
+        recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id)
+        ingredient_ids = {line['ingredient_id'] for recipe in recipes for line in recipe['ingredients'] if line['ingredient_id']}
+        ingredients = repo.ingredients(include_images=False, ids=sorted(ingredient_ids.union(stock_ids)))
+    else:
+        ingredients = repo.ingredients(include_images=False)
+        recipes = recommendation_recipes(repo, req, (), only_recipe_id)
     stock = repo.inventory(ingredient_catalog=ingredients)
-    recipes = repo.recipes()
     memory=weekly_memory(repo,people)
     candidates,excluded=[],[]
     if ranker is None: report('candidate_filtering')
@@ -188,7 +220,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
                 elif kind=='meal_sodium_max_mg':
                     try: ceiling=float(value)
                     except (ValueError,TypeError): ceiling=0
-                    if not math.isfinite(ceiling) or ceiling<=0 or nutrition.get('sodium_mg') is None or nutrition['sodium_mg']>ceiling:
+                    if (recipe.get('nutrition_status') == 'estimated' or not math.isfinite(ceiling) or ceiling<=0
+                            or nutrition.get('sodium_mg') is None or nutrition['sodium_mg']>ceiling):
                         reasons.append('식사 나트륨 상한 확인 또는 초과')
                 else: reasons.append('지원하지 않는 필수 섭취 제한')
         minutes=recipe['cook_time_minutes']
@@ -213,6 +246,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         warnings=[]
         if recipe.get('nutrition_status')=='unconfirmed_reference_scenario':
             warnings.append('영양 수치는 미확정 식품·분량을 가정한 참고값입니다. 실제 변경안 확인 후 다시 계산합니다.')
+        elif recipe.get('nutrition_status') == 'estimated':
+            warnings.append('레시피 영양은 재료와 분량을 바탕으로 추정한 참고값입니다.')
         if recipe.get('servings_status') == 'estimated': warnings.append('재료량 기반 추정 인분입니다.')
         if recipe['cook_time_status']=='estimated': warnings.append('DB에 등록된 추정 조리 시간입니다.')
         if nutrition['fiber_g'] is None: warnings.append('식이섬유 값 또는 전체 재료 환산이 없어 식이섬유 비교는 보류합니다.')

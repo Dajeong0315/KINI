@@ -1239,6 +1239,7 @@
       nutrition(card, r.nutrition_per_serving);
       if(r.can_start_cooking===false)card.append(note('알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.'));
       if (r.nutrition_status === "unconfirmed_reference_scenario") card.append(note(unconfirmedRecipeNutrition));
+      if (r.nutrition_status === "estimated") card.append(note("레시피 영양은 재료와 분량을 바탕으로 추정한 참고값입니다."));
       if (!lgKini && r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
         stopMenuVoice();
@@ -1417,6 +1418,7 @@
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
     if (revised) {
       if (r.nutrition_status === "unconfirmed_reference_scenario") p.append(note(unconfirmedRecipeNutrition));
+      if (r.nutrition_status === "estimated") p.append(note("원본 레시피 영양은 추정값입니다. 확인한 식품과 사용량으로 다시 계산합니다."));
       const hasAllergies = s.household?.members?.some(member =>
         s.selected.includes(member.id) && Array.isArray(member.allergies) &&
         member.allergies.some(allergy => typeof allergy === "string" && allergy.trim()));
