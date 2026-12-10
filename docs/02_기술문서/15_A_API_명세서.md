@@ -1,5 +1,18 @@
 # A 데이터 플랫폼 API 명세서
 
+## API-DELETE-1210 · LG_KINI 개인 데이터 삭제 후보
+
+**DOC-DELETE-1210** — 상위 REQ-22~REQ-26, REQ-20·REQ-CHANGE-04. 2026-12-10 전다정 작업을 지원하는 Codex 작성. `feat/dajeong/deletion-dialogue-completion` 코드 계약이며 운영 활성화 기록이 아니다. 기존 `kini_private` 테이블·settings·재고 journal만 사용하며 컬럼·권한·정책·운영 설정을 변경하지 않는다. 현재 운영 앱 신원은 accounts/members/meals DELETE 권한이 없어 삭제 요청이 503으로 거부된다. 새 관리자 접속이나 권한 우회는 없다.
+
+| ID | 요청·결과 | 상위 |
+| --- | --- | --- |
+| API-DELETE-1210-01 | `POST /api/private-data/deletion-preview`의 JSON은 `kind:account/member/meal`, `target_id`, 선택 `member_id`다. 공동 외식은 삭제할 member_id를 반드시 지정한다. 자기 가구 대상·현재 권한을 확인하고 건수·범위·5분 유효 confirmation_token을 반환한다. 토큰에는 원문/프로필 대신 계정·인증 버전·대상·지문만 담는다. | REQ-22~24 |
+| API-DELETE-1210-02 | `POST /api/private-data/delete`는 `confirmation_token`, 엄격한 bool `confirmed:true`, 계정 전체 삭제 시 현재 `password`를 받는다. 계정 잠금 후 인증 버전·현재 대상·연결 범위를 다시 확인한다. 만료/변경409·오인증403·대상없음404·권한/RLS/제약 실패503, 미인증401이다. 실패 시 트랜잭션 전체를 롤백한다. 계정 삭제는 FK 연결 데이터와 세션 접근을 제거한다. 구성원 삭제는 해당 개인 식사/외식 참여/관련 대화·알림·파생 분석을 정리하고 공유 추천을 무효화하며 다른 사람의 식사 스냅샷과 공동 재고를 유지한다. | REQ-22~24 |
+| API-DELETE-1210-03 | 개인 식사 삭제는 해당 기록과 연결 영양 보완의 이전 스냅샷/알림을 정리한다. 집계는 남은 기록에서 다시 계산한다. settings의 `private_deletion_v1`에는 재실행 차단용 저장 키·조리 ID·삭제 슬롯의 hash·확인 토큰 지문과 복구 알림 상태만 남기고 삭제한 프로필/영양/음식 원문을 복사하지 않는다. 저장된 동일 요청·옛 조리 완료 재생성과 삭제 슬롯의 자동 재안내를 차단하며 삭제를 먹지 않음/영양0으로 바꾸지 않는다. 확인 응답 손실 시 유효한 동일 토큰은 중복 삭제 없이 결과를 반환한다. | REQ-24, REQ-08 |
+| API-DELETE-1210-04 | `GET /api/inventory/restoration-offers`로 비차단 알림을 조회한다. 공동 조리의 마지막 연결 식사를 **개별 삭제**했고 실제 cooking 차감 journal이 있을 때만 생성한다. `POST /api/inventory/restoration-offers/<cooking UUID>`는 `action:restore/dismiss`, `confirmed:true`, restore의 `items:[{event_id,item_id}]`를 받는다. 선택한 원래 차감 수량만 같은 단위의 현재 재고에 더하고 기존 restore journal의 중복 방지를 사용한다. 레시피 수량 추정·과거 재고 스냅샷 복원은 하지 않는다. 구성원/계정 일괄 삭제에는 새 복구 알림을 만들지 않는다. | REQ-25~26 |
+
+**NFR-DELETE-1210** — 상위 위 API ID. 전 API는 Bearer/가구 범위와 no-store를 사용한다. 삭제·복구 전에 RLS로 보이는 대상과 실제 반영 건수를 대조하고 거부되면 원래 기록을 유지한다. 운영 활성화에는 DB 담당이 전체 삭제 범위의 SELECT/DELETE 및 필요한 컬럼 UPDATE·FK cascade·관련 RLS를 검토해야 하나, 사용자의 **DB 변경 보류**에 따라 이번에는 수행하지 않는다. 백업/외부 제공업체의 사본을 이 API가 지웠다고 보장하지 않는다. 준비·실행·성공/실패 대응은 [배포 안내](../../deploy/README.md), 실제 합성 검사 결과는 [12월 10일 기록](../team-logs/2026-12-10/전다정.md)을 따른다.
+
 ## API-INV-DETAIL-20261209 · LG_KINI 원단위 수동 출고·수정 재요청
 
 상위 FR-019~026, FR-173~177. 2026-12-09 전다정/Codex, `fix/dajeong/inventory-detail-completion`. 아래는 `lg_kini_v2` 코드 계약이며 운영 배포 완료를 뜻하지 않는다.

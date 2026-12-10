@@ -74,6 +74,11 @@ class ReminderStore:
             WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?''',
             (self.repo.account_id, uid(key.member_id), str(key.meal_date), key.meal_slot)).fetchone()
         status = row['status'] if row else None
+        if status is None:
+            from .private_deletion import settings,digest,STATE
+            deleted=obj(settings(self.repo).get(STATE))
+            if digest([uid(key.member_id),str(key.meal_date),key.meal_slot]) in deleted.get('slots',[]):
+                return 'deleted'
         if status == 'draft':
             if self.draft == 'hold':
                 return 'draft'

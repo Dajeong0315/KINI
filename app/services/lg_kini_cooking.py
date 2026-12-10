@@ -515,7 +515,10 @@ def complete(repo,identifier,data):
     if len(set(event_ids))!=len(event_ids): raise ValueError()
     signature=digest(data)
     with repo.db:
-        lock_account(repo); draft=session(repo,identifier)
+        lock_account(repo)
+        from .private_deletion import assert_not_deleted
+        assert_not_deleted(repo,cooking_id=identifier)
+        draft=session(repo,identifier)
         prior=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
             (repo.account_id,draft['id'])).fetchall()
         if draft['status']=='completed':
