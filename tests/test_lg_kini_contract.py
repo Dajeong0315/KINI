@@ -474,6 +474,38 @@ def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
     assert (candidate['ingredient_id'], candidate['image_url']) == ('ingredient:bean', url)
 
 
+@pytest.mark.parametrize(('params', 'lookup_column'), [
+    ({'ingredient_id': 'ingredient:bean', 'food_name': '재고 표시 이름'}, 'id'),
+    ({'food_name': '콩'}, 'name'),
+])
+def test_ingredient_nutrition_reads_only_matching_nutrition_fields(http, db, params, lookup_column):
+    client, headers = http
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        response = client.get('/api/nutrition', query_string=params, headers=headers)
+    finally:
+        db.connection.set_trace_callback(None)
+
+    assert response.status_code == 200
+    assert response.json['ingredient_id'] == 'ingredient:bean'
+    assert response.json['energy_kcal'] == 100
+    assert response.json['serving_size'] == '100 g'
+    catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
+    assert len(catalog_queries) == 1
+    assert catalog_queries[0].startswith(f'SELECT id, name, nutrition FROM public.ingredients WHERE {lookup_column} = ')
+
+
+def test_ingredient_nutrition_rejects_ambiguous_names_and_unknown_ids(http, db):
+    client, headers = http
+    unknown = client.get('/api/nutrition', query_string={'ingredient_id': 'unknown', 'food_name': '콩'}, headers=headers)
+    db.execute('INSERT INTO public.ingredients(id,name,nutrition) VALUES (?,?,?)', ('ingredient:bean-other', '콩', '{}'))
+    db.connection.commit()
+    duplicate = client.get('/api/nutrition', query_string={'food_name': '콩'}, headers=headers)
+
+    assert duplicate.status_code == unknown.status_code == 404
+
+
 def test_inventory_recipe_separates_cold_shortages_pantry_and_unknowns(http, db):
     client, headers = http
     ingredients = [
