@@ -447,14 +447,23 @@ def test_family_allergy_summary_distinguishes_confirmed_none_from_unknown(live,b
         response=route.fetch()
         body=response.json()
         assert len(body['members'])>=2
-        body['members'][0].update(allergies=[],allergy_status='none')
-        body['members'][1].update(allergies=[],allergy_status='unknown')
+        body['members'][0].update(name='확인한 가족', allergies=[], allergy_status='none')
+        body['members'][1].update(name='미확인 가족', allergies=[], allergy_status='unknown')
         route.fulfill(response=response,json=body)
     page.route('**/api/households/1',allergy_states)
     page.goto(f'{base}/{device}#profile')
-    sign_in(page)
-    page.get_by_text('없음',exact=True).wait_for()
-    assert page.get_by_text('아직 확인하지 않았어요',exact=True).is_visible()
+    sign_in(page, 'browser-viewer')
+    cards = page.locator('.family-card')
+    confirmed = cards.filter(has=page.get_by_role('heading', name='확인한 가족', exact=True))
+    unknown = cards.filter(has=page.get_by_role('heading', name='미확인 가족', exact=True))
+    confirmed.get_by_text('없음', exact=True).wait_for()
+    assert unknown.get_by_text('아직 확인하지 않았어요', exact=True).is_visible()
+    page.get_by_role('button', name='확인한 가족 상세 보기').click()
+    page.locator('.family-member-detail').get_by_text('없음', exact=True).wait_for()
+    page.locator('#dialog-close').click()
+    page.get_by_role('button', name='미확인 가족 상세 보기').click()
+    assert page.locator('.family-member-detail').get_by_text('아직 확인하지 않았어요', exact=True).is_visible()
+    assert page.get_by_role('dialog').get_by_role('button', name='저장', exact=True).count() == 0
 
 
 @pytest.mark.parametrize(('device', 'width'), [('mobile', 390), ('fridge', 1280)])
@@ -469,7 +478,13 @@ def test_family_card_shows_profile_summary_in_header(live, browser_page, device,
         response = route.fetch()
         household = response.json()
         household['nutrition_profile_supported'] = True
-        household['members'][0].update(name='시연 첫째', age=39, reference_sex='male', height_cm=177, weight_kg=74)
+        household['activity_level_supported'] = True
+        household['members'][0].update(
+            name='시연 첫째', age=39, reference_sex='male', height_cm=177, weight_kg=74,
+            activity_level='active', allergies=['새우', '게', '우유'],
+            constraints=[{'kind': 'excluded_ingredient', 'value': '버섯'}],
+            preferences=[{'kind': 'dislike', 'value': '향신료와 여러 가지 양념이 들어간 고기와 채소 반찬'}],
+        )
         household['members'][1].update(name='시연 둘째', age=67, reference_sex=None, height_cm=None, weight_kg=None)
         route.fulfill(response=response, json=household)
 
@@ -477,12 +492,29 @@ def test_family_card_shows_profile_summary_in_header(live, browser_page, device,
     page.goto(f'{base}/{device}#profile')
     sign_in(page)
     cards = page.locator('.family-grid')
-    for name, summary in [('시연 첫째', ['만 39세 · 남성', '177 cm · 74 kg']), ('시연 둘째', ['만 67세 · 미정'])]:
+    for name, summary in [('시연 첫째', '만 39세 · 남성'), ('시연 둘째', '만 67세 · 미정')]:
         header = cards.locator('.family-card-heading').filter(has=page.get_by_role('heading', name=name, exact=True))
-        expect(header.locator('.family-card-summary p')).to_have_text(summary)
-    expect(cards.get_by_text('영양 기준 성별', exact=True)).to_have_count(0)
-    expect(cards.get_by_text('키', exact=True)).to_have_count(0)
-    expect(cards.get_by_text('몸무게', exact=True)).to_have_count(0)
+        expect(header.locator('.family-card-summary')).to_have_text(summary)
+    positions = cards.locator('.family-card').evaluate_all('''cards => cards.map(card => {
+        const rect = card.getBoundingClientRect();
+        return [rect.height, rect.bottom - card.querySelector(".family-card-actions").getBoundingClientRect().bottom];
+    })''')
+    assert len(positions) >= 2
+    for values in zip(*positions):
+        assert max(values) - min(values) <= 1
+    first = cards.locator('.family-card').filter(has=page.get_by_role('heading', name='시연 첫째', exact=True))
+    readout = first.locator('.family-card-detail')
+    expect(readout.locator('dt')).to_have_text(['키·몸무게', '활동량', '알레르기', '건강 및 식단', '음식 취향'])
+    expect(readout.locator('dd')).to_have_text([
+        '177 cm · 74 kg', '활동적', '새우, 게, 우유', '제외 재료 버섯',
+        '비선호 향신료와 여러 가지 양념이 들어간 고기와 채소 반찬',
+    ])
+    expect(cards.get_by_role('button', name='정보 수정')).to_have_count(0)
+    cards.get_by_role('button', name='시연 첫째 상세 보기').click()
+    editor = page.get_by_role('dialog', name='가족 정보 수정')
+    expect(editor.get_by_label('가족 호칭', exact=True)).to_have_value('시연 첫째')
+    expect(editor.get_by_label('나이', exact=True)).to_have_value('39')
+    expect(editor.get_by_role('button', name='저장', exact=True)).to_be_disabled()
 
 
 def test_home_is_usable_while_inventory_and_recent_meals_are_loading(live, browser_page):
@@ -537,7 +569,9 @@ def test_family_profile_defers_inventory_and_data_status_until_requested(live, b
 
     page.reload()
     expect(card).to_be_visible()
-    expect(card.get_by_role('button', name='정보 수정', exact=False)).to_be_enabled()
+    card.get_by_role('button', name='상세 보기', exact=False).click()
+    expect(page.get_by_role('dialog', name='가족 정보 수정')).to_be_visible()
+    page.locator('#dialog-close').click()
     assert requested == []
 
     with page.expect_response(lambda response: response.url.endswith('/api/data-quality/summary')) as quality:
@@ -1372,26 +1406,48 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
         page.get_by_role('button', name='구성원 추가', exact=True).click()
     assert member.value.status == 201
     page.get_by_role('heading', name='첫째', exact=True).wait_for()
-    assert '새우' in page.locator('[data-view=profile]').inner_text()
-    page.get_by_role('button', name='첫째 정보 수정', exact=True).click()
-    dialog = page.get_by_role('dialog')
-    assert field_labels.all_text_contents()[:5] == upper_fields
-    assert fields.evaluate('(grid) => getComputedStyle(grid).gridTemplateColumns') == columns
+    page.get_by_role('button', name='첫째 상세 보기', exact=True).click()
+    dialog = page.get_by_role('dialog', name='가족 정보 수정')
+    edit = dialog.locator('form.member-edit')
+    basics = edit.locator('.member-edit-basic')
+    expect(basics.get_by_label('나이', exact=True)).to_be_visible()
+    expect(basics.get_by_label('영양 기준 성별 (선택)', exact=True)).to_be_visible()
     assert dialog.get_by_label('가족 호칭', exact=True).input_value() == '첫째'
+    physical = edit.locator('summary').filter(has_text='키·몸무게·활동량')
+    food = edit.locator('summary').filter(has_text='알레르기·음식 취향')
+    expect(physical).to_contain_text('153.5 cm · 저활동적')
+    expect(food).to_contain_text('알레르기 · 새우')
+    expect(dialog.get_by_label('키 (cm, 선택)', exact=True)).to_be_hidden()
+    expect(dialog.get_by_label('알레르기 (쉼표 구분)', exact=True)).to_be_hidden()
+    physical.click()
+    food.click()
     assert dialog.get_by_label('알레르기').input_value() == '새우'
     assert dialog.get_by_label('키 (cm, 선택)', exact=True).input_value() == '153.5'
-    assert dialog.get_by_role('radio', name='저활동적', exact=True).is_checked()
+    expect(dialog.get_by_label('활동량', exact=True)).to_have_value('low_active')
+    dialog.get_by_role('button', name='활동량 설명').click()
+    expect(page.get_by_role('heading', name='활동량 안내')).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(page.get_by_role('heading', name='활동량 안내')).to_be_hidden()
     assert page.get_by_role('button', name='저장', exact=True).is_disabled()
     dialog.get_by_label('가족 호칭', exact=True).fill('둘째')
     dialog.get_by_label('나이', exact=True).fill('13')
     dialog.get_by_label('알레르기 (쉼표 구분)', exact=True).fill('게')
     dialog.get_by_label('비선호 음식 (쉼표 구분)', exact=True).fill('고수, 버섯')
     dialog.get_by_label('몸무게 (kg, 선택)', exact=True).fill('48.2')
-    dialog.get_by_role('radio', name='활동적', exact=True).check()
+    dialog.get_by_label('활동량', exact=True).select_option('active')
+    expect(physical).to_contain_text('153.5 cm · 48.2 kg · 활동적')
+    expect(food).to_contain_text('알레르기 · 게')
+    physical.click()
+    food.click()
     with page.expect_response(lambda r: r.request.method == 'PATCH') as updated:
         dialog.get_by_role('button', name='저장', exact=True).click()
     assert updated.value.status == 200
-    page.get_by_text('153.5 cm · 48.2 kg', exact=True).wait_for()
+    assert updated.value.request.post_data_json == {
+        'name': '둘째', 'age': 13, 'allergies': ['게'], 'dislikes': ['고수', '버섯'],
+        'weight_kg': 48.2, 'activity_level': 'active',
+    }
+    card = page.locator('.family-card').filter(has=page.get_by_role('heading', name='둘째', exact=True))
+    expect(card.get_by_text('153.5 cm · 48.2 kg', exact=True)).to_be_visible()
     page.get_by_role('button', name='둘째 삭제', exact=True).click()
     expect(page.get_by_text('현재 연결에서는 구성원 삭제를 지원하지 않아요.', exact=True)).to_be_visible()
     assert page.get_by_role('button', name='최종 삭제', exact=True).count() == 0
@@ -1420,10 +1476,11 @@ def test_new_family_api_registration_then_existing_mobile_login(live, browser_pa
     page.reload()
     page.get_by_label('가구 ID').fill(str(household_id))
     sign_in(page, credentials['login_name'], credentials['password'])
-    page.get_by_text('153.5 cm · 48.2 kg', exact=True).wait_for()
-    assert page.get_by_text('활동적', exact=True).is_visible()
-    page.get_by_role('button', name='둘째 정보 수정', exact=True).click()
+    page.get_by_role('button', name='둘째 상세 보기', exact=True).click()
+    expect(physical).to_contain_text('153.5 cm · 48.2 kg · 활동적')
     assert dialog.get_by_label('나이', exact=True).input_value() == '13'
+    expect(food).to_contain_text('알레르기 · 게')
+    food.click()
     assert dialog.get_by_label('알레르기 (쉼표 구분)', exact=True).input_value() == '게'
     assert dialog.get_by_label('비선호 음식 (쉼표 구분)', exact=True).input_value() == '고수, 버섯'
 
@@ -1891,14 +1948,17 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
 
 
 @pytest.mark.parametrize('device', ['fridge', 'mobile'])
-def test_operating_inventory_detail_shows_edit_delete_and_nutrition(live, browser_page, device):
+def test_operating_inventory_card_and_table_show_lot_details(live, browser_page, device):
     from playwright.sync_api import expect
     base, _ = live
     page = browser_page
     page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
     account = '10000000-0000-4000-8000-000000000001'
     item = {'id':'10000000-0000-4000-8000-000000000002','ingredient_id':'ingredient:bean',
-            'name':'콩','quantity':3,'unit':'개','quantity_g':None,'received_at':'2026-12-06'}
+            'name':'콩','category':'두류','quantity':3,'unit':'개','quantity_g':None,'received_at':'2026-12-06'}
+    another_lot = {**item, 'id':'10000000-0000-4000-8000-000000000003', 'quantity':9, 'received_at':'2026-12-09'}
+    storage_updates = []
+
     def synthetic_api(route):
         path = route.request.url.split('/api/',1)[1].split('?',1)[0]
         if path == 'auth/login':
@@ -1906,16 +1966,60 @@ def test_operating_inventory_detail_shows_edit_delete_and_nutrition(live, browse
         elif path == f'households/{account}':
             route.fulfill(json={'id':account,'name':'합성 가구','members':[]})
         elif path == 'data/inventory':
-            route.fulfill(json={'items':[item]})
+            route.fulfill(json={'items':[item, another_lot]})
+        elif path == f"data/inventory/items/{item['id']}/storage-class" and route.request.method == 'PUT':
+            storage_updates.append(route.request.post_data_json)
+            if len(storage_updates) == 1:
+                route.fulfill(status=503, json={'error':'장기보관 설정을 저장하지 못했어요.'})
+            else:
+                item['storage_class_override'] = storage_updates[-1]['storage_class']
+                route.fulfill(json=item)
+        elif path == 'nutrition':
+            route.fulfill(json={'food_name':'콩','energy_kcal':112,'source':'테스트 영양 응답','serving_size':'100g'})
         else:
             route.fulfill(status=401 if path=='auth/session' else 200,json={})
     page.route('**/api/**',synthetic_api)
     page.goto(f'{base}/{device}#inventory')
     sign_in(page)
+
+    card = page.locator('.inventory-card-grid').get_by_role('button', name='콩').first
+    storage_badge = card.locator('.badge').inner_text()
+    card.press('Enter')
+    detail = page.get_by_role('dialog', name='콩', exact=True)
+    for value in ('두류', '3개', '2026-12-06'):
+        expect(detail.get_by_text(value, exact=True)).to_be_visible()
+    expect(detail.locator('.inventory-popup-storage .badge')).to_have_text(storage_badge)
+    storage = detail.get_by_role('checkbox', name='장기보관 식재료', exact=True)
+    expect(storage).not_to_be_checked()
+    storage.click()
+    expect(detail.get_by_text('장기보관 설정을 저장하지 못했어요.')).to_be_visible()
+    expect(storage).not_to_be_checked()
+    storage.click()
+    expect(storage).to_be_checked()
+    expect(detail.get_by_role('button', name='콩 수정', exact=True)).to_be_enabled()
+    assert storage_updates == [{'storage_class':'long_term'}] * 2
+
+    detail.get_by_role('button', name='콩 수정', exact=True).click()
+    edit = page.get_by_role('dialog', name='식재료 수정', exact=True)
+    expect(edit.get_by_label('수량', exact=True)).to_have_value('3')
+    page.locator('#dialog-close').click()
+    card.click()
+    detail.get_by_role('button', name='콩 삭제', exact=True).click()
+    delete = page.get_by_role('dialog', name='식재료 삭제 확인', exact=True)
+    expect(delete.get_by_role('button', name='재고에서 삭제', exact=True)).to_be_visible()
+    delete.get_by_role('button', name='취소', exact=True).click()
+    card.click()
+    detail.get_by_role('button', name='영양 조회', exact=True).click()
+    nutrition = page.get_by_role('dialog', name='영양 조회', exact=True)
+    expect(nutrition.get_by_text('기준량: 100g', exact=True)).to_be_visible()
+    page.locator('#dialog-close').click()
+
     page.get_by_role('button',name='상세보기',exact=True).click()
     table = page.get_by_role('table', name='보유 식재료 목록')
-    expect(table.locator('td[data-label="관리"]').get_by_role('button')).to_have_text(['수정', '삭제', '영양 조회'])
-    expect(table.get_by_role('checkbox', name='장기보관 식재료', exact=True)).to_be_visible()
+    row = table.get_by_role('row').filter(has_text='3개')
+    expect(row.locator('td[data-label="관리"]').get_by_role('button')).to_have_text(['수정', '삭제', '영양 조회'])
+    expect(row.get_by_role('checkbox', name='장기보관 식재료', exact=True)).to_be_checked()
+    expect(table.get_by_role('row').filter(has_text='9개').get_by_role('checkbox')).not_to_be_checked()
 
 
 def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live, browser_page):

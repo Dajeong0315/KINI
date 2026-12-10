@@ -18,7 +18,7 @@
 
 인증·auth_version·가구 RLS·보고서 동의는 매번 재검사한다. 조회 자식은 DB 소켓 재사용을 명시 활성화한다. 별도 `KINI_DB_REUSE=1`은 다른 지속 프로세스에도 스레드별 유휴 소켓 1개를 허용하며 기본은 off다. 반환 전에 rollback으로 미커밋 작업·로컬 가구/로그인 범위·트랜잭션 잠금을 없애고 매 요청 새 어댑터를 만든다. 깨진 소켓/설정 변경/반환 실패는 폐기한다. 개인 응답·쿠키·개인정보 검사 승인은 캐시하지 않는다. LangChain HTTP 연결도 스레드/프로세스별 재사용하고 요청별 키·시간 제한·예산·store=false·추적 비활성은 유지한다. DB URL/스키마/권한/모델/tier/요금 한도는 바꾸지 않는다. 보고서의 기존 Luna/Sol은 추천 클라이언트와 같은 none/low 추론 강도를 명시하며 다른 모델의 기존 설정은 유지한다.
 
-공개 JS/CSS는 gzip, 내용 해시 URL만 장기 캐시한다. 변경된 파일은 새 해시를 받아 갱신되며 API/HTML은 no-store다. 로고는 원본 PNG와 RGBA 픽셀이 같은 무손실 WebP와 PNG fallback을 사용한다. 준비/복구는 [배포 기준](../../deploy/README.md#ops-perf-1210--조회-재사용-후보-적용)을 따른다. 사람이 결정해야 할 것: **[먼저 결정] DB 이관 완료 후 실제 레시피 재검수와 운영 활성화 여부**. 69번의 실제 서버/PC 소표본 측정과 한국 Wi-Fi·LTE·5G별 p95 합격 판정은 구분한다.
+공개 JS/CSS는 gzip, 내용 해시 URL만 장기 캐시한다. 서버 실행 중 정적 파일을 수정하면 다음 페이지 요청부터 새 내용 해시 URL과 gzip 본문을 사용한다. 이전 해시 URL 요청은 재검증하며 API/HTML은 no-store다. 로고는 원본 PNG와 RGBA 픽셀이 같은 무손실 WebP와 PNG fallback을 사용한다. 준비/복구는 [배포 기준](../../deploy/README.md#ops-perf-1210--조회-재사용-후보-적용)을 따른다. 사람이 결정해야 할 것: **[먼저 결정] DB 이관 완료 후 실제 레시피 재검수와 운영 활성화 여부**. 69번의 실제 서버/PC 소표본 측정과 한국 Wi-Fi·LTE·5G별 p95 합격 판정은 구분한다.
 **ENV-RELEASE-FINAL-1210** — 상위 KPI-RELEASE-FINAL-1210-01, ENV-MEAL-COMPLETE-1210. 확인2026-12-10, 관리: 배포/통합 전다정·DB 김재웅. 완료 main `8db2843`에서 기존 보호 meal-services.env에 `KINI_PERIOD_REPORT_AI_ENABLED=1`, `KINI_REMINDER_VOICE_ENABLED=1`을 추가했다. 기존 모델·비용 정책·DB 신원·추천 대화 동의·나머지 환경은 유지한다. 두 기능은 사용자별 유효한 별도 동의가 있어야 동작하며 브라우저 마이크/재생 권한은 별개다. 성능 개선 브랜치의 조회 재사용·새 프로세스/DB 연결 설정은 적용하지 않았다. 앞선 04:00 영양 보완 계획은 이번 사용자 제외 결정으로 운영 대상에서 뺐으며 관련 정책·예약·과거 기록 보완을 실행하지 않는다. 절차·복구는 [배포 안내](../../deploy/README.md)의 KPI-RELEASE-FINAL-1210-01을 따른다.
 
 **ENV-MEAL-POLICY-1210** — 상위 105번 DEC-MEAL-POLICY-1210. 음성 알림·보고서 AI 동의는 accounts.settings.feature_consents의 별도 항목으로 각 1년간 저장하며 `PUT /api/account/feature-consents/voice_reminders` 또는 `/report_ai`의 `{granted:boolean}`으로 설정/철회한다. household 응답의 feature_consents에는 유효 여부·expires_at·갱신 필요를 반환한다. 동의는 서비스 설정이고 브라우저 마이크 권한·재생 잠금 해제는 기기 권한이다. 기기별 끄기만 비식별 localStorage 값으로 보존하며 동의 기록은 브라우저 저장소에 보관하지 않는다. 정기 영양 보완은 04:00 KST·최근 90일로 확정했다. 실제 서버 플래그·예약 설치 여부는 코드 결정과 구분한다.
@@ -111,6 +111,8 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 
 **API-ENV-LG-RECIPE-01 · 레시피 출처 전환** — 상위 API-ENV-002, API-LG-KINI-01-07. 대상은 LG_KINI 추천·조리 운영 후보이며 관리 역할은 DB·배포 담당이다. `KINI_RECIPE_SOURCE`의 기본값은 `mfds_recipe`다. 검토된 만개의레시피 릴리스가 `approved`·`published` 상태이고 활성 연결된 다음 후보 환경에 `KINI_RECIPE_SOURCE=10000recipe`를 설정한다. 출처당 활성 릴리스는 하나이며, 여러 배치의 레시피를 쓰려면 검증한 레시피를 같은 릴리스에 포함한다. 시연 때는 선택 사항인 `KINI_DEMO_RECIPE_IDS`에 검수한 `10000recipe:<ID>`를 쉼표로 구분해 추천 후보를 제한한다. 운영 전환 전에 후보의 `/health/ready`와 [시연 검수](69_시연_및_검수.md#kpi-demo-manre-01--만개의레시피-전환-검수)를 확인한다. 승인된 활성 데이터가 없으면 503이므로 출처 상태와 활성 연결을 점검한다.
+
+`/health/ready`는 가구 세션 없이 공개 카탈로그에서 만개의레시피 활성 릴리스와 해당 릴리스에 연결된 레시피의 존재를 확인한다.
 
 **API-ENV-003 · 2026-12-04 운영 후보 준비** — 상위: API-ENV-002. 404469e 소스의 별도 release와 보호 설정 후보를 준비했다. 기존 runtime.env·cooking-local-ai.env·recommendations.env의 effective 값을 보존하고 새 DB 계약·32자 이상 새 세션 키·서비스 계정용 음성 모델 경로·persistent speech를 후보에만 반영했다. 기존 OpenAI 원장을 유지하며 사용자가 승인한 누적 150회·총 $0.25를 후보 한도로 설정했다. 확인 당시 누적 112회·예약 비용 $0.1305870이었고 이 준비에서 유료 호출은 하지 않았다. 기존 운영 환경·drop-in·current·서비스 상태는 변경하지 않았다. 후보 검수·복구 경로와 실제 전환 전 확인 항목은 deploy/README.md의 KPI-DEPLOY-GUIDE-005를 따른다.
 

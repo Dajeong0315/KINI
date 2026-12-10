@@ -11,21 +11,23 @@
 .heading-row .data-note { margin-top: 7px; font-size: .98rem; }
 .grid-two, .family-grid { display: grid; gap: 16px; }
 .grid-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.family-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.family-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 1fr; }
+.card.family-card { gap: 10px; padding: 14px; }
 .family-card-heading {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
+  gap: 10px;
   width: 100%;
 }
-.family-card-summary {
-  display: grid;
-  gap: 2px;
-  margin-inline-start: auto;
-  text-align: end;
+.family-card-heading h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.family-card-summary { white-space: nowrap; }
+.family-card-actions { margin-top: auto; }
+.family-card-actions > button { min-height: 44px; padding: 7px 11px; font-size: .88rem; }
 .card, .options {
   min-width: 0;
   padding: clamp(17px, 2.2vw, 27px);
@@ -421,6 +423,20 @@
 .recipe-nutrition { display: grid; gap: 8px; }
 .readout { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); gap: 8px 15px; }
 .readout dd { overflow-wrap: anywhere; }
+.family-card-detail {
+  grid-template-columns: minmax(0, 5rem) minmax(0, 1fr);
+  gap: 5px 10px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--line);
+}
+.family-card-detail dd { font-size: .9rem; }
+.family-member-detail {
+  grid-template-columns: minmax(0, 5.5rem) minmax(0, 1fr);
+  column-gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--soft);
+}
 .scenario-controls, .recommendation-controls {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -656,14 +672,29 @@
 .inventory-card {
   display: grid;
   justify-items: center;
+  justify-content: stretch;
   align-content: start;
   gap: 6px;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   padding: 12px 8px;
   border: 1px solid var(--line);
   border-radius: 12px;
+  background: var(--paper);
+  line-height: 1.5;
   text-align: center;
 }
+.inventory-card:hover:not(:disabled) { border-color: var(--accent); background: var(--soft); }
+.inventory-popup-details {
+  grid-template-columns: minmax(0, 4.5rem) minmax(0, 1fr);
+  gap: 10px 14px;
+  align-items: start;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.inventory-popup-storage { display: grid; justify-items: start; gap: 4px; }
 .inventory-thumbnail {
   position: relative;
   display: grid;
