@@ -301,5 +301,5 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 - 준비: 기존 Vision 사진 migration과 비공개 `fridge-photos` 버킷, 가구에 속한 냉장고의 사진 기록이 필요하다. 앱 서버에 해당 Storage 프로젝트의 `SUPABASE_URL=https://<project>.supabase.co`와 서버 전용 `SUPABASE_SECRET_KEY`를 설정한다. Vision PC에만 설정한 키는 앱 서버에 자동 전달되지 않는다. 프론트 환경변수에는 넣지 않는다.
 - 실행: [64번](64_로컬_실행_및_문제해결.md)의 앱 실행 절차를 따른다. 서버 배포·설정 반영은 [deploy/README.md](../../deploy/README.md)의 ENV-FRIDGE-PHOTO-DEPLOY-01을 따른다.
-- 성공 확인: 로그인 후 식재료 → 냉장고 최근 사진 보기에서 촬영 시각·사진을 확인한다. 아직 사진이 없으면 빈 상태 안내가 정상이다.
+- 성공 확인: 로그인 후 식재료 → 냉장고 보기에서 촬영 시각·사진을 확인한다. 아직 사진이 없으면 빈 상태 안내가 정상이다.
 - 실패 대응: 503이면 서버 설정, 기존 migration·조회 권한과 Storage 파일 존재 여부를 점검한다. 이미지가 만료되거나 이전 파일이 교체됐으면 새로고침한다. DB 권한 확대·migration 재적용을 자동 실행하지 않는다. API 계약은 [90번](../02_기술문서/90_Vision_모듈_참조.md)의 API-FRIDGE-PHOTO-01을 따른다.

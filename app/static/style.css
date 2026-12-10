@@ -277,6 +277,23 @@ details[open] > summary { margin-bottom: 8px; }
 .ui-icon::before, .ui-icon::after { content: ""; position: absolute; }
 .icon-home::before { top: 2px; left: 4px; width: 12px; height: 12px; border: solid currentColor; border-width: 2px 0 0 2px; transform: rotate(45deg); border-radius: 2px; }
 .icon-home::after { inset: 8px 3px 2px; border: solid currentColor; border-width: 0 2px 2px; border-radius: 0 0 3px 3px; }
+.icon-bell::before { inset: 2px 3px 5px; border: 2px solid currentColor; border-radius: 8px 8px 3px 3px; }
+.icon-bell::after { inset: auto 8px 2px; height: 2px; border-radius: 2px; background: currentColor; }
+#meal-reminder-menu { position: relative; width: 44px; min-height: 44px; padding: 0; }
+#meal-reminder-count {
+  position: absolute;
+  inset: 0 -2px auto auto;
+  min-width: 19px;
+  padding: 0 4px;
+  border: 1px solid var(--paper);
+  border-radius: 999px;
+  background: var(--accent-text);
+  color: var(--paper);
+  font-size: .72rem;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+}
 .icon-inventory::before { inset: 1px 4px; border: 2px solid currentColor; border-radius: 4px; }
 .icon-inventory::after { inset: 8px 5px auto; height: 2px; background: currentColor; }
 .icon-mic { width: 24px; height: 24px; background: linear-gradient(currentColor, currentColor) center bottom / 2px 5px no-repeat; }

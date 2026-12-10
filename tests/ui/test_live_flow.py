@@ -102,10 +102,14 @@ def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_p
     with page.expect_response(lambda r: '/api/purchase-suggestions' in r.url) as result:
         check.click()
     assert result.value.status == 200
-    row = panel.locator('article').filter(has_text=name)
+    row = panel.locator('.purchase-suggestion-item').filter(has_text=name)
     expect(row).to_contain_text('최근 30일 사용 1회')
-    expect(row).to_contain_text('등록 잔량 0g')
-    expect(panel).to_contain_text('외부 구매 연결·주문·결제는 제공하지 않습니다.')
+    expect(row).to_contain_text('최근 사용')
+    expect(row).not_to_contain_text('등록 잔량')
+    criteria = panel.locator('.purchase-suggestion-criteria')
+    expect(criteria).not_to_have_attribute('open', '')
+    criteria.locator('summary').click()
+    expect(criteria.get_by_text('외부 구매 연결·주문·결제는 제공하지 않습니다.', exact=False)).to_be_visible()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     with closing(open_db()) as db:
         event = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_in', detected_label=name))
@@ -307,7 +311,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
              'image_url': f'https://www.foodsafetykorea.go.kr/upload/recipe-{index}.png',
              'warnings': [warning, serving_warning], 'requires_confirmation': True,
              'data_quality': 'confirmation_required',
-             'nutrition_per_serving': {'energy_kcal': 136, 'protein_g': 3.6, 'sodium_mg': 5}}
+             'nutrition_per_serving': {'energy_kcal': 1250.5 if index == 2 else 136, 'protein_g': 3.6, 'sodium_mg': 5}}
             for index, name in enumerate(menu)
         ],
     }
@@ -369,12 +373,26 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     }''')
     for text in (result['message'], warning, '추천 근거와 제외된 후보', '공개 DB 레시피'):
         expect(page.get_by_text(text, exact=False)).to_have_count(0)
-    page.set_viewport_size({'width': 390, 'height': 844})
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    assert grid.locator('article').evaluate_all(
-        '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 3
+    more = page.get_by_role('button', name='같은 조건으로 더 보기', exact=True)
+    refinement = page.get_by_role('heading', name='KINI와 이야기하며 메뉴 바꾸기', exact=True)
+    assert refinement.bounding_box()['y'] > more.bounding_box()['y']
+    for width, rows in [(740, 2), (320, 3), (390, 3)]:
+        page.set_viewport_size({'width': width, 'height': 844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert grid.locator('article').evaluate_all(
+            '(cards) => new Set(cards.map(card => card.offsetTop)).size') == rows
+        assert grid.locator('.nutrient-grid dd').evaluate_all('''values => values.every(value => {
+          const range = document.createRange();
+          range.selectNodeContents(value);
+          const lines = range.getClientRects();
+          const bounds = value.getBoundingClientRect();
+          return lines.length === 1 && lines[0].right <= bounds.right + 1;
+        })''')
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
     detail = page.get_by_role('dialog', name='식혜 팥빙수', exact=True)
+    photo = detail.get_by_role('img', name='식혜 팥빙수 완성 사진', exact=True)
+    expect(photo).to_be_visible()
+    expect(photo).to_have_attribute('src', result['recommendations'][0]['image_url'])
     for text in (warning, serving_warning, '추가 확인 필요', '사용자 확인 필요'):
         expect(detail.get_by_text(text, exact=True)).to_have_count(0)
     confirmed = detail.get_by_role('checkbox', name='실제 재료·분량 및 데이터 품질을 확인했습니다')
@@ -583,6 +601,91 @@ def test_home_is_usable_while_inventory_and_recent_meals_are_loading(live, brows
         route.continue_()
     expect(page.get_by_text('재고를 확인하고 있어요.', exact=True)).to_have_count(0)
     expect(page.get_by_text('저장된 식사 기록을 확인하고 있어요.', exact=True)).to_have_count(0)
+
+
+def test_header_groups_meal_reminders_without_requiring_microphone(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    account = '10000000-0000-4000-8000-000000000001'
+    mother = '10000000-0000-4000-8000-000000000002'
+    father = '10000000-0000-4000-8000-000000000003'
+    members = [{'id': mother, 'name': '엄마'}, {'id': father, 'name': '아빠'}]
+    profile = {'id': account, 'name': '합성 가구', 'members': members, 'meal_reminders_enabled': True,
+               'meal_reminder_voice_enabled': True, 'feature_consents': {
+                   'voice_reminders': {'granted': True, 'expires_at': '2099-01-01T00:00:00Z'}}}
+    reminders = {'enabled': True, 'voice_delivery_enabled': True, 'reminders': [
+        {'member_id': member, 'meal_date': '2026-12-10', 'meal_slot': slot, 'meal_slot_label': label, 'attempt': 1}
+        for member, slot, label in [(mother, 'breakfast', '아침'), (mother, 'lunch', '점심'), (father, 'lunch', '점심')]
+    ]}
+    responses = {'auth/login': {'access_token': 'synthetic-token', 'household_id': account,
+                                'role': 'owner', 'expires_at': 4102444800}, f'households/{account}': profile}
+    manual_requests = []
+    defer_reminders = False
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path == 'meal-reminders':
+            if defer_reminders:
+                manual_requests.append(route)
+            else:
+                route.fulfill(json=reminders)
+        elif path == 'meal-reminders/respond':
+            answer = route.request.post_data_json
+            assert answer['action'] == 'not_eaten'
+            assert answer['member_id'] == mother and answer['meal_slot'] == 'breakfast'
+            reminders['reminders'].pop(0)
+            route.fulfill(json={'status': 'resolved'})
+        else:
+            route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
+
+    page.add_init_script('''
+        window.KINI_DB_CONTRACT = 'lg_kini_v2';
+        window.AudioContext = class { async resume() {} async close() {} };
+        window.testMicAttempts = 0;
+        navigator.mediaDevices.getUserMedia = async () => {
+          window.testMicAttempts++;
+          if (!window.testMicAllowed) throw new DOMException('Denied for test', 'NotAllowedError');
+          return { getTracks: () => [] };
+        };
+    ''')
+    page.route('**/api/**', synthetic_api)
+    page.goto(f'{base}/mobile#home')
+    with page.expect_response(lambda response: '/api/meal-reminders' in response.url):
+        sign_in(page)
+
+    bell = page.get_by_role('banner').get_by_role('button', name='식사 알림', exact=True)
+    expect(bell.locator('#meal-reminder-count')).to_have_text('3')
+    expect(page.get_by_role('button', name='식사 알림 확인', exact=True)).to_have_count(0)
+    expect(page.get_by_role('button', name='이 기기 음성 알림 켜기', exact=True)).to_have_count(0)
+    defer_reminders = True
+    with page.expect_request(lambda request: '/api/meal-reminders' in request.url):
+        bell.click(delay=160)
+    popup = page.get_by_role('dialog', name='식사 알림', exact=True)
+    expect(popup.get_by_text('식사 알림을 불러오고 있어요.', exact=True)).to_be_visible()
+    manual_requests[0].fulfill(json=reminders)
+    defer_reminders = False
+    groups = popup.locator('.meal-reminder-family')
+    expect(groups.locator('summary strong')).to_have_text(['엄마', '아빠'])
+    expect(groups.locator('summary .badge')).to_have_text(['2건', '1건'])
+    breakfast = groups.first.locator('.meal-reminder-row').filter(has_text='아침')
+    breakfast.get_by_role('button', name='먹지 않음', exact=True).click()
+    breakfast.get_by_role('button', name='먹지 않음 저장', exact=True).click()
+    expect(bell.locator('#meal-reminder-count')).to_have_text('2')
+    expect(groups.first.get_by_text('아침', exact=True)).to_have_count(0)
+    groups.last.locator('summary').click()
+    expect(groups.last.get_by_role('button', name='기록하기', exact=True)).to_be_visible()
+    assert page.evaluate('window.testMicAttempts') == 0
+
+    enable = popup.get_by_role('button', name='이 기기 음성 알림 켜기', exact=True)
+    enable.click()
+    expect(page.get_by_text('주소창 옆 사이트 설정에서 마이크 권한을 허용해 주세요.', exact=True)).to_be_visible()
+    assert page.evaluate('window.testMicAttempts') == 1
+
+    page.evaluate('window.testMicAllowed = true')
+    enable.click()
+    expect(popup.get_by_role('button', name='이 기기 음성 알림 끄기', exact=True)).to_be_visible()
 
 
 def test_family_profile_defers_inventory_and_data_status_until_requested(live, browser_page):
@@ -2060,6 +2163,46 @@ def test_operating_inventory_card_and_table_show_lot_details(live, browser_page,
     expect(row.locator('td[data-label="관리"]').get_by_role('button')).to_have_text(['수정', '삭제', '영양 조회'])
     expect(row.get_by_role('checkbox', name='장기보관 식재료', exact=True)).to_be_checked()
     expect(table.get_by_role('row').filter(has_text='9개').get_by_role('checkbox')).not_to_be_checked()
+
+
+def test_inventory_fridge_photo_popup_displays_latest_image_and_empty_state(live, browser_page):
+    from base64 import b64decode
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    image_url = 'https://storage.example.test/storage/v1/object/sign/captures/after.jpg?token=synthetic'
+    responses = {
+        'auth/login': {'access_token': 'synthetic-token', 'household_id': account,
+                       'role': 'owner', 'expires_at': 4102444800},
+        f'households/{account}': {'id': account, 'name': '합성 가구', 'members': []},
+        'data/inventory': {'items': []},
+        'fridges/latest-photos': {'photos': [{'url': image_url, 'captured_at': '2026-12-10T09:00:00Z'}]},
+    }
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
+
+    pixel = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6F0AAAAASUVORK5CYII=')
+    page.route('**/api/**', synthetic_api)
+    page.route(image_url, lambda route: route.fulfill(body=pixel, content_type='image/png'))
+    page.goto(f'{base}/mobile#inventory')
+    sign_in(page)
+    inventory_actions = page.locator('[data-view="inventory"] .heading-row .button-row')
+    expect(inventory_actions.get_by_role('button')).to_have_text(['냉장고 보기', '+ 식재료 추가'])
+    popup = page.get_by_role('dialog', name='냉장고 보기', exact=True)
+    show = inventory_actions.get_by_role('button', name='냉장고 보기', exact=True)
+    show.click()
+    expect(popup.get_by_role('img', name='문이 닫힌 후 촬영된 냉장고 내부')).to_be_visible()
+    expect(popup.locator('time')).to_have_attribute('datetime', '2026-12-10T09:00:00Z')
+    page.get_by_role('button', name='닫기', exact=True).click()
+
+    responses['fridges/latest-photos'] = {'photos': []}
+    show.click()
+    expect(popup.get_by_text('아직 촬영된 사진이 없어요. 냉장고 문을 닫은 뒤 다시 확인해 주세요.', exact=True)).to_be_visible()
 
 
 def test_operating_inventory_delete_confirms_and_removes_only_selected_lot(live, browser_page):

@@ -89,6 +89,12 @@ def test_ingredient_images_serve_catalog_bytes_at_existing_inventory_urls(store,
         assert len(closed) == 8
         assert client.get('/static/images/ingredients/credits.html').status_code == 200
         assert len(closed) == 8
+        thumbnail_path = '/static/images/ingredient-thumbnails/onion.webp'
+        thumbnail = client.get(thumbnail_path)
+        assert thumbnail.status_code == 200 and thumbnail.data == packaged
+        assert thumbnail.cache_control.public and thumbnail.cache_control.max_age == 86400
+        assert client.get(thumbnail_path, headers={'If-None-Match': thumbnail.headers['ETag']}).status_code == 304
+        assert len(closed) == 8
 
 
 def test_lg_conversation_delete_dispatch_and_opt_in_screen(monkeypatch):

@@ -61,14 +61,21 @@ class ReadResult:
     backend:str
 
 
-def _recipe_image_url(url):
+RECIPE_IMAGE_HOSTS = {
+    'mfds_recipe': 'www.foodsafetykorea.go.kr',
+    '10000recipe': 'recipe1.ezmember.co.kr',
+}
+
+
+def _recipe_image_url(url, *, source='mfds_recipe'):
     if not isinstance(url, str) or not url or len(url) > 2048 or '\\' in url or any(ord(char) <= 32 for char in url):
         return None
+    host = RECIPE_IMAGE_HOSTS.get(source) if isinstance(source, str) else None
     try:
         parts = urlsplit(url)
     except ValueError:
         return None
-    if parts.scheme not in ('http', 'https') or parts.netloc.lower() != 'www.foodsafetykorea.go.kr' or not parts.path:
+    if parts.scheme not in ('http', 'https') or parts.netloc.lower() != host or not parts.path:
         return None
     return parts._replace(scheme='https', fragment='').geturl()
 
@@ -89,7 +96,7 @@ def _validate(value):
     if not isinstance(value,dict) or value.get('kind') not in ('food','recipe'): raise ValueError('공개 자료 형식 오류')
     if value['kind'] == 'recipe' and 'image_url' in value:
         image = value['image_url']
-        if not image or _recipe_image_url(image) != image:
+        if not image or _recipe_image_url(image, source=value.get('source')) != image:
             raise ValueError('공개 레시피 이미지 주소 오류')
         recipe.add('image_url')
     if value['kind'] == 'recipe' and 'estimated_cook_time_minutes' in value:

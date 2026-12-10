@@ -18,7 +18,7 @@ def test_photo_dialog_states_and_session_changes(width):
         browser = pw.chromium.launch(headless=True, executable_path=str(executable))
         page = browser.new_page(viewport={'width':width, 'height':850})
         try:
-            page.set_content('<dialog id="dialog"><h2>냉장고 최근 사진</h2><div id="body"></div></dialog>')
+            page.set_content('<dialog id="dialog"><h2>냉장고 보기</h2><div id="body"></div></dialog>')
             page.add_style_tag(content=Path('app/static/mobile.css').read_text(encoding='utf-8'))
             page.evaluate('''() => {
               window.s={session:{id:1}};
@@ -47,7 +47,8 @@ def test_photo_dialog_states_and_session_changes(width):
             image=page.get_by_role('img', name='문이 닫힌 후 촬영된 냉장고 내부')
             image.wait_for(state='visible')
             assert image.get_attribute('referrerpolicy') == 'no-referrer'
-            assert '촬영:' in page.locator('figcaption').inner_text()
+            assert '촬영 시각' in page.locator('figcaption').inner_text()
+            assert page.locator('figcaption time').get_attribute('datetime') == '2026-12-10T07:30:00Z'
             assert image.bounding_box()['width'] <= width
             page.evaluate("result.photos[0].url='data:image/jpeg;base64,invalid'")
             page.get_by_role('button', name='새로고침').click()
