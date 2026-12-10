@@ -94,18 +94,22 @@ def test_malformed_or_private_frame_is_blocked_before_inference(wire,bad):
     assert calls==[]
 
 
+@pytest.mark.parametrize('shared_weights',['0','1'])
 @pytest.mark.parametrize('reply',[
     {'done':False,'response':'true'}, {'done':True,'response':'"true"'},
     {'done':True,'response':'true','prompt_eval_count':1900},
 ])
-def test_isolation_never_approves_incomplete_invalid_or_truncated_responses(wire,reply):
+def test_isolation_never_approves_incomplete_invalid_or_truncated_responses(wire,reply,monkeypatch,shared_weights):
+    monkeypatch.setenv('KINI_OLLAMA_SHARED_WEIGHTS',shared_weights)
     calls, response = wire
     response.clear(); response.update(reply)
     with pytest.raises(ValueError): OllamaPrivacyInspector().inspect({'public_value':1})
     assert all('127.0.0.1:11435/' in call[1] for call in calls)
 
 
-def test_isolated_failure_has_no_shared_fallback(wire,monkeypatch):
+@pytest.mark.parametrize('shared_weights',['0','1'])
+def test_isolated_failure_has_no_shared_fallback(wire,monkeypatch,shared_weights):
+    monkeypatch.setenv('KINI_OLLAMA_SHARED_WEIGHTS',shared_weights)
     calls, _ = wire
     class Unavailable:
         def __enter__(self): return self
@@ -125,3 +129,11 @@ def test_shared_default_and_invalid_configuration(monkeypatch):
     assert shared.requires_request_prime and shared.url=='http://127.0.0.1:11434'
     monkeypatch.setenv('KINI_PRIVACY_INSPECTOR_MODE','https://remote.invalid')
     with pytest.raises(ValueError,match='invalid privacy inspector mode'): OllamaPrivacyInspector()
+
+
+def test_shared_weights_model_false_still_denies_private_clearance(wire,monkeypatch):
+    monkeypatch.setenv('KINI_OLLAMA_SHARED_WEIGHTS','1')
+    calls,response=wire
+    response['response']='false'
+    assert OllamaPrivacyInspector().inspect({'public_value':1}) is False
+    assert len([c for c in calls if c[0]=='POST'])==1

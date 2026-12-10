@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 import requests
 
 from .cooking_context import key
+from .ollama_options import model_memory_options
 from .ollama import configured_model
 
 
@@ -173,7 +174,7 @@ def understand_capture(text, context, state):
             'model': configured_model(), 'stream': False, 'think': False,
             'format': Interpretation.model_json_schema(),
             'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': encoded}],
-            'options': {'temperature': 0, 'num_ctx': 4096, 'num_predict': 220}},
+            'options': model_memory_options({'temperature': 0, 'num_ctx': 4096, 'num_predict': 220})},
             timeout=(1, 6), allow_redirects=False, proxies={'http': '', 'https': '', 'all': ''})
         if response.status_code != 200:
             return None
