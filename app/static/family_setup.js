@@ -143,7 +143,7 @@
     });
     header.append(label, help);
     field.append(header, input, guide);
-    return field;
+    return { wrap: field, value: () => input.value || null };
   }
 
   function panel(title, ...children) {
@@ -260,7 +260,7 @@
           text("몸무게 (kg, 선택)", "weight", { type: "number", min: 0.1, max: 700, step: "any", placeholder: "예: 58" }));
         return [text("가족 호칭 또는 이름", "name", { required: true, maxLength: 100, placeholder: "예: 엄마, 지우", pattern: ".*\\S.*" }), demographics, sizes,
           panel("영양 계산에 쓰는 정보 (선택)",
-            activityField(member),
+            activityField(member).wrap,
             text("평소 식사량 (인분)", "servings", { type: "number", min: 0, max: 10, step: "any", placeholder: "기본 1인분" }))];
       }
       if (key === "알레르기") {
@@ -429,5 +429,5 @@
     return root;
   }
 
-  window.KiniFamilySetup = { create, mealSummary, activityLevels, activityHint };
+  window.KiniFamilySetup = { create, mealSummary, activityField, activityLevels, activityHint };
 })();

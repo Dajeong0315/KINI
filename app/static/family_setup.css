@@ -154,3 +154,75 @@
 .family-setup-people { display: grid; gap: 7px; padding: 0; list-style: none; }
 .family-setup-people li { display: flex; align-items: flex-start; gap: 10px; border: 1px solid var(--line); border-radius: 11px; padding: 10px; }
 .family-setup-avatar { display: grid; place-items: center; flex: 0 0 36px; height: 36px; border-radius: 50%; background: var(--selected); color: var(--accent-text); font-weight: 750; }
+
+#scenario-dialog:has(.member-edit) {
+  scroll-padding-block: 64px 70px;
+}
+.dialog-body:has(> .member-edit) {
+  --member-edit-gutter: clamp(12px, 4vw, 24px);
+  padding: var(--member-edit-gutter);
+}
+.member-edit-fields,
+.member-edit-basic,
+.member-edit-section-body {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.member-edit-basic, .member-edit-section {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.member-edit-basic {
+  padding: 12px;
+  background: var(--soft);
+}
+.member-edit-basic h3 { font-size: 1rem; }
+.member-edit-section > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 12px;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 9px 12px;
+  list-style: none;
+}
+.member-edit-section > summary::-webkit-details-marker { display: none; }
+.member-edit-section > summary::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.member-edit-section[open] > summary {
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+.member-edit-section[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+.member-edit-summary { display: grid; gap: 2px; min-width: 0; }
+.member-edit-summary > .data-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.member-edit-section-body { padding: 12px; }
+.member-edit-section-body .nutrient-grid { margin-bottom: 7px; }
+.member-edit-actions {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  margin: 0 calc(-1 * var(--member-edit-gutter)) calc(-1 * var(--member-edit-gutter));
+  padding: 10px var(--member-edit-gutter);
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+.member-edit-actions > button { min-width: 78px; }
+.member-edit-actions > #dialog-error {
+  flex: 0 0 100%;
+  order: -1;
+  margin: 0;
+}

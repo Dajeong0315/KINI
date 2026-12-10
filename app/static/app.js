@@ -3772,7 +3772,7 @@
     root.append(pages);
   }
   const { activityLevels, activityHint } = window.KiniFamilySetup;
-  function activityField(selected) {
+  function activityRadioField(selected) {
     const group = node("fieldset", undefined, "activity-field");
     const hint = note(activityHint);
     hint.id = `field-label-${++fieldId}`;
@@ -3796,38 +3796,62 @@
       option.append(input, copy);
       group.append(option);
     }
-    return group;
+    return { wrap: group, value: () => group.querySelector("input:checked")?.value || null };
   }
   const sexLabels = { male: "남성", female: "여성" };
 
-  function physicalProfileFields(member = {}) {
+  function physicalProfileFields(member, editing) {
     const height = field("키 (cm, 선택)", { type: "number", min: 0.1, max: 300, step: "any", value: member.height_cm ?? "" });
     const weight = field("몸무게 (kg, 선택)", { type: "number", min: 0.1, max: 700, step: "any", value: member.weight_kg ?? "" });
-    const activity = s.household.activity_level_supported === true ? activityField(member.activity_level) : null;
-    const fields = [height.wrap, weight.wrap];
+    let activity;
+    if (s.household.activity_level_supported === true) {
+      activity = editing ? window.KiniFamilySetup.activityField({ activity: member.activity_level })
+        : activityRadioField(member.activity_level);
+    }
     const referenceSex = s.household.nutrition_profile_supported === true ? field("영양 기준 성별 (선택)", {
       value: member.reference_sex ?? "",
       options: [["", "미설정"], ...Object.entries(sexLabels).map(([value, label]) => [value, `${label} 기준`])],
     }) : null;
+    let sexHint;
     if (referenceSex) {
-      const hint = node("span", "임신·수유 등 별도 영양 기준이 필요하면 미설정으로 두세요.", "data-note");
-      hint.id = `${referenceSex.input.getAttribute("aria-labelledby")}-description`;
-      referenceSex.input.setAttribute("aria-describedby", hint.id);
-      referenceSex.wrap.append(hint);
-      fields.push(referenceSex.wrap);
+      sexHint = node("span", "임신·수유 등 별도 영양 기준이 필요하면 미설정으로 두세요.", "data-note");
+      sexHint.id = `${referenceSex.input.getAttribute("aria-labelledby")}-description`;
+      referenceSex.input.setAttribute("aria-describedby", sexHint.id);
+      if (!editing) referenceSex.wrap.append(sexHint);
     }
     return {
-      fields,
+      measurements: [height.wrap, weight.wrap],
+      sexField: referenceSex ? [referenceSex.wrap] : [],
+      sexHint,
       activity,
       values: () => ({
         height_cm: height.input.value === "" ? null : height.input.valueAsNumber,
         weight_kg: weight.input.value === "" ? null : weight.input.valueAsNumber,
         ...(referenceSex && { reference_sex: referenceSex.input.value || null }),
-        ...(activity && { activity_level: activity.querySelector("input:checked")?.value || null }),
+        ...(activity && { activity_level: activity.value() }),
       }),
     };
   }
-  function memberProfileFields(member = {}) {
+  function profileDisclosure(title, fields, summarize) {
+    const section = node("details", undefined, "member-edit-section");
+    const summary = node("summary");
+    const heading = node("span", undefined, "member-edit-summary");
+    heading.append(node("strong", title));
+    if (summarize) {
+      const caption = node("span", undefined, "data-note");
+      const update = () => { caption.textContent = summarize(); };
+      update();
+      section.addEventListener("input", update);
+      heading.append(caption);
+    }
+    summary.append(heading);
+    const content = node("div", undefined, "member-edit-section-body");
+    content.append(...fields);
+    section.append(summary, content);
+    return { section, content };
+  }
+
+  function memberProfileFields(member = {}, editing = false) {
     const familyTitle = field("가족 호칭", { value: member.name ?? "" });
     const age = field("나이", { type: "number", min: 0, max: 130, step: 1, value: member.age ?? "" });
     age.input.placeholder = "만 나이";
@@ -3835,11 +3859,12 @@
     titleHint.id = `${familyTitle.input.getAttribute("aria-labelledby")}-description`;
     familyTitle.input.setAttribute("aria-describedby", titleHint.id);
     familyTitle.input.autocomplete = "off";
+    if (editing) titleHint.classList.add("sr-only");
     familyTitle.wrap.append(titleHint);
     const savedDislikes = (member.preferences || []).filter(pref => pref.kind === "dislike").map(pref => pref.value);
     const allergies = field("알레르기 (쉼표 구분)", { value: (member.allergies || []).join(", ") });
     const dislikes = field("비선호 음식 (쉼표 구분)", { value: savedDislikes.join(", ") });
-    const physical = physicalProfileFields(member);
+    const physical = physicalProfileFields(member, editing);
     const revised=window.KINI_DB_CONTRACT === 'lg_kini_v2';
     const usual = field('평소 식사량 (인분)', {type:'number', min:0, max:10, step:'any', value:member.habitual_servings ?? 1});
     usual.input.required = revised;
@@ -3857,14 +3882,57 @@
     familyTitle.input.required = age.input.required = true;
     familyTitle.input.maxLength = 100;
     const foodValues = input => [...new Set(input.value.split(",").map(value => value.trim()).filter(Boolean))];
-    return {
-      fields: [
-        familyTitle.wrap, age.wrap, ...physical.fields,
+    const editor = node("div", undefined, editing ? "member-edit-fields" : "scenario-controls");
+    if (editing) {
+      const basic = node("section", undefined, "member-edit-basic");
+      const demographics = node("div", undefined, "family-setup-pair");
+      demographics.append(age.wrap, ...physical.sexField);
+      basic.append(node("h3", "기본 정보"), familyTitle.wrap, demographics);
+      if (physical.sexHint) basic.append(physical.sexHint);
+      const measurements = node("div", undefined, "family-setup-pair");
+      measurements.append(...physical.measurements);
+      const physicalInfo = profileDisclosure(
+        physical.activity ? "키·몸무게·활동량" : "키·몸무게",
+        [measurements, ...(physical.activity ? [physical.activity.wrap] : [])],
+        () => {
+          const { height_cm, weight_kg, activity_level } = physical.values();
+          return [
+            height_cm == null ? null : formatAmount(height_cm, "cm"),
+            weight_kg == null ? null : formatAmount(weight_kg, "kg"),
+            activityLevels[activity_level]?.[0],
+          ].filter(Boolean).join(" · ") || "미설정";
+        },
+      );
+      const food = profileDisclosure(
+        "알레르기·음식 취향",
+        [allergies.wrap, ...(revised ? [likes.wrap] : []), dislikes.wrap],
+        () => {
+          const items = foodValues(allergies.input);
+          if (items.length > 2) return `알레르기 ${items.length}개`;
+          if (items.length) return `알레르기 · ${items.join(", ")}`;
+          return member.allergy_status === "none" || member.allergies?.length ? "알레르기 없음" : "알레르기 미확인";
+        },
+      );
+      editor.append(basic, physicalInfo.section, food.section);
+      if (revised) {
+        const nutrition = profileDisclosure("식사량·영양 목표", [usual.wrap, goals.wrap, fiber.wrap], () => {
+          const servings = usual.input.value === "" ? null : formatAmount(usual.input.valueAsNumber, "인분");
+          const count = foodValues(goals.input).length;
+          return [servings, count && `영양 목표 ${count}개`].filter(Boolean).join(" · ") || "미설정";
+        });
+        editor.append(nutrition.section);
+      }
+    } else {
+      editor.append(
+        familyTitle.wrap, age.wrap, ...physical.measurements, ...physical.sexField,
         ...(revised ? [usual.wrap] : []),
         allergies.wrap, dislikes.wrap,
         ...(revised ? [likes.wrap, goals.wrap, fiber.wrap] : []),
-        ...(physical.activity ? [physical.activity] : []),
-      ],
+        ...(physical.activity ? [physical.activity.wrap] : []),
+      );
+    }
+    return {
+      editor,
       values: () => ({
         name: familyTitle.input.value.trim(),
         age: age.input.valueAsNumber,
@@ -3877,13 +3945,20 @@
       }),
     };
   }
-  function nutritionTargetPreview(form, values) {
+  function nutritionTargetPreview(form, values, disclosure) {
     const preview = node("section");
     const results = node("div");
     results.setAttribute("aria-live", "polite");
-    preview.append(node("h3", "프로필로 계산한 하루 영양 기준"), results);
+    if (!disclosure) preview.append(node("h3", "프로필로 계산한 하루 영양 기준"));
+    preview.append(results);
     let pending, previous, timer;
     const update = () => {
+      if (disclosure && !disclosure.open) {
+        clearTimeout(timer);
+        pending?.abort();
+        previous = undefined;
+        return;
+      }
       const { age, reference_sex, height_cm, weight_kg, activity_level } = values();
       const draft = { age, reference_sex, height_cm, weight_kg, activity_level };
       const key = JSON.stringify(draft);
@@ -3924,22 +3999,36 @@
       }, 250);
     };
     form.addEventListener("input", update);
+    disclosure?.addEventListener("toggle", update);
     update();
     return preview;
   }
   function memberProfileForm(submitLabel, member) {
-    const form = node("form");
-    const editor = node("div", undefined, "scenario-controls");
-    const controls = node("div", undefined, "dialog-actions");
-    const profile = memberProfileFields(member);
+    const editing = Boolean(member);
+    const form = node("form", undefined, editing ? "member-edit" : undefined);
+    const controls = node("div", undefined, editing ? "dialog-actions member-edit-actions" : "dialog-actions");
+    const { editor, values } = memberProfileFields(member, editing);
     const save = button(submitLabel, () => {}, "primary");
     save.type = "submit";
-    editor.append(...profile.fields);
     controls.append(button("닫기", closeDialog), save);
     form.append(editor);
-    if (lgKini || window.KINI_DB_CONTRACT === "lg_kini_v2") form.append(nutritionTargetPreview(form, profile.values));
+    if (lgKini || window.KINI_DB_CONTRACT === "lg_kini_v2") {
+      if (editing) {
+        const { section, content } = profileDisclosure("하루 영양 기준", []);
+        content.append(nutritionTargetPreview(form, values, section));
+        editor.append(section);
+      } else {
+        form.append(nutritionTargetPreview(form, values));
+      }
+    }
+    if (editing) {
+      form.addEventListener("invalid", event => {
+        const section = event.target.closest("details");
+        if (section) section.open = true;
+      }, true);
+    }
     form.append(controls);
-    return { form, save, values: profile.values };
+    return { form, save, values };
   }
   function openMemberForm() {
     if (window.KINI_DB_CONTRACT === "lg_kini_v2") {
@@ -3975,6 +4064,46 @@
       if (current === "report") await reloadReports();
     });
   }
+  function memberAgeAndSex(member) {
+    const sex = s.household.nutrition_profile_supported === true ? sexLabels[member.reference_sex] : null;
+    return `만 ${member.age}세 · ${sex ?? "미정"}`;
+  }
+  function memberDetails(member, className) {
+    const details = node("dl", undefined, `readout ${className}`);
+    const measurements = [
+      member.height_cm == null ? null : formatAmount(member.height_cm, "cm"),
+      member.weight_kg == null ? null : formatAmount(member.weight_kg, "kg"),
+    ].filter(Boolean).join(" · ");
+    const allergies = (member.allergies || []).join(", ") ||
+      ({ none: "없음", unknown: "아직 확인하지 않았어요" }[member.allergy_status] || "미설정");
+    const constraints = (member.constraints || []).map(condition => condition.kind === "meal_sodium_max_mg"
+      ? `한 끼 나트륨 최대 ${formatAmount(condition.value, "mg")}`
+      : condition.kind === "excluded_ingredient" ? `제외 재료 ${condition.value}` : "설정 있음");
+    const preferences = (member.preferences || []).map(option =>
+      `${option.kind === "dislike" ? "비선호 " : ""}${preferenceLabels[option.value] || option.value}`);
+    const rows = [
+      ["키·몸무게", measurements || "미설정"],
+      ["알레르기", allergies],
+      ["건강 및 식단", constraints.join(" · ") || "미설정"],
+      ["음식 취향", [...new Set(preferences)].join(" · ") || "미설정"],
+    ];
+    if (s.household.activity_level_supported === true) {
+      rows.splice(1, 0, ["활동량", activityLevels[member.activity_level]?.[0] || "미설정"]);
+    }
+    for (const [label, value] of rows) details.append(node("dt", label), node("dd", value));
+    return details;
+  }
+
+  function openMemberDetails(member) {
+    if (s.session.role !== "viewer" && !busy && !active()) {
+      openMemberEdit(member);
+      return;
+    }
+    const actions = node("div", undefined, "dialog-actions");
+    actions.append(button("닫기", closeDialog));
+    openDialog(`${member.name} 상세 정보`, note(memberAgeAndSex(member)),
+      memberDetails(member, "family-member-detail"), actions);
+  }
   function openMemberEdit(member) {
     const { form, save, values } = memberProfileForm("저장", member);
     const original = values();
@@ -3991,9 +4120,11 @@
         familyMessage = `${updated.name} 구성원의 정보를 저장했습니다.`;
         closeDialog();
         if (current === "report") await reloadReports();
-      });
+      }, save);
     };
     openDialog("가족 정보 수정", form);
+    $("#scenario-dialog").scrollTop = 0;
+    form.querySelector("input")?.focus({ preventScroll: true });
   }
   function openMemberRemoval(member) {
     if(window.KINI_DB_CONTRACT!=='lg_kini_v2'){
@@ -4101,41 +4232,19 @@
     const grid = node("div", undefined, "family-grid");
     root.append(grid);
     for (const member of s.household.members) {
-      const card = node("section", undefined, "card scenario-section");
+      const card = node("section", undefined, "card family-card");
       const header = node("header", undefined, "family-card-heading");
-      const sex = s.household.nutrition_profile_supported === true ? sexLabels[member.reference_sex] : null;
-      const summary = node("div", undefined, "family-card-summary");
-      summary.append(note(`만 ${member.age}세 · ${sex ?? "미정"}`));
-      const measurements = [
-        member.height_cm == null ? null : formatAmount(member.height_cm, "cm"),
-        member.weight_kg == null ? null : formatAmount(member.weight_kg, "kg"),
-      ].filter(Boolean).join(" · ");
-      if (measurements) summary.append(note(measurements));
-      header.append(node("h2", member.name), summary);
-      const details = node("dl", undefined, "readout");
-      const preferences = member.preferences || [];
-      const constraints = member.constraints || [];
-      if (s.household.activity_level_supported === true) {
-        const activityName = activityLevels[member.activity_level]?.[0] || "미설정";
-        details.append(node("dt", "활동량"), node("dd", activityName));
-      }
-      const allergySummary = member.allergies.join(", ") ||
-        ({none: "없음", unknown: "아직 확인하지 않았어요"}[member.allergy_status] || "미설정");
-      details.append(
-        node("dt", "알레르기"), node("dd", allergySummary),
-        node("dt", "건강 및 식단"), node("dd", constraints.map(condition => condition.kind === "meal_sodium_max_mg"
-          ? `한 끼 나트륨 최대 ${formatAmount(condition.value, "mg")}` : condition.kind === "excluded_ingredient" ? `제외 재료 ${condition.value}` : "설정 있음").join(" · ") || "미설정"),
-        node("dt", "음식 취향"), node("dd", preferences.map(option => `${option.kind === "dislike" ? "비선호 " : ""}${preferenceLabels[option.value] || option.value}`).join(" · ") || "미설정"),
-      );
-      const actions = node("div", undefined, "button-row");
-      const edit = button("정보 수정", () => openMemberEdit(member));
-      edit.disabled = busy || active() || s.session.role === "viewer";
+      const name = node("h2", member.name);
+      name.title = member.name;
+      header.append(name, node("p", memberAgeAndSex(member), "data-note family-card-summary"));
+      const actions = node("div", undefined, "button-row family-card-actions");
+      const view = button("상세 보기", () => openMemberDetails(member));
       const remove = button("삭제", () => openMemberRemoval(member));
       remove.disabled=busy || active() || s.session.role==='viewer';
-      edit.setAttribute("aria-label", `${member.name} 정보 수정`);
+      view.setAttribute("aria-label", `${member.name} 상세 보기`);
       remove.setAttribute("aria-label", `${member.name} 삭제`);
-      actions.append(edit, remove);
-      card.append(header, details, actions);
+      actions.append(view, remove);
+      card.append(header, memberDetails(member, "family-card-detail"), actions);
       grid.append(card);
     }
     if (!s.household.members.length) root.append(connectionState("empty", "등록된 가족 구성원이 없어요."));
