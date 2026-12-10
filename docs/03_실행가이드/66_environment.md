@@ -1,5 +1,7 @@
 # 공통 환경 설정
 
+**ENV-RELEASE-FINAL-1210** — 상위 KPI-RELEASE-FINAL-1210-01, ENV-MEAL-COMPLETE-1210. 확인2026-12-10, 관리: 배포/통합 전다정·DB 김재웅. 완료 main `8db2843`에서 기존 보호 meal-services.env에 `KINI_PERIOD_REPORT_AI_ENABLED=1`, `KINI_REMINDER_VOICE_ENABLED=1`을 추가했다. 기존 모델·비용 정책·DB 신원·추천 대화 동의·나머지 환경은 유지한다. 두 기능은 사용자별 유효한 별도 동의가 있어야 동작하며 브라우저 마이크/재생 권한은 별개다. 성능 개선 브랜치의 조회 재사용·새 프로세스/DB 연결 설정은 적용하지 않았다. 앞선 04:00 영양 보완 계획은 이번 사용자 제외 결정으로 운영 대상에서 뺐으며 관련 정책·예약·과거 기록 보완을 실행하지 않는다. 절차·복구는 [배포 안내](../../deploy/README.md)의 KPI-RELEASE-FINAL-1210-01을 따른다.
+
 **ENV-MEAL-POLICY-1210** — 상위 105번 DEC-MEAL-POLICY-1210. 음성 알림·보고서 AI 동의는 accounts.settings.feature_consents의 별도 항목으로 각 1년간 저장하며 `PUT /api/account/feature-consents/voice_reminders` 또는 `/report_ai`의 `{granted:boolean}`으로 설정/철회한다. household 응답의 feature_consents에는 유효 여부·expires_at·갱신 필요를 반환한다. 동의는 서비스 설정이고 브라우저 마이크 권한·재생 잠금 해제는 기기 권한이다. 기기별 끄기만 비식별 localStorage 값으로 보존하며 동의 기록은 브라우저 저장소에 보관하지 않는다. 정기 영양 보완은 04:00 KST·최근 90일로 확정했다. 실제 서버 플래그·예약 설치 여부는 코드 결정과 구분한다.
 
 **ENV-MEAL-COMPLETE-1210** — 상위 105번 ENV-MEAL-COMPLETE-01. 잔여 기능 후보에서 `KINI_PERIOD_REPORT_AI_ENABLED=1`은 별도 보고서 동의 후 기존 예산·모델을 사용하는 AI 해설을 허용하고, `KINI_REMINDER_VOICE_ENABLED=1`은 저장된 이용 동의와 브라우저 권한을 갖춘 음성 식사 알림을 허용한다. 기본값은 모두 off다. `OPENAI_REPORT_MODEL`은 기존 요금표에 있는 모델이어야 하며 미설정이면 `OPENAI_RECOMMENDATION_MODEL`을 따른다. 실제 키·검토 식품 연결 JSON·가구 allowlist는 Git 밖 보호 경로에 둔다. 신규 RLS·컬럼·예약 및 실제 활성 상태는 [확인 필요]. 준비·실행·성공/실패 조건은 [105번](105_식사알림_보고서_연결_검수.md#2026-12-10-잔여-기능-구현-후보)을 따른다.
