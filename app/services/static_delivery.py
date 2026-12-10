@@ -3,6 +3,7 @@ from functools import lru_cache
 import gzip
 import hashlib
 from pathlib import Path
+from stat import S_ISREG
 
 from flask import request
 
@@ -11,11 +12,20 @@ def configure(app):
     root = Path(app.static_folder).resolve()
 
     @lru_cache(maxsize=128)
+    def content_hash(path, _file_stamp):
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
     def fingerprint(filename):
         path = (root / filename).resolve()
-        if not path.is_relative_to(root) or not path.is_file():
+        if not path.is_relative_to(root):
             return None
-        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        try:
+            info = path.stat()
+            if S_ISREG(info.st_mode):
+                return content_hash(path, (info.st_mtime_ns, info.st_size, info.st_ino))
+        except OSError:
+            return None
+        return None
 
     @lru_cache(maxsize=16)
     def compressed(filename, version):
