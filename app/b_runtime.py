@@ -91,6 +91,8 @@ def failure(code):
 
 
 def settings():
+    from app.services.ollama_options import shared_weights_enabled
+    shared_weights_enabled()  # Reject an invalid opt-in before serving requests.
     if os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') not in {'legacy', 'langchain'}:
         raise RuntimeError('Unknown recommendation pipeline')
     feedback_enabled()
