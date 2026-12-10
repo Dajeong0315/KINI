@@ -32,7 +32,9 @@ api=Blueprint('lg_kini_v2',__name__)
 @api.after_request
 def meal_service_no_cache(response):
     if request.endpoint in {'lg_kini_v2.period_report', 'lg_kini_v2.meal_reminders',
-                            'lg_kini_v2.meal_reminder_response'}:
+                            'lg_kini_v2.meal_reminder_response', 'lg_kini_v2.reminder_voice_claim',
+                            'lg_kini_v2.reminder_voice_result', 'lg_kini_v2.reminder_voice_transcribe',
+                            'lg_kini_v2.feature_consent_update'}:
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Pragma'] = 'no-cache'
     return response
@@ -231,10 +233,13 @@ def member_profile_view(person):
 
 def household(repo,account):
     from .lg_kini_reminders import configuration
+    from .feature_consents import VERSIONS,state
     return {'id':repo.account_id,'name':account['household_name'],
         'activity_level_supported':True, 'nutrition_profile_supported':True,
         'external_dialogue_consent': dialogue_consent(account),
+        'feature_consents':{scope:state(account,scope) for scope in VERSIONS},
         'meal_reminders_enabled':configuration() is not None,
+        'meal_reminder_voice_enabled':configuration() is not None and os.getenv('KINI_REMINDER_VOICE_ENABLED') == '1',
         'period_reports_enabled':os.getenv('KINI_PERIOD_REPORTS_ENABLED') == '1',
         'members':[member_profile_view(person) for person in repo.members()]}
 
@@ -272,6 +277,24 @@ def dialogue_consent_update(repo, account):
 @api.get('/api/households')
 @scoped
 def households(repo,account): return jsonify(households=[household(repo,account)])
+
+
+@api.put('/api/account/feature-consents/<scope>')
+@scoped
+def feature_consent_update(repo,account,scope):
+    from .feature_consents import decision,state
+    data=payload()
+    if set(data)!={'granted'}:raise ValueError()
+    consent=decision(scope,data['granted'])
+    # Update just this choice; preserve concurrent dialogue/profile choices.
+    with repo.db:
+        repo.db.execute("""UPDATE kini_private.accounts
+            SET settings=jsonb_set(settings,'{feature_consents}',
+                COALESCE(settings->'feature_consents','{}'::jsonb) || ?::jsonb),updated_at=CURRENT_TIMESTAMP
+            WHERE id=?""",(json.dumps({scope:consent}),repo.account_id))
+    settings=obj(account.get('settings'))
+    settings['feature_consents']={**settings.get('feature_consents',{}),scope:consent}
+    return jsonify(scope=scope,consent=state({'settings':settings},scope))
 
 
 @api.get('/api/households/<uuid:household_id>')
@@ -1176,7 +1199,7 @@ def cooking_review_eat(repo, account, session_id):
     return jsonify(eat_review(repo, session_id, payload())), 201
 
 
-@api.get('/api/reports/period/<kind>')
+@api.route('/api/reports/period/<kind>', methods=['GET','POST'])
 @scoped
 def period_report(repo, account, kind):
     from modules.report.meal_report_service import build_reports
@@ -1187,18 +1210,28 @@ def period_report(repo, account, kind):
     if (kind not in ('weekly', 'monthly') or set(request.args)-allowed
             or any(len(request.args.getlist(k)) != 1 for k in request.args)):
         raise ValueError()
-    mid = uid(request.args['member_id'])  # one member per bounded request
-    policy = request.args.get('estimate_policy', 'reference')
+    data=dict(request.args) if request.method=='GET' else payload()
+    if request.method=='POST':
+        if set(data)-{'member_id','estimate_policy','report_ai_consent'} or data.get('report_ai_consent') is not True:
+            return jsonify(error='보고서 AI 해설의 외부 전달 안내를 확인하고 동의해 주세요.'),403
+        from .feature_consents import state
+        if not state(account,'report_ai')['granted']:
+            return jsonify(error='가족 관리에서 보고서 AI 이용 동의를 설정하거나 갱신해 주세요.',code='report_consent_required'),403
+    mid = uid(data['member_id'])  # one member per bounded request
+    policy = data.get('estimate_policy', 'reference')
     if policy not in ('reference', 'exclude'):
         raise ValueError('추정값 포함 방식을 명시해 주세요.')
-    # No new external transmission or default policy; use the tested local
-    # wording fallback. AI report consent/budget integration is a separate gate.
+    writer=None
+    if (request.method=='POST' and os.getenv('KINI_PERIOD_REPORT_AI_ENABLED')=='1'
+            and os.getenv('KINI_B_EXTERNAL_APPROVED')=='1' and os.getenv('KINI_B_AI_MODE')=='real'):
+        from .period_report_ai import RuntimeReportWriter
+        writer=RuntimeReportWriter(p['name'] for p in repo.members())
     repo.db.execute('SET TRANSACTION READ ONLY')
     values = build_reports(kind, ReportSource(repo), repo.account_id, mid,
-                           today=kst_today(), writer=None, policy=policy)
+                           today=kst_today(), writer=writer, policy=policy)
     return jsonify(reports=values, persisted=False, automatic_generation=False,
-                   external_meals_included=False,
-                   notice='외식 기록은 기존 영양 현황에서 확인해 주세요. 기간 보고서는 정규 끼니 기록만 집계해요.')
+                   external_meals_included=True,
+                   notice='끼니가 지정된 외식은 해당 끼니에 합산해요. 기존 끼니 미지정 외식은 별도로 표시해요.')
 
 
 @api.route('/api/meal-reminders', methods=['GET', 'POST'])
@@ -1222,7 +1255,8 @@ def meal_reminders(repo, account):
                 if result.hold_reason or any(d.outcome == 'hold' and d.reason != 'draft_in_progress' for d in result.decisions):
                     raise ReminderStoreError()
             reminders = active(repo, config, now=now)
-        return jsonify(enabled=True, reminders=reminders, voice_delivery_enabled=False)
+        return jsonify(enabled=True, reminders=reminders,
+                       voice_delivery_enabled=os.getenv('KINI_REMINDER_VOICE_ENABLED') == '1')
     except ReminderStoreError:
         return jsonify(error='식사 알림 상태를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
                        code='reminder_storage_unavailable'),503
@@ -1275,3 +1309,6 @@ def meal_reminder_response(repo, account):
         return jsonify(accepted=True, reason=result.reason, record_context=result.record_context)
     except ReminderStoreError:
         return jsonify(error='응답을 저장하지 못했어요. 다시 확인해 주세요.', code='reminder_storage_unavailable'),503
+
+
+from . import meal_reminder_voice_api  # noqa: E402,F401

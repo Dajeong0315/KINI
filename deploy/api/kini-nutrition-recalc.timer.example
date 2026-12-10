@@ -1,0 +1,10 @@
+[Unit]
+Description=KINI daily pending nutrition completion
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Asia/Seoul
+Persistent=false
+Unit=kini-nutrition-recalc.service
+
+[Install]
+WantedBy=timers.target

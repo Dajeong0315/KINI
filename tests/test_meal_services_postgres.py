@@ -19,7 +19,9 @@ def services(isolated_accounts):
     ids, connect = isolated_accounts
     root = Path(__file__).resolve().parents[1]
     with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL'], autocommit=True) as db:
-        for filename in ('20261204005957_kini_app_runtime_permissions.sql','meal_reminder_access.candidate.sql'):
+        for filename in ('20261204005957_kini_app_runtime_permissions.sql','meal_reminder_access.candidate.sql',
+                         '20261204120000_kini_external_meals.sql','20261204173000_kini_external_meal_nutrition.sql',
+                         'meal_completion_access.candidate.sql'):
             db.execute((root/'deploy/lg-kini-greenfield'/filename).read_text(encoding='utf-8'))
     return ids, connect
 
@@ -232,3 +234,145 @@ def test_mobile_chrome_period_reports_and_reminder_recording(services, monkeypat
             browser.close()
     finally:
         server.shutdown();thread.join(timeout=5)
+
+
+def test_voice_claim_rechecks_meal_and_keeps_delivery_across_snooze(http,services,monkeypatch):
+    from app.services import meal_reminder_voice as voice
+    from app.services import lg_kini_api
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):return datetime(2026,12,6,13,1,tzinfo=KST).astimezone(tz)
+    monkeypatch.setattr(voice,'datetime',Clock)
+    monkeypatch.setenv('KINI_MEAL_REMINDERS_ENABLED','1')
+    monkeypatch.setenv('KINI_REMINDER_VOICE_ENABLED','1')
+    client,headers=http
+    client.application.config['B_TTS_SYNTHESIZER']=lambda text:b'RIFFsynthetic'
+    client.application.config['B_STT_TRANSCRIBER']=lambda audio:'기록할게요'
+    db,repo=connection(services)
+    try:
+        mid=repo.members()[0]['id']
+        with db:evaluate(repo,{'draft':'hold'},now=Clock.now(KST))
+        body={'member_id':mid,'meal_date':'2026-12-06','meal_slot':'lunch','attempt':1,'device_ready':True}
+        assert client.post('/api/meal-reminders/voice/claim',headers=headers,json=body).status_code==403
+        assert client.put('/api/account/feature-consents/voice_reminders',headers=headers,json={'granted':True}).status_code==200
+        reply=client.post('/api/meal-reminders/voice/claim',headers=headers,json=body)
+        assert reply.status_code==200,reply.json
+        assert reply.json['claimed'] is True
+        duplicate=client.post('/api/meal-reminders/voice/claim',headers=headers,json=body)
+        assert duplicate.json['claimed'] is False
+        fields={k:v for k,v in body.items() if k!='device_ready'}|{'claim_id':reply.json['claim_id']}
+        heard=client.post('/api/meal-reminders/voice/transcribe',query_string=fields,headers=headers,
+                          data=b'synthetic',content_type='audio/webm')
+        assert heard.status_code==200 and heard.json['action']=='record',heard.json
+        assert not repo.meals('2026-12-06','2026-12-06')
+        key=MealKey(repo.account_id,mid,date(2026,12,6),'lunch')
+        with db:assert respond(ReminderStore(repo,draft_policy='hold'),key,'later',attempt=1,now=Clock.now(KST)).accepted
+        row=db.execute("SELECT details FROM kini_private.operation_logs WHERE account_id=? AND dedupe_key=?",
+                       (repo.account_id,key.dedupe_key)).fetchone()
+        assert row['details']['voice_delivery']['status']=='received'
+        assert 'transcript' not in str(row['details']) and '기록할게요' not in str(row['details'])
+    finally:db.close()
+
+
+def test_verified_completion_and_restore_are_audited_and_revision_guarded(services,monkeypatch):
+    from app.services import verified_nutrition_recalc as recalc
+    from app.services.lg_kini_repository import meal_snapshot
+    from uuid import uuid4
+    import psycopg
+    from psycopg.types.json import Jsonb
+    day=date(2026,12,7);db,repo=connection(services)
+    try:
+        mid=repo.members()[0]['id'];record=str(uuid4())
+        original=[meal_snapshot(str(uuid4()),'Synthetic audited meal',1,'servings',{'energy_kcal':100},basis={'source':'synthetic_checked'})]
+        with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
+            admin.execute("INSERT INTO kini_private.meals(id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at) VALUES (%s,%s,%s,%s,'dinner','confirmed',%s,%s,%s,CURRENT_TIMESTAMP)",
+                          (record,repo.account_id,mid,day,Jsonb(original),str(uuid4()),'a'*64))
+        monkeypatch.setattr(recalc,'legacy_recipe_estimate',lambda repo,item:item)
+        monkeypatch.setattr(recalc,'reviewed_reference',lambda *args:({'energy_kcal':999,'sugar_g':2},{'source':'synthetic_review'}))
+        assert recalc.recalculate(repo,day,day)['candidate_records']==1
+        assert repo.meals(str(day),str(day))[0]['items']==original
+        assert recalc.recalculate(repo,day,day,apply=True)['candidate_records']==1
+        row=repo.meals(str(day),str(day))[0]
+        assert row['items'][0]['nutrition']['energy_kcal']['amount']==100
+        assert row['items'][0]['nutrition']['sugar_g']['amount']==2
+        assert recalc.recalculate(repo,day,day,apply=True)['candidate_records']==0
+        audit=db.execute("SELECT id,details FROM kini_private.operation_logs WHERE account_id=? AND category='nutrition_recalc' AND event_name='nutrition_completed'",
+                         (repo.account_id,)).fetchone()
+        assert audit['details']['previous_items']==original
+        assert recalc.restore(repo,str(audit['id']))['applied'] is False
+        recalc.restore(repo,str(audit['id']),apply=True)
+        assert repo.meals(str(day),str(day))[0]['items']==original
+        with pytest.raises(ValueError):recalc.restore(repo,str(audit['id']),apply=True)
+    finally:db.close()
+
+
+def test_catalog_slot_and_legacy_unassigned_meals_reach_report_without_guessing(http,services,monkeypatch):
+    from uuid import uuid4
+    from app.services.lg_kini_period_reports import ReportSource
+    from modules.report.meal_report_service import build_reports
+    monkeypatch.setenv('KINI_PERIOD_REPORTS_ENABLED','1')
+    client,headers=http;db,repo=connection(services)
+    try:
+        mid=repo.members()[0]['id']
+        for slot in ('lunch',None):
+            body={'request_id':str(uuid4()),'menu_name':'Synthetic outside dish','meal_date':'2026-12-03',
+                  'participant_ids':[mid],'input_method':'text',**({'meal_slot':slot} if slot else {})}
+            reply=client.post('/api/external-meals/catalog/records',headers=headers,json=body)
+            assert reply.status_code==201,reply.json
+            assert client.post('/api/external-meals/catalog/records',headers=headers,json=body).status_code==200
+        report=build_reports('weekly',ReportSource(repo),repo.account_id,mid,today=date(2026,12,10),writer=None)[0]
+        day=next(row for row in report['analysis']['recording']['by_day'] if row['date']=='2026-12-03')
+        assert day['slots']['lunch']['menus']==['Synthetic outside dish']
+        assert report['analysis']['unassigned_external']['record_count']==1
+        assert report['analysis']['unassigned_external']['nutrition_totals']['energy_kcal'] is None
+        assert report['analysis']['sufficiency']['sufficient'] is False
+        assert client.post('/api/reports/period/weekly',headers=headers,json={'member_id':mid,'report_ai_consent':False}).status_code==403
+    finally:db.close()
+
+
+def test_report_ai_is_requested_only_after_separate_boolean_consent(http,services,monkeypatch):
+    from modules.report.report_ai import DemoReportWriter
+    from app.services import period_report_ai
+    writer=DemoReportWriter()
+    monkeypatch.setattr(period_report_ai,'RuntimeReportWriter',lambda names:writer)
+    for key in ('KINI_PERIOD_REPORTS_ENABLED','KINI_PERIOD_REPORT_AI_ENABLED','KINI_B_EXTERNAL_APPROVED'):
+        monkeypatch.setenv(key,'1')
+    monkeypatch.setenv('KINI_B_AI_MODE','real')
+    client,headers=http;db,repo=connection(services)
+    try:mid=repo.members()[0]['id']
+    finally:db.close()
+    path='/api/reports/period/weekly'
+    assert client.get(path,query_string={'member_id':mid},headers=headers).status_code==200
+    for consent in (None,False,'true'):
+        result=client.post(path,json={'member_id':mid,'report_ai_consent':consent},headers=headers)
+        assert result.status_code==403
+    assert writer.calls==[]
+    assert client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers).status_code==403
+    assert client.put('/api/account/feature-consents/report_ai',headers=headers,json={'granted':True}).status_code==200
+    response=client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers)
+    assert response.status_code==200,response.json
+    assert len(writer.calls)==1
+    assert client.put('/api/account/feature-consents/report_ai',headers=headers,json={'granted':False}).status_code==200
+    assert client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers).status_code==403
+    assert client.put('/api/account/feature-consents/report_ai',headers=headers,json={'granted':True}).status_code==200
+    assert all(key not in writer.calls[0][1] for key in ('member_id','name','profile','health','meal_date'))
+    monkeypatch.setenv('KINI_B_AI_MODE','rules-only')
+    assert client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers).status_code==200
+    assert len(writer.calls)==1
+
+
+def test_saved_feature_consent_survives_reload_and_expiry_blocks_new_use(http,services):
+    import psycopg
+    client,headers=http;db,repo=connection(services)
+    try:
+        account=repo.account_id
+        granted=client.put('/api/account/feature-consents/voice_reminders',headers=headers,json={'granted':True})
+        assert granted.status_code==200 and granted.json['consent']['granted'] is True
+        household=client.get('/api/households/'+account,headers=headers)
+        assert household.json['feature_consents']['voice_reminders']['granted'] is True
+        assert household.json['feature_consents']['report_ai']['granted'] is True
+        with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
+            admin.execute("UPDATE kini_private.accounts SET settings=jsonb_set(settings,'{feature_consents,voice_reminders,expires_at}',to_jsonb('2000-01-01T00:00:00+00:00'::text)) WHERE id=%s",(account,))
+        state=client.get('/api/households/'+account,headers=headers).json['feature_consents']['voice_reminders']
+        assert state['granted'] is False and state['renewal_required'] is True
+    finally:db.close()

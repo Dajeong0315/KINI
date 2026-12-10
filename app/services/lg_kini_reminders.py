@@ -138,7 +138,7 @@ class ReminderStore:
 
     def replace_reminder(self, state, expected_revision):
         self._scope(state.key.household_id)
-        return self._query('''UPDATE kini_private.operation_logs SET status=?,details=?::jsonb
+        return self._query('''UPDATE kini_private.operation_logs SET status=?,details=details || ?::jsonb
             WHERE account_id=? AND member_id=? AND category='reminder'
               AND event_name='meal_record_reminder' AND dedupe_key=?
               AND (details->>'revision')::integer=?''',

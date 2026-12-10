@@ -28,8 +28,35 @@ class ReportSource:
         self._scope(account)
         # Reuse the same historical nutrition completion as the nutrition view.
         rows = self.repo.meals(str(start), str(end), member_ids)
-        return [{**row, 'member_id': uid(row['member_id']),
+        meals = [{**row, 'member_id': uid(row['member_id']),
                  'meal_date': date.fromisoformat(str(row['meal_date'])),
                  'feedback': obj(row['feedback']),
                  'items': [legacy_recipe_estimate(self.repo, i) for i in obj(row['items'], list)]}
                 for row in rows]
+        from .lg_kini_catalog_meals import external_records
+        for record in external_records(self.repo.db,self.repo.account_id,start,end):
+            for item in record['items']:
+                if item['member_id'] not in member_ids:
+                    continue
+                facts={key:{'status':'pending','amount':None,
+                       **({'estimate':{'amount':value}} if value is not None else {})}
+                       for key,value in item['nutrition'].items()}
+                meals.append({'id':'external:'+record['record_id'], 'member_id':item['member_id'],
+                    'meal_date':date.fromisoformat(record['meal_date']), 'meal_slot':record.get('meal_slot'),
+                    'status':'confirmed','updated_at':record['eaten_at'],'catalog_external':True,
+                    'items':[{'name':record['recipe_name'],'nutrition':facts}]})
+        return meals
+
+    @staticmethod
+    def supplement_analysis(analysis, meals, policy):
+        from modules.report.report_data import NUTRIENTS,item_value
+        member=analysis['member']['id'];period=analysis['period']
+        extra=[m for m in meals if m.get('catalog_external') and not m.get('meal_slot')
+               and m['member_id']==member and period['start']<=str(m['meal_date'])<=period['end']]
+        if not extra:return
+        totals={}
+        for key in NUTRIENTS:
+            values=[item_value(item,key,policy)[0] for meal in extra for item in meal['items']]
+            totals[key]=sum(values) if values and all(v is not None for v in values) else None
+        analysis['unassigned_external']={'record_count':len(extra),'nutrition_totals':totals}
+        analysis['notices'].append('끼니 미지정 외식은 별도 합산하며 하루 완전성·부족/과다 판단에는 사용하지 않았어요.')

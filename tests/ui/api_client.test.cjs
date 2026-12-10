@@ -1487,3 +1487,15 @@ test('late period report and reminder replies are rejected after logout',async()
   await assert.rejects(report,e=>e.status===409);
   await assert.rejects(reminders,e=>e.status===409);
 });
+
+test('report AI uses a separate explicit boolean consent and no implicit dialogue consent',async()=>{
+  const {api,calls}=await signedInClient(()=>response({reports:[]}));
+  api.state.externalDialogueConsent=true;
+  await api.periodReport('weekly','person');
+  await api.periodReport('weekly','person',{aiConsent:'true'});
+  await api.periodReport('weekly','person',{aiConsent:true});
+  const reports=calls.filter(c=>c.path.startsWith('/api/reports/period'));
+  assert.equal(reports[0].method,'GET');assert.equal(reports[1].method,'GET');
+  assert.equal(reports[2].method,'POST');assert.equal(reports[2].body.report_ai_consent,true);
+  assert.equal(reports[2].body.member_id,'person');
+});

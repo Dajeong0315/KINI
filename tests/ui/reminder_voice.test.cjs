@@ -1,0 +1,44 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+function harness(){
+  const h={now:0,eligible:true,speaking:false,intervals:new Map(),statuses:[],actions:[],tracks:0,transcriptions:0};let id=0;
+  const context={Blob,AbortController,atob,
+    Date:class extends Date {static now(){return h.now;}},
+    setInterval:fn=>{h.intervals.set(++id,fn);return id;},clearInterval:n=>h.intervals.delete(n),
+    navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop(){h.tracks++;}}]})}},
+    MediaRecorder:class{static isTypeSupported(){return true;}state='inactive';
+      start(){this.state='recording';}stop(){if(this.state!=='recording')return;this.state='inactive';this.ondataavailable({data:new Blob(['audio'])});this.onstop();}},
+    AudioContext:class{state='running';async resume(){}async close(){this.state='closed';}async decodeAudioData(){return {};}
+      createMediaStreamSource(){return{connect(){}};}createAnalyser(){return{getFloatTimeDomainData:s=>s.fill(h.speaking?0.1:0)}}
+      createBufferSource(){h.source={connect(){},start(){},stop(){}};return h.source;}}
+  };
+  context.window=context;vm.createContext(context);vm.runInContext(fs.readFileSync('app/static/reminder_voice.js','utf8'),context);
+  h.voice=context.createReminderVoice({eligible:()=>h.eligible,onStatus:()=>{},onAction:(r,a)=>h.actions.push(a),
+    api:{claimReminderVoice:async()=>({claimed:true,claim_id:'claim',audio_base64:'UklGRg==',text:'질문'}),
+      reminderVoiceResult:async(r,s)=>h.statuses.push(s),
+      transcribeReminderVoice:async()=>{h.transcriptions++;return{action:'record'};}}});
+  h.tick=now=>{h.now=now;for(const fn of [...h.intervals.values()])fn();};
+  h.reminder={member_id:'p',meal_date:'2026-12-10',meal_slot:'lunch',attempt:1};
+  h.start=async()=>{await h.voice.enable();h.pending=h.voice.announce(h.reminder);await flush();h.source.onended();await flush();};
+  return h;
+}
+test('no speech for ten seconds closes microphone and never sends audio',async()=>{
+  const h=harness();await h.start();h.tick(10000);await h.pending;
+  assert.equal(h.transcriptions,0);assert.ok(h.statuses.includes('no_response'));assert.equal(h.tracks,2);
+  assert.equal(h.intervals.size,0);await h.voice.stop();
+});
+test('speech beginning within ten seconds is heard to its end',async()=>{
+  const h=harness();await h.start();h.speaking=true;h.tick(9900);h.tick(11000);
+  assert.equal(h.transcriptions,0);h.speaking=false;h.tick(12100);await h.pending;
+  assert.equal(h.transcriptions,1);assert.deepEqual(h.actions,['record']);await h.voice.stop();
+});
+test('starting cooking or changing screens during playback suppresses listening',async()=>{
+  const h=harness();await h.voice.enable();const pending=h.voice.announce(h.reminder);await flush();
+  h.eligible=false;h.tick(100);await pending;
+  assert.equal(h.transcriptions,0);assert.equal(h.tracks,1);assert.ok(h.statuses.includes('suppressed'));
+  await h.voice.stop();
+});
+test('explicit stop settles pending playback and releases audio resources',async()=>{
+  const h=harness();await h.voice.enable();const pending=h.voice.announce(h.reminder);await flush();
+  await h.voice.stop();await pending;assert.equal(h.intervals.size,0);assert.equal(h.transcriptions,0);
+});
