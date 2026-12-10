@@ -2,6 +2,19 @@
 (() => {
   const $ = (q, r = document) => r.querySelector(q);
   const query = new URLSearchParams(location.search);
+  if (query.get("voice_preview") === "1") {
+    const shell = $("#app-shell");
+    shell.dataset.device = document.documentElement.dataset.device = "mobile";
+    shell.classList.add("signed-in", "voice-reply-preview");
+    const heading = document.createElement("h1");
+    heading.textContent = "음성 응답 미리보기";
+    $("#main-content").replaceChildren(heading);
+    $(".wordmark").href = "/mobile";
+    document.querySelectorAll(".sidebar button[data-view-link]").forEach(control => { control.disabled = true; });
+    $("#voice-nav-reply-text").textContent = "달걀과 대파로 달걀볶음밥을 만들 수 있어요. 원하시면 조리 순서를 알려드릴게요.";
+    $("#voice-nav-reply").hidden = false;
+    return;
+  }
   const setupPreview = query.get("setup");
   if (setupPreview === "preview" || setupPreview === "member-preview") {
     const shell = $("#app-shell");

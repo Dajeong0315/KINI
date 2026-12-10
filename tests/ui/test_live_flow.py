@@ -176,6 +176,11 @@ def test_mobile_hides_household_navigation_until_sign_in(live, browser_page):
     sign_in(page)
     expect(family).to_be_visible()
     expect(navigation).to_be_visible()
+    mic = navigation.get_by_role('button', name='음성 서비스', exact=True)
+    expect(mic).to_be_visible()
+    expect(mic).to_be_disabled()
+    nav_box, mic_box = navigation.bounding_box(), mic.bounding_box()
+    assert mic_box['x'] + mic_box['width'] / 2 == pytest.approx(nav_box['x'] + nav_box['width'] / 2, abs=1)
     family.click()
     expect(page).to_have_url(base + '/mobile#profile')
     page.locator('#profile-options summary').click()
@@ -210,7 +215,7 @@ def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
     expect(header.get_by_role('button', name='메뉴', exact=True)).to_have_count(0)
     expect(header.get_by_role('button', name='가족 관리', exact=True)).to_be_visible()
     navigation = page.get_by_role('navigation', name='주요 메뉴')
-    expect(navigation.get_by_role('button')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
+    expect(navigation.locator('[data-view-link]')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
     navigation.get_by_role('button', name='메뉴 추천', exact=True).click()
     expect(page).to_have_url(base + '/mobile#recommend')
     expect(page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True)).to_be_visible()
@@ -227,7 +232,7 @@ def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
     assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
     page.get_by_role('button', name='냉장고 버전').click()
     expect(page).to_have_url(base + '/fridge#recommend')
-    expect(navigation.get_by_role('button')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
+    expect(navigation.locator('[data-view-link]')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
     expect(page.get_by_role('button', name='메뉴', exact=True)).to_have_count(0)
     expect(page.get_by_label('조리 제한 시간 (분)')).to_be_visible()
     expect(page.get_by_role('button', name='토마토 수프 조리법 보기')).to_be_visible()
@@ -2069,8 +2074,12 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
     assert not page.get_by_text('KINI가 궁금해요', exact=True).is_visible()
     expect(page.locator('.home-recommendation-link')).to_be_enabled()
     nav = page.get_by_role('navigation', name='주요 메뉴')
-    assert nav.get_by_role('button').count() == 4
     portrait_tablet = 700 <= width <= 1100 and height >= width
+    assert nav.get_by_role('button').count() == (5 if portrait_tablet else 4)
+    if portrait_tablet:
+        expect(nav.get_by_role('button', name='음성 서비스', exact=True)).to_be_disabled()
+    else:
+        expect(nav.locator('.nav-voice')).to_be_hidden()
     assert nav.evaluate('(nav) => getComputedStyle(nav).position') == ('fixed' if portrait_tablet else 'sticky' if width > 760 else 'static')
     for screen in ['home', 'inventory', 'profile', 'report', 'recommend']:
         page.locator(f'button[data-view-link={screen}]').click()
