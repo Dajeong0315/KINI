@@ -16,6 +16,7 @@ import time
 
 from flask import Flask, jsonify, request, render_template
 
+from .services.ingredient_images import ingredient_images
 from .thinq_demo import thinq_demo
 
 MODES = {'synthetic-fake', 'synthetic-ollama', 'real', 'rules-only'}
@@ -408,6 +409,7 @@ def create_app():
     app = Flask('kini_b_runtime', root_path=str(Path(__file__).resolve().parent))
     from app.services.static_delivery import configure
     deliver_static = configure(app)
+    app.register_blueprint(ingredient_images)
     app.register_blueprint(thinq_demo)
     app.config['MAX_CONTENT_LENGTH'] = VOICE_MAX_BYTES
     gate = threading.BoundedSemaphore(1)

@@ -283,6 +283,10 @@ class Repository:
         conditions = {**conditions, '_outcome':{k:result[k] for k in
             ('status','rules_version','ranking_source','warnings','ai_status','message','requires_confirmation','ai_error_code','processing_stage') if k in result}}
         with self.db:
+            from .private_deletion import assert_not_deleted
+            self.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(self.account_id,)).fetchone()
+            assert_not_deleted(self)
+            self.members(conditions['participant_ids'])
             self.db.execute('''INSERT INTO kini_private.recommendations
                 (id,account_id,request_key,participant_ids,conditions,candidates,status,completed_at)
                 VALUES (?,?,?,?::jsonb,?::jsonb,?::jsonb,?,CURRENT_TIMESTAMP)''',

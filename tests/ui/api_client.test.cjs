@@ -1514,3 +1514,38 @@ test('report AI uses a separate explicit boolean consent and no implicit dialogu
   assert.equal(reports[2].method,'POST');assert.equal(reports[2].body.report_ai_consent,true);
   assert.equal(reports[2].body.member_id,'person');
 });
+
+test('member deletion rejects late reports and clears cached personal context',async()=>{
+  const pending=[];
+  const {api,calls}=client((path)=>{
+    if(identity(path))return identity(path);
+    if(path==='/api/private-data/deletion-preview')return response({kind:'member',target_id:3,confirmation_token:'synthetic-proof'});
+    if(path==='/api/private-data/delete')return response({kind:'member',target_id:3,deleted:true});
+    return new Promise(resolve=>pending.push(resolve));
+  });
+  await api.login('synthetic','synthetic-password',1);
+  const reports=api.loadReports();
+  const preview=await api.previewDeletion('member',3);
+  assert.equal(api.state.household.members.length,1);
+  await api.confirmDeletion(preview);
+  pending[0](response({household_id:1,records:[{record_id:90}]}));
+  pending[1](response({household_id:1,nutrition_totals:{energy_kcal:500}}));
+  await assert.rejects(reports,e=>e.status===409);
+  assert.equal(api.state.household.members.length,0);
+  assert.equal(api.state.history,null);assert.equal(api.state.result,null);
+  assert.ok(calls.filter(c=>c.path.startsWith('/api/private-data/')).every(c=>c.headers.Authorization==='Bearer synthetic-token'));
+});
+
+test('a rejected deletion preserves existing records and account deletion clears the session',async()=>{
+  let reject=true;
+  const {api}=client(path=>identity(path) || (path==='/api/private-data/delete'
+    ? reject ? response({error:'권한 없음'},503):response({deleted:true,kind:'account',target_id:1})
+    : response({})));
+  await api.login('synthetic','synthetic-password',1);
+  await assert.rejects(api.confirmDeletion({kind:'member',target_id:3,confirmation_token:'proof'}),e=>e.status===503);
+  assert.equal(api.state.household.members.length,1);
+  reject=false;
+  await api.confirmDeletion({kind:'account',target_id:1,confirmation_token:'proof'},'synthetic-password');
+  assert.equal(api.state.session,null);assert.equal(api.state.household.members.length,0);
+  assert.equal(api.state.household.id,null);
+});

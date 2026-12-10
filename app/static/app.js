@@ -3229,6 +3229,14 @@
     detail.append(node("h3", "기록된 영양 합계"));
     nutrition(detail, record.nutrition_totals, reportNutrients);
     detail.append(button("식후 평가", () => feedbackDialog(record)));
+    if(window.KINI_DB_CONTRACT==='lg_kini_v2' && api.previewDeletion){
+      for(const person of record.participants || []){
+        const remove=button(`${person.name || '선택한 가족'}의 이 식사 삭제`,()=>
+          openPrivateDeletion('meal',record.record_id,record.recipe_name || '식사',person.id || person.member_id));
+        remove.disabled=busy || active() || s.session.role==='viewer';
+        detail.append(remove);
+      }
+    }
     openDialog(record.recipe_name || "식사", detail);
   }
 
@@ -3984,12 +3992,65 @@
     openDialog("가족 정보 수정", form);
   }
   function openMemberRemoval(member) {
-    const controls = node("div", undefined, "dialog-actions");
-    const action = button("삭제 확인", () => {}, "primary");
-    action.disabled = true;
-    controls.append(button("닫기", closeDialog), action);
-    openDialog("가족 구성원 삭제 확인", note(`${member.name} 구성원`),
-      connectionState("pending", "구성원 삭제 및 기존 기록 보존은 서버 연동 후 제공돼요."), controls);
+    if(window.KINI_DB_CONTRACT!=='lg_kini_v2'){
+      openDialog('가족 구성원 삭제',note('현재 연결에서는 구성원 삭제를 지원하지 않아요.'),button('닫기',closeDialog));return;
+    }
+    openPrivateDeletion('member',member.id,`${member.name} 구성원`);
+  }
+  async function openRestorationOffers() {
+    await run(async()=>{
+      const {offers}=await api.restorationOffers();
+      const content=node('div');
+      content.append(note('식사 삭제는 재고를 자동으로 되돌리지 않아요. 실제 차감된 항목 중 선택한 수량만 현재 재고에 더합니다.'));
+      if(!offers.length)content.append(note('처리할 재고 복구 알림이 없어요.'));
+      for(const offer of offers){
+        const group=node('section'),choices=[];
+        for(const item of offer.items){
+          const choice=checkbox(`${item.name} ${formatAmount(item.quantity,item.unit)}`);
+          choices.push([choice.input,{event_id:item.event_id,item_id:item.item_id}]);group.append(choice.wrap);
+        }
+        const restore=button('선택 항목 복구 확인',()=>run(async()=>{
+          await api.respondRestoration(offer.cooking_session_id,'restore',choices.filter(([input])=>input.checked).map(([,item])=>item));
+          closeDialog();familyMessage='선택한 차감 수량을 현재 재고에 더했습니다.';
+        }),'primary');
+        restore.disabled=true;
+        for(const [input] of choices)input.onchange=()=>{restore.disabled=!choices.some(([box])=>box.checked);};
+        const dismiss=button('현재 재고 유지·알림만 삭제',()=>run(async()=>{
+          await api.respondRestoration(offer.cooking_session_id,'dismiss');closeDialog();
+        }));
+        dismiss.disabled=false;group.append(restore,dismiss);
+        content.append(group);
+      }
+      const later=button('나중에 확인',closeDialog);later.disabled=false;
+      content.append(later);openDialog('선택 재고 복구',content);
+    });
+  }
+  async function openPrivateDeletion(kind,targetId,label,memberId) {
+    if(!api.previewDeletion) return;
+    await run(async()=>{
+      const preview=await api.previewDeletion(kind,targetId,memberId);
+      const content=node('div'),actions=node('div',undefined,'dialog-actions');
+      content.append(note(label),note(preview.notice));
+      const labels={members:'구성원',meals:'식사',personal_meals:'개인 식사',external_meals:'외식',
+        inventory_items:'재고',recommendations:'추천',cooking_sessions:'조리',operation_logs:'관련 이력',
+        conversation_sessions:'대화',conversation_turns:'대화 요청',conversation_messages:'대화 메시지',
+        ai_preference_analysis:'파생 분석',inventory_events:'재고 이력',external_meal_members:'외식 참여',fridges:'냉장고'};
+      for(const [key,count] of Object.entries(preview.counts))content.append(note(`${labels[key] || '연결 기록'} ${count}건`));
+      const agree=checkbox('삭제 범위를 확인했고 삭제에 동의합니다');
+      const password=kind==='account' ? field('현재 비밀번호',{type:'password'}):null;
+      if(password)content.append(password.wrap);
+      const submit=button('최종 삭제',()=>run(async()=>{
+        const result=await api.confirmDeletion(preview,password?.input.value);
+        await reminderVoice?.stop();reminderVoice=null;reminderVoiceOwner=null;
+        closeDialog();familyMessage='선택한 데이터를 삭제했습니다.';
+        if(result.kind!=='account' && current==='report')await reloadReports();
+      }),'primary');
+      submit.disabled=true;
+      agree.input.onchange=()=>{submit.disabled=!agree.input.checked;};
+      const cancel=button('취소',closeDialog);cancel.disabled=false;
+      actions.append(cancel,submit);content.append(agree.wrap,actions);
+      openDialog('삭제 범위 확인',content);
+    });
   }
   function profile(root) {
     const add = button("+ 구성원 추가", openMemberForm, "primary");
@@ -4066,6 +4127,7 @@
       const edit = button("정보 수정", () => openMemberEdit(member));
       edit.disabled = busy || active() || s.session.role === "viewer";
       const remove = button("삭제", () => openMemberRemoval(member));
+      remove.disabled=busy || active() || s.session.role==='viewer';
       edit.setAttribute("aria-label", `${member.name} 정보 수정`);
       remove.setAttribute("aria-label", `${member.name} 삭제`);
       actions.append(edit, remove);
@@ -4076,6 +4138,12 @@
     const options = node("details", undefined, "options");
     options.id = "profile-options";
     options.append(node("summary", "가구 계정 및 데이터 출처"));
+    if(window.KINI_DB_CONTRACT==='lg_kini_v2' && api.previewDeletion){
+      const removeAccount=button('가구 계정과 전체 데이터 삭제',()=>openPrivateDeletion('account',s.household.id,s.household.name));
+      removeAccount.disabled=busy || active() || s.session.role==='viewer';
+      options.append(removeAccount);
+      options.append(button('식사 삭제 후 재고 복구 알림',()=>openRestorationOffers()));
+    }
     options.open = profileOptionsOpen;
     options.addEventListener("toggle", () => {
       if (options.isConnected && options.open && s.data?.releases === undefined) run(() => api.refreshData());

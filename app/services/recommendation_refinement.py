@@ -34,6 +34,7 @@ class RefinementIntent(BaseModel):
     featured_ingredients: list[str] | None = Field(default=None, max_length=20)
     excluded_ingredients: list[str] | None = Field(default=None, max_length=20)
     nutrition_focus: list[FOCUS] | None = Field(default=None, max_length=4)
+    unhandled_clauses: list[Annotated[str, Field(min_length=1,max_length=160)]] = Field(default_factory=list,max_length=8)
 
 
 QUESTIONS = {
@@ -57,7 +58,7 @@ Time edits: time_change=set/shorten/lengthen/original, time_minutes=stated amoun
 Normalize clear phonetic number misspellings in time requests; propose the understood number for review. No numeric expression at all means clarify/time.
 Food removal means remove from required/featured AND add to excluded. Merely no longer requiring a food is different from excluding it.
 Only changed fields, lists replace preserving unmentioned entries. Main food: required+featured. Resolve ingredient references to exact Korean names already in current conditions or dialogue; never translate them into English. Stock only/no shopping: purchase_allowed=false. Nutrition codes: higher_protein,higher_fiber,lower_sodium,lower_carbohydrate.
-clarification: none,needs,ingredient,time,nutrition,unsupported. Allergies/profiles/participants cannot change. Do not infer nutrition targets from illness, age or body measurements. Unsupported taste/cuisine or other uneditable constraints require clarification; never silently drop a requested clause. Interpret utterances, but do not perform requests outside these editable fields."""
+clarification: none,needs,ingredient,time,nutrition,unsupported. Allergies/profiles/participants cannot change. Do not infer nutrition targets from illness, age or body measurements. Unsupported taste/cuisine or other uneditable constraints require clarification; never silently drop a requested clause. List every unsupported or unresolved part in unhandled_clauses; use [] only when the entire utterance is understood. A mixed supported+unsupported request must preserve current conditions and clarify the unresolved clause rather than apply a partial edit. Interpret utterances, but do not perform requests outside these editable fields."""
 
 
 def local_intent(text, conditions, prior_turns, context=None):
@@ -167,6 +168,20 @@ def fast_intent(text, base):
             'required_ingredients':list(dict.fromkeys([*base.get('required_ingredients',[]),food])),
             'featured_ingredients':list(dict.fromkeys([*base.get('featured_ingredients',[]),food]))}
     compact=re.sub(r'[\s.!?。]','',text)
+    # Entire relative commands only: a second clause must still be interpreted.
+    relative=re.fullmatch(r'(?:(?:조리|요리)?시간(?:은|을|는)?)?'
+        r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분(?:만|정도)?(?:더)?'
+        r'(줄여|줄여줘요?|줄여주세요|늘려|늘려줘요?|늘려주세요)',compact)
+    if relative:
+        minutes=minute_number(relative[1])
+        if minutes and 1<=minutes<=240:
+            return {'clarification':'none','time_change':'shorten' if relative[2].startswith('줄') else 'lengthen',
+                    'time_minutes':minutes}
+    if re.fullmatch(r'(?:맨처음|원래|처음)시간(?:으로|로)?(?:돌려줘요?|돌려주세요|해줘요?|해주세요)',compact):
+        return {'clarification':'none','time_change':'original'}
+    if re.fullmatch(r'(?:재료는)?(?:사지말고|구매하지말고)?(?:집에있는|보유한|있는)재료만(?:으로)?'
+            r'(?:추천해줘요?|추천해주세요|해줘요?|해주세요)?',compact):
+        return {'clarification':'none','purchase_allowed':False}
     if compact in {'별로야','다별로야','메뉴가마음에안들어','메뉴가맘에안들어','마음에안들어','맘에안들어'}:
         return {'clarification':'needs'}
     if re.fullmatch(r'(?:식이섬유|단백질|나트륨|탄수화물)(?:을|를|은|는)?'
@@ -292,7 +307,11 @@ def refine(conditions, text, *, prior_turns=(), prior_answers=(), source_conditi
             return {'status':'clarification_required','conditions':base,'changed_fields':[],
                 'question':'말씀하신 조건을 끝까지 확인하지 못했어요. 기존 변경안은 유지했어요. 바꿀 부분을 한 번 더 말씀해 주세요.'}
     intent=RefinementIntent.model_validate(parsed)
-    patch=intent.model_dump(exclude={'clarification','action','time_change','time_minutes'},exclude_none=True)
+    patch=intent.model_dump(exclude={'clarification','action','time_change','time_minutes','unhandled_clauses'},exclude_none=True)
+    if intent.unhandled_clauses:
+        if audit is not None: audit['reason_code']='unsupported'
+        return {'status':'clarification_required','conditions':base,'changed_fields':[],
+            'question':'말씀하신 조건 중 아직 확인하지 못한 부분이 있어요. 기존 조건은 유지했어요. 시간·재료·구매 허용·영양 조건으로 다시 알려 주세요.'}
     if intent.action=='change' and intent.time_change:
         minutes=intent.time_minutes
         current=base.get('cook_time_limit_minutes')

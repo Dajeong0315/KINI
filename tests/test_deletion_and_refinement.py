@@ -1,0 +1,64 @@
+from copy import deepcopy
+from uuid import uuid4
+import pytest
+
+from app.services.recommendation_refinement import refine,fast_intent
+from app.services import private_deletion as deletion
+
+
+def conditions(**changes):
+    return {'household_id':1,'participant_ids':[1],'meal_type':'dinner',
+            'cook_time_limit_minutes':30,**changes}
+
+
+@pytest.mark.parametrize('text,expected',[('5분만 더 줄여줘',25),('시간을 십 분 늘려주세요',40),
+                                         ('원래 시간으로 돌려줘',45)])
+def test_relative_and_original_times_are_proposals_without_model(text,expected):
+    result=refine(conditions(),text,source_conditions=conditions(cook_time_limit_minutes=45))
+    assert result['status']=='conditions_proposed'
+    assert result['conditions']['cook_time_limit_minutes']==expected
+    assert result.get('action')!='confirm'
+
+
+def test_mixed_command_never_drops_unknown_clause_in_fast_path():
+    assert fast_intent('5분 더 줄여줘 그리고 한식으로 해줘',conditions()) is None
+    before=conditions()
+    result=refine(before,'20분 이내에 한식으로',parser=lambda *_:{
+        'clarification':'none','cook_time_limit_minutes':20,'unhandled_clauses':['한식으로']})
+    assert result['status']=='clarification_required' and not result['changed_fields']
+    assert result['conditions']['cook_time_limit_minutes']==30
+    assert before==conditions()
+
+
+def test_relative_time_underflow_preserves_conditions():
+    result=refine(conditions(),'40분 줄여줘')
+    assert result['status']=='clarification_required'
+    assert result['conditions']['cook_time_limit_minutes']==30
+
+
+def test_no_shopping_keeps_other_conditions():
+    result=refine(conditions(required_ingredients=['두부'],purchase_allowed=True),'사지 말고 집에 있는 재료만으로 추천해줘')
+    assert result['conditions']['purchase_allowed'] is False
+    assert result['conditions']['required_ingredients']==['두부']
+
+
+def test_member_scrub_keeps_shared_ingredients_and_other_person():
+    member=str(uuid4());other=str(uuid4())
+    source={'participants':[member,other],'portions':[{'member_id':member,'name':'removed'},
+            {'member_id':other,'quantity':2}],'by_person':{member:{'value':1},other:{'value':2}},
+            'ingredients':[{'name':'두부','quantity':1,'unit':'모'}]}
+    before=deepcopy(source);result=deletion.scrub_member(source,member)
+    assert member not in str(result)
+    assert result['portions']==[{'member_id':other,'quantity':2}]
+    assert result['ingredients']==source['ingredients'] and source==before
+
+
+def test_privilege_preflight_requires_every_privilege_not_any():
+    checked=[]
+    class DB:
+        def execute(self,query,args):
+            checked.append(args[-1])
+            return type('Result',(),{'fetchone':lambda self:{'allowed':args[-1]=='SELECT'}})()
+    with pytest.raises(deletion.DeletionError) as error:
+        deletion.require_privilege(type('Repo',(),{'db':DB()})(),'meals','SELECT,DELETE')
+    assert error.value.status==503 and checked==['SELECT','DELETE']

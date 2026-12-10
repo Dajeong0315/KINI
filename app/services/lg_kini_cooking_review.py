@@ -359,6 +359,8 @@ def eat_review(repo, identifier, data):
     signature = digest(data)
     with repo.db:
         lock_account(repo)
+        from .private_deletion import assert_not_deleted
+        assert_not_deleted(repo,key,identifier)
         draft = session(repo, identifier)
         review = stored_review(draft)
         if review is None:

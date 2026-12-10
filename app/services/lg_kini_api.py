@@ -34,7 +34,9 @@ def meal_service_no_cache(response):
     if request.endpoint in {'lg_kini_v2.period_report', 'lg_kini_v2.meal_reminders',
                             'lg_kini_v2.meal_reminder_response', 'lg_kini_v2.reminder_voice_claim',
                             'lg_kini_v2.reminder_voice_result', 'lg_kini_v2.reminder_voice_transcribe',
-                            'lg_kini_v2.feature_consent_update'}:
+                            'lg_kini_v2.feature_consent_update', 'lg_kini_v2.deletion_preview',
+                            'lg_kini_v2.deletion_confirm','lg_kini_v2.restoration_offers',
+                            'lg_kini_v2.restoration_respond'}:
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Pragma'] = 'no-cache'
     return response
@@ -816,6 +818,8 @@ def meal_save(repo,account):
         # Serialize a household's writes using an existing account row. This
         # protects absent-slot inserts too, without adding a lock table.
         repo.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)).fetchone()
+        from .private_deletion import assert_not_deleted
+        assert_not_deleted(repo,key)
         replay=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND member_id=? AND save_request_key=?',(repo.account_id,mid,key)).fetchone()
         if replay:
             if replay['payload_hash']!=digest: return jsonify(error='같은 저장 키로 다른 식사를 저장할 수 없습니다.'),409
@@ -1327,3 +1331,4 @@ def meal_reminder_response(repo, account):
 
 
 from . import meal_reminder_voice_api  # noqa: E402,F401
+from . import private_deletion_api  # noqa: E402,F401

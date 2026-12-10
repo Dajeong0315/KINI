@@ -1483,6 +1483,42 @@
       logout,
       addMember,
       updateMember,
+      previewDeletion(kind, targetId, memberId) {
+        return request('/api/private-data/deletion-preview', {
+          kind, target_id:targetId, ...(memberId ? {member_id:memberId}:{}),
+        },true);
+      },
+      async confirmDeletion(preview, password) {
+        const result=await request('/api/private-data/delete',{
+          confirmation_token:preview.confirmation_token,confirmed:true,
+          ...(preview.kind==='account' ? {password}:{}),
+        },true);
+        if (result.deleted!==true || result.kind!==preview.kind || result.target_id!==preview.target_id)
+          throw new APIError('삭제 결과를 다시 확인해 주세요.',409);
+        if(result.kind==='account'){
+          clearSession();state.household={id:null,name:'',members:[]};state.selected=[];
+          state.outflows=null;state.ingredientNames={};state.dataErrors=[];owner=null;return result;
+        }
+        // Stop every outstanding pre-deletion response from restoring stale UI.
+        sessionEpoch++;reportEpoch++;conversationHistoryEpoch++;inventoryEpoch++;
+        invalidate();state.cooking=null;state.cookingDialogue=null;
+        state.history=state.nutritionReport=state.recordDetail=null;
+        state.reportsStatus='idle';state.reportsError='';state.receipts=[];
+        state.recentMeals={status:'idle',records:[]};state.conversationHistory=null;
+        if(result.kind==='member'){
+          state.household.members=state.household.members.filter(m=>m.id!==result.target_id);
+          state.selected=state.selected.filter(id=>id!==result.target_id);
+        }
+        return result;
+      },
+      restorationOffers() { return request('/api/inventory/restoration-offers',undefined,true); },
+      async respondRestoration(cookingId,action,items=[]) {
+        const value=await request(`/api/inventory/restoration-offers/${cookingId}`,{
+          action,items,confirmed:true,
+        },true);
+        sessionEpoch++;inventoryEpoch++;
+        state.inventory=null;state.inventoryStatus='idle';invalidate();return value;
+      },
       previewNutritionTargets(profile, signal) {
         return request(`/api/households/${state.household.id}/nutrition-targets/preview`, profile, true, "POST", { signal });
       },
