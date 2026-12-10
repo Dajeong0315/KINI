@@ -17,7 +17,10 @@
     <div class="app-shell" id="app-shell" data-device="{{ device_mode|default('auto') }}" data-db-layout="{{ db_layout|default('legacy') }}">
       <header class="topbar">
         <a class="wordmark" href="#home" data-view-link="home" aria-label="KINI 홈">
-          <img src="{{ url_for('static', filename='images/kini-logo.png') }}" alt="" width="1969" height="799" />
+          <picture>
+            <source srcset="{{ url_for('static', filename='images/kini-logo.webp') }}" type="image/webp" />
+            <img src="{{ url_for('static', filename='images/kini-logo.png') }}" alt="" width="1969" height="799" decoding="async" />
+          </picture>
         </a>
         <span class="tagline">우리 가족의 영양사</span>
         <div class="header-actions">

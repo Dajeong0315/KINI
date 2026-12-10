@@ -1,0 +1,54 @@
+"""Fingerprint and compress public assets; private/API responses stay no-store."""
+from functools import lru_cache
+import gzip
+import hashlib
+from pathlib import Path
+
+from flask import request
+
+
+def configure(app):
+    root = Path(app.static_folder).resolve()
+
+    @lru_cache(maxsize=128)
+    def fingerprint(filename):
+        path = (root / filename).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            return None
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+    @lru_cache(maxsize=16)
+    def compressed(filename, version):
+        return gzip.compress((root / filename).read_bytes(), compresslevel=5, mtime=0)
+
+    @app.url_defaults
+    def version_asset(endpoint, values):
+        if endpoint == 'static' and 'filename' in values:
+            version = fingerprint(values['filename'])
+            if version:
+                values.setdefault('v', version)
+
+    def deliver(response):
+        if request.endpoint != 'static' or response.status_code not in (200, 304):
+            return response
+        filename = (request.view_args or {}).get('filename', '')
+        version = fingerprint(filename)
+        if not version:
+            return response
+        response.headers['Cache-Control'] = ('public, max-age=31536000, immutable'
+            if request.args.get('v') == version else 'public, max-age=0, must-revalidate')
+        if filename.endswith(('.js', '.css')):
+            response.vary.add('Accept-Encoding')
+            if (response.status_code == 200 and request.method == 'GET'
+                    and request.accept_encodings['gzip'] > 0
+                    and not response.headers.get('Content-Encoding')
+                    and not response.headers.get('Content-Range')):
+                payload = compressed(filename, version)
+                if len(payload) < (response.content_length or 0):
+                    response.direct_passthrough = False
+                    response.set_data(payload)
+                    response.headers['Content-Encoding'] = 'gzip'
+                    # send_file's ETag describes the uncompressed representation.
+                    response.headers.pop('ETag', None)
+        return response
+    return deliver

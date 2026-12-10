@@ -174,6 +174,7 @@ class LangChainRanker:
         import httpx
         from openai import APITimeoutError,APIConnectionError,APIStatusError
         from .call_budget import reserve
+        from .http_transport import ranking_transport
 
         model = model or os.environ['OPENAI_RECOMMENDATION_MODEL']
         if model not in {'gpt-6-luna','gpt-6.2-sol'}:
@@ -190,7 +191,7 @@ class LangChainRanker:
         if len(estimate) + 1024 > 24000: raise OpenAIClientError('Ranking context is too large')
         started = time.monotonic()
         try:
-            with httpx.Client(trust_env=False, timeout=timeout_seconds) as http:
+            with ranking_transport(timeout_seconds) as http:
                 llm = ChatOpenAI(model=model, api_key=os.environ['OPENAI_API_KEY'],
                     base_url='https://api.openai.com/v1', use_responses_api=True,
                     timeout=timeout_seconds, max_retries=0, max_tokens=max_output_tokens, reasoning={'effort': 'low' if model=='gpt-6.2-sol' else 'none'},

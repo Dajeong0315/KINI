@@ -612,12 +612,14 @@ def period():
 def meal_records(repo,account):
     from .lg_kini_catalog_meals import external_records
     from .lg_kini_reporting import hydrate
+    from .lg_kini_cooking_review import preload_legacy_estimates
 
     start,end=period(); mid=request.args.get('member_id')
-    if mid: repo.members([mid])
     limit=min(100,max(1,int(request.args.get('limit',20)))); offset=max(0,int(request.args.get('offset',0)))
-    people={p['id']:p for p in repo.members()}
-    rows=[hydrate(repo,r,people) for r in reversed(repo.meals(str(start),str(end),[mid] if mid else None))
+    people={p['id']:p for p in repo.members([mid] if mid else None)}
+    stored = list(repo.meals(str(start),str(end),[mid] if mid else None))
+    preload_legacy_estimates(repo, stored)
+    rows=[hydrate(repo,r,people) for r in reversed(stored)
           if r['status']=='confirmed']
     rows.extend(external_records(repo.db,repo.account_id,start,end,member_id=mid))
     rows.sort(key=lambda row: (row['meal_date'],row['eaten_at']),reverse=True)
@@ -1069,10 +1071,13 @@ def cooking_dialogue(repo,account,session_id):
 def ingredient_search(repo,account):
     query=request.args.get('q','').strip()
     if not 0<len(query)<=150: raise ValueError()
-    rows=[{'id':r['id'],'ingredient_id':r['id'],'canonical_name':r['name'],'category':r['category'],
-           'image_url':r.get('image_url')}
-        for r in repo.ingredients().values() if query.casefold() in r['name'].casefold()]
-    return jsonify(ingredients=rows[:30])
+    # Search metadata in SQL: never transfer the entire nutrition/details
+    # catalog to find thirty labels. Escape LIKE metacharacters as literals.
+    pattern = '%' + query.replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%'
+    rows = repo.db.execute('''SELECT id,name,category,image_url FROM public.ingredients
+        WHERE lower(name) LIKE lower(?) ESCAPE '!' ORDER BY id LIMIT 30''', (pattern,))
+    return jsonify(ingredients=[{'id':r['id'],'ingredient_id':r['id'],
+        'canonical_name':r['name'],'category':r['category'],'image_url':r['image_url']} for r in rows])
 
 
 @api.post('/api/inventory/normalize')

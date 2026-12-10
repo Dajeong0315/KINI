@@ -281,7 +281,7 @@ class Repository:
     def inventory(self, *, ingredient_catalog=None):
         if ingredient_catalog is None:
             ingredient_catalog = {row['id']: dict(row) for row in self.db.execute('''
-                SELECT * FROM public.ingredients WHERE id IN (
+                SELECT id,name,category,details,storage_type,image_url FROM public.ingredients WHERE id IN (
                     SELECT ingredient_id FROM kini_private.inventory_items
                     WHERE account_id=? AND quantity>0
                 )
@@ -313,9 +313,12 @@ class Repository:
         return stock
 
     def meals(self, start, end, member_ids=None):
-        rows = self.db.execute('''SELECT * FROM kini_private.meals WHERE account_id=?
-            AND meal_date>=? AND meal_date<=? ORDER BY meal_date,id''', (self.account_id,start,end))
         wanted = {uid(i) for i in member_ids} if member_ids is not None else None
+        if wanted == set(): return []
+        clause = ' AND member_id IN (' + ','.join('?' for _ in wanted) + ')' if wanted else ''
+        rows = self.db.execute('''SELECT * FROM kini_private.meals WHERE account_id=?
+            AND meal_date>=? AND meal_date<=?''' + clause + ' ORDER BY meal_date,id',
+            (self.account_id,start,end, *(sorted(wanted) if wanted else ())))
         result = []
         for raw in rows:
             row = dict(raw); row['id'],row['member_id'] = uid(row['id']),uid(row['member_id'])

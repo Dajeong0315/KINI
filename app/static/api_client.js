@@ -132,7 +132,14 @@
       if (state.cooking?.status === "active")
         throw new APIError("진행 중인 조리를 먼저 완료해 주세요.");
     }
+    function invalidateReports() {
+      reportEpoch++;
+      state.history = state.nutritionReport = state.recordDetail = null;
+      state.reportsStatus = "idle";
+      state.reportsError = "";
+    }
     function invalidate() {
+      invalidateReports();
       clearPreCooking();
       state.recommendationConversation = null;
       mealPlanEpoch++;
@@ -1259,8 +1266,7 @@
               throw new APIError('다른 식사 완료 요청을 먼저 확인해 주세요.',409);
             state.cooking = current;
             cookingMealSubmission = null;
-            state.history = state.nutritionReport = state.recordDetail = null;
-            state.reportsStatus = 'idle'; state.recentMeals = {status:'idle',records:[]};
+            invalidateReports(); state.recentMeals = {status:'idle',records:[]};
             return {status:'saved',record_ids:current.cooking_review.meal_record_ids};
           }
         }
@@ -1269,8 +1275,7 @@
         state.cooking.status = 'completed';
         state.cooking.meal_record_id = result.record_ids[0];
         state.cooking.cooking_review.meal_record_ids = result.record_ids;
-        state.history = state.nutritionReport = state.recordDetail = null;
-        state.reportsStatus = 'idle'; state.recentMeals = {status:'idle',records:[]};
+        invalidateReports(); state.recentMeals = {status:'idle',records:[]};
         cookingMealSubmission = null;
         return result;
       } catch (error) {
@@ -1413,8 +1418,7 @@
       submittedMeal = null;
       state.inventory = null;
       state.inventoryStatus = "idle";
-      state.history = state.nutritionReport = state.recordDetail = null;
-      state.reportsStatus = "idle";
+      invalidateReports();
       state.recentMeals = { status: "idle", records: [] };
       // A new recommendation must supply a fresh inventory snapshot after completion.
       if (state.result) state.result.inventory_snapshot = [];

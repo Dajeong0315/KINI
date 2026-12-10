@@ -114,12 +114,14 @@ def test_openai_writer_without_key_is_config_error(monkeypatch, tmp_path):
     assert info['status'] == 'disabled' and info['error'] == 'config'
 
 
-def test_openai_request_shape(monkeypatch, tmp_path):
+@pytest.mark.parametrize('model,effort', [('gpt-5.4-mini','low'),('gpt-6-luna','none'),('gpt-6.2-sol','low')])
+def test_openai_request_shape(monkeypatch, tmp_path, model, effort):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv('OPENAI_API_KEY', 'sk-test')
     monkeypatch.delenv('OPENAI_REPORT_MODEL', raising=False)
     monkeypatch.delenv('OPENAI_MEAL_ANALYSIS_MODEL', raising=False)
     monkeypatch.delenv('OPENAI_REPORT_REASONING_EFFORT', raising=False)
+    monkeypatch.setenv('OPENAI_REPORT_MODEL', model)
     seen = {}
     answer = {'headline': '요약', 'summary': '좋아요.', 'nutrient_guidance': [], 'meal_tips': [], 'closing': '응원해요.'}
 
@@ -140,6 +142,6 @@ def test_openai_request_shape(monkeypatch, tmp_path):
     body = seen['body']
     assert info['status'] == 'completed' and text['headline'] == '요약'
     assert seen['timeout'] == 15.0                               # USER-32 상한
-    assert body['store'] is False and body['model'] == 'gpt-5.4-mini' and body['reasoning'] == {'effort': 'low'}
+    assert body['store'] is False and body['model'] == model and body['reasoning'] == {'effort': effort}
     assert body['text']['format']['strict'] is True
     assert '홍길순' not in json.dumps(body, ensure_ascii=False)

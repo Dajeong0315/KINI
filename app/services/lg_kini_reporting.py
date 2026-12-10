@@ -1,7 +1,7 @@
 """Presentation of v2 per-profile meal snapshots; missing is never zero."""
 from datetime import timedelta
 from .lg_kini_catalog_meals import external_records, measured_records
-from .lg_kini_cooking_review import legacy_recipe_estimate
+from .lg_kini_cooking_review import legacy_recipe_estimate, preload_legacy_estimates
 from .lg_kini_repository import obj,number,uid,meal_nutrition,WEEK_NUTRIENTS
 from .meal_reporting import _sum
 from .nutrition_targets import profile_goals
@@ -79,7 +79,9 @@ def recorded_comparison(regular, outside, member_id, goals):
 def report(repo,start,end,member_id=None):
     people=repo.members([member_id] if member_id else None)
     lookup={p['id']:p for p in people}
-    rows=[hydrate(repo,r,lookup) for r in repo.meals(str(start),str(end),list(lookup))]
+    stored = list(repo.meals(str(start),str(end),list(lookup)))
+    preload_legacy_estimates(repo, stored)
+    rows=[hydrate(repo,r,lookup) for r in stored]
     outside=external_records(repo.db,repo.account_id,start,end,member_id=member_id)
     scoped_outside=measured_records(outside,member_id)
     members=[]

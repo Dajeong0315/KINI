@@ -25,6 +25,10 @@ class Database:
         for schema in ('kini_private','public','sources'):
             self.connection.execute(f"ATTACH DATABASE ':memory:' AS {schema}")
     def execute(self,sql,params=()):
+        # Preserve old six-field fixtures while modelling the deployed image
+        # metadata column used by projected inventory/search queries.
+        sql = sql.replace('INSERT INTO public.ingredients VALUES',
+            'INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES')
         return self.connection.execute(sql.replace('::jsonb','').replace(' FOR UPDATE',''),tuple(str(p) if isinstance(p,UUID) else p for p in params))
     def set_lg_scope(self, *, account_id=None, login_name=None):
         self.scope = (account_id, login_name)
@@ -57,7 +61,7 @@ def db(monkeypatch):
         current_step INTEGER DEFAULT 1,started_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,completed_at TEXT);
       CREATE TABLE kini_private.inventory_events(id TEXT PRIMARY KEY,account_id TEXT,request_key TEXT,payload_hash TEXT,event_type TEXT,
         source TEXT,status TEXT,items TEXT,cooking_session_id TEXT,applied_at TEXT,UNIQUE(account_id,request_key));
-      CREATE TABLE public.ingredients(id TEXT PRIMARY KEY,name TEXT,category TEXT,nutrition TEXT,details TEXT,storage_type TEXT);
+      CREATE TABLE public.ingredients(id TEXT PRIMARY KEY,name TEXT,category TEXT,nutrition TEXT,details TEXT,storage_type TEXT,image_url TEXT);
       CREATE TABLE public.recipes(id TEXT PRIMARY KEY,release_id TEXT,external_id TEXT,name TEXT,category TEXT,
         nutrition TEXT,ingredients TEXT,cooking TEXT,servings REAL,estimated_cook_time_minutes INTEGER,
         cooking_steps TEXT,ingredients_text TEXT,image_url TEXT);
@@ -330,6 +334,18 @@ def test_real_ranking_removes_consumed_catalog_selector_before_privacy_check(db,
     assert all('inventory_recipe_external_id' not in frame and 'recipe:beans' not in frame for frame in frames)
 
 
+def test_ingredient_search_projects_metadata_and_treats_wildcards_literally(http, db):
+    client, headers = http
+    for i, name in enumerate(('콩100%', '콩1000', '콩_가루', '콩!가루')):
+        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+            (f'search:{i}', name, 'protein', '{}', '{}', 'ambient'))
+    for query, expected in (('100%', ['콩100%']), ('_', ['콩_가루']), ('!', ['콩!가루'])):
+        response = client.get('/api/ingredients/search', query_string={'q': query}, headers=headers)
+        assert response.status_code == 200
+        assert [r['canonical_name'] for r in response.json['ingredients']] == expected
+        assert set(response.json['ingredients'][0]) == {'id','ingredient_id','canonical_name','category','image_url'}
+
+
 def test_grams_and_storage_group_are_independent_of_storage_location(db):
     repo=Repository(db,ACCOUNT); item_id=str(uuid4())
     db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,weight_info,received_at,expires_on) VALUES (?,?,?,?,?,?,?,?,?)',
@@ -522,7 +538,6 @@ def test_dialogue_consent_is_account_scoped_and_reversible(http,db,monkeypatch):
 def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
     client, headers = http
     url = '/static/images/ingredients/bean.webp'
-    db.execute('ALTER TABLE public.ingredients ADD COLUMN image_url TEXT')
     db.execute('UPDATE public.ingredients SET image_url=? WHERE id=?', (url, 'ingredient:bean'))
     lot = str(uuid4())
     db.execute(
