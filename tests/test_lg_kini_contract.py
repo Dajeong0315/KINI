@@ -40,6 +40,8 @@ class Database:
 @pytest.fixture
 def db(monkeypatch):
     monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
+    # Existing fixtures explicitly model the legacy catalog.
+    monkeypatch.setenv('KINI_RECIPE_SOURCE','mfds_recipe')
     monkeypatch.setenv('KINI_SESSION_SECRET','synthetic-test-secret-at-least-32-characters')
     db=Database()
     db.connection.executescript('''
@@ -565,9 +567,13 @@ def test_household_settings_save_and_restore_without_replacing_other_settings(ht
     assert json.loads(row['settings']) == {**existing, 'household_setup': updated.json}
 
 
-def test_manre_demo_flow_reads_a_shortlist_and_requires_cooking_confirmation(http, db, monkeypatch, tmp_path):
+@pytest.mark.parametrize('explicit_source', [True, False])
+def test_manre_demo_flow_reads_a_shortlist_and_requires_cooking_confirmation(http, db, monkeypatch, tmp_path, explicit_source):
     client, headers = http
-    monkeypatch.setenv('KINI_RECIPE_SOURCE', '10000recipe')
+    if explicit_source:
+        monkeypatch.setenv('KINI_RECIPE_SOURCE', '10000recipe')
+    else:
+        monkeypatch.delenv('KINI_RECIPE_SOURCE')
     monkeypatch.setenv('KINI_PUBLIC_EVIDENCE_CACHE_FILE', str(tmp_path / 'public-evidence.sqlite3'))
     recipe_id = '10000recipe:900001'
     release = str(uuid4())
@@ -634,6 +640,34 @@ def test_manre_demo_flow_reads_a_shortlist_and_requires_cooking_confirmation(htt
     assert started.status_code == 201, started.json
     assert started.json['recipe_ref']['source'] == '10000recipe'
     assert started.json['recipe_ref']['release_id'] == release
+
+
+@pytest.mark.parametrize('catalog_state', ['published', 'missing_release', 'empty'])
+def test_manre_readiness_checks_public_release_without_private_account(db, monkeypatch, catalog_state):
+    from types import SimpleNamespace
+    from app import b_runtime
+    from app.services import recommendation_repository
+
+    monkeypatch.delenv('KINI_RECIPE_SOURCE')
+    monkeypatch.setenv('KINI_B_MEAL_FEEDBACK_ENABLED', '0')
+    monkeypatch.setattr(b_runtime, 'settings', lambda: ('rules-only', 'postgres', 15))
+    monkeypatch.setattr(b_runtime.logging, 'disable', lambda level: None)
+    monkeypatch.setattr(recommendation_repository, 'connect', lambda: db)
+    for table in ('registry', 'releases', 'active_data_releases'):
+        column = 'code' if table == 'registry' else 'source_code'
+        db.execute(f"UPDATE sources.{table} SET {column}='10000recipe' WHERE {column}='mfds_recipe'")
+    if catalog_state == 'missing_release':
+        db.execute('DELETE FROM sources.active_data_releases')
+    elif catalog_state == 'empty':
+        db.execute('DELETE FROM public.recipes')
+    sent = []
+    b_runtime.child(SimpleNamespace(send=sent.append, close=lambda: None), 'ready', None)
+    body, status = sent[0]
+    assert status == (200 if catalog_state == 'published' else 503)
+    if catalog_state == 'published':
+        assert body['status'] == 'ready'
+    else:
+        assert body['ai_error_code'] == 'recipe_catalog_unavailable'
 
 
 def test_recipe_portion_predictions_reach_api_without_changing_nutrition(http,db):
