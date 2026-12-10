@@ -425,6 +425,21 @@ test("a report response from a previous session never populates the next family"
   assert.equal(api.state.nutritionReport,null);
 });
 
+test('a slow report cannot restore nutrition calculated before a profile edit', async () => {
+  const pending = [];
+  const {api} = client(path => identity(path) || (path.includes('/members/')
+    ? response({id:3,name:'updated profile'})
+    : new Promise(resolve => pending.push(resolve))));
+  await api.login('synthetic','synthetic-password',1);
+  const report = api.loadReports();
+  await api.updateMember(3,{weight_kg:70});
+  pending[0](response({household_id:1,records:[]}));
+  pending[1](response({household_id:1,nutrition_totals:{energy_kcal:500}}));
+  await assert.rejects(() => report,{status:409});
+  assert.equal(api.state.nutritionReport,null);
+  assert.equal(api.state.reportsStatus,'idle');
+});
+
 test("lost save response is resolved by GET without another completion write", async () => {
   let writes=0;
   const {api,calls}=client(path=>{

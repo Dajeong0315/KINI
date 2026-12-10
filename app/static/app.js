@@ -326,10 +326,10 @@
     window.scrollTo({ top: 0 });
     if (!s.session || busy) return;
     if (next !== "profile" && initialDataSession !== s.session) {
-      run(loadSignedInData);
+      loadViewData(loadSignedInData);
       return;
     }
-    if (next === "inventory" && s.inventoryStatus !== "loading") run(() => api.inventory());
+    if (next === "inventory" && s.inventoryStatus !== "loading") loadViewData(() => api.inventory());
     if (next === "home") loadHomeData();
     if (next === "report") refreshNutritionReport();
   }
@@ -2956,9 +2956,24 @@
     (canSave ? form.querySelector("button") : close).focus();
   }
   function refreshNutritionReport() {
-    return run(() => {
-      return reloadReports();
-    });
+    if (s.reportsStatus === "loading") return;
+    return loadViewData(() => reloadReports());
+  }
+  let viewLoadEpoch = 0;
+  async function loadViewData(action) {
+    const session = s.session, view = current, ticket = ++viewLoadEpoch;
+    try {
+      const pending = action();
+      render();
+      await pending;
+    } catch (error) {
+      if (s.session === session && current === view && ticket === viewLoadEpoch) {
+        errorMessage = error.message;
+        errorStatus = error.status || 0;
+      }
+    } finally {
+      if (!busy) render();
+    }
   }
   function intakeTrack(amount, maximum, minimum = null) {
     const track = node("span", undefined, "nutrition-track");
@@ -3611,7 +3626,7 @@
     filter.setAttribute("role", "group");
     filter.setAttribute("aria-label", "영양 현황 대상");
     for (const [key, label] of [["all", "우리 가족"], ...s.household.members.map(member => [member.id, member.name])]) {
-      const choice = button(label, () => run(() => { reportMember = key; return reloadReports(); }), "filter");
+      const choice = button(label, () => loadViewData(() => { reportMember = key; return reloadReports(); }), "filter");
       choice.setAttribute("aria-pressed", String(reportMember === key));
       filter.append(choice);
     }
@@ -3666,14 +3681,14 @@
     const period = node("div", undefined, "button-row report-period");
     period.setAttribute("aria-label", "영양 조회 기간");
     for (const [key, label] of [["today", "오늘"], ["week", "최근 7일"]]) {
-      const choice = button(label, () => run(() => { reportPeriod = key; return reloadReports(); }), "filter");
+      const choice = button(label, () => loadViewData(() => { reportPeriod = key; return reloadReports(); }), "filter");
       choice.setAttribute("aria-pressed", String(reportPeriod === key));
       period.append(choice);
     }
     root.append(period);
     if (s.reportsStatus === "error") {
       root.append(connectionState("error", s.reportsError || "저장된 기록을 조회하지 못했습니다. 기록이 없다는 뜻은 아닙니다."));
-      root.append(button("조회 재시도", () => run(() => reloadReports())));
+      root.append(button("조회 재시도", () => loadViewData(() => reloadReports())));
       return;
     }
     if (!s.nutritionReport || !s.history) {
@@ -3755,8 +3770,8 @@
   }
   function appendHistoryPages(root, history) {
     const pages = node("div", undefined, "button-row");
-    if (history.offset > 0) pages.append(button("이전 기록", () => run(() => reloadReports(Math.max(0, history.offset - 20)))));
-    if (history.has_more) pages.append(button("다음 기록", () => run(() => reloadReports(history.offset + 20))));
+    if (history.offset > 0) pages.append(button("이전 기록", () => loadViewData(() => reloadReports(Math.max(0, history.offset - 20)))));
+    if (history.has_more) pages.append(button("다음 기록", () => loadViewData(() => reloadReports(history.offset + 20))));
     root.append(pages);
   }
   const activityLevels = {

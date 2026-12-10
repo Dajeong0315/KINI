@@ -1,5 +1,18 @@
 # API 서버 배포·점검·복구
 
+## OPS-PERF-1210 · 조회 재사용 후보 적용
+
+상위 ENV-PERF-1210, NFR-001·003·007. 대상: B LG_KINI API. 관리: 전다정(통합/배포), 김재웅(DB), 이원준(기기). 확인 2026-12-10은 로컬 합성 코드 검사이며 운영 재검증 날짜가 아니다. 운영은 아직 변경하지 않았다. 이번 개선 후보는 main `49bb32f` 기반이다. 기존 운영 release와 차이가 있으므로 이 브랜치 전체를 바로 운영으로 전환하지 말고, 운영 보류 중인 다른 변경과 구분해 검토한다.
+
+1. **준비:** 기존 release/current·보호 설정·unit·복구본을 보존하고 새 후보에 변경을 반영한다. DB/기존 SQLite 파일을 초기화하지 않는다. 새 의존성·DB DDL은 없다. 기존 DB 보류 조건은 그대로 따른다.
+2. **실행:** 격리 후보에서 `KINI_PERSISTENT_READS=1`을 지정한다. 조회 자식 내부만 DB 소켓을 재사용하며, 별도 `KINI_DB_REUSE=1`은 지속 대화 프로세스에도 적용할 수 있다. Gunicorn 1 worker/8 threads와 공유 AI gate를 유지한다. 시작 hook에서 공개 SELECT 1로 조회 자식 2개를 준비한다. 준비 실패 시 첫 요청에 재시도하므로 콜드 시간도 별도 확인한다. 실제 unit의 메모리·TasksMax·최대 동시 요청과 DB 세션 한도를 검사한다. 자원/세션 여유가 없으면 플래그를 0으로 유지한다.
+3. **성공 확인:** 동일 계정으로 재고·식사·영양·기간 보고서 GET을 반복해 콜드/반복 조회를 구분한다. 다른 가구/무효 토큰 401·403과 no-store, 프로필 수정 후 새 값 조회, 기한 초과 종료/재생성, AI 실행 중 조회를 검수한다. 한국의 실제 Wi-Fi/모바일 환경에서 조작→화면 표시를 작업별 30회 측정하고 p95를 NFR-001 기준과 비교한다. AI·보고서는 DB 준비/개인정보 검사/외부 호출/렌더링을 구분해 측정한다. 유료 호출은 기존 동의·예산을 따른다. 운영 측정 결과는 [확인 필요].
+4. **실패 대응:** 후보에서 오류·가구 혼합·메모리 증가를 발견하면 전환하지 않는다. 활성화 이후에는 `KINI_PERSISTENT_READS=0`, `KINI_DB_REUSE=0`과 서비스 재시작으로 기존 dispatcher/연결 정책으로 복구한다. 파일/환경 전체 복구가 필요하면 보존한 release/current·설정을 사용한다. 실패 요청을 자동 재전송하지 않는다. 공개 파일 캐시는 내용 해시가 바뀌면 교체되며 API/HTML에는 적용하지 않는다.
+
+**OPS-PERF-LIVE-1210** — 상위 KPI-PERF-LIVE-1210. 기존 운영 `26044a9`는 유지하고 `/var/tmp/kini-perf-candidate-1210`·loopback 5103의 별도 후보를 사용했다. 후보는 psycopg 연결을 서버 강제 read-only로 설정해 업무 DB 쓰기를 차단했다. 후보는 약 191MiB/Tasks 6, 실제 DB 소켓 재사용·rollback 뒤 가구 범위 제거를 확인했다. 운영 전환/current·보호 설정·DB DDL·모델/tier·동의 활성화는 하지 않았다. 모델 속도 검사는 합성 데이터와 기존 승인 예산을 사용했다. 측정 중 DB 신규 연결의 일시 timeout이 있었고 이후 로그인 회복을 확인했다. 사용자가 DB 이관·정리 중임을 확인했으므로 빈 레시피/404를 성능 성공으로 계산하지 않는다. 후보/터널은 검증 후 종료하며 운영 전환 승인을 의미하지 않는다. 재현은 `scripts/benchmark_service_latency.py`의 http/profile/dependencies/dialogue 모드와 `scripts/benchmark_browser_latency.py`를 따른다.
+
+사람이 결정해야 할 것: **[먼저 결정] 조회 재사용 운영 활성화 여부**. 커밋·push는 AGENTS의 변경 요약 확인 후 진행한다. 검증 근거는 [69번](../docs/03_실행가이드/69_시연_및_검수.md#kpi-perf-1210--응답-속도-개선의-합성-검증)을 따른다.
+
 **OPS-MEAL-STAGE-1210 · main 통합·배포 후보 검사 완료, 운영 전환 보류** — 상위 DEPLOY-MEAL-COMPLETE-1210, ENV-MEAL-COMPLETE-01. PR #187/main `4eec6fd`에 잔여 기능을 통합했다. `/opt/kini-b/releases/main-20261210-4eec6fd` 후보·보호 설정/SQLite 복구본·복구 dry-run을 준비하고, 외부망과 운영 자격 증명을 제외한 서버 Python492 passed/31 skipped·JS125 passed, 5102 후보의 ready/인증/정적7파일을 확인했다. 사용자가 신규 DB 변경을 명시 보류해 컬럼·권한·정책·신규 플래그·재계산 예약·운영 current는 변경하지 않았다. 실제 운영은 `main-20261210-26044a9`, active/NRestarts=0이다. 기존 승인 시연 가구 업무 데이터·SQLite3개·보호 설정·보관 예약 해시가 동일하다. 실행 근거와 후속 조건은 [작업 기록](../docs/team-logs/2026-12-10/전다정.md#log-meal-stage-1210--main-통합과-운영-후보-검사)을 따른다. DB 보류 해제와 검토된 식품/중량 연결 목록 확인 전 이 후보를 운영으로 전환하지 않는다.
 
 **KPI-MEAL-DEPLOY-1210-01 · 식사 알림·기간 보고서 운영 활성화(2026-12-10)** — 상위 API-MEAL-CONNECT-03~06, API-MEAL-RECALC-01. PR #185/main `7461e746e3adcc853d88f02305df6c783ad61cf7`을 `/opt/kini-b/releases/main-20261210-7461e74`로 배포했다. `lg_kini_meal_reminders` 정책은 기존 제한 `kini_app`의 자기 가구·reminder/meal_record_reminder 행에만 적용했다. 보고서·웹 알림 활성화 및 기존 공유 시연 가구 1곳의 1분 평가 timer를 설치했다. 선제 음성·OS push·보고서 외부 AI는 활성화하지 않았다. 적격 legacy 영양 재계산은 보호 스냅샷 후 실행했으나 대상 0건이었다. 서버 합성 Python473/31생략·JS120, 운영 TLS/인증·가구격리·정적6파일·보고서8건·알림4건 및 중복 방지를 확인했다. 복구 기준은 `/var/backups/kini-b/main-20261210-7461e74/rollback_features.py`(기본 dry-run, 명시 `--apply`에서만 코드·추가 설정/예약 복구)다. DB 행·정책·사용 원장은 자동 되돌리지 않는다. 자세한 준비·범위·실패 이력은 [12월 10일 배포 기록](../docs/team-logs/2026-12-10/전다정.md#log-meal-deploy-1210-01--운영-배포와-기능-활성화)을 따른다. 아래 배포 기록은 각 작성 시점의 이력이다.

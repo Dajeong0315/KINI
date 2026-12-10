@@ -85,6 +85,34 @@ def request_recommend(page):
     page.locator('body[aria-busy=false]').wait_for()
 
 
+@pytest.mark.parametrize('view,path', [
+    ('inventory', '**/api/data/inventory'),
+    ('report', '**/api/reports/nutrition?**'),
+])
+def test_slow_view_read_does_not_lock_navigation(live, browser_page, view, path):
+    from playwright.sync_api import expect
+    base, _ = live
+    page = browser_page
+    page.goto(base + '/mobile')
+    sign_in(page)
+    # Let the home inventory read finish before holding the next read open.
+    expect(page.locator('[data-view-link=profile]:visible')).to_be_enabled()
+    pending = []
+    page.route(path, lambda route: pending.append(route))
+    with page.expect_request(lambda request: '/api/' in request.url and
+                             ('inventory' in request.url if view == 'inventory' else '/reports/nutrition?' in request.url)):
+        page.locator(f'[data-view-link={view}]:visible').click()
+    expect(page.locator('body')).to_have_attribute('aria-busy', 'false')
+    profile = page.locator('[data-view-link=profile]:visible')
+    expect(profile).to_be_enabled()
+    profile.click()
+    expect(page).to_have_url(base + '/mobile#profile')
+    # The pending request must not pull the user back to the old screen.
+    for route in pending:
+        route.abort()
+    expect(page).to_have_url(base + '/mobile#profile')
+
+
 def test_thinq_demo_menu_opens_kini_login_even_with_existing_session(live, browser_page):
     from playwright.sync_api import expect
 

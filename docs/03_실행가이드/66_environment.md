@@ -1,5 +1,13 @@
 # 공통 환경 설정
 
+## ENV-PERF-1210 · 조회 프로세스 재사용 후보
+
+상위 NFR-001·003·005·007. 관리: 통합 전다정/DB 김재웅/화면 이원준. 확인 2026-12-10, 운영 환경의 별도 후보 검증이며 운영 활성화 확인일은 아니다. `KINI_PERSISTENT_READS=1`은 B의 LG_KINI 조회 allowlist에만 앱 프로세스 2개를 재사용한다. 기본 미설정/0은 기존 일회용 프로세스다. 세션 복원·가구·재고·카탈로그·식재료 검색·자료 상태·식사 기록·영양 집계·주간/월간 GET을 포함한다. POST AI/저장·음성과 완료 상태를 동기화할 수 있는 알림 GET은 기존 dispatcher를 유지한다. Gunicorn 시작 때 SELECT 1로 앱/연결을 준비하며, 준비 실패 시 다음 요청에 재생성한다. 대기열 시간도 원래 기한에 포함하며 기한 초과 프로세스는 종료한다.
+
+인증·auth_version·가구 RLS·보고서 동의는 매번 재검사한다. 조회 자식은 DB 소켓 재사용을 명시 활성화한다. 별도 `KINI_DB_REUSE=1`은 다른 지속 프로세스에도 스레드별 유휴 소켓 1개를 허용하며 기본은 off다. 반환 전에 rollback으로 미커밋 작업·로컬 가구/로그인 범위·트랜잭션 잠금을 없애고 매 요청 새 어댑터를 만든다. 깨진 소켓/설정 변경/반환 실패는 폐기한다. 개인 응답·쿠키·개인정보 검사 승인은 캐시하지 않는다. LangChain HTTP 연결도 스레드/프로세스별 재사용하고 요청별 키·시간 제한·예산·store=false·추적 비활성은 유지한다. DB URL/스키마/권한/모델/tier/요금 한도는 바꾸지 않는다. 보고서의 기존 Luna/Sol은 추천 클라이언트와 같은 none/low 추론 강도를 명시하며 다른 모델의 기존 설정은 유지한다.
+
+공개 JS/CSS는 gzip, 내용 해시 URL만 장기 캐시한다. 변경된 파일은 새 해시를 받아 갱신되며 API/HTML은 no-store다. 로고는 원본 PNG와 RGBA 픽셀이 같은 무손실 WebP와 PNG fallback을 사용한다. 준비/복구는 [배포 기준](../../deploy/README.md#ops-perf-1210--조회-재사용-후보-적용)을 따른다. 사람이 결정해야 할 것: **[먼저 결정] DB 이관 완료 후 실제 레시피 재검수와 운영 활성화 여부**. 69번의 실제 서버/PC 소표본 측정과 한국 Wi-Fi·LTE·5G별 p95 합격 판정은 구분한다.
+
 **ENV-MEAL-POLICY-1210** — 상위 105번 DEC-MEAL-POLICY-1210. 음성 알림·보고서 AI 동의는 accounts.settings.feature_consents의 별도 항목으로 각 1년간 저장하며 `PUT /api/account/feature-consents/voice_reminders` 또는 `/report_ai`의 `{granted:boolean}`으로 설정/철회한다. household 응답의 feature_consents에는 유효 여부·expires_at·갱신 필요를 반환한다. 동의는 서비스 설정이고 브라우저 마이크 권한·재생 잠금 해제는 기기 권한이다. 기기별 끄기만 비식별 localStorage 값으로 보존하며 동의 기록은 브라우저 저장소에 보관하지 않는다. 정기 영양 보완은 04:00 KST·최근 90일로 확정했다. 실제 서버 플래그·예약 설치 여부는 코드 결정과 구분한다.
 
 **ENV-MEAL-COMPLETE-1210** — 상위 105번 ENV-MEAL-COMPLETE-01. 잔여 기능 후보에서 `KINI_PERIOD_REPORT_AI_ENABLED=1`은 별도 보고서 동의 후 기존 예산·모델을 사용하는 AI 해설을 허용하고, `KINI_REMINDER_VOICE_ENABLED=1`은 저장된 이용 동의와 브라우저 권한을 갖춘 음성 식사 알림을 허용한다. 기본값은 모두 off다. `OPENAI_REPORT_MODEL`은 기존 요금표에 있는 모델이어야 하며 미설정이면 `OPENAI_RECOMMENDATION_MODEL`을 따른다. 실제 키·검토 식품 연결 JSON·가구 allowlist는 Git 밖 보호 경로에 둔다. 신규 RLS·컬럼·예약 및 실제 활성 상태는 [확인 필요]. 준비·실행·성공/실패 조건은 [105번](105_식사알림_보고서_연결_검수.md#2026-12-10-잔여-기능-구현-후보)을 따른다.
