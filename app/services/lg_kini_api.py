@@ -1079,10 +1079,20 @@ def normalize(repo,account):
 @scoped
 def ingredient_nutrition(repo,account):
     from .lg_kini_repository import nutrients
-    iid=request.args.get('ingredient_id'); name=request.args.get('food_name')
-    rows=[r for r in repo.ingredients().values() if r['id']==iid] if iid else [r for r in repo.ingredients().values() if r['name']==name]
-    if len(rows)!=1: return jsonify(error='표준 식재료 하나를 선택해 주세요.'),404
-    row=rows[0]; facts,basis,unit=nutrients(row['nutrition'])
+    ingredient_id = request.args.get('ingredient_id')
+    if ingredient_id:
+        rows = repo.db.execute(
+            'SELECT id, name, nutrition FROM public.ingredients WHERE id = ?', (ingredient_id,),
+        ).fetchall()
+    else:
+        rows = repo.db.execute(
+            'SELECT id, name, nutrition FROM public.ingredients WHERE name = ? LIMIT 2',
+            (request.args.get('food_name'),),
+        ).fetchall()
+    if len(rows) != 1:
+        return jsonify(error='표준 식재료 하나를 선택해 주세요.'), 404
+    row = rows[0]
+    facts, basis, unit = nutrients(row['nutrition'])
     return jsonify(ingredient_id=row['id'],food_name=row['name'],**facts,serving_size=f'{basis:g} {unit}' if basis else '기준 미확인',
         source='DB 식재료 영양',match_note='현재 DB의 해당 식재료와 기준량을 조회했습니다. 개별 제품 영양은 확인이 필요합니다.')
 
