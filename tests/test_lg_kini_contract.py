@@ -161,12 +161,14 @@ def test_purchase_lg_counts_events_once_per_ingredient_and_ranks(db, purchase_to
     from app.services.purchase_suggestions import lg_suggestions
     bean1, bean2 = purchase_lot(db), purchase_lot(db)
     db.execute("INSERT INTO public.ingredients VALUES ('ingredient:egg','달걀','protein','{}','{}','ambient')")
+    db.execute("UPDATE public.ingredients SET image_url='/static/images/ingredients/egg.webp' WHERE id='ingredient:egg'")
     egg = purchase_lot(db, 'ingredient:egg')
     purchase_event(db, [bean1, bean2])  # Two lots, one use; no ingredient_id in the journal.
     purchase_event(db, [bean1], kind='cooking', at='2030-01-29T12:00:00+09:00')
     purchase_event(db, [egg])
     result = lg_suggestions(Repository(db, ACCOUNT))
     assert [(item['name'], item['use_count']) for item in result['items']] == [('콩', 2), ('달걀', 1)]
+    assert [item['thumbnail_url'] for item in result['items']] == [None, '/static/images/ingredient-thumbnails/egg.webp']
     assert result['automatic_ordering'] is False
     assert all(item['current_quantity_g'] == 0 and item['suggested_purchase_quantity_g'] is None for item in result['items'])
     assert result['start_date'] == '2030-01-01' and result['end_date'] == '2030-01-30'

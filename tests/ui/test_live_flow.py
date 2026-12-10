@@ -102,10 +102,14 @@ def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_p
     with page.expect_response(lambda r: '/api/purchase-suggestions' in r.url) as result:
         check.click()
     assert result.value.status == 200
-    row = panel.locator('article').filter(has_text=name)
+    row = panel.locator('.purchase-suggestion-item').filter(has_text=name)
     expect(row).to_contain_text('최근 30일 사용 1회')
-    expect(row).to_contain_text('등록 잔량 0g')
-    expect(panel).to_contain_text('외부 구매 연결·주문·결제는 제공하지 않습니다.')
+    expect(row).to_contain_text('최근 사용')
+    expect(row).not_to_contain_text('등록 잔량')
+    criteria = panel.locator('.purchase-suggestion-criteria')
+    expect(criteria).not_to_have_attribute('open', '')
+    criteria.locator('summary').click()
+    expect(criteria.get_by_text('외부 구매 연결·주문·결제는 제공하지 않습니다.', exact=False)).to_be_visible()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     with closing(open_db()) as db:
         event = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_in', detected_label=name))

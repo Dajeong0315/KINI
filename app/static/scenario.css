@@ -876,9 +876,26 @@
 .external-meal-amount .scenario-field { flex: 1 1 11rem; }
 .external-meal-nutrition [hidden] { display: none; }
 
-.purchase-suggestion-item {
-  padding-block: 12px;
-  border-top: 1px solid var(--line, #e3e5ec);
-  overflow-wrap: anywhere;
+.purchase-suggestion-summary {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
 }
-.purchase-suggestion-item h3 { margin: 0 0 6px; }
+.purchase-suggestion-list { list-style: none; padding: 0; }
+.purchase-suggestion-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+}
+.purchase-suggestion-item > .inventory-thumbnail { flex: 0 0 48px; width: 48px; }
+.purchase-suggestion-details { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.purchase-suggestion-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.purchase-suggestion-heading h3 { margin: 0; }
+.purchase-suggestion-heading .badge { color: var(--accent-text); background: var(--selected); }
+.purchase-suggestion-details > .data-note { margin-top: 2px; font-size: .82rem; }
+.purchase-suggestion-criteria > summary { color: var(--accent-text); font-size: .86rem; }
+.purchase-suggestion-criteria > .data-note { margin-top: 6px; }

@@ -745,17 +745,32 @@
 
     const purchases = panel(grid, "KINI 맞춤 구매 제안");
     purchases.classList.add("purchase-suggestions");
-    purchases.append(note("최근 30일 동안 자주 사용한 재료 중 다 떨어진 식재료를 제안해요."),
+    purchases.append(note("최근 30일 자주 사용한 재료 중 다 떨어진 재료예요."),
       button("구매 제안 확인", () => run(() => api.purchaseSuggestions())));
     if (s.purchases) {
-      purchases.append(note(`${s.purchases.start_date} ~ ${s.purchases.end_date} · 자주 사용한 재료순, 같으면 최근 사용순 · 최대 20개`));
-      purchases.append(note(s.purchases.notice));
-      if (!s.purchases.items.length) purchases.append(connectionState("empty", "최근 30일 사용 기록이 있고 다 떨어진 재료가 없어요. 잔량이 있거나 수량이 미확인인 재료는 제외해요."));
-      for (const item of s.purchases.items) {
-        const suggestion = node("article", undefined, "purchase-suggestion-item");
-        suggestion.append(node("h3", formatIngredientName(item.name)), note(`최근 30일 사용 ${item.use_count}회 · 최근 사용 ${item.last_used_at.slice(0, 10)} · 등록 잔량 ${item.current_quantity_g}g`), note(item.reason));
-        purchases.append(suggestion);
+      if (!s.purchases.items.length) {
+        purchases.append(connectionState("empty", "최근 30일 사용 기록이 있고 다 떨어진 재료가 없어요."));
+      } else {
+        const summary = node('div', undefined, 'purchase-suggestion-summary');
+        summary.append(node('strong', `${s.purchases.items.length}개 재료`), note('사용 횟수순'));
+        const items = node('ul', undefined, 'purchase-suggestion-list');
+        for (const item of s.purchases.items) {
+          const suggestion = node('li', undefined, 'purchase-suggestion-item');
+          const details = node('div', undefined, 'purchase-suggestion-details');
+          const heading = node('div', undefined, 'purchase-suggestion-heading');
+          heading.append(node('h3', formatIngredientName(item.name)), badge(`최근 30일 사용 ${item.use_count}회`));
+          details.append(heading, note(`최근 사용 ${item.last_used_at.slice(5, 10).replace('-', '.')}`));
+          suggestion.append(ingredientThumbnail(item.thumbnail_url, 48), details);
+          items.append(suggestion);
+        }
+        purchases.append(summary, items);
       }
+      const criteria = node('details', undefined, 'purchase-suggestion-criteria');
+      criteria.append(node('summary', '집계 기준 및 이용 안내'),
+        note(`${s.purchases.start_date} ~ ${s.purchases.end_date} · 사용 횟수순, 같으면 최근 사용순 · 최대 20개`),
+        note('등록 재고가 모두 소진된 재료를 제안해요. 잔량이 있거나 수량을 확인하지 못한 재료는 제외해요.'),
+        note(s.purchases.notice));
+      purchases.append(criteria);
     }
     recentMeals(root);
   }
@@ -2689,25 +2704,29 @@
     return inventoryCategoryLabels.get(category) ?? category;
   }
   function isIngredientImage(value) {
-    return typeof value === "string" && /^\/static\/images\/ingredients\/[a-z0-9]+(?:-[a-z0-9]+)*\.webp$/.test(value);
+    return typeof value === "string" && /^\/static\/images\/(?:ingredients|ingredient-thumbnails)\/[a-z0-9]+(?:-[a-z0-9]+)*\.webp$/.test(value);
+  }
+  function ingredientThumbnail(url, size = 80) {
+    const thumbnail = node("span", undefined, "inventory-thumbnail");
+    thumbnail.setAttribute("aria-hidden", "true");
+    thumbnail.append(node("span", undefined, "ui-icon icon-inventory"));
+    if (isIngredientImage(url)) {
+      const photo = node("img", undefined, "inventory-item-photo");
+      photo.alt = "";
+      photo.loading = "lazy";
+      photo.decoding = "async";
+      photo.width = photo.height = size;
+      photo.addEventListener("error", () => photo.remove(), { once: true });
+      photo.src = url;
+      thumbnail.append(photo);
+    }
+    return thumbnail;
   }
   function inventoryCard(item) {
     const entry = node("li");
     const card = button(undefined, () => openInventoryDetail(item), "inventory-card");
-    const thumbnail = node("span", undefined, "inventory-thumbnail");
     card.setAttribute("aria-haspopup", "dialog");
-    thumbnail.setAttribute("aria-hidden", "true");
-    thumbnail.append(node("span", undefined, "ui-icon icon-inventory"));
-    if (isIngredientImage(item.image_url)) {
-      const photo = node("img", undefined, "inventory-item-photo");
-      photo.alt = "";
-      photo.loading = "lazy";
-      photo.width = photo.height = 80;
-      photo.addEventListener("error", () => photo.remove(), { once: true });
-      photo.src = item.image_url;
-      thumbnail.append(photo);
-    }
-    card.append(thumbnail, node("strong", item.displayName), badge(item.storage?.label || "보관일 미확인"));
+    card.append(ingredientThumbnail(item.image_url), node("strong", item.displayName), badge(item.storage?.label || "보관일 미확인"));
     entry.append(card);
     return entry;
   }

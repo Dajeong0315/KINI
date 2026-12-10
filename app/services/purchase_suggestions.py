@@ -53,6 +53,7 @@ def lg_suggestions(repo):
     Journal lines may omit ingredient_id: resolve them through the owned lot,
     never through a display name or a lot belonging to another account.
     """
+    from .ingredient_images import ingredient_thumbnail_url
     from .lg_kini_repository import obj, number
 
     today = kst_today()
@@ -93,10 +94,11 @@ def lg_suggestions(repo):
         for ingredient_id in seen:
             counts[ingredient_id] += 1
             last[ingredient_id] = max(last.get(ingredient_id, at), at)
-    catalog = repo.ingredients(ids=sorted(counts), include_images=False)
+    catalog = repo.ingredients(ids=sorted(counts))
     ordered = sorted((key for key in counts if key in catalog),
                      key=lambda key: (-counts[key], -last[key].timestamp(), key))[:20]
     items = [{'ingredient_id': key, 'name': catalog[key]['name'], 'use_count': counts[key],
+              'thumbnail_url': ingredient_thumbnail_url(catalog[key].get('image_url')),
               'last_used_at': last[key].astimezone(KST).isoformat(), 'current_quantity_g': 0,
               'suggested_purchase_quantity_g': None,
               'reason': f'최근 30일 {counts[key]}회 사용한 재료이며, 현재 등록된 모든 재고가 소진됐어요.'}
