@@ -5,7 +5,7 @@ import re
 from flask import jsonify, request
 
 from .lg_kini_api import api, scoped
-from .lg_kini_repository import number, nutrients
+from .lg_kini_repository import number, nutrients, recipe_ingredient_ids
 from .lg_kini_recommendations import verified_grams, fiber_from_ingredients
 from .meal_reporting import kst_today
 
@@ -94,8 +94,10 @@ def readiness(repo, account):
     ids = request.args.getlist('recipe_id')
     if len(ids) > 20 or len(set(ids)) != len(ids):
         raise ValueError()
-    ingredients = repo.ingredients(include_images=False)
-    stock, recipes = repo.inventory(ingredient_catalog=ingredients), repo.recipes(ids=ids)
+    recipes = repo.recipes(ids=ids)
+    ingredient_ids = recipe_ingredient_ids(recipes).union(repo.inventory_ingredient_ids())
+    ingredients = repo.ingredients(include_images=False, ids=sorted(ingredient_ids))
+    stock = repo.inventory(ingredient_catalog=ingredients)
     wanted = set(ids)
     selected = [r for r in recipes if r['id'] in wanted] if ids else []
     if len(selected) != len(wanted):

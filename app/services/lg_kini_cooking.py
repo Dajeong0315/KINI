@@ -580,7 +580,7 @@ def complete(repo,identifier,data):
     return {'record_id':sorted(record_ids)[0],'record_ids':sorted(record_ids),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
 
 
-def dialogue_context(repo,draft,*,ingredient_catalog=None):
+def dialogue_context(repo,draft):
     from .family_meals import known_food_conflict
     from .lg_kini_repository import PUBLIC_RECIPE_SOURCES
     source=obj(draft.get('recipe_ref')).get('source')
@@ -591,11 +591,14 @@ def dialogue_context(repo,draft,*,ingredient_catalog=None):
     lines = cooking_ingredient_lines(draft)
     ingredients=[{'ingredient_id':i['ingredient_id'],'name':i['name'],'aliases':[i['name']]} for i in lines if i.get('ingredient_id') and i.get('name')]
     units={i['ingredient_id']:[] for i in ingredients}
-    if ingredient_catalog is None:
-        ingredient_catalog = repo.ingredients(include_images=False)
-    for item in repo.inventory(ingredient_catalog=ingredient_catalog):
-        if item.get('ingredient_id') in units and item['unit'] in {'개','모','통','봉','팩','장','알','송이','줄기','쪽'}:
-            units[item['ingredient_id']].append(item['unit'])
+    if units:
+        marks = ','.join('?' for _ in units)
+        rows = repo.db.execute(f'''SELECT ingredient_id,unit FROM kini_private.inventory_items
+            WHERE account_id=? AND quantity>0 AND ingredient_id IN ({marks}) ORDER BY id''',
+            (repo.account_id, *units))
+        for item in rows:
+            if item['unit'] in {'개','모','통','봉','팩','장','알','송이','줄기','쪽'}:
+                units[item['ingredient_id']].append(item['unit'])
     blocked=[i['ingredient_id'] for i in ingredients if any(known_food_conflict(repo.db,p,[i['name']],i['ingredient_id']) or p['constraints'] for p in people)]
     scale=draft['planned_servings']/r['servings'] if r['servings'] else None
     expected={i['ingredient_id']:(i['quantity_g']*scale if i['quantity_g'] is not None else None)
