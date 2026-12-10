@@ -10,8 +10,13 @@ class OllamaPrivacyInspector:
     def __init__(self, timeout=5.0):
         self.timeout = timeout
         self.model = os.environ['OLLAMA_MODEL']
-        # Deliberately not configurable to a remote host or environment proxy.
-        self.url = 'http://127.0.0.1:11434'
+        self.mode = os.getenv('KINI_PRIVACY_INSPECTOR_MODE', 'shared')
+        if self.mode not in {'shared', 'isolated'}:
+            raise ValueError('invalid privacy inspector mode')
+        # Both endpoints are fixed loopback addresses. Never use a remote host,
+        # a caller-supplied URL, or shared-service fallback after isolation fails.
+        self.url = 'http://127.0.0.1:' + ('11435' if self.mode == 'isolated' else '11434')
+        self.requires_request_prime = self.mode == 'shared'
         self._ready=False
         self._policy_primed=False
         # This CPU-only inspector needs at most two available logical CPUs.
@@ -67,6 +72,10 @@ class OllamaPrivacyInspector:
         self._policy_primed=True
 
     def inspect(self, payload):
+        if isinstance(payload,dict) and 'inspection_schema' in payload:
+            from .private_ranking import valid_inspection_frame
+            if not valid_inspection_frame(payload):
+                return False
         with requests.Session() as session:
             session.trust_env = False
             self.ensure_ready(session)

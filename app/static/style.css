@@ -239,8 +239,10 @@ details[open] > summary { margin-bottom: 8px; }
   transform: translateY(-7px);
   box-shadow: 0 0 0 4px var(--paper), 0 8px 17px #3d49b34a;
 }
+.nav-voice[aria-pressed="true"] { background: var(--accent-text); color: var(--paper); }
 .nav-voice:disabled { background: var(--accent); color: var(--paper); border-color: transparent; }
 .voice-nav-reply {
+  pointer-events: none;
   position: absolute;
   z-index: 1;
   inset-block-end: calc(100% + 17px);
@@ -256,7 +258,7 @@ details[open] > summary { margin-bottom: 8px; }
   box-shadow: 0 8px 25px #29334e27;
 }
 .voice-nav-reply strong { color: var(--accent-text); font-size: .83rem; }
-.voice-nav-reply p { max-height: min(28dvh, 170px); overflow-y: auto; overscroll-behavior: contain; }
+.voice-nav-reply p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 .voice-nav-reply::after {
   content: "";
   position: absolute;

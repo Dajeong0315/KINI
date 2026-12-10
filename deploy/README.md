@@ -1,5 +1,18 @@
 # API 서버 배포·점검·복구
 
+## OPS-AI-ISOLATION-1210 · 검사 전용 컨텍스트 후보
+
+상위 ENV-AI-ISOLATION-1210, AI-PREFILL-NEXT-1210, NFR-002·003·007. 대상은 기존 B 서버의 로컬 개인정보 검사이며 담당은 통합/배포 전다정·서버 연동 김재웅이다. 확인 2026-12-10은 별도 후보 검증이며 운영 활성화 확인 날짜가 아니다. 앱/기존 Ollama의 current·환경·모델·DB 권한은 바꾸지 않는다.
+
+1. **준비:** 기존 서비스/환경/current를 보존한다. `/usr/local/bin/ollama`, 전용 OS 사용자 `ollama`, 기존 `/usr/share/ollama/.ollama/models`와 승인 모델 파일의 존재/읽기 권한을 확인한다. 주소/경로를 추측해 설치하거나 모델을 자동 다운로드하지 않는다. localhost11435가 비어 있는지, 기존 모델 digest·context2048·가용 메모리와 GPU/CPU 배치를 확인한다. 별도 프로세스가 약 2.5GiB를 추가 사용할 수 있다. `systemd-analyze verify deploy/api/kini-privacy-inspector.service`로 단위 문법을 확인한다.
+2. **후보 실행:** `kini-privacy-inspector.service`는 기존 모델 파일을 read-only 공유하고 11435에만 바인딩한다. localhost 외 IP를 차단하고 cloud 기능을 끄며 로그를 보관하지 않는다. MemoryHigh/Max3GiB·Tasks128이다. 검증에는 임시 `kini-privacy-isolation-check-1210` unit을 사용하고 기존 Ollama unit은 재시작하지 않는다. 앱은 별도 후보 환경에서만 `KINI_PRIVACY_INSPECTOR_MODE=isolated`를 지정한다. 선택 drop-in `deploy/api/kini-privacy-inspector.conf`는 전용 service의 공개 모델 로딩·정책 준비를 완료하고 실제 readiness가 성공한 후에만 검토/설치한다. 콜드 로딩은 15초를 넘을 수 있으며 미준비 상태에서 앱을 전환하면 기존 시작 gate가 실패한다. 사용자 검사 timeout은 늘리지 않는다. 이 문서가 자동 설치 승인은 아니다.
+3. **성공 확인:** 준비 전후 모델 digest·context·GPU/CPU 배치가 같고 11435가 loopback에만 열리는지 검사한다. `scripts/benchmark_isolated_inspector.py --root <검토 소스> --samples 30 --failure-check`는 합성 입력을 매번 바꾸고 다른 기능의 11434 호출을 끼워 넣어 두 경로를 비교한다. 유효 입력의 전체 모델 검사/샘플별 동일 프레임 hash, 입력별 중앙값·p95·최댓값·실패율·메모리/OOM을 함께 확인한다. 미지정 필드·잘못된 타입/구간과 금지 정보는 규칙·스키마/모델 중 어느 단계에서 막혔는지 구분한다. `--failure-check`는 고정 이름의 검증 unit만 pause/resume/restart하므로 운영 unit명으로 바꿔 실행하지 않는다. 실제 레시피 추천 종단과 한국 실기 지연은 DB 이관 완료 후 재검수한다.
+4. **실패 대응:** 전용 경로가 중지/지연되면 해당 요청은 오류/보류로 끝나며 검사 생략·shared 자동 fallback·외부 전송을 하지 않는다. 후보에서 더 느림·차단 누락·OOM·기존 서비스 영향이 확인되면 전환하지 않는다. 복구는 앱의 mode를 shared로 되돌리고 해당 앱을 재시작해 기존 경로를 명시 복원한 뒤 전용 service를 정지한다. 기존 Ollama·모델·DB·예산 원장은 변경하지 않는다. 검증용 unit은 끝나면 정지하고 RuntimeDirectory의 임시 키/상태는 systemd가 제거한다.
+
+사람이 결정해야 할 것: **[먼저 결정] 실제 데이터 재검수 뒤 운영 opt-in 여부와 추가 메모리 허용**. 실측·검사 품질 및 기존 모델 단독 판정의 한계는 [69번](../docs/03_실행가이드/69_시연_및_검수.md)을 따른다.
+
+**OPS-AI-CAPACITY-1210 · 운영 판정(2026-12-10)** — 상위 KPI-AI-CAPACITY-1210. 현재 약7.59GiB/스왑0 서버에서 전용 검사와 기존AI 동시 합성8건·health/live240회는 통과했지만, 최저 가용약1.41GiB와 후보3GiB 상한 도달이 관측됐다. 기존AI 과거 최고4.77GiB까지 겹치는 여유는 확인되지 않아 **상시 운영 opt-in은 보류 권장**이다. 시험의1GiB 잔여 보호는 임시 관측 스크립트에만 있고 이unit의 호스트 보호 기능이 아니다. 추가 자원 예산 또는 상주 구조 개선과 실제 기능/동시·장시간/재시작 검수 후 전환을 결정한다. 임시unit은 정지했고 운영shared/current·기존서비스·DB는 유지했다. 수치와 한계는 [69번의 자원 검수](../docs/03_실행가이드/69_시연_및_검수.md#kpi-ai-capacity-1210--서버-메모리와-운영-적용-판정)를 따른다.
+
 ## OPS-PERF-1210 · 조회 재사용 후보 적용
 
 > 아래 후보·승인 대기 설명은 최초 측정 시점의 이력이다. 2026-12-10 사용자가 PR #193 검토 후 main 병합·운영 배포를 승인했다. 최신 배포 결과는 후속 운영 기록을 따른다.
@@ -420,3 +433,6 @@ sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
 
 
 **API-DEPLOY-MEAL-CONNECT-20261209** — 상위 105번 ENV-MEAL-CONNECT-01·DEC-MEAL-CONNECT-04. 알림/기간 보고서 후보는 [105번](../docs/03_실행가이드/105_식사알림_보고서_연결_검수.md)을 따른다. meal_reminder_access.candidate.sql은 자동 migration이 아니고 operation_logs의 가구/category/event_name 제한 정책 추가만 제안한다. unit/timer .example은 기본 dry-run이며 설치/enable하지 않았다. 운영 RLS 적용·보호 환경·시험 가구·예약 활성화는 별도 검토 대상이다. 비활성화→timer 중지→이전 code release 복구→필요 시 해당 정책만 rollback하며 업무 행/예산 원장은 되돌리지 않는다. 영양 재계산도 기본 dry-run이다. 대화 저장·보관은 기존 03:00 KST/Persistent=false 합의를 유지하되 DB/전용 신원/감시/백업 삭제 인수 전 활성화하지 않는다. 이번 작업에서 운영 접속/업무 쓰기/권한 변경을 수행하지 않았다.
+
+
+**OPS-BOTTOM-VOICE-1210** — 상위 SCR-BOTTOM-VOICE-1210, KPI-BOTTOM-VOICE-1210. 하단 음성 연결은 기존 app.js/cooking_review.js와 CSS의 코드 변경이며 신규 서버 플래그·API·DB 정책·모델·동의·예약을 요구하지 않는다. 배포 시 정적 내용 해시와 캐시 교체, HTTPS 로그인 후 시작/중지 상태·화면 이탈 정리를 확인한다. 기존 보호 설정·DB/SQLite 원장·권한·영양 보완 제외 범위를 유지한다. 오류 시 이전 release/current로 복구하며 운영 동의나 업무 기록을 되돌리지 않는다. 로컬 합성 검수와 실제 기기 검수 범위는 [69번](../docs/03_실행가이드/69_시연_및_검수.md#kpi-bottom-voice-1210--하단-음성-시작중지-검수)에서 구분한다. 실제 운영 배포 결과는 후속 증거를 따른다.
