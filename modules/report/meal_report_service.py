@@ -208,6 +208,8 @@ def build_reports(kind: str, source, account_id: str, member_id: str | None = No
     for row in members:
         analysis = analyze_member(row, [m for m in meals if _day(m) >= period.start], period, policy=policy,
                                   history=[m for m in meals if _day(m) < period.start])
+        if hasattr(source,'supplement_analysis'):
+            source.supplement_analysis(analysis,meals,policy)
         payload = (report_ai.weekly_payload if kind == 'weekly' else report_ai.monthly_payload)(analysis)
         ai_text, ai_info = report_ai.run(writer, kind, payload)
         sections = (weekly_sections if kind == 'weekly' else monthly_sections)(analysis, ai_text)

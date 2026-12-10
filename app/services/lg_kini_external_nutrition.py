@@ -6,7 +6,7 @@ from .lg_kini_repository import nutrients
 from .meal_reporting import NUTRIENTS
 
 
-METRICS = (*NUTRIENTS, "fiber_g")
+METRICS = (*NUTRIENTS, "sugar_g", "fiber_g")
 FOOD_SOURCES = ("mfds_food_csv", "mfds_nutrition")
 MENU_ALIASES = {"돈까스": "돈가스", "자장면": "짜장면"}
 FOOD_ROWS = """

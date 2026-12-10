@@ -257,8 +257,9 @@ class OpenAIReportWriter:
     """OpenAI Responses API. 키·모델은 호출 시점에 환경변수·.env에서 읽는다. 요청 저장(store)은 끈다."""
     name = 'openai'
 
-    def __init__(self, timeout_seconds: float = TIMEOUT_SECONDS):
+    def __init__(self, timeout_seconds: float = TIMEOUT_SECONDS, before_send=None):
         self.timeout_seconds = min(float(timeout_seconds), TIMEOUT_SECONDS)
+        self.before_send = before_send
 
     @property
     def model(self) -> str:
@@ -279,7 +280,10 @@ class OpenAIReportWriter:
         # 추론 모델(gpt-5·o 계열)만 reasoning을 받는다. 다른 모델에 보내면 400으로 거절된다.
         if effort in ('none', 'minimal', 'low', 'medium', 'high') and model.startswith(('gpt-5', 'o1', 'o3', 'o4')):
             body['reasoning'] = {'effort': effort}
-        req = request.Request('https://api.openai.com/v1/responses', data=json.dumps(body).encode('utf-8'),
+        wire = json.dumps(body).encode('utf-8')
+        if self.before_send:
+            self.before_send(len(wire),MAX_OUTPUT_TOKENS,model)
+        req = request.Request('https://api.openai.com/v1/responses', data=wire,
                               headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
                               method='POST')
         try:
