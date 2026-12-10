@@ -572,6 +572,8 @@ def create_app():
     @app.after_request
     def no_cache(response):
         response.headers['Cache-Control'] = 'no-store'
+        if request.path == '/api/fridges/latest-photos':
+            response.headers['Pragma'] = 'no-cache'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         return deliver_static(response)
 

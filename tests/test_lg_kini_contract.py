@@ -15,6 +15,35 @@ from app.services.recommendation_refinement import refine, pending_base
 ACCOUNT=str(uuid4()); OTHER=str(uuid4()); PERSON=str(uuid4()); RELEASE=str(uuid4())
 
 
+def test_fridge_photos_are_scoped_and_never_cache_links(http, db, monkeypatch):
+    from app.services import fridge_photos
+    fridge, other_fridge = str(uuid4()), str(uuid4())
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_photo TEXT)')
+    photo = lambda fid: json.dumps({'bucket':'fridge-photos', 'path':f'{fid}/capture-1.jpg',
+        'capture_id':'capture-1', 'captured_at':'2026-12-10T07:30:00+00:00'})
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', (fridge, ACCOUNT, photo(fridge)))
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', (other_fridge, OTHER, photo(other_fridge)))
+    signed = []
+    monkeypatch.setattr(fridge_photos, 'sign_photo', lambda path: signed.append(path) or 'https://synthetic.invalid/signed')
+    client, headers = http
+    path = '/api/fridges/latest-photos'
+    assert client.get(path).status_code == 401
+    assert client.get(path + '?household_id=' + OTHER, headers=headers).status_code == 403
+    assert client.get(path + '?path=other/photo.jpg', headers=headers).status_code == 400
+    assert signed == []
+    response = client.get(path, headers=headers)
+    assert response.status_code == 200
+    assert response.headers['Cache-Control'] == 'no-store'
+    assert response.json['photos'][0]['fridge_id'] == fridge
+    assert response.json['photos'][0]['expires_in'] == 120
+    assert signed == [f'{fridge}/capture-1.jpg']
+    db.execute('UPDATE kini_private.fridges SET latest_photo=NULL WHERE account_id=?', (ACCOUNT,))
+    assert client.get(path, headers=headers).json == {'photos':[]}
+    db.execute('UPDATE kini_private.fridges SET latest_photo=? WHERE account_id=?', (photo(other_fridge), ACCOUNT))
+    assert client.get(path, headers=headers).status_code == 503
+    assert len(signed) == 1
+
+
 class Database:
     """SQLite SQL syntax shim, not a replacement for live PostgreSQL checks."""
     def __init__(self):

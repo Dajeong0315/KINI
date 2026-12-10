@@ -74,6 +74,17 @@ test('LG reports fetch history and nutrition once and discard a late bundle afte
   assert.equal(api.state.history,null);
 });
 
+test('fridge photos use the authenticated same-origin endpoint without client paths', async () => {
+  const {api,calls}=client(path => identity(path) || response({photos:[]}));
+  await api.login('synthetic','synthetic-password',1);
+  assert.equal((await api.latestFridgePhotos()).photos.length,0);
+  const call=calls.at(-1);
+  assert.equal(call.path,'/api/fridges/latest-photos');
+  assert.equal(call.headers.Authorization,'Bearer synthetic-token');
+  assert.equal(call.cache,'no-store');
+  assert.equal(call.body,undefined);
+});
+
 test('cooking review and meal completion are separate and lost review recovers by GET', async () => {
   let saved, reviewWrites=0, mealWrites=0;
   const {api,calls}=client((path,options)=>{

@@ -1617,6 +1617,9 @@
       prepareOutflows,
       confirmOutflows,
       inventory,
+      latestFridgePhotos() {
+        return request('/api/fridges/latest-photos', undefined, true);
+      },
       async removeInventoryItem(itemId) {
         unlocked();
         await request(`/api/data/inventory/items/${encodeURIComponent(itemId)}`, undefined, true, "DELETE");

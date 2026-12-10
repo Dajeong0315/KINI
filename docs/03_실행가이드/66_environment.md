@@ -294,3 +294,12 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 ## ENV-MEAL-PROD-1210 · 식사 서비스 활성 설정
 
 상위 API-MEAL-CONNECT-03~06, API-MEAL-RECALC-01. 관리 역할: 통합/배포 전다정, DB 김재웅. 확인일 2026-12-10, 실제 B 서버 프로세스·운영 HTTPS·예약 실행 범위. main `7461e74`의 운영 설정은 root 전용 `/etc/kini-b/meal-services.env`와 `96-meal-services.conf`로 분리한다. 기존 runtime.env·DB 자격 증명·AI 모델/예산은 유지한다. `KINI_MEAL_REMINDERS_ENABLED=1`, `KINI_PERIOD_REPORTS_ENABLED=1`, `KINI_REMINDER_DRAFT_POLICY=hold`, `KINI_REMINDER_PRESENTATION=individual`, `KINI_REMINDER_AFTER_HOURS=hide`다. 예약 allowlist는 `/etc/kini-b/meal-reminders.accounts`의 기존 공유 시연 가구 1곳이며 root:kini-b 0640이다. 다른 가구 추가는 명시적으로 목록을 관리한다. 준비·실행·성공 확인·실패 복구는 [deploy/README.md](../../deploy/README.md)의 KPI-MEAL-DEPLOY-1210-01을 따른다. 영양 재계산에는 활성 플래그/자동 예약이 없고 기존 CLI의 적격 기록 보완만 지원한다. 이 항목은 앞선 과거 off·후보 상태와 최신 운영값을 구분한다.
+
+## ENV-FRIDGE-PHOTO-01 · 앱의 냉장고 최근 사진
+
+상위 API-FRIDGE-PHOTO-01·TBL-LGK-FRIDGE-PHOTO-01. 대상: LG_KINI 앱 서버. 관리: 앱/서버 담당. 작성·코드 확인: 2026-12-10 Codex. 운영 설정 재검증은 [확인 필요].
+
+- 준비: 기존 Vision 사진 migration과 비공개 `fridge-photos` 버킷, 가구에 속한 냉장고의 사진 기록이 필요하다. 앱 서버에 해당 Storage 프로젝트의 `SUPABASE_URL=https://<project>.supabase.co`와 서버 전용 `SUPABASE_SECRET_KEY`를 설정한다. Vision PC에만 설정한 키는 앱 서버에 자동 전달되지 않는다. 프론트 환경변수에는 넣지 않는다.
+- 실행: [64번](64_로컬_실행_및_문제해결.md)의 앱 실행 절차를 따른다. 서버 배포·설정 반영은 [deploy/README.md](../../deploy/README.md)의 ENV-FRIDGE-PHOTO-DEPLOY-01을 따른다.
+- 성공 확인: 로그인 후 식재료 → 냉장고 최근 사진 보기에서 촬영 시각·사진을 확인한다. 아직 사진이 없으면 빈 상태 안내가 정상이다.
+- 실패 대응: 503이면 서버 설정, 기존 migration·조회 권한과 Storage 파일 존재 여부를 점검한다. 이미지가 만료되거나 이전 파일이 교체됐으면 새로고침한다. DB 권한 확대·migration 재적용을 자동 실행하지 않는다. API 계약은 [90번](../02_기술문서/90_Vision_모듈_참조.md)의 API-FRIDGE-PHOTO-01을 따른다.
