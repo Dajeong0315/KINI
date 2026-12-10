@@ -2703,13 +2703,14 @@
         storage.append(date);
       }
       storage.append(badge(item.storage?.label || "보관일 미확인"));
-      if (window.KINI_DB_CONTRACT === 'lg_kini_v2') {
-        const classification=field(`${item.displayName} 우선 소진 분류`,{value:item.storage_class_override || '',
-          options:[['','DB 기본값'],['regular','일반 보관'],['long_term','장기 보관']]});
-        classification.input.disabled=busy || active();
-        classification.input.onchange=()=>run(()=>api.setStorageClass(item.id,classification.input.value || null));
-        storage.append(classification.wrap);
-        if (!item.storage_class && !item.storage_class_override) storage.append(note('소진 분류 미확인'));
+      if (window.KINI_DB_CONTRACT === "lg_kini_v2") {
+        const longTerm = checkbox("장기보관 식재료");
+        longTerm.input.checked = (item.storage_class_override ?? item.storage_class) === "long_term";
+        longTerm.input.disabled = busy || active() || s.session.role === "viewer";
+        longTerm.input.onchange = () => run(() =>
+          api.setStorageClass(item.id, longTerm.input.checked ? "long_term" : "regular"),
+        );
+        storage.append(longTerm.wrap);
       }
       const actions = node("td");
       const manage = node("div", undefined, "table-actions");

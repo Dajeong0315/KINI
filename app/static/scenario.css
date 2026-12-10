@@ -643,7 +643,6 @@
 .inventory-table .table-actions { gap: 4px 6px; }
 .inventory-table time { display: block; font-size: .88rem; margin-bottom: 4px; white-space: nowrap; }
 .inventory-table .scenario-field { margin-top: 4px; }
-.inventory-table select { min-height: 36px; max-width: 160px; padding-block: 5px; }
 .inventory-table button { min-width: 44px; min-height: 36px; padding: 5px 8px; font-size: .88rem; white-space: nowrap; }
 .item-name { font-weight: 700; }
 .inventory-card-grid {

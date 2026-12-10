@@ -103,6 +103,8 @@
 
 **API-LG-KINI-01-08 · 재고 화면의 식자재 조회** — 상위 API-LG-KINI-01, SCR-INVENTORY-01. 재고 목록은 해당 가구의 수량이 남은 재고에 연결된 식자재만 조회해 분류·보관 정보와 이미지 주소를 표시한다. 재고 기반 레시피 목록은 이름과 보관 정보를 읽을 때 사진을 제외한 카탈로그를 한 번 조회해 재고 판정에 공유한다.
 
+**API-LG-KINI-01-09 · 재고 화면의 영양 조회** — 상위 API-LG-KINI-01-08, SCR-INVENTORY-01. `lg_kini_v2`의 인증된 `GET /api/nutrition`은 `ingredient_id`로 `public.ingredients`의 `id`, `name`, `nutrition`만 조회한다. ID가 비어 있으면 `food_name`과 정확히 일치하는 항목을 최대 두 건 조회한다. 일치하는 항목이 한 건이면 기존 영양값과 기준량을 반환하며, 해당 항목이 없거나 이름이 중복되면 404를 반환한다.
+
 ### API-LG-KINI-02 · 앱 외식 기록
 
 상위 ID는 SCR-LG-KINI-01이다. 앱 버전의 영양 관리 화면에서 카메라 촬영 또는 메뉴 이름 입력을 선택한다. 외식은 날짜·메뉴명·먹은 가족으로 기록한다. `POST /api/external-meals`는 요청 ID와 입력 내용을 대조해 재시도 중복을 막고, [외식 전용 테이블](../../deploy/lg-kini-greenfield/20261204120000_kini_external_meals.sql)에 가구 단위로 저장한다. `GET /api/meal-records`에서 조리 기록과 함께 조회한다. 외식 기록의 이름과 참석자는 이력에 표시되며, 확인된 영양 기록으로 영양 합계를 계산한다.
