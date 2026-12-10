@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 from flask import Blueprint, current_app, jsonify, request
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from pydantic import ConfigDict, Field, ValidationError, BeforeValidator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, BeforeValidator, model_validator
 from typing import Annotated,Literal
 from werkzeug.security import check_password_hash
 
@@ -110,6 +110,24 @@ class PreviewInput(DiscoveryPreviewRequest,FamilyInput):
     cooking_session_id: UUIDString | None = None
     source_food_id: OpaqueId | None = None
     target_food_id: OpaqueId | None = None
+
+
+class HouseholdMealTime(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    enabled: bool
+    time: Annotated[str, StringConstraints(pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')] | None
+
+    @model_validator(mode='after')
+    def time_for_enabled_meal(self):
+        if self.enabled and self.time is None:
+            raise ValueError('먹는 끼니의 시간을 설정해 주세요.')
+        return self
+
+
+class HouseholdSetup(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    meal_times: dict[Literal['breakfast', 'lunch', 'dinner'], HouseholdMealTime] = Field(min_length=3, max_length=3)
 
 
 def permitted_route(method,path):
@@ -236,7 +254,9 @@ def member_profile_view(person):
 def household(repo,account):
     from .lg_kini_reminders import configuration
     from .feature_consents import VERSIONS,state
-    return {'id':repo.account_id,'name':account['household_name'],
+    setup = obj(obj(account.get('settings')).get('household_setup'))
+    return {'id':repo.account_id,'name':setup.get('name') or account['household_name'],
+        'meal_times':obj(setup.get('meal_times')),
         'activity_level_supported':True, 'nutrition_profile_supported':True,
         'external_dialogue_consent': dialogue_consent(account),
         'feature_consents':{scope:state(account,scope) for scope in VERSIONS},
@@ -304,6 +324,25 @@ def feature_consent_update(repo,account,scope):
 def household_get(repo,account,household_id):
     if uid(household_id)!=repo.account_id: raise PermissionError()
     return jsonify(household(repo,account))
+
+
+@api.put('/api/households/<uuid:household_id>/settings')
+@scoped
+def household_settings_update(repo, account, household_id):
+    if uid(household_id) != repo.account_id:
+        raise PermissionError()
+    setup = HouseholdSetup.model_validate(payload()).model_dump()
+    with repo.db:
+        row = repo.db.execute(
+            'SELECT settings FROM kini_private.accounts WHERE id=? FOR UPDATE', (repo.account_id,),
+        ).fetchone()
+        if row is None:
+            raise PermissionError()
+        settings = obj(row['settings'])
+        settings['household_setup'] = setup
+        repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                        (json.dumps(settings, ensure_ascii=False), repo.account_id))
+    return jsonify(setup)
 
 
 @api.post('/api/households/<uuid:household_id>/nutrition-targets/preview')

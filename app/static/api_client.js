@@ -306,6 +306,14 @@
       invalidate();
       return member;
     }
+    async function saveHouseholdSettings(settings) {
+      unlocked();
+      const household = state.household;
+      const saved = await request(`/api/households/${household.id}/settings`, settings, true, "PUT");
+      if (state.household !== household) throw new APIError("가구가 변경되었습니다.", 409);
+      household.name = saved.name;
+      household.meal_times = saved.meal_times;
+    }
     async function updateMember(memberId, profile) {
       const capture = state.cookingDialogue?.capture;
       const settingServingsInReview = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' &&
@@ -1482,6 +1490,7 @@
       clearSession,
       logout,
       addMember,
+      saveHouseholdSettings,
       updateMember,
       previewDeletion(kind, targetId, memberId) {
         return request('/api/private-data/deletion-preview', {
