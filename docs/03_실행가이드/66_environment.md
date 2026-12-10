@@ -102,6 +102,8 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 **API-ENV-LG-RECIPE-01 · 레시피 출처 전환** — 상위 API-ENV-002, API-LG-KINI-01-07. 대상은 LG_KINI 추천·조리 운영 후보이며 관리 역할은 DB·배포 담당이다. `KINI_RECIPE_SOURCE`의 기본값은 `mfds_recipe`다. 검토된 만개의레시피 릴리스가 `approved`·`published` 상태이고 활성 연결된 다음 후보 환경에 `KINI_RECIPE_SOURCE=10000recipe`를 설정한다. 출처당 활성 릴리스는 하나이며, 여러 배치의 레시피를 쓰려면 검증한 레시피를 같은 릴리스에 포함한다. 시연 때는 선택 사항인 `KINI_DEMO_RECIPE_IDS`에 검수한 `10000recipe:<ID>`를 쉼표로 구분해 추천 후보를 제한한다. 운영 전환 전에 후보의 `/health/ready`와 [시연 검수](69_시연_및_검수.md#kpi-demo-manre-01--만개의레시피-전환-검수)를 확인한다. 승인된 활성 데이터가 없으면 503이므로 출처 상태와 활성 연결을 점검한다.
 
+`/health/ready`는 가구 세션 없이 공개 카탈로그에서 만개의레시피 활성 릴리스와 해당 릴리스에 연결된 레시피의 존재를 확인한다.
+
 **API-ENV-003 · 2026-12-04 운영 후보 준비** — 상위: API-ENV-002. 404469e 소스의 별도 release와 보호 설정 후보를 준비했다. 기존 runtime.env·cooking-local-ai.env·recommendations.env의 effective 값을 보존하고 새 DB 계약·32자 이상 새 세션 키·서비스 계정용 음성 모델 경로·persistent speech를 후보에만 반영했다. 기존 OpenAI 원장을 유지하며 사용자가 승인한 누적 150회·총 $0.25를 후보 한도로 설정했다. 확인 당시 누적 112회·예약 비용 $0.1305870이었고 이 준비에서 유료 호출은 하지 않았다. 기존 운영 환경·drop-in·current·서비스 상태는 변경하지 않았다. 후보 검수·복구 경로와 실제 전환 전 확인 항목은 deploy/README.md의 KPI-DEPLOY-GUIDE-005를 따른다.
 
 
