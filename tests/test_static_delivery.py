@@ -7,6 +7,26 @@ from flask import Flask, url_for
 from app.services.static_delivery import configure
 
 
+def test_private_json_compresses_per_response_and_authentication_never_compresses(tmp_path):
+    app = Flask('private-compression', static_folder=str(tmp_path))
+    deliver = configure(app)
+    @app.after_request
+    def headers(response):
+        response.headers['Cache-Control'] = 'no-store'
+        return deliver(response)
+    app.add_url_rule('/api/list', view_func=lambda: {'items': ['개인 재고'] * 200})
+    app.add_url_rule('/api/auth/session', endpoint='session', view_func=lambda: {'access_token': 'secret' * 500})
+    client = app.test_client()
+    plain = client.get('/api/list')
+    zipped = client.get('/api/list', headers={'Accept-Encoding': 'gzip'})
+    assert gzip.decompress(zipped.data) == plain.data
+    assert len(zipped.data) < len(plain.data) * .1
+    assert zipped.headers['Cache-Control'] == 'no-store'
+    assert 'Accept-Encoding' in zipped.headers['Vary']
+    assert 'Content-Encoding' not in client.get('/api/list', headers={'Accept-Encoding': 'gzip;q=0'}).headers
+    assert 'Content-Encoding' not in client.get('/api/auth/session', headers={'Accept-Encoding': 'gzip'}).headers
+
+
 def test_fingerprinted_static_assets_compress_and_keep_private_api_uncacheable(tmp_path):
     source = ('const publicAsset = "반복되는 공개 문자열";\n' * 100).encode()
     (tmp_path / 'app.js').write_bytes(source)

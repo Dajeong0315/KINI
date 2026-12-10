@@ -165,8 +165,12 @@ def identity(db,token=None):
         account_id=uid(claims['account_id'])
     except (BadSignature,SignatureExpired,ValueError,KeyError,TypeError):
         raise AuthenticationError('다시 로그인해 주세요.') from None
-    db.set_lg_scope(account_id=account_id)
-    row=db.execute('SELECT id,household_name,settings,auth_version,active FROM kini_private.accounts WHERE id=?',(account_id,)).fetchone()
+    query='SELECT id,household_name,settings,auth_version,active FROM kini_private.accounts WHERE id=?'
+    if hasattr(db, 'scoped_query'):
+        row=db.scoped_query(query,(account_id,),account_id=account_id).fetchone()
+    else:
+        db.set_lg_scope(account_id=account_id)
+        row=db.execute(query,(account_id,)).fetchone()
     if not row or not row['active'] or claims.get('auth_version')!=row['auth_version']:
         raise AuthenticationError('다시 로그인해 주세요.')
     return dict(row)
@@ -178,6 +182,9 @@ def scoped(fn):
         try:
             with closing(open_db()) as db:
                 account=identity(db); repo=Repository(db,account['id'])
+                # This snapshot belongs only to this authenticated request.
+                if request.method == 'GET':
+                    repo.account_settings = obj(account.get('settings'))
                 db.lg_account_id=repo.account_id
                 data=request.get_json(silent=True) if request.is_json else {}
                 hid=(data or {}).get('household_id',request.args.get('household_id')) if isinstance(data or {},dict) else None
@@ -239,9 +246,13 @@ def login():
         name,password=data['login_name'],data['password']
         if not isinstance(name,str) or not 0<len(name)<=100 or not isinstance(password,str) or not 0<len(password)<=4096: raise ValueError()
         with closing(open_db()) as db:
-            db.set_lg_scope(login_name=name.strip().lower())
-            row=db.execute('SELECT id,login_name,password_hash,household_name,active,auth_version '
-                'FROM kini_private.accounts WHERE lower(login_name)=lower(?) AND active=TRUE',(name.strip(),)).fetchone()
+            query=('SELECT id,login_name,password_hash,household_name,active,auth_version '
+                   'FROM kini_private.accounts WHERE lower(login_name)=lower(?) AND active=TRUE')
+            if hasattr(db, 'scoped_query'):
+                row=db.scoped_query(query,(name.strip(),),login_name=name.strip().lower()).fetchone()
+            else:
+                db.set_lg_scope(login_name=name.strip().lower())
+                row=db.execute(query,(name.strip(),)).fetchone()
             from .local_identity import _DUMMY_HASH
             valid=check_password_hash(row['password_hash'] if row else _DUMMY_HASH,password)
             if not row or not valid: raise PermissionError()
@@ -644,7 +655,12 @@ def catalog(repo,account):
     if len(term)>100: raise ValueError()
     limit=min(100,max(1,int(request.args.get('limit',30))))
     offset=max(0,int(request.args.get('offset',0)))
-    rows,total,release=repo.recipe_page(term,limit,offset)
+    view=request.args.get('view','full')
+    if view not in {'full','summary'}: raise ValueError('목록 표시 형식을 확인해 주세요.')
+    rows,total,release=repo.recipe_page(term,limit,offset,summary=view == 'summary')
+    if view == 'summary':
+        from .lg_kini_repository import recipe_summary
+        rows=[recipe_summary(row) for row in rows]
     return jsonify(items=[{**r,'external_id':r['id'],'source_external_id':r['external_id'],
         'estimated_cook_time_minutes':r['cook_time_minutes'] if r['cook_time_status']=='estimated' else None}
         for r in rows],total=total,release=release,offset=offset,limit=limit,has_more=offset+limit<total)
@@ -675,20 +691,18 @@ def period():
 @scoped
 def meal_records(repo,account):
     from .lg_kini_catalog_meals import external_records
-    from .lg_kini_reporting import hydrate
+    from .lg_kini_reporting import hydrate, history_page
     from .lg_kini_cooking_review import preload_legacy_estimates
 
     start,end=period(); mid=request.args.get('member_id')
     limit=min(100,max(1,int(request.args.get('limit',20)))); offset=max(0,int(request.args.get('offset',0)))
-    people={p['id']:p for p in repo.members([mid] if mid else None)}
-    stored = list(repo.meals(str(start),str(end),[mid] if mid else None))
+    members, stored, available = repo.report_inputs(str(start),str(end),mid)
+    people={p['id']:p for p in members}
     preload_legacy_estimates(repo, stored)
-    rows=[hydrate(repo,r,people) for r in reversed(stored)
+    rows=[hydrate(repo,r,people) for r in stored
           if r['status']=='confirmed']
-    rows.extend(external_records(repo.db,repo.account_id,start,end,member_id=mid))
-    rows.sort(key=lambda row: (row['meal_date'],row['eaten_at']),reverse=True)
-    return jsonify(household_id=repo.account_id,records=rows[offset:offset+limit],
-        total=len(rows),offset=offset,limit=limit,has_more=offset+limit<len(rows))
+    outside=external_records(repo.db,repo.account_id,start,end,member_id=mid,available=available)
+    return jsonify(history_page(repo.account_id, rows, outside, limit, offset))
 
 
 @api.get('/api/meal-records/<uuid:record_id>')
@@ -723,7 +737,14 @@ def meal_feedback(repo,account,record_id):
 @scoped
 def nutrition_report(repo,account):
     from .lg_kini_reporting import report
-    start,end=period(); value=report(repo,start,end,request.args.get('member_id'))
+    include_history=request.args.get('include_history')
+    if include_history not in {None, '1'} or (include_history and request.path.endswith('/needs')):
+        raise ValueError('식사 기록 조회 옵션을 확인해 주세요.')
+    options = {}
+    if include_history:
+        options = {'include_history': True, 'limit': min(100,max(1,int(request.args.get('limit',20)))),
+                   'offset': max(0,int(request.args.get('offset',0)))}
+    start,end=period(); value=report(repo,start,end,request.args.get('member_id'),**options)
     value['period']=request.args.get('period','week')
     if request.path.endswith('/needs'):
         value.update(date=str(end),notice='오늘 기록한 한 끼마다 하루 영양 기준의 1/3을 적용합니다.')
@@ -951,6 +972,8 @@ def inventory_recipes(repo,account):
     from .lg_kini_recommendations import verified_grams
     from .lg_kini_repository import recipe_ingredient_ids
 
+    view=request.args.get('view','full')
+    if view not in {'full','summary'}: raise ValueError('목록 표시 형식을 확인해 주세요.')
     available = defaultdict(Decimal)
     unknown_weight = set()
     today = kst_today()
@@ -985,6 +1008,9 @@ def inventory_recipes(repo,account):
         scale = Decimal(1) / Decimal(str(recipe['servings'])) if recipe['servings'] else None
         match = match_catalog_recipe_stock(lines, available, unknown_weight, scale=scale)
         target = review if match['missing'] or match['unverified'] else ready
+        if view == 'summary':
+            from .lg_kini_repository import recipe_summary
+            recipe = recipe_summary(recipe)
         target.append({**recipe, 'external_id': recipe['id'], **match})
     return jsonify(catalog_available=bool(recipes), ready=ready[:10], needs_review=review[:10])
 

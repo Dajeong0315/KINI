@@ -1,9 +1,65 @@
 from types import SimpleNamespace
 import sys
+from contextlib import contextmanager
 
 import pytest
 
 from app.services import postgres_repository as repository
+
+
+def test_scoped_query_syncs_scope_and_read_before_consuming_result():
+    events = []
+    class Raw:
+        @contextmanager
+        def pipeline(self):
+            events.append('start')
+            yield
+            events.append('sync')
+        def execute(self, query, params):
+            events.append('scope' if 'set_config' in query else 'query')
+            def fetchone():
+                assert events[-1] == 'sync'
+                return {'active': True}
+            return SimpleNamespace(description=None, fetchone=fetchone)
+    db = repository.PostgresConnection(Raw())
+    row = db.scoped_query('SELECT active FROM accounts WHERE id=?', ('account',), account_id='account').fetchone()
+    assert row == {'active': True}
+    assert events == ['start', 'scope', 'query', 'sync']
+
+
+def test_scoped_query_never_returns_data_when_pipeline_sync_fails():
+    class Raw:
+        @contextmanager
+        def pipeline(self):
+            yield
+            raise RuntimeError('scope setup failed')
+        def execute(self, *args):
+            return SimpleNamespace(description=None, fetchone=lambda: pytest.fail('unscoped result'))
+    db = repository.PostgresConnection(Raw())
+    with pytest.raises(RuntimeError, match='scope setup failed'):
+        db.scoped_query('SELECT active FROM accounts', account_id='account')
+
+
+def test_read_batch_waits_for_sync_and_keeps_result_order():
+    events = []
+    class Raw:
+        @contextmanager
+        def pipeline(self):
+            events.append('start')
+            yield
+            events.append('sync')
+        def execute(self, query, params):
+            events.append(query)
+            def fetchone():
+                assert events[-1] == 'sync'
+                return params
+            return SimpleNamespace(description=None, fetchone=fetchone)
+    db = repository.PostgresConnection(Raw())
+    first, second = db.read_batch([('SELECT ?', (1,)), ('SELECT ?', (2,))])
+    assert (first.fetchone(), second.fetchone()) == ((1,), (2,))
+    assert events == ['start', 'SELECT %s', 'SELECT %s', 'sync']
+    with pytest.raises(ValueError):
+        db.read_batch([('DELETE FROM accounts', ())])
 
 
 @pytest.fixture

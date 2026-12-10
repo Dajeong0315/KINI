@@ -31,6 +31,49 @@ const response = (body, status = 200) => ({
   json: async () => body,
 });
 
+test('LG catalog and inventory cards request summaries and details remain complete', async () => {
+  const {api,calls}=client(path => {
+    if (identity(path)) return identity(path);
+    if (path.includes('/inventory/recipes')) return response({catalog_available:true,ready:[],needs_review:[]});
+    return response({items:[],item:{steps:['complete detail']}});
+  }, {KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  await api.publicRecipes(0);
+  await api.loadInventoryRecipes();
+  const detail=await api.publicRecipe('10000recipe:1003235');
+  assert(calls.some(call=>call.path==='/api/data/catalog/recipes?offset=0&view=summary'));
+  assert(calls.some(call=>call.path==='/api/data/inventory/recipes?view=summary'));
+  assert.equal(detail.item.steps[0],'complete detail');
+  assert(calls.some(call=>call.path==='/api/data/catalog/recipes/10000recipe%3A1003235'));
+});
+
+test('LG reports fetch history and nutrition once and discard a late bundle after logout', async () => {
+  let delayed = false, finish;
+  const bundle = {household_id:1,nutrition_totals:{protein_g:10},
+    history:{household_id:1,records:[],offset:0,total:0,has_more:false}};
+  const {api,calls}=client(path => {
+    if (identity(path)) return identity(path);
+    if (path.startsWith('/api/reports/nutrition?')) {
+      assert(path.includes('include_history=1'));
+      return delayed ? new Promise(resolve => {finish=()=>resolve(response(bundle));}) : response(bundle);
+    }
+    return response({});
+  }, {KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  await api.loadReports();
+  assert.equal(api.state.reportsStatus,'ready');
+  assert.equal(api.state.nutritionReport.nutrition_totals.protein_g,10);
+  assert.equal(api.state.nutritionReport.history,undefined);
+  assert.equal(calls.filter(call=>call.path.startsWith('/api/reports/nutrition?')).length,1);
+  assert.equal(calls.filter(call=>call.path.startsWith('/api/meal-records?')).length,0);
+  delayed=true;
+  const pending=api.loadReports();
+  await api.logout();
+  finish();
+  await assert.rejects(pending);
+  assert.equal(api.state.history,null);
+});
+
 test('fridge photos use the authenticated same-origin endpoint without client paths', async () => {
   const {api,calls}=client(path => identity(path) || response({photos:[]}));
   await api.login('synthetic','synthetic-password',1);
