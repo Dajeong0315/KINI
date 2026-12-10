@@ -1,6 +1,72 @@
 /* Tablet screens. Network requests and writes live in api_client.js. */
 (() => {
   const $ = (q, r = document) => r.querySelector(q);
+  const query = new URLSearchParams(location.search);
+  const setupPreview = query.get("setup");
+  if (setupPreview === "preview" || setupPreview === "member-preview") {
+    const shell = $("#app-shell");
+    const device = shell.dataset.device === "fridge" ? "fridge" : "mobile";
+    shell.dataset.device = document.documentElement.dataset.device = device;
+    shell.classList.add("family-setup-preview");
+    const path = `/${device}`;
+    $(".wordmark").href = path;
+    const main = $("#main-content");
+    const nav = document.createElement("nav");
+    nav.className = "family-setup-preview-nav";
+    nav.setAttribute("aria-label", "가족 설정 미리보기 선택");
+    for (const [value, label] of [["preview", "가입 후 첫 설정"], ["member-preview", "가족 구성원 추가"]]) {
+      const link = document.createElement("a");
+      link.href = `${path}?setup=${value}`;
+      link.textContent = label;
+      if (value === setupPreview) link.setAttribute("aria-current", "page");
+      nav.append(link);
+    }
+    const notice = document.createElement("p");
+    notice.className = "family-setup-preview-notice";
+    notice.textContent = "화면 미리보기 · 입력한 정보는 서버에 저장되지 않아요.";
+    const homeSettings = $("#home-settings");
+    const dialog = $("#scenario-dialog");
+    $("#dialog-close").onclick = () => dialog.close();
+    dialog.addEventListener("close", () => {
+      if (!dialog.open) $("#dialog-body").replaceChildren();
+    });
+
+    function openPreviewDialog(title, options) {
+      $("#dialog-title").textContent = title;
+      $("#dialog-body").replaceChildren(window.KiniFamilySetup.create({ preview: true, onCancel: () => dialog.close(), ...options }));
+      dialog.showModal();
+    }
+
+    function previewHome(household) {
+      shell.classList.add("family-setup-preview-home", "signed-in");
+      homeSettings.hidden = false;
+      homeSettings.onclick = () => openPreviewDialog("집 설정", { household, onHouseholdSave: saved => {
+        dialog.close();
+        previewHome(saved);
+      } });
+      $("#household-settings").onclick = () => openPreviewDialog("가족 구성원 추가", {});
+      const card = document.createElement("section");
+      card.className = "family-setup";
+      const heading = document.createElement("h1");
+      heading.className = "family-setup-heading";
+      heading.tabIndex = -1;
+      heading.textContent = household.name;
+      const appLink = document.createElement("a");
+      appLink.href = `${path}#home`;
+      appLink.textContent = "KINI 앱 열기";
+      card.append(heading, window.KiniFamilySetup.mealSummary(household.meal_times), appLink);
+      main.replaceChildren(notice, card);
+      heading.focus();
+    }
+
+    main.replaceChildren(nav, notice, window.KiniFamilySetup.create({
+      firstRun: setupPreview === "preview",
+      preview: true,
+      onCancel: () => location.reload(),
+      onHome: previewHome,
+    }));
+    return;
+  }
   const lgKini = $("#app-shell").dataset.dbLayout === "lg_kini";
   const api = KINIAPI.createClient({ lgKini });
   const { formatIngredientName } = KINIIngredientNames;
@@ -65,7 +131,6 @@
     needs_review: { title: "재료가 부족하거나 확인이 필요한 메뉴", empty: "재료가 부족하거나 확인이 필요한 메뉴가 없어요." },
   };
   const menuVoice = { capture: null, label: "", message: "", transcript: "" };
-  const query = new URLSearchParams(location.search);
   const sharedRecipeId = query.get('recipe');
   const showVoiceTranscript = query.get("voice_test") === "1";
   let showDemoLogin = query.get("demo_login") === "1";
@@ -3691,16 +3756,10 @@
     if (history.has_more) pages.append(button("다음 기록", () => loadViewData(() => reloadReports(history.offset + 20))));
     root.append(pages);
   }
-  const activityLevels = {
-    sedentary: ["비활동적", "대부분 앉아서 지내고, 걷거나 운동하는 시간이 적어요."],
-    low_active: ["저활동적", "주로 앉아서 지내지만, 출퇴근이나 산책으로 꾸준히 걸어요."],
-    active: ["활동적", "평소 많이 걷거나 몸을 움직이는 시간이 길고, 운동도 꾸준히 해요."],
-    very_active: ["매우 활동적", "몸을 많이 쓰는 일을 하거나 강도 높은 훈련을 자주 해요."],
-    "": ["잘 모르겠어요", "평소 활동량을 정하기 어려울 때 고르세요."],
-  };
+  const { activityLevels, activityHint } = window.KiniFamilySetup;
   function activityField(selected) {
     const group = node("fieldset", undefined, "activity-field");
-    const hint = note("평소 일주일을 떠올려 보세요. 출퇴근, 집안일, 업무 중 움직임과 운동을 모두 포함해 주세요.");
+    const hint = note(activityHint);
     hint.id = `field-label-${++fieldId}`;
     group.setAttribute("aria-describedby", hint.id);
     group.append(node("legend", "평소 활동량 (선택)"), hint);
@@ -3868,17 +3927,38 @@
     return { form, save, values: profile.values };
   }
   function openMemberForm() {
+    if (window.KINI_DB_CONTRACT === "lg_kini_v2") {
+      openDialog("가족 구성원 추가", window.KiniFamilySetup.create({
+        onCancel: closeDialog,
+        onSave: addMember,
+        nutritionPreview: nutritionTargetPreview,
+      }));
+      return;
+    }
     const { form, values } = memberProfileForm("구성원 추가");
     form.onsubmit = e => {
       e.preventDefault();
-      run(async () => {
-        const member = await api.addMember(values());
-        familyMessage = `${member.name} 구성원을 추가했습니다.`;
-        closeDialog();
-        if (current === "report") await reloadReports();
-      });
+      addMember(values());
     };
     openDialog("가족 구성원 추가", form);
+  }
+  function openHouseholdSettings() {
+    openDialog("집 설정", window.KiniFamilySetup.create({
+      household: s.household,
+      onCancel: closeDialog,
+      onHouseholdSave: settings => run(async () => {
+        await api.saveHouseholdSettings(settings);
+        closeDialog();
+      }),
+    }));
+  }
+  function addMember(values) {
+    return run(async () => {
+      const member = await api.addMember(values);
+      familyMessage = `${member.name} 구성원을 추가했습니다.`;
+      closeDialog();
+      if (current === "report") await reloadReports();
+    });
   }
   function openMemberEdit(member) {
     const { form, save, values } = memberProfileForm("저장", member);
@@ -4107,6 +4187,9 @@
     const root = views.find(view => view.dataset.view === current);
     const section = root.dataset.parentView || current;
     shell.classList.toggle("signed-in", Boolean(s.session));
+    const homeSettings = $("#home-settings");
+    homeSettings.hidden = !s.session || window.KINI_DB_CONTRACT !== "lg_kini_v2";
+    homeSettings.disabled = busy || active() || s.session?.role === "viewer";
     history.replaceState(null, "", screenUrl(shell.dataset.device, current));
     document.title = `KINI · ${screenNames[section]}`;
     main.setAttribute("aria-label", screenNames[section]);
@@ -4189,6 +4272,7 @@
   window.addEventListener("pagehide", stopMenuVoice);
   const dialog = $("#scenario-dialog");
   $("#dialog-close").onclick = closeDialog;
+  $("#home-settings").onclick = openHouseholdSettings;
   $("#recipe-steps-close").onclick = () => $("#recipe-steps-dialog").close();
   dialog.addEventListener("cancel", event => {
     if (busy) event.preventDefault();
