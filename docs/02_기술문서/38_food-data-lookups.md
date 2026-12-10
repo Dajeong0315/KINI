@@ -29,7 +29,9 @@ LG_KINI의 인증된 레시피 목록·상세와 추천 후보는 기존 필드�
 
 **API-LGK-INGREDIENT-IMAGE-01 · 재고 사진** — 상위 근거는 SCR-INVENTORY-01입니다. LG_KINI 운영 어댑터와 로컬 미리보기의 인증된 `GET /api/data/inventory`는 `items[].image_url`을 반환합니다. 운영 어댑터의 `GET /api/ingredients/search`도 `ingredients[].image_url`을 반환합니다. 값은 식재료 ID로 연결된 `public.ingredients.image_url`의 앱 내부 URL 또는 `null`입니다. **간단히 보기**는 카드에 대표 사진을 표시하고, URL이 비어 있거나 사진을 불러오지 못하면 식재료 아이콘을 사용합니다.
 
-추천·재고·식재료 검색의 카탈로그 조회는 필요한 항목을 열 단위로 선택합니다. 사진 표시가 필요한 재고와 검색 결과는 `image_url`을 반환합니다. LG_KINI에서 `/static/images/ingredients/<이름>.webp` 요청이 오면 `kini_app`이 같은 URL의 `public.ingredients.image_bytes`를 읽어 `image/webp`로 응답합니다. 이미지가 갱신되면 바이트 기준 ETag도 바뀝니다. DB에서 사진을 읽을 수 없거나 이전 카탈로그를 쓰는 경우, 같은 경로에 포함된 정적 파일을 사용합니다. 원본·저작자·라이선스 정보는 [사진 출처 문서](../../app/static/images/ingredients/credits.html)에서 관리합니다.
+추천·재고·식재료 검색의 카탈로그 조회는 필요한 항목을 열 단위로 선택합니다. 사진 표시가 필요한 재고와 검색 결과는 `image_url`을 반환합니다. `/static/images/ingredients/<이름>.webp` 요청을 받으면 `kini_app`은 번들 파일의 SHA-256을 DB에 보내고, DB는 같은 URL에 저장한 사진의 해시와 비교합니다. 두 해시가 일치하면 앱이 번들 파일로 응답합니다. 번들에서 빠졌거나 DB 사진이 갱신된 경우에는 기존 URL에서 최신 DB 사진을 제공합니다. 응답은 `image/webp`이며 ETag는 응답 바이트의 SHA-256입니다. DB에 사진이 없거나 조회할 수 없는 경우 번들 파일로 응답합니다. 원본·저작자·라이선스 정보는 [사진 출처 문서](../../app/static/images/ingredients/credits.html)에서 관리합니다.
+
+**API-LGK-INGREDIENT-EGRESS-01 · 식재료 조회 범위** — 상위 근거는 SCR-INVENTORY-01, SCR-RECOMMEND-01, SCR-COOK-01입니다. 추천·재고 메뉴·식사 저장·조리 영양 문맥·데이터 준비도는 레시피에 연결된 ID와 각 기능에 필요한 재고 ID의 식재료를 조회합니다. 재고 사용량 미리보기는 선택한 식재료의 영양만 읽습니다. 재료명 정규화와 조리 중 재료 변경은 전체 이름 검색을 위해 ID와 이름만 읽습니다. 조리 안내의 허용 단위는 해당 가구의 조리 재료에 연결된 양수 재고에서 조회합니다.
 
 ## 적용과 확인
 

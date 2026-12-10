@@ -7,6 +7,7 @@ from typing import Any
 
 import requests
 
+from .ollama_options import model_memory_options
 from .errors import ServiceError
 
 
@@ -54,7 +55,7 @@ def ask_ollama(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
-        "options": {"temperature": 0.1, "num_predict": 120, "num_ctx": 4096, "seed": 7},
+        "options": model_memory_options({"temperature": 0.1, "num_predict": 120, "num_ctx": 4096, "seed": 7}),
     }
     if decision_facts is not None:
         payload["format"] = {

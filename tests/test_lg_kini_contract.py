@@ -834,6 +834,7 @@ def test_uuid_recommendation_round_trip_and_cross_account_denial(http,db):
 
 def test_recommendation_reads_only_needed_ingredient_fields_once_per_pass(http, db):
     client, headers = http
+    db.execute("INSERT INTO public.ingredients(id,name) VALUES ('ingredient:unrelated','다른 식재료')")
     db.execute('ALTER TABLE public.ingredients ADD COLUMN image_bytes BLOB')
     db.execute('UPDATE public.ingredients SET image_bytes=?', (b'synthetic photo',))
     queries = []
@@ -843,10 +844,11 @@ def test_recommendation_reads_only_needed_ingredient_fields_once_per_pass(http, 
     finally:
         db.connection.set_trace_callback(None)
     assert response.status_code == 201 and response.json['recommendations'], response.json
-    catalog_queries = [query for query in queries if 'FROM public.ingredients ORDER BY id' in query]
+    catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
     # Initial ranking and fresh validation each use one catalog read.
     assert catalog_queries == [
-        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients ORDER BY id',
+        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients '
+        "WHERE id IN ('ingredient:bean') ORDER BY id",
     ] * 2
 
 
@@ -1130,7 +1132,7 @@ def test_family_context_uses_public_opaque_ingredients_and_no_legacy_tables(db):
     finally:
         db.connection.set_trace_callback(None)
     assert [query for query in queries if 'FROM public.ingredients' in query] == [
-        'SELECT id,name,nutrition FROM public.ingredients',
+        "SELECT id,name,nutrition FROM public.ingredients WHERE id IN ('ingredient:bean')",
     ]
     assert context['ingredients'][0]['ingredient_id']=='ingredient:bean'
     assert context['ingredients'][0]['grams_per_serving']==100

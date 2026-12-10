@@ -1,5 +1,15 @@
 # API 서버 배포·점검·복구
 
+## OPS-AI-SHARED-WEIGHTS-1210 · 모델 파일 공유 후보
+
+상위 ENV-AI-SHARED-WEIGHTS-1210, KPI-AI-SHARED-WEIGHTS-1210. 대상: B 로컬 생성·개인정보 검사. 담당: 전다정(통합)/김재웅(서버). 확인2026-12-10은 임시 후보의 합성 실측이고 운영 활성화가 아니다. **운영 적용 보류 유지.**
+
+1. 준비: 기존 release/current·보호 설정·두 서비스 unit/drop-in·모델 digest와 파일 inode·가용 메모리를 보존한다. 설치된 llama-server가 LLAMA_ARG_REPACK을 지원하는지 확인한다. 동일한 모델 파일을 read-only로 공유하며 다운로드/모델 교체를 하지 않는다. 기존 서비스는 후보 검증 때문에 재시작하지 않는다.
+2. 후보: 검토 소스/venv로 `scripts/benchmark_shared_weights.py --root <후보> --samples 30`을 실행한다. 이 도구는 고정 이름의 임시unit 두 개/11435·11436만 사용한다. 이미 실행 중인 검증unit은 거절하고, 임시unit RuntimeMaxSec15분·Restart=no·메모리 상한3GiB·가용1GiB 정지 보호를 둔다. 원본 Ollama/앱·DB·외부AI는 변경하지 않는다. 실제 앱 코드가 보내는 mmap 옵션을 검증하며 벤치마크가 대신 주입하지 않는다.
+3. 성공 판정: 공용/검사 후보의 모든 로딩/생성 호출에서 use_mmap=true와 자식의 LLAMA_ARG_REPACK=0, 같은 모델 파일 inode를 확인한다. RSS 단순 합산이나 한 cgroup의 청구값만 보지 않고 합산PSS/익명/공유파일·호스트가용·상한/OOM·모델별2048/8192·전체 입력 검사·장시간/재시작을 함께 본다. 기존앱 MainPID/시작시각 전후와 health 실패를 기록해 별도 배포/재시작이 섞이면 안정 구간을 재검수한다. 유효 입력은 매번 전체 모델 검사, 비정상 입력/실패는 기존 차단을 유지한다.
+4. 운영 후보 구성: 승인을 받은 후에만 공용 ollama.service와 전용 kini-privacy-inspector.service 양쪽의 선택 drop-in으로 `ollama-shared-weights.conf`를 검토하고, 앱의 `kini-shared-weights.conf`와 함께 공개 모델/정책 준비·실제 readiness를 확인한다. 일부 서비스만 repack을 끄거나 mmap 옵션을 누락한 상태로 승인하지 않는다. 이 문서는 설치/서비스 재시작 승인이 아니다.
+5. 실패/복구: 오류·상한/OOM·기존서비스 영향이 있으면 후보를 정지한다. 운영 적용 후 복구가 필요하면 보존한 설정/릴리스와 기본shared·공유옵션0을 유지보수창에 복원하고, 모델서비스의 원래 로딩 설정·공개 준비·readiness를 확인한 뒤 앱을 복귀한다. 업무DB/동의/비용 원장은 되돌리지 않는다. 임시units는 finally에서 정지한다.
+
 ## OPS-AI-ISOLATION-1210 · 검사 전용 컨텍스트 후보
 
 상위 ENV-AI-ISOLATION-1210, AI-PREFILL-NEXT-1210, NFR-002·003·007. 대상은 기존 B 서버의 로컬 개인정보 검사이며 담당은 통합/배포 전다정·서버 연동 김재웅이다. 확인 2026-12-10은 별도 후보 검증이며 운영 활성화 확인 날짜가 아니다. 앱/기존 Ollama의 current·환경·모델·DB 권한은 바꾸지 않는다.
@@ -30,6 +40,12 @@
 **KPI-RELEASE-FINAL-1210-01 · 완료된 main 운영 전환(2026-12-10)** — 상위 API-MEAL-CONNECT-03~06, API-REPORT-COMPLETE-01, API-REMINDER-VOICE-01. 사용자가 성능 개선은 다음 작업으로 제외하고 완료된 main만 먼저 배포하도록 선택했다. PR #190~192를 포함한 `8db2843499c1411359faecaaab0e18b26ceac0d9`을 `/opt/kini-b/releases/main-20261210-8db2843`로 전환했다. 보고서 AI·음성 알림의 서버 플래그는 활성화하되 이용자별 유효한 저장 동의와 요청/기기 확인을 유지하며 동의를 대신 저장하지 않았다. 기존 외식 meal_slot·권한·RLS는 읽기 전용 확인만 했다. 과거 영양 보완용 nutrition_completion_audit 정책·자동 예약·실행은 사용자 지시로 제외했다. 삭제 기능은 기존 DB DELETE 권한 부재 시 안내 후 차단하며 권한을 확대하지 않았다. 검사·복구·초기 실패/재검사 범위는 [당일 기록](../docs/team-logs/2026-12-10/전다정.md#log-release-final-1210--완료-main-우선-배포)을 따른다. 이하 기록은 각각 작성 시점의 상태다.
 
 **KPI-INGREDIENT-IMAGE-1210 · 식재료 낱개 사진 로드 확인(2026-12-10)** — 상위 API-LGK-INGREDIENT-IMAGE-01. 대상은 `lg_kini_v2` 운영 재고 화면이며 배포 PR 담당자가 확인합니다. 운영 HTTPS에서 양파 등 7종이 이전 정적 파일을 반환하고 두부면은 404인 것을 확인했습니다. LG_KINI의 카탈로그 1,889행에는 개별 WebP가 저장되어 있습니다. 배포 전 `kini_app`의 `public.ingredients.image_bytes` 조회 권한을 확인합니다. 배포 뒤 양파·두부면 URL이 모두 200 `image/webp`로 응답하는지 확인하고 응답의 SHA-256을 `image_source`의 `sha256` 값과 대조합니다. 로그인한 재고 화면의 **간단히 보기**에서 두 사진이 표시되는지 확인합니다. 검사가 실패하면 현재 릴리스의 이미지 라우팅과 DB 읽기 권한을 점검합니다. 새 라우팅의 운영 적용과 화면 검수는 [확인 필요]입니다. [재고 사진 API](../docs/02_기술문서/38_food-data-lookups.md)
+
+**KPI-LGK-EGRESS-1210 · 식재료 조회 전송량 확인** — 상위 API-LGK-INGREDIENT-IMAGE-01, API-LGK-INGREDIENT-EGRESS-01. 대상은 `lg_kini_v2` 운영 앱이며 배포 PR 담당자가 확인합니다. 2026-12-10 운영 DB 읽기 전용 조회에서 번들 WebP 1,889장의 URL과 SHA-256이 DB와 일치했습니다. 양파 사진의 DB 응답 열은 번들 해시가 맞을 때 본문 0바이트이며 번들이 없을 때 16,034바이트입니다. 조리 재료명 조회의 선택 열을 텍스트로 직렬화한 크기는 5,340,167바이트에서 108,034바이트입니다.
+
+1. 배포 후보에 `app/static/images/ingredients/`의 WebP를 포함하고, `kini_app`의 사진 열 조회 및 `pg_catalog.sha256(bytea)` 실행 권한을 확인합니다.
+2. 배포 뒤 재고의 양파·두부면 사진을 위 방식으로 확인하고, 같은 ETag를 보낸 요청이 304인지 확인합니다. 조리 재료 검색과 재고 기준 추천이 정상 응답하는지 확인합니다. 실패하면 정적 파일 포함 여부와 앱의 이미지 라우트까지 요청이 도달하는지 점검합니다.
+3. Supabase Usage에서 `LG_KINI`를 고르고 배포 전후 일별 Shared Pooler Egress를 비교합니다. 서비스별 비중과 배포 후 실제 절감량은 [확인 필요]입니다.
 
 **DEPLOY-DELETE-1210 · 삭제·조건 해석 코드 후보** — 상위 API-DELETE-1210-01~04, AI-REFINE-1210. 삭제 기능은 기존 테이블/설정을 사용하는 코드 후보이며 운영의 accounts/members/meals DELETE 권한 부재에서 503으로 전체 거부한다. 이번 작업은 SQL·컬럼·GRANT·RLS·운영 설정·current를 변경하지 않는다. DB 보류 해제 전 삭제 활성화 또는 상위 권한 접속으로 우회하지 않는다. 추후 담당자는 자기 가구의 전체 관련 행 가시성/삭제·공유 추천/조리 문맥 정리 권한·FK cascade를 먼저 확인하고 합성 가구에서 삭제 취소/확인·권한 실패 롤백·타가구 차단·알림/보완 재생성 금지·선택 복구 중복 방지를 확인한다. 실패 시 새 코드 전환을 중지하고 업무행을 임의 복원/삭제하지 않는다. 백업 삭제는 별도 운영 정책이며 본 코드 검사로 완료를 주장하지 않는다. 계약은 [15번](../docs/02_기술문서/15_A_API_명세서.md#api-delete-1210--lg_kini-개인-데이터-삭제-후보), 결과는 [12월 10일 기록](../docs/team-logs/2026-12-10/전다정.md)을 따른다.
 

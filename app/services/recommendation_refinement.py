@@ -5,6 +5,7 @@ import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from .ollama_options import model_memory_options
 from .recommendation_models import RecommendationRequest
 from .recipe_combinations import canonical
 
@@ -113,8 +114,8 @@ def local_intent(text, conditions, prior_turns, context=None):
             'model':os.getenv('KINI_RECOMMENDATION_INTENT_MODEL',configured_model()),'stream':False,'keep_alive':-1,
             'format':schema,
             'messages':messages,
-            'options':{'temperature':0,'num_ctx':2048,'num_predict':180,
-                'num_thread':max(1,min(2,os.cpu_count() or 1))}},
+            'options':model_memory_options({'temperature':0,'num_ctx':2048,'num_predict':180,
+                'num_thread':max(1,min(2,os.cpu_count() or 1))})},
             timeout=(1,15),allow_redirects=False)
         response.raise_for_status();body=response.json()
     if response.status_code!=200 or body.get('done') is not True or body.get('prompt_eval_count',0)>=1800:

@@ -843,8 +843,8 @@ def meal_save(repo,account):
     ids={ref for item in items if isinstance(ref:=obj(item.get('recipe_ref')).get('id'),str)}
     recipes={r['id']:r for r in repo.recipes(ids=sorted(ids))}
     from .lg_kini_recommendations import reference,fiber_from_ingredients
-    from .lg_kini_repository import WEEK_NUTRIENTS
-    ingredient_rows=repo.ingredients()
+    from .lg_kini_repository import WEEK_NUTRIENTS, recipe_ingredient_ids
+    ingredient_rows=repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes.values())))
     from uuid import uuid5
     from .lg_kini_repository import meal_snapshot
     key=uid(data['request_key'])
@@ -933,12 +933,12 @@ def quality(repo,account):
 def inventory_recipes(repo,account):
     from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, match_catalog_recipe_stock
     from .lg_kini_recommendations import verified_grams
+    from .lg_kini_repository import recipe_ingredient_ids
 
-    catalog = repo.ingredients(include_images=False)
     available = defaultdict(Decimal)
     unknown_weight = set()
     today = kst_today()
-    for lot in repo.inventory(ingredient_catalog=catalog):
+    for lot in repo.inventory():
         if lot['storage_type'] not in COLD_STORAGE_TYPES or (
             lot['expires_on'] and date.fromisoformat(str(lot['expires_on'])) < today
         ):
@@ -953,6 +953,7 @@ def inventory_recipes(repo,account):
     ready, review = [], []
     recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT, stock_ids=sorted(stock_ids), require_stock=True)
                if recipe_source() == '10000recipe' else repo.recipes())
+    catalog = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)))
     for recipe in recipes:
         lines = []
         for line in recipe['ingredients']:
@@ -1099,14 +1100,14 @@ def cooking_dialogue(repo,account,session_id):
     if draft.get('cooking_review'):
         return jsonify(error='조리 요약을 이미 저장했어요. 식사 완료를 알려 주세요.',code='cooking_review_saved'),409
     value=CookingDialogueInput.model_validate(payload())
-    ingredient_catalog = repo.ingredients(include_images=False)
-    context = dialogue_context(repo, draft, ingredient_catalog=ingredient_catalog)
+    context = dialogue_context(repo, draft)
     if value.purpose == 'change_tracking':
         from .family_meals import known_food_conflict
         recommendation = repo.recommendation(draft['request_id'])
         people = repo.members(recommendation['participant_ids'])
         context['base_ingredients'] = list(context['ingredients'])
-        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in ingredient_catalog.values()]
+        rows = repo.db.execute('SELECT id,name FROM public.ingredients ORDER BY id')
+        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in rows]
         context['participants'] = people
         context['blocked_ids'] = []
         context['safety_check'] = lambda ingredient: any(known_food_conflict(repo.db, p, [ingredient['name']], ingredient['ingredient_id']) for p in people)
@@ -1135,7 +1136,7 @@ def normalize(repo,account):
     from .unit_conversion import convert_quantity
     from .recipe_combinations import canonical
     value=InventoryNormalizeRequest.model_validate(payload())
-    ingredients=repo.ingredients().values()
+    ingredients=repo.db.execute('SELECT id,name FROM public.ingredients ORDER BY id').fetchall()
     name=canonical(value.name)
     rows=[r for r in ingredients if name==canonical(r['name'])]
     if not rows and name=='계란':
@@ -1199,7 +1200,9 @@ def usage(repo,account):
     package=value.package_capacity.model_dump() if value.package_capacity else obj(item['weight_info']).get('package_capacity')
     conversion=convert_quantity(repo.db,value.quantity,value.unit,item['ingredient_id'],package_capacity=package,
         input_status=value.input_status,preparation_state=value.preparation_state)
-    ingredient=repo.ingredients().get(item['ingredient_id']); values=dict.fromkeys(WEEK_NUTRIENTS)
+    ingredient=repo.db.execute('SELECT nutrition FROM public.ingredients WHERE id=?',
+                               (item['ingredient_id'],)).fetchone()
+    values=dict.fromkeys(WEEK_NUTRIENTS)
     if ingredient:
         facts,basis,unit=nutrients(ingredient['nutrition'])
         if basis and conversion['quantity'] is not None and conversion['unit']==unit:

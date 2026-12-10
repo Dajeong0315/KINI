@@ -152,8 +152,9 @@ def test_cooking_completion_opens_review_without_reading_ingredient_photos(http,
     finally:
         db.connection.set_trace_callback(None)
     assert completed.status_code == 200
-    assert [query for query in queries if 'FROM public.ingredients ORDER BY id' in query] == [
-        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients ORDER BY id',
+    assert [query for query in queries if 'FROM public.ingredients' in query] == [
+        "SELECT name FROM public.ingredients WHERE id='ingredient:bean'",
+        'SELECT id,name FROM public.ingredients ORDER BY id',
     ]
     assert completed.json['state']['capture']['phase'] == 'review'
     assert completed.json['state']['capture']['participant_ids'] == [PERSON]

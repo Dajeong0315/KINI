@@ -1,6 +1,7 @@
 import os
 import time
 from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,32 +51,44 @@ def test_ingredient_images_serve_catalog_bytes_at_existing_inventory_urls(store,
     catalog = (static / 'carrot.webp').read_bytes()
     catalog_only = (static / 'broccoli.webp').read_bytes()
     onion = '/static/images/ingredients/onion.webp'
-    tofu = '/static/images/ingredients/catalog-239f541d8ef173ff.webp'
+    new_ingredient = '/static/images/ingredients/test-catalog-only.webp'
+    assert not (static / Path(new_ingredient).name).exists()
     rows = {}
     closed = []
+    transferred = []
 
     def execute(query, params):
-        assert 'SELECT image_bytes FROM public.ingredients' in query
-        data = rows.get(params[0])
-        return SimpleNamespace(fetchone=lambda: {'image_bytes': data} if data else None)
+        assert 'CASE WHEN pg_catalog.sha256(image_bytes)=?::bytea' in query
+        packaged_hash, path = params
+        data = rows.get(path)
+        if data is None:
+            return SimpleNamespace(fetchone=lambda: None)
+        result = None if sha256(data).digest() == packaged_hash else data
+        transferred.append(0 if result is None else len(result))
+        return SimpleNamespace(fetchone=lambda: {'image_bytes': result})
 
     monkeypatch.setattr(ingredient_images, 'connect_postgres',
                         lambda: SimpleNamespace(execute=execute, close=lambda: closed.append(True)))
     with app.test_client() as client:
         original = client.get(onion)
         assert original.data == packaged
-        original_etag = original.headers['ETag']
-        rows.update({onion: memoryview(catalog), tofu: memoryview(catalog_only)})
-        for path, expected in ((onion, catalog), (tofu, catalog_only)):
-            image = client.get(path, headers={'If-None-Match': original_etag})
+        rows[onion] = memoryview(packaged)
+        matched = client.get(onion)
+        assert matched.status_code == 200
+        assert matched.data == packaged
+        assert client.get(onion, headers={'If-None-Match': matched.headers['ETag']}).status_code == 304
+        assert transferred == [0, 0]
+        rows.update({onion: memoryview(catalog), new_ingredient: memoryview(catalog_only)})
+        for path, expected in ((onion, catalog), (new_ingredient, catalog_only)):
+            image = client.get(path, headers={'If-None-Match': matched.headers['ETag']})
             assert image.status_code == 200
             assert image.mimetype == 'image/webp'
             assert image.data == expected
             assert client.get(path, headers={'If-None-Match': image.headers['ETag']}).status_code == 304
         assert client.get('/static/images/ingredients/unknown.webp').status_code == 404
-        assert len(closed) == 6
+        assert len(closed) == 8
         assert client.get('/static/images/ingredients/credits.html').status_code == 200
-        assert len(closed) == 6
+        assert len(closed) == 8
 
 
 def test_lg_conversation_delete_dispatch_and_opt_in_screen(monkeypatch):
