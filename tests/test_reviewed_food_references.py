@@ -47,7 +47,7 @@ def test_reference_tampering_is_rejected():
 
 def test_short_food_choice_precedes_model_call_and_changes_actual_sodium(generic_case,db):
     client,headers,rid,cache,model,*_=generic_case
-    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',('ingredient:plain-water','물','음료','{}','{}','ambient'))
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',('ingredient:plain-water','물','음료','{}','{}','ambient'))
     db.execute("UPDATE public.recipes SET cooking=? WHERE id='recipe:shrimp'",
         (json.dumps({'조리단계':[{'설명':'물에 원본 재료를 조리합니다.'}]}),))
     original=model.adapt_recipe;calls=[]

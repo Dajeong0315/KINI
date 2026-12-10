@@ -14,6 +14,7 @@ from .meal_reporting import kst_today
 from .recommendation_context import WEEK_NUTRIENTS, REGULAR_MEALS, valid_number
 
 CONTRACT = 'lg_kini_v2'
+INGREDIENT_FIELDS = 'id,name,category,nutrition,details,storage_type'
 NUTRIENT_KEYS = {'energy_kcal':'열량_kcal', 'protein_g':'단백질_g',
     'carbohydrate_g':'탄수화물_g', 'fat_g':'지방_g', 'sodium_mg':'나트륨_mg',
     'sugar_g':'당류_g', 'fiber_g':'식이섬유_g'}
@@ -210,14 +211,16 @@ class Repository:
             'SELECT * FROM public.recipes WHERE release_id=? ORDER BY id', (release['release_id'],))]
 
     def ingredients(self, *, include_images=True):
-        fields = '*' if include_images else 'id,name,category,nutrition,details,storage_type'
+        """Read catalog facts and, when requested, the public image URL."""
+        fields = f'{INGREDIENT_FIELDS},image_url' if include_images else INGREDIENT_FIELDS
         rows = self.db.execute(f'SELECT {fields} FROM public.ingredients ORDER BY id')
         return {row['id']: dict(row) for row in rows}
 
     def inventory(self, *, ingredient_catalog=None):
         if ingredient_catalog is None:
             ingredient_catalog = {row['id']: dict(row) for row in self.db.execute('''
-                SELECT * FROM public.ingredients WHERE id IN (
+                SELECT id,name,category,details,storage_type,image_url
+                FROM public.ingredients WHERE id IN (
                     SELECT ingredient_id FROM kini_private.inventory_items
                     WHERE account_id=? AND quantity>0
                 )

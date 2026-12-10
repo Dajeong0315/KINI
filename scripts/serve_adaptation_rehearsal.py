@@ -70,7 +70,8 @@ def prepare(url,snapshot,source_external_id='2957',source_ingredient_id='ingredi
         for role in ('anon','authenticated','service_role','kini_app'):
             db.execute(psycopg.sql.SQL('CREATE ROLE {} NOLOGIN').format(psycopg.sql.Identifier(role)))
         for name in ('20261203060210_kini_greenfield.sql','20261203120000_kini_app_access.sql',
-                     '20261204005957_kini_app_runtime_permissions.sql'):
+                     '20261204005957_kini_app_runtime_permissions.sql',
+                     '20261204080908_kini_ingredient_images.sql'):
             db.execute((ROOT/'deploy/lg-kini-greenfield'/name).read_text(encoding='utf-8'))
     data=json.loads(snapshot.read_text(encoding='utf-8'));r=data['release']
     with db.transaction():

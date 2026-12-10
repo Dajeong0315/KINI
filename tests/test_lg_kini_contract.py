@@ -57,7 +57,8 @@ def db(monkeypatch):
         current_step INTEGER DEFAULT 1,started_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,completed_at TEXT);
       CREATE TABLE kini_private.inventory_events(id TEXT PRIMARY KEY,account_id TEXT,request_key TEXT,payload_hash TEXT,event_type TEXT,
         source TEXT,status TEXT,items TEXT,cooking_session_id TEXT,applied_at TEXT,UNIQUE(account_id,request_key));
-      CREATE TABLE public.ingredients(id TEXT PRIMARY KEY,name TEXT,category TEXT,nutrition TEXT,details TEXT,storage_type TEXT);
+      CREATE TABLE public.ingredients(id TEXT PRIMARY KEY,name TEXT,category TEXT,nutrition TEXT,details TEXT,
+        storage_type TEXT,image_url TEXT);
       CREATE TABLE public.recipes(id TEXT PRIMARY KEY,release_id TEXT,external_id TEXT,name TEXT,category TEXT,
         nutrition TEXT,ingredients TEXT,cooking TEXT,servings REAL,estimated_cook_time_minutes INTEGER,
         cooking_steps TEXT,ingredients_text TEXT,image_url TEXT);
@@ -70,7 +71,7 @@ def db(monkeypatch):
         (ACCOUNT,'synthetic',generate_password_hash('synthetic-password'),'Synthetic household'))
     db.execute('INSERT INTO kini_private.members(id,account_id,name,age,nutrition_targets) VALUES (?,?,?,?,?)',
         (PERSON,ACCOUNT,'Synthetic profile',30,json.dumps({'fiber_g':{'amount':25,'source_type':'configured'}})))
-    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',('ingredient:bean','콩','protein',json.dumps({
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',('ingredient:bean','콩','protein',json.dumps({
         '기준량':100,'기준단위':'g','열량_kcal':100,'단백질_g':10,'탄수화물_g':10,'지방_g':2,'나트륨_mg':0,'식이섬유_g':5}),
         '{}','ambient'))
     db.execute('INSERT INTO public.recipes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',('recipe:beans',RELEASE,'source-17','콩 요리','반찬',
@@ -197,7 +198,7 @@ def test_cold_storage_requires_positive_unexpired_verified_stock(
 
 @pytest.mark.parametrize('storage_type',['refrigerated','frozen'])
 def test_mixed_recipe_ignores_ambient_shortage_but_requires_cold_stock(db,storage_type):
-    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',
                ('ingredient:cold','냉장 또는 냉동 재료','fixture','{}','{}',storage_type))
     repo=Repository(db,ACCOUNT);recipe=repo.recipes()[0]
     recipe['ingredients'].append({'ingredient_id':'ingredient:cold','name':'냉장 또는 냉동 재료',
@@ -451,8 +452,9 @@ def test_dialogue_consent_is_account_scoped_and_reversible(http,db,monkeypatch):
 def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
     client, headers = http
     url = '/static/images/ingredients/bean.webp'
-    db.execute('ALTER TABLE public.ingredients ADD COLUMN image_url TEXT')
-    db.execute('UPDATE public.ingredients SET image_url=? WHERE id=?', (url, 'ingredient:bean'))
+    db.execute('ALTER TABLE public.ingredients ADD COLUMN image_bytes BLOB')
+    db.execute('UPDATE public.ingredients SET image_url=?,image_bytes=? WHERE id=?',
+               (url, b'synthetic photo', 'ingredient:bean'))
     lot = str(uuid4())
     db.execute(
         '''INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,weight_info)
@@ -464,13 +466,16 @@ def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
     db.connection.set_trace_callback(queries.append)
     try:
         item = client.get('/api/data/inventory', headers=headers).json['items'][0]
+        candidate = client.get('/api/ingredients/search', query_string={'q': '콩'}, headers=headers).json['ingredients'][0]
     finally:
         db.connection.set_trace_callback(None)
     catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
-    assert len(catalog_queries) == 1
+    assert len(catalog_queries) == 2
     assert 'WHERE id IN' in catalog_queries[0] and 'WHERE account_id=' in catalog_queries[0]
+    for query in catalog_queries:
+        fields = query.partition('FROM public.ingredients')[0]
+        assert 'image_url' in fields and 'image_bytes' not in fields and '*' not in fields
     assert (item['id'], item['image_url']) == (lot, url)
-    candidate = client.get('/api/ingredients/search', query_string={'q': '콩'}, headers=headers).json['ingredients'][0]
     assert (candidate['ingredient_id'], candidate['image_url']) == ('ingredient:bean', url)
 
 
@@ -515,7 +520,7 @@ def test_inventory_recipe_separates_cold_shortages_pantry_and_unknowns(http, db)
         ('ingredient:spice', '향신료', 'unknown'),
     ]
     for ingredient_id, name, storage_type in ingredients:
-        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+        db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',
                    (ingredient_id, name, 'fixture', '{}', '{}', storage_type))
     for ingredient_id, name, quantity, unit in (
         ('ingredient:carrot', '당근', 20, 'g'),
@@ -751,7 +756,7 @@ def test_unmeasured_recipe_does_not_create_zero_filled_cooking_draft(http,db,mis
 @pytest.mark.parametrize('salt_grams', [None, 1.25])
 def test_cooking_start_accepts_optional_recipe_weight(http, db, salt_grams):
     client, headers = http
-    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',
                ('ingredient:salt', '소금', 'seasoning', '{}', '{}', 'ambient'))
     db.execute('UPDATE public.recipes SET ingredients=?', (json.dumps([
         {'식자재ID': 'ingredient:bean', '이름': '콩', '중량_g': 200},
@@ -857,7 +862,15 @@ def test_family_context_uses_public_opaque_ingredients_and_no_legacy_tables(db):
     from app.services.family_meals import context_for_request,profile_context
     from app.services.lg_kini_api import FamilyInput
     value=FamilyInput.model_validate({'household_id':ACCOUNT,'participant_ids':[PERSON],'catalog_recipe_id':'recipe:beans'})
-    context=context_for_request(db,value)
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        context=context_for_request(db,value)
+    finally:
+        db.connection.set_trace_callback(None)
+    assert [query for query in queries if 'FROM public.ingredients' in query] == [
+        'SELECT id,name,nutrition FROM public.ingredients',
+    ]
     assert context['ingredients'][0]['ingredient_id']=='ingredient:bean'
     assert context['ingredients'][0]['grams_per_serving']==100
     people,wire=profile_context(db,ACCOUNT,[PERSON])
@@ -1043,7 +1056,7 @@ def test_v2_cooking_dialogue_keeps_uuids_and_never_persists_drafts(http,db):
 def test_reviewed_opaque_substitution_recalculates_and_rechecks_current_restrictions(http,db,monkeypatch,tmp_path):
     from app.services import substitutions
     from app.services import recipe_combinations
-    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',('ingredient:tofu','두부','protein',json.dumps({
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',('ingredient:tofu','두부','protein',json.dumps({
         '기준량':100,'기준단위':'g','열량_kcal':150,'단백질_g':20,'탄수화물_g':2,'지방_g':5,'나트륨_mg':10,'식이섬유_g':1}),
         '{}','refrigerated'))
     registry=tmp_path/'synthetic-pairs.json'

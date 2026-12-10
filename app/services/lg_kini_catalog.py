@@ -74,7 +74,7 @@ def family_context(db,recipe_id, *, draft=None):
     r=recipe(raw,p['version']); basis=r['nutrition_basis']; values=dict.fromkeys(NUTRIENTS)
     if basis['unit']=='serving' and basis['amount']:
         values={k:(r['nutrition'][k]/basis['amount'] if r['nutrition'][k] is not None else None) for k in NUTRIENTS}
-    ingredient_rows={row['id']:dict(row) for row in db.execute('SELECT * FROM public.ingredients')}
+    ingredient_rows={row['id']:dict(row) for row in db.execute('SELECT id,name,nutrition FROM public.ingredients')}
     entries=[]; gaps=[]; tags=['allergen_label_confirmation_required']
     lines=cooking_ingredient_lines(draft) if draft else r['ingredients']
     servings=draft.get('planned_servings') if draft else r['servings']

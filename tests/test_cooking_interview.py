@@ -315,7 +315,7 @@ def test_weighted_portions_leftover_and_personal_exclusion(db):
 def test_published_nutrition_uses_deltas_for_changed_ingredients(http, db):
     client, headers = http
     salt = 'ingredient:salt'
-    db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)', (salt, '소금', 'seasoning', json.dumps({
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)', (salt, '소금', 'seasoning', json.dumps({
         '기준량': 100, '기준단위': 'g', '열량_kcal': 0, '단백질_g': 0, '나트륨_mg': 40000,
     }), '{}', 'ambient'))
     db.execute('UPDATE public.recipes SET ingredients=?', (json.dumps([

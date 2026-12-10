@@ -19,7 +19,7 @@ def public_case(http,db,monkeypatch):
     facts=json.loads(FACTS.read_text(encoding='utf-8'))
     catalog=facts['catalog'];recipes=[facts['source'],facts['variant']]
     for row in catalog.values():
-        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)',
+        db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',
             (row['id'],row['name'],row['category'],json.dumps(row['nutrition']),json.dumps(row.get('details',{})),row.get('storage_type','unknown')))
     release=next(catalog[i]['details']['release_id'] for i in facts['food_choice_ids'].values())
     db.execute('INSERT INTO sources.registry VALUES (?,?)',('mfds_raw_nutrition','approved'))
