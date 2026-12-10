@@ -1449,11 +1449,11 @@
       Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null });
       return;
     }
-    recommendationRefinement(root);
     const review = s.result.allergy_review_candidates;
     const hasReview = ["recommendations_available","no_safe_recommendation"].includes(s.result.status) && Array.isArray(review) && review.length > 0;
     if (!hasRecommendations && !hasReview) {
       status.append(button("다시 요청", () => requestRecommendation(false)));
+      recommendationRefinement(root);
       return;
     }
     const names = s.household.members.filter(member => s.selected.includes(member.id)).map(member => member.name);
@@ -1525,6 +1525,7 @@
       root.append(more);
     }
     if (hasReview) root.append(reviewSection);
+    recommendationRefinement(root);
   }
 
   function recommendationRefinement(root) {
@@ -1651,7 +1652,7 @@
       root.append(button("추천으로 이동", () => go("recommend")));
       return;
     }
-    if (isMobile()) appendRecipePhoto(root, r, true);
+    if (inDialog || isMobile()) appendRecipePhoto(root, r, true);
     const p = panel(root, "이번 참여자 기준 필요량");
     for (const i of r.inventory_usage || [])
       p.append(

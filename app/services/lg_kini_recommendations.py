@@ -60,6 +60,26 @@ def references_current(repo,candidates):
     return True
 
 
+def restore_manre_photos(repo, candidates):
+    """Fill photos omitted from stored results whose release is still current."""
+    missing = [candidate for candidate in candidates
+               if candidate.get('recipe_ref', {}).get('source') == '10000recipe' and not candidate.get('image_url')]
+    if not missing:
+        return
+
+    release_id = missing[0]['recipe_ref']['release_id']
+    ids = [candidate['recipe_ref']['id'] for candidate in missing]
+    marks = ','.join('?' for _ in ids)
+    rows = repo.db.execute(
+        f"""SELECT id, COALESCE(NULLIF(image_url,''), cooking->>'이미지') AS image_url
+              FROM public.recipes WHERE release_id=? AND id IN ({marks})""",
+        (release_id, *ids),
+    )
+    images = {row['id']: _recipe_image_url(row['image_url'], source='10000recipe') for row in rows}
+    for candidate in missing:
+        candidate['image_url'] = images.get(candidate['recipe_ref']['id'])
+
+
 class RecipeCatalogUnavailable(ValueError):
     pass
 
@@ -252,7 +272,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         candidates.append({'recipe_id':recipe['id'],'catalog_recipe_id':recipe['id'],'catalog_release_id':recipe['release_id'],
             'can_start_cooking':not bool(conflicts), 'allergen_conflicts':conflicts,
             'candidate_key':'catalog:'+recipe['id'],'recipe_ref':reference(recipe),'name':recipe['name'],
-            'image_url':_recipe_image_url(recipe.get('image_url')),
+            'image_url':_recipe_image_url(recipe.get('image_url'), source=recipe.get('catalog_source','mfds_recipe')),
             'cook_time_minutes':minutes,'cook_time_status':recipe['cook_time_status'],
             'nutrition_per_serving':nutrition,'ingredients_text':recipe['ingredients_text'],
             'nutrition_status':recipe.get('nutrition_status','published'),

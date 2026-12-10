@@ -423,8 +423,10 @@ def publish_recommendation(repo,conditions, *, request_key=None):
 def recommendation_get(repo,account,request_id):
     row=repo.recommendation(request_id)
     candidates=row['candidates']
-    from .lg_kini_recommendations import references_current
+    from .lg_kini_recommendations import references_current, restore_manre_photos
     stale=not references_current(repo,candidates)
+    if not stale:
+        restore_manre_photos(repo,candidates)
     result={**row['conditions'].get('_outcome',{}),'request_id':row['id'],'participant_ids':row['participant_ids'],
         'recommendations':[] if stale else [c for c in candidates if c.get('can_start_cooking') is not False],
         'allergy_review_candidates':[] if stale else [c for c in candidates if c.get('can_start_cooking') is False]}

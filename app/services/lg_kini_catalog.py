@@ -32,7 +32,7 @@ class LGPublicCatalog:
                 cook_time_status=r['cook_time_status'],ingredients_text=r['ingredients_text'],steps=r['steps'],
                 missing_cooking_weights=missing_cooking_weights(r['ingredients']),
                 nutrition={k:{'amount':v,'basis_amount':basis['amount'],'basis_unit':basis['unit']}
-                    for k,v in r['nutrition'].items()},image_url=_recipe_image_url(r['image_url']))
+                    for k,v in r['nutrition'].items()},image_url=_recipe_image_url(r['image_url'], source=p['source']))
             if r.get('nutrition_status'):
                 item['nutrition_status']=r['nutrition_status']
             display = recipe_ingredient_display(obj(raw.get('cooking')))

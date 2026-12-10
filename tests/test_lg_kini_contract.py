@@ -626,6 +626,8 @@ def test_manre_demo_flow_reads_a_shortlist_and_requires_cooking_confirmation(htt
             servings,estimated_cook_time_minutes,cooking_steps,ingredients_text,image_url
         FROM n CROSS JOIN public.recipes WHERE public.recipes.id='recipe:beans' ''', (release,))
     db.execute('INSERT INTO public.recipe_ingredients VALUES (?,?)', (recipe_id, 'ingredient:bean'))
+    image_url = 'https://recipe1.ezmember.co.kr/cache/recipe/test-beans.jpg'
+    db.execute('UPDATE public.recipes SET image_url=? WHERE id=?', (image_url, recipe_id))
     db.execute('''INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,weight_info)
         VALUES (?,?,?,?,?,?,?)''', (str(uuid4()),ACCOUNT,'ingredient:bean','콩',200,'g','{}'))
 
@@ -634,7 +636,8 @@ def test_manre_demo_flow_reads_a_shortlist_and_requires_cooking_confirmation(htt
     assert (listing['total'], len(listing['items'])) == (15000, 5)
     assert listing['release']['source'] == '10000recipe'
     assert client.get('/api/data/catalog/recipes/recipe:beans', headers=headers).status_code == 404
-    assert client.get('/api/data/catalog/recipes/' + recipe_id, headers=headers).json['item']['source'] == '10000recipe'
+    detail = client.get('/api/data/catalog/recipes/' + recipe_id, headers=headers).json['item']
+    assert detail['source'] == '10000recipe' and detail['image_url'] == image_url
     assert client.get('/api/recipes/' + recipe_id + '/instructions', headers=headers).json['steps']
     assert client.get('/api/data-quality/summary', headers=headers).json['recipes'] == 15000
 
@@ -649,6 +652,7 @@ def test_manre_demo_flow_reads_a_shortlist_and_requires_cooking_confirmation(htt
     assert result.status_code == 201 and result.json['recommendations'], result.json
     assert [c['recipe_id'] for c in result.json['recommendations']] == [recipe_id]
     assert result.json['recommendations'][0]['recipe_ref']['source'] == '10000recipe'
+    assert result.json['recommendations'][0]['image_url'] == image_url
     assert result.json['recommendations'][0]['nutrition_status'] == 'estimated'
     recipe_queries = [q for q in queries if 'SELECT recipes.* FROM public.recipes' in q]
     assert len(recipe_queries) == 2
@@ -658,6 +662,14 @@ def test_manre_demo_flow_reads_a_shortlist_and_requires_cooking_confirmation(htt
     assert len(ingredient_queries) == 2 and all("WHERE id IN ('ingredient:bean')" in q for q in ingredient_queries)
 
     request_id = result.json['request_id']
+    db.execute("UPDATE kini_private.recommendations SET candidates=json_remove(candidates,'$[0].image_url') WHERE id=?",
+               (request_id,))
+    saved = client.get('/api/recommendations/' + request_id, headers=headers).json
+    assert saved['recommendations'][0]['image_url'] == image_url
+    db.execute('UPDATE public.recipes SET image_url=? WHERE id=?',
+               ('https://recipe1.ezmember.co.kr.example.test/beans.jpg', recipe_id))
+    blocked_image = client.get('/api/recommendations/' + request_id, headers=headers).json
+    assert blocked_image['recommendations'][0]['image_url'] is None
     start = {'recommendation_request_id':request_id, 'recipe_id':recipe_id, 'confirmed':True}
     assert client.post('/api/cooking-sessions', headers=headers, json=start).status_code == 400
     route = f'/api/recommendations/{request_id}/preparation'

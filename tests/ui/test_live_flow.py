@@ -311,7 +311,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
              'image_url': f'https://www.foodsafetykorea.go.kr/upload/recipe-{index}.png',
              'warnings': [warning, serving_warning], 'requires_confirmation': True,
              'data_quality': 'confirmation_required',
-             'nutrition_per_serving': {'energy_kcal': 136, 'protein_g': 3.6, 'sodium_mg': 5}}
+             'nutrition_per_serving': {'energy_kcal': 1250.5 if index == 2 else 136, 'protein_g': 3.6, 'sodium_mg': 5}}
             for index, name in enumerate(menu)
         ],
     }
@@ -373,12 +373,26 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     }''')
     for text in (result['message'], warning, '추천 근거와 제외된 후보', '공개 DB 레시피'):
         expect(page.get_by_text(text, exact=False)).to_have_count(0)
-    page.set_viewport_size({'width': 390, 'height': 844})
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    assert grid.locator('article').evaluate_all(
-        '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 3
+    more = page.get_by_role('button', name='같은 조건으로 더 보기', exact=True)
+    refinement = page.get_by_role('heading', name='KINI와 이야기하며 메뉴 바꾸기', exact=True)
+    assert refinement.bounding_box()['y'] > more.bounding_box()['y']
+    for width, rows in [(740, 2), (320, 3), (390, 3)]:
+        page.set_viewport_size({'width': width, 'height': 844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert grid.locator('article').evaluate_all(
+            '(cards) => new Set(cards.map(card => card.offsetTop)).size') == rows
+        assert grid.locator('.nutrient-grid dd').evaluate_all('''values => values.every(value => {
+          const range = document.createRange();
+          range.selectNodeContents(value);
+          const lines = range.getClientRects();
+          const bounds = value.getBoundingClientRect();
+          return lines.length === 1 && lines[0].right <= bounds.right + 1;
+        })''')
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
     detail = page.get_by_role('dialog', name='식혜 팥빙수', exact=True)
+    photo = detail.get_by_role('img', name='식혜 팥빙수 완성 사진', exact=True)
+    expect(photo).to_be_visible()
+    expect(photo).to_have_attribute('src', result['recommendations'][0]['image_url'])
     for text in (warning, serving_warning, '추가 확인 필요', '사용자 확인 필요'):
         expect(detail.get_by_text(text, exact=True)).to_have_count(0)
     confirmed = detail.get_by_role('checkbox', name='실제 재료·분량 및 데이터 품질을 확인했습니다')

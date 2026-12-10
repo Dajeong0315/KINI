@@ -109,7 +109,6 @@
   border-radius: 9px;
 }
 
-:root[data-device="mobile"] .recipe-option .nutrient-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 :root[data-device="mobile"] .recipe-option > button { align-self: stretch; }
 :root[data-device="mobile"] .recipe-option .data-note { font-size: .79rem; }
 
