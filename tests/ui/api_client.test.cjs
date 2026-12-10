@@ -1413,9 +1413,13 @@ test('text semantic confirmation stores a new result only after valid recommenda
 });
 
 
-test('cloud dialogue consent is explicit, sent on the turn, and cleared on logout',async()=>{
+test('cloud dialogue consent is saved explicitly, sent on the turn, revoked, and cleared on logout',async()=>{
   const {api,calls}=client((path,options)=>{
     if(identity(path))return identity(path);
+    if(path==='/api/account/dialogue-consent'){
+      assert.equal(options.method,'PUT');
+      return response({external_dialogue_consent:JSON.parse(options.body).granted});
+    }
     if(path==='/api/recommendations/refine'){
       assert.equal(JSON.parse(options.body).external_dialogue_consent,true);
       return response({source_request_id:1,status:'clarification_required',question:'몇 분으로 할까요?'});
@@ -1425,7 +1429,11 @@ test('cloud dialogue consent is explicit, sent on the turn, and cleared on logou
   await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);await api.recommend({});
   await assert.rejects(api.refineRecommendation('좀 짧게 해봐'),error=>error.status===403);
   assert.equal(calls.filter(c=>c.path==='/api/recommendations/refine').length,0);
-  api.setDialogueConsent(true);await api.refineRecommendation('좀 짧게 해봐');
+  await api.setDialogueConsent(true);await api.refineRecommendation('좀 짧게 해봐');
+  await api.setDialogueConsent(false);
+  await assert.rejects(api.refineRecommendation('좀 짧게 해봐'),error=>error.status===403);
+  assert.equal(calls.filter(c=>c.path==='/api/recommendations/refine').length,1);
+  await api.setDialogueConsent(true);
   api.clearSession();assert.equal(api.state.externalDialogueConsent,false);
 });
 
@@ -1447,4 +1455,35 @@ test('acknowledging a held proposal after controller restoration never invokes f
   text='응';const restored=JSON.parse(JSON.stringify(held.state));
   const acknowledged=await api.recommendByVoice(undefined,{}, {...turn,state:restored});
   assert.equal(refinements,1);assert.equal(recommendations,1);assert.equal(acknowledged.state.confirmation_offered,false);
+});
+
+test('meal reminder actions and period reports use the household session and preserve record context',async()=>{
+  const {api,calls}=await signedInClient(()=>response({reminders:[],reports:[]}));
+  const reminder={member_id:'person',meal_date:'2026-12-09',meal_slot:'lunch',attempt:2};
+  await api.mealReminders();
+  await api.respondMealReminder(reminder,'later');
+  await api.saveReminderMeal(reminder,'점심 메뉴',0.5,'same-request-key');
+  await api.periodReport('weekly','person');
+  const relevant=calls.filter(c=>c.path.startsWith('/api/meal-reminders') || c.path.startsWith('/api/reports/period') || c.path==='/api/meal-records');
+  assert.equal(relevant.length,4);
+  assert.ok(relevant.every(c=>c.headers.Authorization==='Bearer synthetic-token'));
+  assert.equal(relevant[1].body.attempt,2);
+  assert.equal(relevant[2].body.meal_slot,'lunch');
+  assert.equal(relevant[2].body.items[0].quantity,0.5);
+  assert.equal(relevant[2].body.request_key,'same-request-key');
+});
+
+test('late period report and reminder replies are rejected after logout',async()=>{
+  let resolveReport,resolveReminders;
+  const {api}=await signedInClient(path=>{
+    if(path.startsWith('/api/reports/period')) return new Promise(resolve=>{resolveReport=resolve;});
+    if(path==='/api/meal-reminders') return new Promise(resolve=>{resolveReminders=resolve;});
+    return response({});
+  });
+  const report=api.periodReport('monthly','person');
+  const reminders=api.mealReminders();
+  api.clearSession();
+  resolveReport(response({reports:[]}));resolveReminders(response({reminders:[]}));
+  await assert.rejects(report,e=>e.status===409);
+  await assert.rejects(reminders,e=>e.status===409);
 });

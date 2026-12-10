@@ -371,6 +371,17 @@ def test_legacy_meal_fills_only_pending_unmodified_recipe_values(http, db, chang
     assert reply.json['items'][0]['estimate'].get('nutrition_source') == (
         None if expected is None else 'published_recipe_fallback')
     assert db.execute('SELECT items FROM kini_private.meals WHERE id=?', (record_id,)).fetchone()[0] == stored
+    from datetime import date
+    from app.services.lg_kini_nutrition_recalc import recalculate
+    repo = Repository(db, ACCOUNT)
+    result = recalculate(repo, date(2026,12,8), date(2026,12,8))
+    assert result['candidate_records'] == (1 if expected is not None else 0)
+    assert db.execute('SELECT items FROM kini_private.meals WHERE id=?', (record_id,)).fetchone()[0] == stored
+    recalculate(repo, date(2026,12,8), date(2026,12,8), apply=True)
+    saved = repo.meals('2026-12-08','2026-12-08')[0]
+    assert saved['revision'] == (2 if expected is not None else 1)
+    assert saved['items'][0]['nutrition']['fat_g']['amount'] == 1.5
+    assert recalculate(repo,date(2026,12,8),date(2026,12,8),apply=True)['candidate_records'] == 0
 
 
 @pytest.mark.parametrize('text',['설탕 넣자','설탕 더 넣어','설탕 넣으면 어때?','요리 끝났어?'])
