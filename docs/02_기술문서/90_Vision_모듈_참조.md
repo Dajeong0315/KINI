@@ -359,7 +359,7 @@ logs/
 | `tools/flush_outbox.py` | 쌓인 대기열을 지금 다시 보냄 |
 
 ### 동작
-- 코드가 DB 에 쓰는 것은 **3가지뿐**입니다: ① `inventory_items` INSERT(입고 lot, 수량 0 — 같은 트랜잭션에서 ②가 수량을 넣음) ② `select kini_private.apply_inventory_event(...)`(`source='vision'`, applied) ③ `inventory_items.user_note` UPDATE. pending 이벤트를 만들거나 원장·잔량을 UPDATE·DELETE 하지 않습니다. DDL·권한 변경도 없습니다.
+- 코드가 DB 에 쓰는 것은 **4가지뿐**입니다: ① `inventory_items` INSERT(입고 lot, 수량 0 — 같은 트랜잭션에서 ②가 수량을 넣음) ② `select kini_private.apply_inventory_event(...)`(`source='vision'`, applied) ③ `inventory_items.user_note` UPDATE ④ `fridges.latest_photo` UPDATE(원격 보기 사진 위치, 2026-12-10). pending 이벤트를 만들거나 원장·잔량을 UPDATE·DELETE 하지 않습니다. 프로그램은 DDL·권한 변경을 하지 않습니다 (④의 컬럼은 아래 마이그레이션으로 추가).
 - **단위는 '개'(`config.VISION_COUNT_UNIT`)만** 씁니다. 사진 속 개수를 g 사용량·소비·폐기로 바꾸지 않습니다. 입고 lot 의 중량은 `unknown`, 잔량이 0 이 된 lot 도 `date_out`·`out_reason` 을 정하지 않습니다(앱·사람이 판단).
 - **입고**: 재료·칸·소비기한이 같은 것끼리 새 lot 1개. 앱의 입고와 같은 순서(가구 행 잠금 → `hashtextextended(account_id,81202)` advisory lock → 요청 키 확인 → lot 0 생성 → 원장)입니다.
 - **출고**: 같은 가구·같은 냉장고(`SUPABASE_FRIDGE_ID`)의 '개' lot 에서만 뺍니다. 같은 칸 → 소비기한 빠른 것 → 먼저 들어온 것 순. 다른 냉장고·다른 가구 lot 은 고르지 않습니다.
@@ -381,6 +381,17 @@ logs/
 - `SUPABASE_CONFIRM_MODE=ipad` 이면 DB 에 쓰지 않고 후보를 `state/vision_review.jsonl` 에 남깁니다 (새 원장과 연결된 iPad 확인 화면은 아직 없음).
 - **DB 가 안 될 때도 시연은 멈추지 않습니다.** 전송은 별도 스레드에서 순서대로 하고, 연결 오류면 `state/db_outbox.jsonl` 에 쌓아 "DB 저장 대기 중 N건"을 남깁니다. 다음 촬영 때 먼저 다시 보내거나 `python tools/flush_outbox.py` 로 바로 보냅니다. 인증·권한·설정·스키마 오류도 작업을 버리지 않고 대기열에 둡니다. 예전 형식 작업(`v` 가 3 이 아닌 것: food_id·capture 시절, stock_event 시절)은 보내지 않고 `state/db_outbox_legacy.jsonl` 로 옮깁니다.
 - 촬영 사진과 `result.json` 은 로컬에만 둡니다. `UPLOAD_PHOTOS=true` 면 Storage 에 올리지만(supabase-py) 사진 경로를 DB 에 쓰지 않습니다. 원본 사진이 외부로 나가므로 팀 합의 후에만 켜세요.
+- **원격 보기 — 최근 내부 사진 (2026-12-10, `FRIDGE_PHOTO_ENABLED`, 기본 켬)**: 문이 닫혀 분석할 때마다(y/n 확인과 무관, r 다시 찍기 포함)
+  그 촬영의 원본 사진(`after.jpg`, 상자 그림 없음)을 Storage **비공개** 버킷 `fridge-photos` 의 `<냉장고 id>/<촬영 id>.jpg` 로 올리고
+  `kini_private.fridges.latest_photo` 에 `{bucket, path, capture_id, captured_at(UTC ISO)}` 를 적은 뒤 이전 사진은 지웁니다.
+  - 경로를 촬영마다 바꾸는 이유: 같은 경로에 덮어쓰면 화면·CDN 이 예전 사진을 보여 줄 수 있음
+  - 이미 더 최근 사진이 있으면(대기열에서 늦게 보낸 촬영) 바꾸지 않고 방금 올린 사진을 지웁니다
+  - 필요: `.env` 의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`(Storage 업로드), 마이그레이션
+    [20261210072407_kini_fridge_latest_photo.sql](../../deploy/lg-kini-greenfield/20261210072407_kini_fridge_latest_photo.sql) (LG_KINI 적용 완료).
+    키나 컬럼이 없으면 이 기능만 꺼지고(로그 1번) 재고 반영은 그대로입니다
+  - 앱(프론트) 연결: `kini_app` 은 기존 fridges 조회 권한·가구 정책으로 `latest_photo` 를 읽을 수 있습니다(수정 불가).
+    버킷이 비공개이므로 앱 **서버**가 Secret 키로 `path` 의 서명 URL(짧은 만료)을 만들어 화면에 주고, 브라우저에 키를 두지 않습니다.
+    `latest_photo` 가 NULL 이면 '아직 사진 없음', `captured_at` 으로 '몇 분 전 촬영'을 표시
 
 ### Vision 재고 연동 계약(TBL-VISION-HANDOFF-001)과의 대응
 | 계약 | 이 구현 |

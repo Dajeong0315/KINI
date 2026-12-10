@@ -544,6 +544,13 @@ SUPABASE_OLD_QUEUE_FILE = CAPTURE_DIR / "supabase_queue.jsonl"   # 더 예전 �
 #   원본 사진이 외부로 나가므로 팀 합의 후에만
 UPLOAD_PHOTOS = os.getenv("UPLOAD_PHOTOS", "false").strip().lower() in ("1", "true", "yes")
 SUPABASE_PHOTO_BUCKET = os.getenv("SUPABASE_PHOTO_BUCKET", "captures").strip()
+# 원격 보기: 문이 닫혀 분석할 때마다 그 냉장고의 '최근 내부 사진'(원본 after.jpg)을 Storage 비공개 버킷에 올리고
+#   kini_private.fridges.latest_photo 에 위치를 적음 (이전 사진은 지움). 앱 서버가 서명 URL 을 만들어 화면에 보여 줌.
+#   필요: .env 의 SUPABASE_URL·SUPABASE_SECRET_KEY, 마이그레이션 deploy/lg-kini-greenfield/20261210072407_kini_fridge_latest_photo.sql (컬럼·버킷)
+#   키나 컬럼이 없으면 이 기능만 꺼지고(로그 1번) 재고 반영은 그대로
+FRIDGE_PHOTO_ENABLED = os.getenv("FRIDGE_PHOTO_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+FRIDGE_PHOTO_BUCKET = os.getenv("FRIDGE_PHOTO_BUCKET", "fridge-photos").strip()
+FRIDGE_PHOTO_FILE = "after.jpg"                # 촬영 폴더 안의 원본 사진 (상자 그림 없는 것)
 # 어떤 경우에도 DB 에 넣지 않는 라벨 (사용자가 이름을 붙이기 전의 모르는 물체)
 SUPABASE_EXCLUDE_LABELS = {"unknown", "unknown_package", "packaged_food"}
 # 재고 확인을 어디서 하나

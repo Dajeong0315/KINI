@@ -388,11 +388,14 @@ def test_guarded_cursor_rejects_unlisted_sql_before_db():
             reader.execute(sql, ())
 
 
-def test_only_three_kinds_of_writes_exist():
+def test_only_four_kinds_of_writes_exist():
     writes = {s for s in R.WRITER_SQL | R.READER_SQL
               if re.match(r"\s*(insert|update|delete|truncate|merge|create|alter|drop|grant)", s, re.I)
               or re.search(r"kini_private\.\w+\(", s)}
-    assert writes == set(R.WRITE_SQL) == {R.SQL_INSERT_LOT, R.SQL_APPLY, R.SQL_SET_NOTE}
+    assert writes == set(R.WRITE_SQL) == {R.SQL_INSERT_LOT, R.SQL_APPLY, R.SQL_SET_NOTE, R.SQL_SET_PHOTO}
+    # 2026-12-10: 원격 보기 사진 위치 — fridges 의 latest_photo 한 컬럼만, 이 가구·이 냉장고 행만
+    assert R.SQL_SET_PHOTO == ("update kini_private.fridges set latest_photo = %s::jsonb "
+                               "where account_id = %s and id = %s returning id")
     assert R.SQL_INSERT_LOT.startswith("insert into kini_private.inventory_items ")
     assert "values (%s, %s, %s, %s, 0, " in R.SQL_INSERT_LOT                    # 새 lot 은 항상 수량 0
     assert R.SQL_APPLY.startswith("select kini_private.apply_inventory_event(") and "'vision'::text" in R.SQL_APPLY

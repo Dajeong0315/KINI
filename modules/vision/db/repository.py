@@ -8,12 +8,14 @@
       잔량은 DB 트리거(validate_private_row)가 바꿈. 이 코드는 inventory_items.quantity 를 직접 고치지 않음
       재고 부족·g 단위만 있음·요청 키 충돌 → 아무것도 쓰지 않고(롤백) '확인 필요' 결과
   set_user_note(lot_id, note)             kini_private.inventory_items.user_note 만 수정
+  set_latest_photo(photo)                 kini_private.fridges.latest_photo 만 수정 (원격 보기용 최근 내부 사진 위치)
   get_current_stock() / get_stock_items() / get_events(capture_id)   조회 (읽기 전용 연결)
 
-이 코드가 DB 에 쓰는 것은 다음 3가지뿐 (아래 고정 SQL, 파라미터 바인딩만. 다른 SQL 은 _GuardedCursor 가 막음):
+이 코드가 DB 에 쓰는 것은 다음 4가지뿐 (아래 고정 SQL, 파라미터 바인딩만. 다른 SQL 은 _GuardedCursor 가 막음):
   ① kini_private.inventory_items INSERT — 입고 lot(수량 0). 같은 트랜잭션에서 ②가 수량을 넣음
   ② select kini_private.apply_inventory_event(...) — source='vision', 확정(applied) 이벤트만
   ③ kini_private.inventory_items.user_note UPDATE
+  ④ kini_private.fridges.latest_photo UPDATE — 이 가구·이 냉장고 행만, 더 최근 촬영일 때만
 재료 목록(public.ingredients)에 없는 품목은 저장하지 않음. 예외: 사용자가 Unknown 에 직접 입력한 이름(user_* 품목,
 config.SUPABASE_SAVE_USER_NAMED_ITEMS) 은 ingredient_id 없이(NULL) name = 입력한 이름인 lot 으로 저장하고,
 출고도 같은 이름·ingredient_id 없는 lot 에서 뺌. public.ingredients 에는 쓰지 않음.
@@ -90,6 +92,11 @@ SQL_APPLY = (
     "%s::uuid, %s::uuid, %s::text, %s::text, 'vision'::text, null::uuid, %s::jsonb) as event_id")
 SQL_SET_NOTE = ("update kini_private.inventory_items set user_note = %s "
                 "where id = %s and account_id = %s and fridge_id = %s and date_out is null")
+# 원격 보기용 '최근 문 닫힘 이후 내부 사진' (kini_private.fridges.latest_photo, 2026-12-10 마이그레이션)
+SQL_PHOTO_FOR_UPDATE = ("select latest_photo from kini_private.fridges "
+                        "where account_id = %s and id = %s for update")
+SQL_SET_PHOTO = ("update kini_private.fridges set latest_photo = %s::jsonb "
+                 "where account_id = %s and id = %s returning id")
 SQL_EVENTS_FOR_CAPTURE = (
     "select id, event_type, source, status, items, created_at, applied_at from kini_private.inventory_events "
     "where account_id = %s and source = 'vision' and items @> %s::jsonb "
@@ -109,9 +116,10 @@ SQL_STOCK_ITEMS = (
 # 연결별로 실행할 수 있는 SQL (이 밖의 SQL 은 실행 전에 거부)
 WRITER_SQL = frozenset({SQL_FRIDGE_OWNED, SQL_LOCK_ACCOUNT, SQL_LOCK_LEDGER, SQL_PRIOR_EVENT, SQL_INGREDIENT_NAME,
                         SQL_INSERT_LOT, SQL_LOTS_FOR_UPDATE, SQL_LOT_UNITS, SQL_NAMED_LOTS_FOR_UPDATE,
-                        SQL_NAMED_LOT_UNITS, SQL_APPLY, SQL_SET_NOTE})
+                        SQL_NAMED_LOT_UNITS, SQL_APPLY, SQL_SET_NOTE, SQL_PHOTO_FOR_UPDATE, SQL_SET_PHOTO})
 READER_SQL = frozenset({SQL_EVENTS_FOR_CAPTURE, SQL_CURRENT_STOCK, SQL_STOCK_ITEMS}) | MAP_READER_SQL
-WRITE_SQL = frozenset({SQL_INSERT_LOT, SQL_APPLY, SQL_SET_NOTE})      # 실제로 DB 를 바꾸는 SQL
+WRITE_SQL = frozenset({SQL_INSERT_LOT, SQL_APPLY, SQL_SET_NOTE, SQL_SET_PHOTO})      # 실제로 DB 를 바꾸는 SQL
+PHOTO_KEYS = ("bucket", "path", "capture_id", "captured_at")       # latest_photo jsonb 의 키 (마이그레이션 CHECK 와 같음)
 
 
 # ---------------------------------------------------------------------------
@@ -569,6 +577,30 @@ class Repository:
         changed = self._write(tx) == 1
         self.log(f"DB: 특이사항 {'저장' if changed else '대상 없음(이 냉장고에 없거나 이미 꺼냄)'} — lot {str(lid)[:8]}…")
         return changed
+
+    def set_latest_photo(self, photo: dict) -> tuple[bool, dict | None]:
+        """이 냉장고의 '최근 문 닫힘 이후 내부 사진' 위치(kini_private.fridges.latest_photo)를 바꿈.
+        photo: {bucket, path, capture_id, captured_at(UTC ISO 문자열)}.
+        이미 저장된 사진이 같거나 더 최근 촬영이면 바꾸지 않음 (대기열에서 늦게 다시 보낸 예전 촬영).
+        돌려주는 값: (바꿨는지, 이전 값). 이 가구의 냉장고가 아니면 DbError('missing_item')."""
+        if not isinstance(photo, dict) or any(not isinstance(photo.get(k), str) or not photo[k] for k in PHOTO_KEYS):
+            raise DbError("invalid", "사진 정보에 bucket·path·capture_id·captured_at 이 모두 있어야 함")
+        photo = {k: photo[k] for k in PHOTO_KEYS}
+        acc, fr = self._ids()
+
+        def tx(cur):
+            cur.execute(SQL_PHOTO_FOR_UPDATE, (acc, fr))
+            row = cur.fetchone()
+            if row is None:
+                raise DbError("missing_item", "이 가구의 냉장고가 DB 에 없음 (.env 의 SUPABASE_ACCOUNT_ID·SUPABASE_FRIDGE_ID)")
+            prev = row["latest_photo"] if isinstance(row, dict) else row[0]
+            if isinstance(prev, str):
+                prev = json.loads(prev)
+            if prev and str(prev.get("captured_at") or "") >= photo["captured_at"]:
+                return False, prev
+            cur.execute(SQL_SET_PHOTO, (json.dumps(photo, ensure_ascii=False), acc, fr))
+            return cur.fetchone() is not None, prev
+        return self._write(tx)
 
     # -- 읽기 (읽기 전용 연결) ------------------------------------------------
     def _select(self, sql: str, params) -> list[dict]:

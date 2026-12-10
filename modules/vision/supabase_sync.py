@@ -10,6 +10,8 @@
      거절하면(n)             DB 에 쓰지 않음
      config.SUPABASE_CONFIRM_MODE = "ipad" 이면 2)는 하지 않고 후보를 state/vision_review.jsonl 에 남김
   3) (영상 파일 시험 등) 첫 촬영 때 DB '개' 재고와 카메라 before 가 다르면 로그로만 알림 (자동으로 맞추지 않음)
+  4) 원격 보기: 1)과 같은 때(문 닫힘 분석 직후, y/n 과 무관) 원본 사진을 Storage 비공개 버킷에 올리고
+     kini_private.fridges.latest_photo 에 위치를 적음 (config.FRIDGE_PHOTO_*). 실패해도 재고 반영은 계속
   인식 품목은 public.ingredients 로 매핑. 재료 목록에 없는 품목은 저장하지 않고 로그 + alerts('unmapped')
 
 DB 가 안 될 때도 시연은 멈추지 않음: 전송은 별도 스레드 1개에서 순서대로 하고, 연결 오류면
@@ -22,7 +24,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -48,6 +50,66 @@ class Worker:
         self.review = review
         self.confirm_here = confirm_here
         self._storage = None
+        self._photo_off: str | None = None      # 원격 보기 사진 갱신을 끈 이유 (한 번만 로그)
+
+    def _storage_client(self):
+        if self._storage is None:
+            from db.supabase_client import make_writer
+            self._storage = make_writer().storage
+        return self._storage
+
+    def _update_fridge_photo(self, cid: str) -> None:
+        """원격 보기: 이 촬영의 원본 사진(after.jpg)을 Storage 비공개 버킷에 올리고 fridges.latest_photo 를 바꿈.
+        경로는 촬영마다 다르게(<냉장고 id>/<촬영 id>.jpg) → 화면·CDN 이 예전 사진을 보여 주지 않음. 바꾼 뒤 이전 사진은 지움.
+        더 최근 사진이 이미 있으면(대기열에서 늦게 보낸 촬영) 방금 올린 사진을 지움.
+        실패해도 재고 반영은 계속함 (로그만). 키·컬럼이 없으면 이 기능만 끔."""
+        if not config.FRIDGE_PHOTO_ENABLED or self._photo_off:
+            return
+        f = config.CAPTURE_DIR / cid / config.FRIDGE_PHOTO_FILE
+        if not f.exists():
+            return
+        from db.supabase_client import SupabaseConfigError
+        bucket = config.FRIDGE_PHOTO_BUCKET
+        try:
+            storage = self._storage_client().from_(bucket)
+        except SupabaseConfigError as e:
+            self._photo_off = str(e)
+            self.log(f"DB: 냉장고 사진 원격 보기 꺼짐 — {e}")
+            return
+        except Exception as e:  # noqa: BLE001
+            self.log(f"DB: 냉장고 사진 갱신 실패 ({cid}) — Storage 연결 {type(e).__name__}")
+            return
+        captured = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(timespec="seconds")
+        photo = {"bucket": bucket, "path": f"{self.repo.fridge_id}/{cid}.jpg", "capture_id": cid, "captured_at": captured}
+        try:
+            storage.upload(photo["path"], f.read_bytes(), {"content-type": "image/jpeg", "upsert": "true"})
+        except Exception as e:  # noqa: BLE001
+            self.log(f"DB: 냉장고 사진 업로드 실패 ({cid}) — {type(e).__name__} (재고 반영은 계속)")
+            return
+        try:
+            changed, prev = self.repo.set_latest_photo(photo)
+        except DbError as e:
+            if e.kind == "missing_schema":
+                self._photo_off = e.message
+                self.log("DB: 냉장고 사진 원격 보기 꺼짐 — kini_private.fridges.latest_photo 컬럼 없음 "
+                         "(마이그레이션 20261210072407_kini_fridge_latest_photo 적용 필요)")
+            else:
+                self.log(f"DB: 냉장고 사진 위치 저장 실패 ({cid}) — {e.kind} (재고 반영은 계속)")
+            self._remove(storage, photo["path"])
+            return
+        if not changed:
+            self.log(f"DB: 냉장고 사진 그대로 — 이미 더 최근 사진이 있음 ({cid})")
+            self._remove(storage, photo["path"])
+            return
+        self.log(f"DB: 냉장고 최근 사진 갱신 → {bucket}/{photo['path']}")
+        if prev and prev.get("bucket") == bucket and prev.get("path") and prev["path"] != photo["path"]:
+            self._remove(storage, prev["path"])
+
+    def _remove(self, storage, path: str) -> None:
+        try:
+            storage.remove([path])
+        except Exception as e:  # noqa: BLE001
+            self.log(f"DB: 지난 냉장고 사진 지우기 실패 — {type(e).__name__} (다음에 남은 파일 정리 필요)")
 
     def _upload_photos(self, cid: str) -> None:
         """UPLOAD_PHOTOS 가 켜져 있으면 Storage 에 올림 (supabase-py). 경로는 DB 에 쓰지 않음.
@@ -55,13 +117,11 @@ class Worker:
         if not config.UPLOAD_PHOTOS:
             return
         try:
-            if self._storage is None:
-                from db.supabase_client import make_writer
-                self._storage = make_writer().storage
+            storage = self._storage_client()
             for name in ("before.jpg", "after.jpg"):
                 f = config.CAPTURE_DIR / cid / name
                 if f.exists():
-                    self._storage.from_(config.SUPABASE_PHOTO_BUCKET).upload(
+                    storage.from_(config.SUPABASE_PHOTO_BUCKET).upload(
                         f"{cid}/{name}", f.read_bytes(), {"content-type": "image/jpeg", "upsert": "true"})
         except Exception as e:  # noqa: BLE001
             self.log(f"DB: 사진 업로드 실패 ({cid}) — {type(e).__name__} (재고 반영은 계속)")
@@ -93,8 +153,9 @@ class Worker:
         result = job["result"]
         cid = result["capture_id"]
         decision = job.get("decision")
-        if decision is None:                                   # 인식 직후: 후보만 (DB 에 쓰지 않음)
+        if decision is None:                                   # 인식 직후: 후보만 (재고 원장에는 쓰지 않음)
             self._upload_photos(cid)
+            self._update_fridge_photo(cid)                     # 원격 보기용 최근 내부 사진 (확인 y/n 과 무관)
             changes, unmapped = self.repo.plan(cid, result.get("added"), result.get("removed"))
             if unmapped:
                 self.alert({"type": "unmapped", "capture_id": cid, "items": unmapped, "reason": "재료 목록에 없음"})

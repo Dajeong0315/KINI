@@ -193,7 +193,7 @@ AI 결과는 `stock_event` 에 `pending` 으로만 저장됩니다. 확인해야
   3. `select kini_private.confirm_stock_event(%s)`
   4. `select kini_private.reject_stock_event(%s)`
 - 조회·재료 매핑·점검 도구는 **읽기 전용 연결**(`conn.read_only = True` + 서버 설정 `default_transaction_read_only=on`)을 씁니다.
-- `public.ingredients`, `kini_private.fridges`·`accounts`·`inventory_items` 등 다른 테이블에는 쓰지 않습니다. DDL·GRANT·역할 생성도 하지 않습니다.
+- `public.ingredients`, `kini_private.accounts` 등 다른 테이블에는 쓰지 않습니다. `kini_private.fridges` 는 `latest_photo` 한 컬럼만 바꿉니다(원격 보기 사진 위치). 프로그램은 DDL·GRANT·역할 생성을 하지 않습니다.
 - **`DB_PASSWORD` 는 노트북의 `.env` 에만** 두세요. `.env` 는 공유·커밋·업로드하지 않습니다 (`.gitignore` 에 들어 있음). 로그·오류 메시지에는 host:port 만 나오고 패스워드·연결 문자열·사용자 이름은 지워서 남깁니다.
 
 ---
@@ -245,6 +245,17 @@ AI 결과는 `stock_event` 에 `pending` 으로만 저장됩니다. 확인해야
 - 예전 형식의 대기 작업(`food_id`·capture 테이블 시절)이나 다른 냉장고의 작업은 보내지 않고 `state/db_outbox_legacy.jsonl` 로 옮깁니다.
 
 사진은 기본으로 올리지 않습니다 (`UPLOAD_PHOTOS=false`). 켜면 Supabase Storage 에 올리지만(supabase-py, `SUPABASE_URL`·`SUPABASE_SECRET_KEY` 필요) **사진 경로는 DB 에 쓰지 않습니다.**
+
+**원격 보기용 최근 내부 사진 (2026-12-10)** — 위와 별개 기능입니다 (`FRIDGE_PHOTO_ENABLED`, 기본 켬, Storage 키 필요).
+문이 닫혀 분석할 때마다 원본 사진 1장을 비공개 버킷 `fridge-photos` 에 올리고 `kini_private.fridges.latest_photo`(jsonb) 에 위치를 적습니다.
+
+| 컬럼 | 형식 | 뜻 |
+|---|---|---|
+| `latest_photo` | jsonb, NULL 허용 | `{"bucket": "fridge-photos", "path": "<냉장고 id>/<촬영 id>.jpg", "capture_id": "...", "captured_at": "2026-12-10T07:30:00+00:00"}`. NULL = 아직 사진 없음. CHECK: 객체이고 네 키가 모두 있음 |
+
+- 쓰기: `update kini_private.fridges set latest_photo = %s::jsonb where account_id = %s and id = %s` (이 가구·이 냉장고 행만, 행 잠금 후 더 최근 촬영일 때만)
+- 냉장고마다 사진은 1장만 남깁니다 (새 사진을 적은 뒤 이전 사진 파일을 지움)
+- 추가·원복 SQL: `deploy/lg-kini-greenfield/20261210072407_kini_fridge_latest_photo.sql` · `..._rollback.sql`
 
 ---
 

@@ -80,6 +80,8 @@ class FakeDB:
                         (OTHER_ACC, FOREIGN_FRIDGE): "남의 냉장고"}
         self.items: list[dict] = []          # kini_private.inventory_items
         self.events: list[dict] = []         # kini_private.inventory_events
+        self.photos: dict = {}               # kini_private.fridges.latest_photo ((account_id, fridge_id) → dict)
+        self.photo_column = True             # False = 마이그레이션 전 (컬럼 없음)
         self.clock = itertools.count()
         self.down = False
         self.calls: list[tuple] = []          # (role, txn, sql, params)
@@ -90,10 +92,10 @@ class FakeDB:
 
     # -- 상태 ----------------------------------------------------------------
     def snapshot(self):
-        return copy.deepcopy((self.items, self.events))
+        return copy.deepcopy((self.items, self.events, self.photos))
 
     def restore(self, snap):
-        self.items, self.events = copy.deepcopy(snap)
+        self.items, self.events, self.photos = copy.deepcopy(snap)
 
     def now(self):
         return datetime(2026, 12, 8, 12, 0) + timedelta(seconds=next(self.clock))
@@ -189,6 +191,19 @@ class FakeDB:
                     s["user_note"] = note
                     n += 1
             return [], n
+        if sql in (R.SQL_PHOTO_FOR_UPDATE, R.SQL_SET_PHOTO) and not self.photo_column:
+            raise pe.UndefinedColumn('column "latest_photo" does not exist')
+        if sql == R.SQL_PHOTO_FOR_UPDATE:
+            key = (p[0], p[1])
+            return ([{"latest_photo": copy.deepcopy(self.photos.get(key))}] if key in self.fridges else []), 0
+        if sql == R.SQL_SET_PHOTO:
+            data, acc, fr = p
+            if (acc, fr) not in self.fridges:
+                return [], 0
+            photo = json.loads(data)
+            _check(isinstance(photo, dict) and all(k in photo for k in R.PHOTO_KEYS), "fridges_latest_photo_shape")
+            self.photos[(acc, fr)] = photo
+            return [{"id": fr}], 1
         if sql == R.SQL_EVENTS_FOR_CAPTURE:
             acc, want = p
             cid = json.loads(want)[0]["capture_id"]
