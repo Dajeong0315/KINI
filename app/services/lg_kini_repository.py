@@ -137,6 +137,11 @@ def recipe(row, version, source='mfds_recipe'):
         'steps':[s for s in steps if s], 'image_url':row.get('image_url') or cooking.get('이미지')}
 
 
+def recipe_ingredient_ids(recipes):
+    return {line['ingredient_id'] for recipe in recipes for line in recipe['ingredients']
+            if line['ingredient_id']}
+
+
 def meal_snapshot(item_id,name,quantity,quantity_type,facts,*,recipe_ref=None,basis):
     """Six DB nutrient states plus separately preserved optional dietary fiber."""
     def state(key):

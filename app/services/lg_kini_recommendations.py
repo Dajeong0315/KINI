@@ -5,7 +5,7 @@ import math
 import os
 import unicodedata
 
-from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, PUBLIC_RECIPE_SOURCES, weekly_memory, recipe_key, number, obj, nutrients, recipe_source
+from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, PUBLIC_RECIPE_SOURCES, weekly_memory, recipe_key, number, obj, nutrients, recipe_source, recipe_ingredient_ids
 from .meal_reporting import kst_today
 from .public_catalog import _recipe_image_url
 from .recommendation_context import missing_required, storage_priority, candidate_memory, focus_score, featured_ingredient_evidence
@@ -166,14 +166,9 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     if not people: raise ValueError('참여자를 선택해 주세요.')
     allergies = {label: allergy_key(label) for person in people for label in person['allergies']
                  if isinstance(label, str)}
-    if recipe_source() == '10000recipe':
-        stock_ids = repo.inventory_ingredient_ids()
-        recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id)
-        ingredient_ids = {line['ingredient_id'] for recipe in recipes for line in recipe['ingredients'] if line['ingredient_id']}
-        ingredients = repo.ingredients(include_images=False, ids=sorted(ingredient_ids.union(stock_ids)))
-    else:
-        ingredients = repo.ingredients(include_images=False)
-        recipes = recommendation_recipes(repo, req, (), only_recipe_id)
+    stock_ids = repo.inventory_ingredient_ids()
+    recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id)
+    ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes).union(stock_ids)))
     stock = repo.inventory(ingredient_catalog=ingredients)
     memory=weekly_memory(repo,people)
     candidates,excluded=[],[]

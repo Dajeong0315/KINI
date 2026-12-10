@@ -1,5 +1,5 @@
 """Read-only public catalog adapter for sources.* and JSON nutrition."""
-from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, PUBLIC_RECIPE_SOURCES, Repository, recipe, nutrients, obj, number, recipe_source
+from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, PUBLIC_RECIPE_SOURCES, Repository, recipe, nutrients, obj, number, recipe_source, recipe_ingredient_ids
 from .public_catalog import ReadResult, PublicRecordMissing, _recipe_image_url
 from .recipe_ingredient_display import recipe_ingredient_display
 
@@ -82,9 +82,14 @@ def family_context(db,recipe_id, *, draft=None):
     r=recipe(raw,p['version'],p['source']); basis=r['nutrition_basis']; values=dict.fromkeys(NUTRIENTS)
     if basis['unit']=='serving' and basis['amount']:
         values={k:(r['nutrition'][k]/basis['amount'] if r['nutrition'][k] is not None else None) for k in NUTRIENTS}
-    ingredient_rows={row['id']:dict(row) for row in db.execute('SELECT id,name,nutrition FROM public.ingredients')}
-    entries=[]; gaps=[]; tags=['allergen_label_confirmation_required']
     lines=cooking_ingredient_lines(draft) if draft else r['ingredients']
+    ingredient_ids = recipe_ingredient_ids([r]).union(line['ingredient_id'] for line in lines if line.get('ingredient_id'))
+    ingredient_rows = {}
+    if ingredient_ids:
+        marks = ','.join('?' for _ in ingredient_ids)
+        rows = db.execute(f'SELECT id,name,nutrition FROM public.ingredients WHERE id IN ({marks})', sorted(ingredient_ids))
+        ingredient_rows = {row['id']:dict(row) for row in rows}
+    entries=[]; gaps=[]; tags=['allergen_label_confirmation_required']
     servings=draft.get('planned_servings') if draft else r['servings']
     for index,line in enumerate(lines,1):
         iid=line.get('ingredient_id'); row=ingredient_rows.get(iid)
