@@ -50,6 +50,7 @@ class ExternalMealInput(BaseModel):
     request_id: UUID
     menu_name: MENU_NAME
     meal_date: date
+    meal_slot: Literal['breakfast','lunch','dinner'] | None = None
     participant_ids: list[UUID] = Field(min_length=1, max_length=32)
     input_method: Literal["text", "photo"]
     food_ref: FoodReference | None = None
@@ -82,6 +83,7 @@ def external_records(db, account, first=date.min, last=date.max, *, member_id=No
         return []
     rows = db.execute(
         """SELECT e.id,e.menu_name,e.meal_date,e.created_at,e.input_method,
+                  to_jsonb(e)->>'meal_slot' AS meal_slot,
                   to_jsonb(e)->'food_reference' AS food_reference,
                   jsonb_agg(jsonb_build_object('id',m.id,'name',m.name,'intake',to_jsonb(em)->'intake')
                             ORDER BY m.name,m.id) AS people
@@ -108,7 +110,8 @@ def external_records(db, account, first=date.min, last=date.max, *, member_id=No
         records.append({
             "record_id": str(row["id"]), "household_id": str(account), "status": "confirmed",
             "recipe_name": row["menu_name"], "meal_date": row["meal_date"].isoformat(),
-            "meal_type": "external", "input_method": row["input_method"], "eaten_at": row["created_at"].isoformat(),
+            "meal_type": "external", "meal_slot": row.get('meal_slot'),
+            "input_method": row["input_method"], "eaten_at": row["created_at"].isoformat(),
             "participants": [{**person, "id": person["member_id"], "name": person["member_name"]} for person in people],
             "items": items, "food_reference": row["food_reference"], "nutrition_totals": recorded_totals(items),
             "data_quality": "estimated" if any(item["portion"] for item in items) else "incomplete",
@@ -128,6 +131,11 @@ def measured_records(records, member_id=None):
 
 def save_external_meal(db, account, body):
     from psycopg.types.json import Jsonb
+    from .lg_kini_repository import Repository
+    from .private_deletion import assert_not_deleted
+
+    db.execute('SELECT id FROM kini_private.accounts WHERE id=%s FOR UPDATE',(account,)).fetchone()
+    assert_not_deleted(Repository(db,str(account)),body.request_id)
 
     ids = sorted(set(body.participant_ids))
     portions = {portion.member_id: portion for portion in body.portions}
@@ -137,12 +145,18 @@ def save_external_meal(db, account, body):
         raise CatalogMealError("먹은 양과 메뉴의 영양 기준을 확인해 주세요.")
     if not external_meals_available(db):
         raise CatalogMealError("외식 기록 저장소가 아직 준비되지 않았어요.", 503)
+    slot_ready=db.execute("""SELECT EXISTS(SELECT 1 FROM information_schema.columns
+        WHERE table_schema='kini_private' AND table_name='external_meals' AND column_name='meal_slot') AS available""").fetchone()['available']
+    if body.meal_slot and not slot_ready:
+        raise CatalogMealError('외식 끼니 저장소가 아직 준비되지 않았어요.',503)
     members = db.execute("SELECT id FROM kini_private.members WHERE account_id=%s AND id=ANY(%s)", (account, ids)).fetchall()
     if {member["id"] for member in members} != set(ids):
         raise CatalogMealError("이 가구의 구성원을 선택해 주세요.", 403)
     request_content = body.model_dump(mode="json", exclude={"participant_ids", "request_id", "food_ref", "portions"}) | {
         "participant_ids": [str(value) for value in ids],
     }
+    if body.meal_slot is None:
+        request_content.pop('meal_slot',None)  # Keep pre-slot replay fingerprints valid.
     if body.food_ref:
         request_content["food_ref"] = body.food_ref.model_dump(mode="json")
         request_content["portions"] = [portions[member].model_dump(mode="json") for member in sorted(portions)]
@@ -170,6 +184,9 @@ def save_external_meal(db, account, body):
             values,
         ).fetchone()
     if inserted:
+        if body.meal_slot:
+            db.execute('UPDATE kini_private.external_meals SET meal_slot=%s WHERE account_id=%s AND id=%s',
+                       (body.meal_slot,account,body.request_id))
         with db.cursor() as cursor:
             if food:
                 cursor.executemany(

@@ -27,7 +27,11 @@ LG_KINI의 인증된 레시피 목록·상세와 추천 후보는 기존 필드�
 
 **SCR-INVENTORY-01/식재료명 · 표시 기준** — 상위 근거는 [메뉴 구조도](../01_제출문서/06_메뉴구조도.md)의 SCR-INVENTORY-01과 [화면 설계서](../01_제출문서/07_화면설계서.md)의 SCR-DETECTION-01, SCR-RECOMMEND-01, SCR-COOK-01입니다. 화면의 식재료 이름에서는 기본 생재료 표기인 ‘생것’을 생략하고, 부위·품종·조리 상태처럼 품목을 구분하는 정보는 읽기 쉬운 표현으로 표시합니다. 예를 들어 `닭고기, 가슴(껍질 제거), 생것`은 `닭가슴살 (껍질 제거)`로 표시합니다. 표시 이름이 같은 품목은 상태 또는 품목 정보로 구분합니다. 재고 목록은 표시 이름과 원본 이름을 모두 검색하며, 영양 조회·재고 반영에는 기존 식재료 ID와 원본 이름을 사용합니다.
 
-**API-LGK-INGREDIENT-IMAGE-01 · 재고 사진** — 상위 근거는 SCR-INVENTORY-01입니다. LG_KINI 운영 어댑터와 로컬 미리보기의 인증된 `GET /api/data/inventory`는 `items[].image_url`을 반환합니다. 운영 어댑터의 `GET /api/ingredients/search`도 `ingredients[].image_url`을 반환합니다. 값은 식재료 ID로 연결된 `public.ingredients.image_url`의 앱 내부 URL 또는 `null`입니다. **간단히 보기**는 카드에 대표 사진을 표시하고, URL이 비어 있거나 사진을 불러오지 못하면 식재료 아이콘을 사용합니다. 사진 파일은 앱에서 제공하고 원본·저작자·라이선스 정보는 별도 출처 문서에서 관리합니다. [사진 출처 문서](../../app/static/images/ingredients/credits.html)
+**API-LGK-INGREDIENT-IMAGE-01 · 재고 사진** — 상위 근거는 SCR-INVENTORY-01입니다. LG_KINI 운영 어댑터와 로컬 미리보기의 인증된 `GET /api/data/inventory`는 `items[].image_url`을 반환합니다. 운영 어댑터의 `GET /api/ingredients/search`도 `ingredients[].image_url`을 반환합니다. 값은 식재료 ID로 연결된 `public.ingredients.image_url`의 앱 내부 URL 또는 `null`입니다. **간단히 보기**는 카드에 대표 사진을 표시하고, URL이 비어 있거나 사진을 불러오지 못하면 식재료 아이콘을 사용합니다.
+
+추천·재고·식재료 검색의 카탈로그 조회는 필요한 항목을 열 단위로 선택합니다. 사진 표시가 필요한 재고와 검색 결과는 `image_url`을 반환합니다. `/static/images/ingredients/<이름>.webp` 요청을 받으면 `kini_app`은 번들 파일의 SHA-256을 DB에 보내고, DB는 같은 URL에 저장한 사진의 해시와 비교합니다. 두 해시가 일치하면 앱이 번들 파일로 응답합니다. 번들에서 빠졌거나 DB 사진이 갱신된 경우에는 기존 URL에서 최신 DB 사진을 제공합니다. 응답은 `image/webp`이며 ETag는 응답 바이트의 SHA-256입니다. DB에 사진이 없거나 조회할 수 없는 경우 번들 파일로 응답합니다. 원본·저작자·라이선스 정보는 [사진 출처 문서](../../app/static/images/ingredients/credits.html)에서 관리합니다.
+
+**API-LGK-INGREDIENT-EGRESS-01 · 식재료 조회 범위** — 상위 근거는 SCR-INVENTORY-01, SCR-RECOMMEND-01, SCR-COOK-01입니다. 추천·재고 메뉴·식사 저장·조리 영양 문맥·데이터 준비도는 레시피에 연결된 ID와 각 기능에 필요한 재고 ID의 식재료를 조회합니다. 재고 사용량 미리보기는 선택한 식재료의 영양만 읽습니다. 재료명 정규화와 조리 중 재료 변경은 전체 이름 검색을 위해 ID와 이름만 읽습니다. 조리 안내의 허용 단위는 해당 가구의 조리 재료에 연결된 양수 재고에서 조회합니다.
 
 ## 적용과 확인
 

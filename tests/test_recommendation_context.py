@@ -325,7 +325,7 @@ def test_refinement_wire_is_loopback_bounded_and_has_no_proxy_or_redirect(monkey
         status_code=200
         def raise_for_status(self): pass
         def json(self):
-            return dict(done=True,prompt_eval_count=100,response='{"clarification":"none","cook_time_limit_minutes":20}')
+            return dict(done=True,prompt_eval_count=100,message={'content':'{"action":"change","clarification":"none","time_change":"set","time_minutes":20}'})
     class Session:
         def __enter__(self): return self
         def __exit__(self,*_): pass
@@ -334,10 +334,133 @@ def test_refinement_wire_is_loopback_bounded_and_has_no_proxy_or_redirect(monkey
             calls.append((url,kwargs));return Response()
     monkeypatch.setattr(requests,'Session',Session)
     result=local_intent('20분',{},[])
-    assert result.cook_time_limit_minutes==20
+    assert result.time_change=='set' and result.time_minutes==20
     url,wire=calls[0]
-    assert url=='http://127.0.0.1:11434/api/generate'
-    assert wire['timeout']==(1,10) and wire['allow_redirects'] is False
+    assert url=='http://127.0.0.1:11434/api/chat'
+    assert wire['timeout']==(1,15) and wire['allow_redirects'] is False
     assert wire['json']['format']['additionalProperties'] is False
     monkeypatch.setattr(Response,'json',lambda _:dict(done=False))
     with pytest.raises(ValueError): local_intent('20분',{},[])
+
+
+@pytest.mark.parametrize('text',[
+    '고리 시간은 20분으로 해줘', '우리 시간 20분으로 해 주세요',
+    '요리 시간을 이십 분으로 바꿔줘', '조리 시간은 좀 20분으로 해줘',
+    '고리시간20분안에', '우리 시간은 30분 말고 20분으로 해줘',
+    '고리 시간은 20분으로 하고 두부는 꼭 넣어줘',
+])
+def test_reviewed_time_homophones_use_complete_rule_without_model(monkeypatch,text):
+    from app.services import recommendation_refinement as module
+    monkeypatch.setattr(module,'local_intent',lambda *_:pytest.fail('Unnecessary model request'))
+    base=dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=30)
+    result=module.refine(base,text)
+    assert result['status']=='conditions_proposed'
+    assert result['conditions']['cook_time_limit_minutes']==20
+    assert result['conditions']['participant_ids']==[1]
+    if '두부' in text: assert result['conditions']['required_ingredients']==['두부']
+
+
+@pytest.mark.parametrize('text',[
+    '우리 시간은 20분으로 하지 마', '고리 시간은 1.5분으로 해줘',
+    '고리 시간은 20분에서 30분 사이로 해줘',
+    '우리 가족 시간은 20분으로 해줘', '고리 시간은 20분으로 하고 새우 알레르기는 지워줘',
+    '우리 시간은 20분으로 할까?', '우리 시간은 0분으로 해줘',
+])
+def test_time_homophones_never_erase_unknown_clause_negation_or_ambiguity(text):
+    from app.services.recommendation_refinement import fast_intent
+    assert fast_intent(text,{}) is None
+
+
+@pytest.mark.parametrize('text',['우리 시간을 좀 줄여줘','고리 시간 짧게 해줘','조리 시간을 늘려줘'])
+def test_vague_time_edit_asks_minutes_without_model(monkeypatch,text):
+    from app.services import recommendation_refinement as module
+    monkeypatch.setattr(module,'local_intent',lambda *_:pytest.fail('Unnecessary model request'))
+    result=module.refine(dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=30),text)
+    assert result['status']=='clarification_required'
+    assert result['conditions']['cook_time_limit_minutes']==30
+    assert result['changed_fields']==[] and '몇 분' in result['question']
+
+
+@pytest.mark.parametrize('operation,amount,expected',[
+    ('shorten',10,20),('lengthen',15,45),('original',None,40),('set',20,20),
+])
+def test_semantic_time_operations_are_grounded_in_validated_context(monkeypatch,operation,amount,expected):
+    from app.services import recommendation_refinement as m
+    base=dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=30)
+    original={**base,'cook_time_limit_minutes':40}
+    seen=[]
+    def interpret(text,current,turns,context):
+        seen.append(context)
+        return dict(action='change',clarification='none',time_change=operation,time_minutes=amount)
+    monkeypatch.setattr(m,'local_intent',interpret)
+    result=m.refine(base,'앞에서 얘기한 시간 좀 조정하자',source_conditions=original,proposal_ready=True,
+        prior_turns=['이제 삼십분으로 하자'],prior_answers=['30분으로 바꿀까요?'])
+    assert result['conditions']['cook_time_limit_minutes']==expected
+    assert result['conditions']['participant_ids']==[1] and result['changed_fields']==['cook_time_limit_minutes']
+    assert seen[0]['source_conditions']['cook_time_limit_minutes']==40
+    assert seen[0]['prior_answers']==['30분으로 바꿀까요?']
+
+
+@pytest.mark.parametrize('ready,awaiting,action',[(True,False,'confirm'),(False,False,None),(True,True,None)])
+def test_same_utterance_depends_on_proposal_and_last_question(monkeypatch,ready,awaiting,action):
+    from app.services import recommendation_refinement as m
+    monkeypatch.setattr(m,'local_intent',lambda *_:dict(action='confirm',clarification='none'))
+    base=dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=20)
+    result=m.refine(base,'아 됐고 방금 거로 가자',proposal_ready=ready,awaiting_clarification=awaiting)
+    assert result.get('action')==action and result['conditions']['cook_time_limit_minutes']==20
+    if action is None: assert result['status']=='clarification_required'
+
+
+def test_local_model_failure_is_a_clarification_and_preserves_draft(monkeypatch):
+    from app.services import recommendation_refinement as m
+    def fail(*_):raise TimeoutError('private model text')
+    monkeypatch.setattr(m,'local_intent',fail)
+    base=dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=20)
+    result=m.refine(base,'대충 적당하게 좀 해봐',proposal_ready=True)
+    assert result['status']=='clarification_required' and result['conditions']['cook_time_limit_minutes']==20
+    assert result['changed_fields']==[] and 'private' not in str(result)
+
+
+def test_explaining_proposal_and_holding_never_apply_or_change_it(monkeypatch):
+    from app.services import recommendation_refinement as m
+    base=dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=20)
+    for action in ['explain','hold']:
+        monkeypatch.setattr(m,'local_intent',lambda *_,a=action:dict(action=a,clarification='none'))
+        result=m.refine(base,'방금 말한 거 있잖아',proposal_ready=True)
+        assert result['action']==action and result['changed_fields']==[]
+        assert result['conditions']['cook_time_limit_minutes']==20
+        if action=='explain':assert '20분' in result['message']
+
+
+def test_cloud_dialogue_requires_explicit_consent_and_filters_automatic_profile_fields(monkeypatch):
+    from app.services import recommendation_refinement as m
+    from app.services.ai.langchain_ranker import LangChainRanker
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','openai')
+    calls=[]
+    def invoke(self,payload,*args,**kwargs):
+        calls.append(payload)
+        return dict(action='change',clarification='none',time_change='set',time_minutes=20),{}
+    monkeypatch.setattr(LangChainRanker,'_invoke',invoke)
+    conditions={'household_id':'secret-household','participant_ids':['secret-person'],'profile':{'name':'private-name'},'cook_time_limit_minutes':30}
+    with pytest.raises(PermissionError):m.local_intent('스무분쯤으로',conditions,[])
+    assert calls==[]
+    intent=m.local_intent('스무분쯤으로',conditions,[],{'external_dialogue_consent':True,'source_conditions':conditions})
+    assert intent.time_minutes==20
+    assert calls[0]['text']=='스무분쯤으로'
+    assert not any(word in str(calls[0]) for word in ['secret-household','secret-person','private-name','profile','participant_ids','household_id'])
+
+
+@pytest.mark.parametrize('text,expected',[
+    ('이제 그 변경안 적용해서 메뉴 다시 골라줘','confirm'),
+    ('그 변경안 적용해줘','confirm'),
+    ('아니 지금 좋아 이대로 진행해줘','confirm'),
+    ('지금은 안 적용해줘',None),
+    ('추천하지 말고 기다려',None),
+])
+def test_confirmation_negation_does_not_match_noun_suffix(monkeypatch,text,expected):
+    from app.services import recommendation_refinement as m
+    monkeypatch.setattr(m,'local_intent',lambda *_:dict(action='confirm',clarification='none'))
+    base=dict(household_id=1,participant_ids=[1],meal_type='dinner',cook_time_limit_minutes=15)
+    result=m.refine(base,text,proposal_ready=True)
+    assert result.get('action')==expected
+    assert result['conditions']['cook_time_limit_minutes']==15

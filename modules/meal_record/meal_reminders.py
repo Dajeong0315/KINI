@@ -30,7 +30,7 @@ COOKING_STATES = ('idle', 'active', 'paused', 'unknown')
 _VOICE_BLOCK = {'active': 'cooking_active', 'paused': 'cooking_paused', 'unknown': 'cooking_state_unknown'}
 _SKIP_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, 'kini:meal-reminder:not-eaten')
 
-MealStatus = Literal['recorded', 'skipped', 'unrecorded']
+MealStatus = Literal['recorded', 'skipped', 'unrecorded', 'draft', 'deleted']
 ReminderStatus = Literal['notified', 'snoozed', 'declined', 'resolved']
 
 
@@ -281,6 +281,10 @@ def decide(key: MealKey, *, now: datetime, meal_time: time | None, meal_status: 
         return 'none', 'declined', None
     if reminder is not None and reminder.status == 'resolved':
         return 'none', 'resolved', None
+    if meal_status == 'draft':
+        return 'hold', 'draft_in_progress', None
+    if meal_status == 'deleted':
+        return 'none', 'record_deleted', None
     if meal_status not in ('recorded', 'skipped', 'unrecorded'):
         raise ValueError('meal_status is required unless the reminder is declined or resolved')
     if meal_status != 'unrecorded':
@@ -403,6 +407,10 @@ def respond(store: ReminderStore, key: MealKey, action: str, *, attempt: int, no
     except ReminderStoreError:
         status = None          # 완료 여부 확인만 생략하고 사용자 응답은 반영한다
     try:
+        if status == 'draft':
+            return ResponseResult(key, action, False, 'draft_in_progress', reminder)
+        if status == 'deleted':
+            return ResponseResult(key, action, False, 'record_deleted', reminder)
         if status in ('recorded', 'skipped'):       # FR-115: 다른 화면에서 이미 완료
             closed = _resolved(reminder, status, now)
             if not store.replace_reminder(closed, reminder.revision):
@@ -444,6 +452,8 @@ def list_active(store: ReminderStore, household_id, *, now: datetime) -> list[Re
             continue        # '먹지 않음'으로 답한 식사는 저장 완료 전이어도 다시 보이지 않게 한다
         try:
             status = store.meal_status(reminder.key)
+            if status in ('draft','deleted'):
+                continue
             if status in ('recorded', 'skipped'):
                 store.replace_reminder(_resolved(reminder, status, now), reminder.revision)
                 continue

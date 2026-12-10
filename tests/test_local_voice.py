@@ -7,6 +7,12 @@ from app.services.errors import ServiceError
 from app.services import local_stt, local_tts
 
 
+def test_cooking_units_have_explicit_korean_narration_without_rewriting_other_text():
+    assert local_tts.cooking_speech_text('200°C에서 고구마100g, 물 250ml, 소금 0.5g을 30분 굽는다.') == '이백 도에서 고구마 백 그램, 물 이백오십 밀리리터, 소금 영 점 오 그램을 30분 굽는다.'
+    assert local_tts.cooking_speech_text('-20℃, 1.5kg, 0mg, 10000g')=='영하 이십 도, 일 점 오 킬로그램, 영 밀리그램, 일만 그램'
+    assert local_tts.cooking_speech_text('2개, 약간, 식사량 1.5, food100g')=='2개, 약간, 식사량 1.5, food100g'
+
+
 def test_voice_file_test_page_uses_existing_upload_route():
     response = main.app.test_client().get("/voice-test")
     assert response.status_code == 200

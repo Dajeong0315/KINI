@@ -1,5 +1,33 @@
 # A 데이터 플랫폼 API 명세서
 
+## API-DELETE-1210 · LG_KINI 개인 데이터 삭제 후보
+
+**DOC-DELETE-1210** — 상위 REQ-22~REQ-26, REQ-20·REQ-CHANGE-04. 2026-12-10 전다정 작업을 지원하는 Codex 작성. `feat/dajeong/deletion-dialogue-completion` 코드 계약이며 운영 활성화 기록이 아니다. 기존 `kini_private` 테이블·settings·재고 journal만 사용하며 컬럼·권한·정책·운영 설정을 변경하지 않는다. 현재 운영 앱 신원은 accounts/members/meals DELETE 권한이 없어 삭제 요청이 503으로 거부된다. 새 관리자 접속이나 권한 우회는 없다.
+
+| ID | 요청·결과 | 상위 |
+| --- | --- | --- |
+| API-DELETE-1210-01 | `POST /api/private-data/deletion-preview`의 JSON은 `kind:account/member/meal`, `target_id`, 선택 `member_id`다. 공동 외식은 삭제할 member_id를 반드시 지정한다. 자기 가구 대상·현재 권한을 확인하고 건수·범위·5분 유효 confirmation_token을 반환한다. 토큰에는 원문/프로필 대신 계정·인증 버전·대상·지문만 담는다. | REQ-22~24 |
+| API-DELETE-1210-02 | `POST /api/private-data/delete`는 `confirmation_token`, 엄격한 bool `confirmed:true`, 계정 전체 삭제 시 현재 `password`를 받는다. 계정 잠금 후 인증 버전·현재 대상·연결 범위를 다시 확인한다. 만료/변경409·오인증403·대상없음404·권한/RLS/제약 실패503, 미인증401이다. 실패 시 트랜잭션 전체를 롤백한다. 계정 삭제는 FK 연결 데이터와 세션 접근을 제거한다. 구성원 삭제는 해당 개인 식사/외식 참여/관련 대화·알림·파생 분석을 정리하고 공유 추천을 무효화하며 다른 사람의 식사 스냅샷과 공동 재고를 유지한다. | REQ-22~24 |
+| API-DELETE-1210-03 | 개인 식사 삭제는 해당 기록과 연결 영양 보완의 이전 스냅샷/알림을 정리한다. 집계는 남은 기록에서 다시 계산한다. settings의 `private_deletion_v1`에는 재실행 차단용 저장 키·조리 ID·삭제 슬롯의 hash·확인 토큰 지문과 복구 알림 상태만 남기고 삭제한 프로필/영양/음식 원문을 복사하지 않는다. 저장된 동일 요청·옛 조리 완료 재생성과 삭제 슬롯의 자동 재안내를 차단하며 삭제를 먹지 않음/영양0으로 바꾸지 않는다. 확인 응답 손실 시 유효한 동일 토큰은 중복 삭제 없이 결과를 반환한다. | REQ-24, REQ-08 |
+| API-DELETE-1210-04 | `GET /api/inventory/restoration-offers`로 비차단 알림을 조회한다. 공동 조리의 마지막 연결 식사를 **개별 삭제**했고 실제 cooking 차감 journal이 있을 때만 생성한다. `POST /api/inventory/restoration-offers/<cooking UUID>`는 `action:restore/dismiss`, `confirmed:true`, restore의 `items:[{event_id,item_id}]`를 받는다. 선택한 원래 차감 수량만 같은 단위의 현재 재고에 더하고 기존 restore journal의 중복 방지를 사용한다. 레시피 수량 추정·과거 재고 스냅샷 복원은 하지 않는다. 구성원/계정 일괄 삭제에는 새 복구 알림을 만들지 않는다. | REQ-25~26 |
+
+**NFR-DELETE-1210** — 상위 위 API ID. 전 API는 Bearer/가구 범위와 no-store를 사용한다. 삭제·복구 전에 RLS로 보이는 대상과 실제 반영 건수를 대조하고 거부되면 원래 기록을 유지한다. 운영 활성화에는 DB 담당이 전체 삭제 범위의 SELECT/DELETE 및 필요한 컬럼 UPDATE·FK cascade·관련 RLS를 검토해야 하나, 사용자의 **DB 변경 보류**에 따라 이번에는 수행하지 않는다. 백업/외부 제공업체의 사본을 이 API가 지웠다고 보장하지 않는다. 준비·실행·성공/실패 대응은 [배포 안내](../../deploy/README.md), 실제 합성 검사 결과는 [12월 10일 기록](../team-logs/2026-12-10/전다정.md)을 따른다.
+
+## API-INV-DETAIL-20261209 · LG_KINI 원단위 수동 출고·수정 재요청
+
+상위 FR-019~026, FR-173~177. 2026-12-09 전다정/Codex, `fix/dajeong/inventory-detail-completion`. 아래는 `lg_kini_v2` 코드 계약이며 운영 배포 완료를 뜻하지 않는다.
+
+- **API-INV-DETAIL-01:** `POST /api/data/inventory/events`는 기존 `source=manual`, `action=stock_out`, `client_event_id`, `detected_label`, `ingredient_id`, `inventory_item_id`에 중량 `quantity_g` 또는 원단위 `quantity`·`unit` 중 한 형식만 받는다. 원단위는 선택 재고의 저장 단위와 같아야 하며 0 초과·보유량 이하·최대 1,000,000의 유한 수량만 허용한다. 예: 달걀 `quantity=0.5, unit=개`, 우유 `quantity=12.5, unit=ml`. 질량을 임의 추정하지 않는다. 생성은 201/pending이며 재고는 그대로다.
+- **API-INV-DETAIL-02:** `POST /api/data/inventory/events/{event_id}/confirm`은 생성 시 선택한 재고·재료·수량 형식을 그대로 확인한다. 현재 잔량을 다시 검사하고 확정 시 기존 journal trigger로 한 번 차감한다. 같은 확정의 재요청·동시 요청은 같은 이벤트를 반환한다. 단위 불일치·초과·음수·미확인값은 400, 다른 가구 재고는 403이다. 원단위 확정이 g 영양·무구매 보장을 새로 확정하지는 않는다.
+- **API-INV-DETAIL-03:** `PATCH /api/data/inventory/items/{item_id}`는 같은 단위 수정 및 단위 생략에도 `client_event_id`를 허용한다. 동일 키·동일 본문은 기존 결과를 반환하며 그 뒤 변경된 잔량을 덮어쓰지 않는다. 같은 키의 다른 수량·단위는 409다. 값이 같은 수정도 요청 키를 기록한다. 단위 변경의 새 lot·기존 출처 보존 계약은 유지한다.
+- **API-INV-DETAIL-04:** 화면 수동 출고는 원래 수량·단위를 표시하고 확인 체크 뒤 요청한다. 응답 유실에는 같은 요청 키를 유지하며 성공 후 재고 및 재고 기반 메뉴 캐시를 무효화한다. 구형 중량 출고 계약은 유지한다. 자동 조리 차감은 만료·0 이하·추정 재고를 사용하지 않고 근거 부족 시 `inventory_pending`을 유지한다.
+
+검증·한계는 [69번 KPI-INV-DETAIL-20261209](../03_실행가이드/69_시연_및_검수.md#kpi-inv-detail-20261209--재고-세부-동작-검수)를 따른다. 추가 사람 결정은 없으며 커밋·push는 팀 확인 절차를 따른다.
+
+## API-RECOMMEND-SPLIT-01 · LG_KINI 추천 응답 분리 (2026-12-09)
+
+상위 FR-029-SPLIT-01, SCR-RECOMMEND-SPLIT-01. LG_KINI `POST /api/recommendations`와 `GET /api/recommendations/<request_id>`는 일반 후보를 `recommendations`, 충돌 후보를 `allergy_review_candidates`로 반환한다. 일반 후보만 기존 AI 순위 입력 최대4개·최종 최대3개에 포함하고 검토 후보는 같은 하드 조건 검증 후 최대4개로 제한한다. 검토 목록은 `can_start_cooking=false`·`allergen_conflicts`를 유지하며 일반 후보와 중복하지 않는다. 일반 후보가 없으면 `status=no_safe_recommendation`이며 검토 목록만 남을 수 있다. 이 경우에도 확인된 대체안의 준비·미리보기·확인 토큰 흐름은 가능하며 원본 조리 요청은 거부한다. GET은 저장 목록을 같은 기준으로 분리하고 공개 release가 달라지면 두 목록을 모두 비운다. AI 실패는 일반 추천 성공으로 바꾸지 않는다. API 외부 호출·timeout·자동 재시도 정책 변경은 없다.
+
 - 버전: v1 / 작성일: 2026-11-25 / 담당: A
 - 기준 코드: `app/services/data_status_api.py`, `inventory_events.py`, `local_identity.py`
 - 범위: 로컬 데이터 상태·인식 이벤트·재고 API 및 A 내부 연동 인터페이스

@@ -170,17 +170,156 @@ def test_one_required_match_is_returned_without_inventing_three(rules,monkeypatc
         result=enrich_with_ai({**REQUEST,'required_ingredients':['두부']},rules)
     assert result['status']=='recommendations_available' and len(result['recommendations'])==1
 
-def test_inspection_frames_are_small_and_lossless(rules):
+@pytest.mark.parametrize('count', [4, 7, 24])
+@pytest.mark.parametrize('people_count', [1, 4, 8])
+def test_inspection_frames_are_small_and_lossless(rules, count, people_count):
     frames=[]
+    rules['profile_snapshot']=[{**deepcopy(rules['profile_snapshot'][0]),'age':7+10*i} for i in range(people_count)]
     class RecordingInspector:
         def inspect(self,payload):frames.append(payload);return True
-    rules['recommendations']=[{**deepcopy(rules['recommendations'][0]),'recipe_id':i} for i in range(7)]
+    rules['recommendations']=[{**deepcopy(rules['recommendations'][0]),'recipe_id':i} for i in range(count)]
     payload=prepare_payload(REQUEST,rules,RecordingInspector())
-    batches=frames[1:]
-    assert all(1<=len(frame['candidate_rows'])<=2 for frame in batches)
+    batches=frames
+    assert all(1<=len(frame['candidate_rows'])<=4 for frame in batches)
     assert sum(len(frame['candidate_rows']) for frame in batches)==len(payload['candidates'])
-    columns=batches[0]['candidate_columns']
-    expected=[[*(candidate[k] for k in columns if not k.startswith('nutrition_per_serving.')),
-               *(candidate['nutrition_per_serving'][k.split('.')[1]] for k in columns if k.startswith('nutrition_per_serving.'))]
-              for candidate in payload['candidates']]
-    assert [row for frame in batches for row in frame['candidate_rows']]==expected
+    assert len(frames)==(count+3)//4
+    schema=frames[0]['inspection_schema']
+    header=dict(zip(schema['request_columns'],frames[0]['request_values'],strict=True))
+    header['participant_context']=[dict(zip(schema['participant_columns'],row,strict=True)) for row in frames[0]['participant_rows']]
+    assert header=={k:v for k,v in payload.items() if k!='candidates'}
+    restored=[]
+    for frame in frames:
+        columns=[frame['inspection_schema']['candidate_columns'][i] for i in frame['candidate_columns']]
+        shared=dict(zip((frame['inspection_schema']['candidate_columns'][i] for i in frame['shared_columns']),frame['shared_values'],strict=True))
+        assert not set(shared) & set(columns)
+        for row in frame['candidate_rows']:
+            candidate={**deepcopy(shared),**dict(zip(columns,row,strict=True))}
+            candidate['nutrition_per_serving']=dict(zip(frame['inspection_schema']['nutrient_columns'],candidate['nutrition_per_serving'],strict=True))
+            restored.append(candidate)
+    assert restored==payload['candidates']
+    wire=json.dumps(frames)
+    assert 'sensitive-person' not in wire and 'height_cm' not in wire and 'weight_kg' not in wire
+
+
+
+def test_normal_four_candidate_request_is_inspected_once_and_denial_stops_ranking(rules):
+    frames=[]
+    class Deny:
+        def inspect(self,frame):
+            frames.append(frame)
+            return False
+    rules['recommendations']=[deepcopy(rules['recommendations'][0]) for _ in range(4)]
+    with pytest.raises(ValueError,match='required_inspector_rejected'):
+        prepare_payload(REQUEST,rules,Deny())
+    assert len(frames)==1 and len(frames[0]['candidate_rows'])==4
+    assert frames[0]['participant_rows'][0][0]=='person_1'
+
+
+def test_inspection_numeric_compaction_does_not_round_or_coerce_booleans():
+    from app.services.ai.private_ranking import _inspection_number
+    assert _inspection_number(40.0)==40 and type(_inspection_number(40.0)) is int
+    assert _inspection_number(1.23456789)==1.23456789
+    assert _inspection_number(True) is True and _inspection_number(False) is False
+    assert _inspection_number(None) is None
+
+
+def test_large_family_requires_actual_inspection_after_policy_priming(rules):
+    events=[]
+    rules['profile_snapshot']=[deepcopy(rules['profile_snapshot'][0]) for _ in range(4)]
+    class Inspector:
+        def prime(self):events.append('prime')
+        def inspect(self,payload):events.append('inspect');return False
+    with pytest.raises(ValueError,match='required_inspector_rejected'):
+        prepare_payload(REQUEST,rules,Inspector())
+    assert events==['prime','inspect']
+
+
+def test_ranking_inspection_starts_with_the_constant_primer_prefix(rules):
+    import json
+    from app.services.ai.private_ranking import RANKING_INSPECTION_SCHEMA
+    frames=[]
+    class Inspector:
+        def inspect(self,frame):frames.append(frame);return True
+    prepare_payload(REQUEST,rules,Inspector())
+    prefix=json.dumps({'inspection_schema':RANKING_INSPECTION_SCHEMA},ensure_ascii=False,separators=(',',':'))[:-1]
+    assert all(json.dumps(frame,ensure_ascii=False,separators=(',',':')).startswith(prefix+',') for frame in frames)
+    assert 'person_1' not in prefix and 'candidate_1' not in prefix
+
+
+def test_isolated_context_skips_only_repeated_prime_not_full_inspection(rules):
+    events=[]
+    rules['profile_snapshot']=[deepcopy(rules['profile_snapshot'][0]) for _ in range(4)]
+    class Inspector:
+        requires_request_prime=False
+        def prime(self):pytest.fail('startup-only isolated preparation repeated')
+        def inspect(self,frame):events.append(deepcopy(frame));return True
+    first=prepare_payload(REQUEST,rules,Inspector())
+    rules['recommendations'][0]['nutrition_per_serving']['energy_kcal']=125.
+    second=prepare_payload(REQUEST,rules,Inspector())
+    assert len(events)==2 and events[0]!=events[1]
+    assert first['candidates'][0]['nutrition_per_serving']['energy_kcal']==100.
+    assert second['candidates'][0]['nutrition_per_serving']['energy_kcal']==125.
+    class Deny(Inspector):
+        def inspect(self,frame):return False
+    with pytest.raises(ValueError,match='required_inspector_rejected'):
+        prepare_payload(REQUEST,rules,Deny())
+
+
+def test_inspection_frame_revalidation_rejects_unknown_or_malformed_private_values(rules):
+    from app.services.ai.private_ranking import valid_inspection_frame
+    frames=[]
+    class Capture:
+        def inspect(self,frame):frames.append(deepcopy(frame));return True
+    prepare_payload(REQUEST,rules,Capture())
+    frame=frames[0]
+    assert valid_inspection_frame(frame)
+    unknown=deepcopy(frame);unknown['unexpected_sensitive_field']={'email':'synthetic@example.test'}
+    assert not valid_inspection_frame(unknown)
+    wrong=deepcopy(frame);wrong['candidate_count']+=1
+    assert not valid_inspection_frame(wrong)
+    duplicate=deepcopy(frame);duplicate['candidate_columns'][0]=duplicate['shared_columns'][0]
+    assert not valid_inspection_frame(duplicate)
+    invalid=deepcopy(frame);invalid['participant_rows'][0][1]=47
+    assert not valid_inspection_frame(invalid)
+    invalid=deepcopy(frame);invalid['participant_rows'][0][-1]=['private-diagnosis']
+    assert not valid_inspection_frame(invalid)
+    invalid=deepcopy(frame);invalid['inspection_schema']['extra_column']='password'
+    assert not valid_inspection_frame(invalid)
+
+
+@pytest.mark.parametrize('count',[1,4,5,24])
+def test_all_complete_bounded_frames_pass_local_revalidation(rules,count):
+    from app.services.ai.private_ranking import valid_inspection_frame
+    rules['recommendations']=[deepcopy(rules['recommendations'][0]) for _ in range(count)]
+    rules['weekly_nutrition_directions']=[{'nutrient':'sodium_mg','direction':'decrease'}]
+    frames=[]
+    class Capture:
+        def inspect(self,frame):frames.append(frame);return True
+    prepare_payload(REQUEST,rules,Capture())
+    assert all(valid_inspection_frame(frame) for frame in frames)
+
+
+@pytest.mark.parametrize('failure',['connection','timeout'])
+def test_isolated_failure_stops_external_ranking_without_shared_fallback(rules,monkeypatch,failure):
+    from flask import Flask
+    import requests
+    from app.services.ai.recommendation_chain import enrich_with_ai
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE','langchain')
+    monkeypatch.setenv('KINI_PRIVACY_INSPECTOR_MODE','isolated')
+    monkeypatch.setenv('OLLAMA_MODEL','synthetic-model')
+    called=[]
+    class Unavailable:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def get(self,url,**kwargs):
+            called.append(url)
+            if failure=='timeout':raise requests.ReadTimeout('synthetic private endpoint timeout')
+            raise requests.ConnectionError('synthetic private endpoint unavailable')
+    monkeypatch.setattr(requests,'Session',Unavailable)
+    class Ranker:
+        def rank(self,*args):pytest.fail('external AI invoked without local privacy clearance')
+    app=Flask('isolated-fail-closed');app.config['B_RANKING_CLIENT']=Ranker()
+    with app.app_context():result=enrich_with_ai(REQUEST,rules)
+    assert result['status']=='api_error' and result['recommendations']==[]
+    assert result['ai_error_code']==('inspector_read_timeout' if failure=='timeout' else 'inspector_connection_failed')
+    assert called==['http://127.0.0.1:11435/api/ps']

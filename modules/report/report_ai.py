@@ -185,6 +185,13 @@ _COMMON_RULES = """
 - 모든 문장은 해요체("~해요", "~좋아요")로 쓴다. 진단·치료·약·처방·보충제·영양제는 말하지 않고, 겁을 주거나 단정하는 표현을 쓰지 않는다.
 - 한국 가정식에서 구하기 쉬운 음식·식재료로 구체적으로 조언한다."""
 
+_CONCISE_RULES = """
+응답 길이 규칙:
+- 수치 표와 전체 메뉴 목록은 앱이 따로 표시한다. 본문에서 표를 다시 풀어 쓰지 않는다.
+- 각 문장은 45자 이내로 간결하게 쓴다. 한 필드의 내용을 다른 필드에서 반복하지 않는다.
+- 영양소별 message는 판정 방향과 실천 행동만 한 문장으로 쓴다.
+- 음식 목록은 필요한 최소 개수만 쓴다. 긴 배경 설명과 서론은 쓰지 않는다."""
+
 WEEKLY_INSTRUCTIONS = """너는 가정용 식사 기록 앱의 '주간 식사 보고서' 작성 도우미다. 입력 JSON은 한 사람의 지난주(월~일) 식사 기록을 앱이 미리 계산한 결과다. JSON으로만 답한다.
 목적: 이번 주에 먹은 음식을 근거로, 다음 주에 채워 나갈 영양소·음식과 줄여 갈 영양소·음식을 안내한다.
 - headline: 한 줄 요약(40자 이내).
@@ -195,7 +202,7 @@ WEEKLY_INSTRUCTIONS = """너는 가정용 식사 기록 앱의 '주간 식사 �
   - foods_to_reduce: decrease면 top_sources의 메뉴 이름 중에서만 고른다. increase면 빈 배열.
 - meal_tips: 다음 주 식단 팁 1~3개(각 1문장). record_status.sufficient가 false면 첫 팁은 기록을 더 남기면 다음 보고서가 정확해진다는 안내로 쓴다.
 - closing: 응원 한 문장.
-record_status.sufficient가 false면 영양이 많다/적다고 말하지 않는다.""" + _COMMON_RULES
+record_status.sufficient가 false면 영양이 많다/적다고 말하지 않는다.""" + _COMMON_RULES + _CONCISE_RULES
 
 MONTHLY_INSTRUCTIONS = """너는 가정용 식사 기록 앱의 '월간 식사 보고서' 작성 도우미다. 입력 JSON은 한 사람의 지난달 식사 기록을 앱이 미리 계산한 결과다. JSON으로만 답한다.
 목적: 한 달의 식습관(자주 먹는 음식, 좋아하는 음식, 피하는 음식, 끼니 패턴)을 파악하고 다음 달 영양 관리 방향을 안내한다.
@@ -206,8 +213,8 @@ MONTHLY_INSTRUCTIONS = """너는 가정용 식사 기록 앱의 '월간 식사 �
 - pattern_insights: slot_pattern·weekly_trend에서 보이는 끼니·추이 특징 1~3개(각 1문장).
   slot_pattern의 confirmed_not_eaten은 사용자가 '먹지 않았다'고 확인한 끼니, no_record는 기록이 없는 끼니(먹었는지 모름)다. 둘을 섞지 않는다.
 - nutrition_status: nutrients 중 status가 insufficient·no_target가 아닌 영양소마다 현재 상태를 1문장으로. direction이 있는 영양소(directions)는 그 방향을 분명히 쓴다.
-- management_plan: 다음 달 영양 관리 목표 2~3개. 각 title(20자 이내)과 실천 행동 actions 2~3개(각 1문장). directions가 있으면 그것을 우선한다.
-- closing: 응원 한 문장.""" + _COMMON_RULES
+- management_plan: 다음 달 영양 관리 목표 2개. 각 title(20자 이내)과 실천 행동 actions 2개(각 1문장). directions가 있으면 그것을 우선한다.
+- closing: 응원 한 문장.""" + _COMMON_RULES + _CONCISE_RULES
 
 
 def _enum(values) -> dict:
@@ -257,8 +264,9 @@ class OpenAIReportWriter:
     """OpenAI Responses API. 키·모델은 호출 시점에 환경변수·.env에서 읽는다. 요청 저장(store)은 끈다."""
     name = 'openai'
 
-    def __init__(self, timeout_seconds: float = TIMEOUT_SECONDS):
+    def __init__(self, timeout_seconds: float = TIMEOUT_SECONDS, before_send=None):
         self.timeout_seconds = min(float(timeout_seconds), TIMEOUT_SECONDS)
+        self.before_send = before_send
 
     @property
     def model(self) -> str:
@@ -276,10 +284,16 @@ class OpenAIReportWriter:
                                     'schema': schema}},
                 'store': False, 'max_output_tokens': MAX_OUTPUT_TOKENS}
         effort = setting('OPENAI_REPORT_REASONING_EFFORT') or DEFAULT_EFFORT
-        # 추론 모델(gpt-5·o 계열)만 reasoning을 받는다. 다른 모델에 보내면 400으로 거절된다.
-        if effort in ('none', 'minimal', 'low', 'medium', 'high') and model.startswith(('gpt-5', 'o1', 'o3', 'o4')):
+        # Use the same reviewed Luna/Sol effort as the ranking client; omitting
+        # it must not silently select a slower provider default for reports.
+        if model in ('gpt-6-luna', 'gpt-6.2-sol'):
+            body['reasoning'] = {'effort': 'none' if model == 'gpt-6-luna' else 'low'}
+        elif effort in ('none', 'minimal', 'low', 'medium', 'high') and model.startswith(('gpt-5', 'o1', 'o3', 'o4')):
             body['reasoning'] = {'effort': effort}
-        req = request.Request('https://api.openai.com/v1/responses', data=json.dumps(body).encode('utf-8'),
+        wire = json.dumps(body).encode('utf-8')
+        if self.before_send:
+            self.before_send(len(wire),MAX_OUTPUT_TOKENS,model)
+        req = request.Request('https://api.openai.com/v1/responses', data=wire,
                               headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
                               method='POST')
         try:

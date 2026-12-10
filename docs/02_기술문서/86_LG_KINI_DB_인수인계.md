@@ -99,6 +99,18 @@
 
 **API-LG-KINI-01-06 · 수동 입고 확정** — 상위 ID는 API-LG-KINI-01이다. 운영 모드에서 등록된 식재료와 정확한 중량을 확인하고 **입고 확정**을 누르면 `POST /api/data/inventory/stock-in`을 호출한다. `client_event_id`, `ingredient_id`, `quantity_g`와 선택 항목인 `expiry_date`를 받는다. 새 재고 행과 확정 이력을 한 트랜잭션에서 저장하며, 보관일은 서버의 입고 확정일을 한국 시간 기준으로 표시한다. 냉장고가 한 대면 그 냉장고에 연결한다. 동일한 요청을 재전송하면 기존 `inventory_item_id`와 `event_id`를 반환하고, 같은 요청 키에 다른 내용이 들어오면 409로 안내한다.
 
+**API-LG-KINI-01-07 · 추천용 식자재 조회** · 상위 API-LG-KINI-01, SCR-RECOMMEND-01. 추천은 식자재의 ID·이름·분류·영양·상세·보관 유형을 읽고 같은 계산의 재고 판정에 재사용한다. 추천 확정 직전에는 새 조회로 후보를 다시 검증한다. 식재료 화면과 레시피 카드의 사진 표시는 각 화면의 조회 경로를 사용한다.
+
+**API-LG-KINI-01-08 · 재고 화면의 식자재 조회** — 상위 API-LG-KINI-01, SCR-INVENTORY-01. 재고 목록은 해당 가구의 수량이 남은 재고에 연결된 식자재만 조회해 분류·보관 정보와 이미지 주소를 표시한다. 재고 기반 레시피 목록은 이름과 보관 정보를 읽을 때 사진을 제외한 카탈로그를 한 번 조회해 재고 판정에 공유한다.
+
+**API-LG-KINI-01-09 · 재고 화면의 영양 조회** — 상위 API-LG-KINI-01-08, SCR-INVENTORY-01. `lg_kini_v2`의 인증된 `GET /api/nutrition`은 `ingredient_id`로 `public.ingredients`의 `id`, `name`, `nutrition`만 조회한다. ID가 비어 있으면 `food_name`과 정확히 일치하는 항목을 최대 두 건 조회한다. 일치하는 항목이 한 건이면 기존 영양값과 기준량을 반환하며, 해당 항목이 없거나 이름이 중복되면 404를 반환한다.
+
+#### API-LG-KINI-01-10 · 집 설정 조회와 저장
+
+상위 API-LG-KINI-01, SCR-FAMILY-01-HOUSEHOLD-SETUP. 인증된 `PUT /api/households/{household_id}/settings`는 자기 가구의 표시 이름 `name`과 `meal_times`를 받는다. `meal_times`에는 `breakfast`, `lunch`, `dinner`를 모두 보내며 각 항목에 `enabled`와 `time`을 지정한다. 시간은 `HH:MM` 형식을 쓰며 먹지 않는 끼니에는 `null`을 허용한다. 잘못된 입력은 400, 다른 가구 요청은 403을 반환한다.
+
+기존 `kini_private.accounts.settings`의 `household_setup` 키에 저장한다. `GET /api/households/{household_id}`는 해당 표시 이름과 `meal_times`를 반환한다. 첫 설정 전에는 가구의 기존 이름과 빈 식사 시간 객체를 반환한다. 가구 식사 시간의 식사 알림 적용 정책은 SCR-FAMILY-01-ONBOARDING의 미결정 사항을 따른다.
+
 ### API-LG-KINI-02 · 앱 외식 기록
 
 상위 ID는 SCR-LG-KINI-01이다. 앱 버전의 영양 관리 화면에서 카메라 촬영 또는 메뉴 이름 입력을 선택한다. 외식은 날짜·메뉴명·먹은 가족으로 기록한다. `POST /api/external-meals`는 요청 ID와 입력 내용을 대조해 재시도 중복을 막고, [외식 전용 테이블](../../deploy/lg-kini-greenfield/20261204120000_kini_external_meals.sql)에 가구 단위로 저장한다. `GET /api/meal-records`에서 조리 기록과 함께 조회한다. 외식 기록의 이름과 참석자는 이력에 표시되며, 확인된 영양 기록으로 영양 합계를 계산한다.

@@ -177,6 +177,8 @@ class ScopedMealStore:
         try:
             with self.repo.db:
                 self.repo.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(household_id,)).fetchone()
+                from .private_deletion import assert_not_deleted
+                assert_not_deleted(self.repo,request_key)
                 existing = self.lookup(household_id,request_key)
                 if existing:
                     if ({uid(r['member_id']) for r in existing} != {r['member_id'] for r in rows}

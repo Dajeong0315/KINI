@@ -50,11 +50,12 @@ def test_original_views_and_controls_remain_available(client):
     assert page.root_views == ["home", "inventory", "recommend", "report", "profile"]
     assert set(page.links) == set(page.root_views)
     assert len(page.ids) == len(set(page.ids))
-    assert {"scenario-dialog", "main-content", "household-settings"} <= set(page.ids)
+    assert {"scenario-dialog", "recipe-steps-dialog", "main-content", "household-settings"} <= set(page.ids)
     assert page.scripts == [
-        "/static/api_client.js", "/static/cooking_voice.js", "/static/ingredient_names.js", "/static/app.js",
+        "/static/api_client.js", "/static/cooking_voice.js", "/static/cooking_review.js",
+        "/static/reminder_voice.js", "/static/ingredient_names.js", "/static/family_setup.js", "/static/app.js",
     ]
-    assert page.styles == ["/static/style.css", "/static/scenario.css"]
+    assert page.styles == ["/static/style.css", "/static/scenario.css", "/static/mobile.css", "/static/family_setup.css"]
 
 
 def test_all_scenario_assets_are_served_and_no_external_services_are_embedded(client):

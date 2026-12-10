@@ -6,7 +6,7 @@ from .lg_kini_repository import nutrients
 from .meal_reporting import NUTRIENTS
 
 
-METRICS = (*NUTRIENTS, "fiber_g")
+METRICS = (*NUTRIENTS, "sugar_g", "fiber_g")
 FOOD_SOURCES = ("mfds_food_csv", "mfds_nutrition")
 MENU_ALIASES = {"돈까스": "돈가스", "자장면": "짜장면"}
 FOOD_ROWS = """
@@ -41,13 +41,19 @@ def food_view(row):
     }
 
 
-def food_options(db, menu):
+def food_options(db, menu, *, ingredient=False, ingredient_category=None):
     term = menu_key(menu)
-    rows = db.execute(FOOD_ROWS + """
+    # Ingredient identity must be an entire catalog name component. A dish
+    # containing the word 새우 (e.g. 새우전) is not nutrition for raw shrimp.
+    if ingredient and not ingredient_category:return []
+    identity = (" AND %s=split_part(split_part(lower(replace(f.name,' ','')), '_',1), ',',1) "
+                " AND replace(f.category,' ','')=replace(%s,' ','') ") if ingredient else ''
+    params=(term,list(FOOD_SOURCES),term,*((term,ingredient_category) if ingredient else ()),term)
+    rows = db.execute(FOOD_ROWS + identity + """
         ORDER BY (lower(replace(f.name,' ',''))=%s) DESC, f.basis_unit='g' DESC,
                  match_position, length(f.name), f.name, f.external_id, f.release_id
         LIMIT 6
-    """, (term, list(FOOD_SOURCES), term, term)).fetchall()
+    """, params).fetchall()
     return [food_view(row) for row in rows]
 
 

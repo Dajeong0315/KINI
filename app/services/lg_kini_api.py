@@ -15,11 +15,11 @@ from uuid import UUID, uuid4
 
 from flask import Blueprint, current_app, jsonify, request
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from pydantic import ConfigDict, Field, ValidationError, BeforeValidator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, BeforeValidator, model_validator
 from typing import Annotated,Literal
 from werkzeug.security import check_password_hash
 
-from .lg_kini_repository import Repository, uid, obj, number, CONTRACT
+from .lg_kini_repository import Repository, uid, obj, number, recipe_source, CONTRACT, MANRE_CANDIDATE_LIMIT
 from .recommendation_models import RecommendationRequest, FamilyMealRequest, DiscoveryRequest, DiscoveryPreviewRequest
 from .recommendation_repository import open_db
 from .meal_reporting import kst_today
@@ -27,6 +27,21 @@ from .local_identity import AuthenticationError
 from .nutrition_targets import profile_goals
 
 api=Blueprint('lg_kini_v2',__name__)
+
+
+@api.after_request
+def meal_service_no_cache(response):
+    if request.endpoint in {'lg_kini_v2.period_report', 'lg_kini_v2.meal_reminders',
+                            'lg_kini_v2.meal_reminder_response', 'lg_kini_v2.reminder_voice_claim',
+                            'lg_kini_v2.reminder_voice_result', 'lg_kini_v2.reminder_voice_transcribe',
+                            'lg_kini_v2.feature_consent_update', 'lg_kini_v2.deletion_preview',
+                            'lg_kini_v2.deletion_confirm','lg_kini_v2.restoration_offers',
+                            'lg_kini_v2.restoration_respond'}:
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['Pragma'] = 'no-cache'
+    return response
+
+
 COOKIE='kini_household_session'
 UUIDString=Annotated[str,BeforeValidator(uid)]
 OpaqueId=Annotated[str,Field(pattern=r'^[A-Za-z0-9_:.-]{1,160}$')]
@@ -97,6 +112,24 @@ class PreviewInput(DiscoveryPreviewRequest,FamilyInput):
     target_food_id: OpaqueId | None = None
 
 
+class HouseholdMealTime(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    enabled: bool
+    time: Annotated[str, StringConstraints(pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')] | None
+
+    @model_validator(mode='after')
+    def time_for_enabled_meal(self):
+        if self.enabled and self.time is None:
+            raise ValueError('먹는 끼니의 시간을 설정해 주세요.')
+        return self
+
+
+class HouseholdSetup(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    meal_times: dict[Literal['breakfast', 'lunch', 'dinner'], HouseholdMealTime] = Field(min_length=3, max_length=3)
+
+
 def permitted_route(method,path):
     # Match this blueprint's actual rule set rather than legacy integer-only
     # patterns. This also keeps unimplemented legacy mutation routes closed.
@@ -133,7 +166,7 @@ def identity(db,token=None):
     except (BadSignature,SignatureExpired,ValueError,KeyError,TypeError):
         raise AuthenticationError('다시 로그인해 주세요.') from None
     db.set_lg_scope(account_id=account_id)
-    row=db.execute('SELECT id,household_name,auth_version,active FROM kini_private.accounts WHERE id=?',(account_id,)).fetchone()
+    row=db.execute('SELECT id,household_name,settings,auth_version,active FROM kini_private.accounts WHERE id=?',(account_id,)).fetchone()
     if not row or not row['active'] or claims.get('auth_version')!=row['auth_version']:
         raise AuthenticationError('다시 로그인해 주세요.')
     return dict(row)
@@ -154,9 +187,24 @@ def scoped(fn):
             return jsonify(error='다시 로그인해 주세요.'),401
         except PermissionError:
             return jsonify(error='로그인 또는 접근 권한을 확인해 주세요.'),403
-        except (ValueError,ValidationError,KeyError,TypeError):
+        except (ValueError,ValidationError,KeyError,TypeError) as exc:
+            from .recipe_adaptation import AdaptationUnavailable
+            from .lg_kini_recommendations import RecipeCatalogUnavailable
+            if isinstance(exc, RecipeCatalogUnavailable):
+                return jsonify(error=str(exc),code='recipe_catalog_unavailable'),503
+            if isinstance(exc, AdaptationUnavailable):
+                return jsonify(error=str(exc),code=exc.code),503 if exc.code.startswith(('ai_','privacy_')) or exc.code=='verification_budget_exhausted' else 400
             return jsonify(error='요청 항목과 조건을 확인해 주세요.'),400
     return wrapper
+
+
+@api.get('/api/purchase-suggestions')
+@scoped
+def purchase_suggestions(repo, account):
+    from .purchase_suggestions import lg_suggestions
+    if request.args:
+        return jsonify(error='구매 제안은 현재 가구의 최근 30일 기준으로 조회합니다.'), 400
+    return jsonify(lg_suggestions(repo))
 
 
 def session_response(account):
@@ -216,9 +264,48 @@ def member_profile_view(person):
 
 
 def household(repo,account):
-    return {'id':repo.account_id,'name':account['household_name'],
+    from .lg_kini_reminders import configuration
+    from .feature_consents import VERSIONS,state
+    setup = obj(obj(account.get('settings')).get('household_setup'))
+    return {'id':repo.account_id,'name':setup.get('name') or account['household_name'],
+        'meal_times':obj(setup.get('meal_times')),
         'activity_level_supported':True, 'nutrition_profile_supported':True,
+        'external_dialogue_consent': dialogue_consent(account),
+        'feature_consents':{scope:state(account,scope) for scope in VERSIONS},
+        'meal_reminders_enabled':configuration() is not None,
+        'meal_reminder_voice_enabled':configuration() is not None and os.getenv('KINI_REMINDER_VOICE_ENABLED') == '1',
+        'period_reports_enabled':os.getenv('KINI_PERIOD_REPORTS_ENABLED') == '1',
         'members':[member_profile_view(person) for person in repo.members()]}
+
+
+DIALOGUE_CONSENT_VERSION = 'openai-dialogue-v1'
+
+
+def dialogue_consent(account):
+    settings = obj(account.get('settings'))
+    value = settings.get('external_dialogue_consent')
+    return isinstance(value, dict) and value.get('decision') == 'granted' and value.get('version') == DIALOGUE_CONSENT_VERSION
+
+
+@api.put('/api/account/dialogue-consent')
+@scoped
+def dialogue_consent_update(repo, account):
+    data = payload()
+    if set(data) != {'granted'} or type(data['granted']) is not bool:
+        raise ValueError('동의 변경 형식을 확인해 주세요.')
+    settings = obj(account.get('settings'))
+    if data['granted']:
+        from datetime import datetime, timezone
+        settings['external_dialogue_consent'] = {
+            'decision': 'granted', 'version': DIALOGUE_CONSENT_VERSION,
+            'decided_at': datetime.now(timezone.utc).isoformat(),
+        }
+    else:
+        settings.pop('external_dialogue_consent', None)
+    with repo.db:
+        repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                        (json.dumps(settings, ensure_ascii=False), repo.account_id))
+    return jsonify(external_dialogue_consent=data['granted'])
 
 
 @api.get('/api/households')
@@ -226,11 +313,48 @@ def household(repo,account):
 def households(repo,account): return jsonify(households=[household(repo,account)])
 
 
+@api.put('/api/account/feature-consents/<scope>')
+@scoped
+def feature_consent_update(repo,account,scope):
+    from .feature_consents import decision,state
+    data=payload()
+    if set(data)!={'granted'}:raise ValueError()
+    consent=decision(scope,data['granted'])
+    # Update just this choice; preserve concurrent dialogue/profile choices.
+    with repo.db:
+        repo.db.execute("""UPDATE kini_private.accounts
+            SET settings=jsonb_set(settings,'{feature_consents}',
+                COALESCE(settings->'feature_consents','{}'::jsonb) || ?::jsonb),updated_at=CURRENT_TIMESTAMP
+            WHERE id=?""",(json.dumps({scope:consent}),repo.account_id))
+    settings=obj(account.get('settings'))
+    settings['feature_consents']={**settings.get('feature_consents',{}),scope:consent}
+    return jsonify(scope=scope,consent=state({'settings':settings},scope))
+
+
 @api.get('/api/households/<uuid:household_id>')
 @scoped
 def household_get(repo,account,household_id):
     if uid(household_id)!=repo.account_id: raise PermissionError()
     return jsonify(household(repo,account))
+
+
+@api.put('/api/households/<uuid:household_id>/settings')
+@scoped
+def household_settings_update(repo, account, household_id):
+    if uid(household_id) != repo.account_id:
+        raise PermissionError()
+    setup = HouseholdSetup.model_validate(payload()).model_dump()
+    with repo.db:
+        row = repo.db.execute(
+            'SELECT settings FROM kini_private.accounts WHERE id=? FOR UPDATE', (repo.account_id,),
+        ).fetchone()
+        if row is None:
+            raise PermissionError()
+        settings = obj(row['settings'])
+        settings['household_setup'] = setup
+        repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                        (json.dumps(settings, ensure_ascii=False), repo.account_id))
+    return jsonify(setup)
 
 
 @api.post('/api/households/<uuid:household_id>/nutrition-targets/preview')
@@ -260,34 +384,39 @@ def recommendations(repo,account):
 
 def publish_recommendation(repo,conditions, *, request_key=None):
     from .lg_kini_recommendations import recommend
+    from .recommendation_progress import report
     result=recommend(repo,conditions,only_recipe_id=conditions.get('inventory_recipe_external_id'))
-    chosen=result.get('recommendations',[])
+    chosen=[*result.get('recommendations',[]),*result.get('allergy_review_candidates',[])]
     if chosen:
+        report('candidate_revalidation')
         fresh=recommend(repo,conditions,only_recipe_id=[c['catalog_recipe_id'] for c in chosen],ranker=lambda req,value:value)
-        by_id={c['catalog_recipe_id']:c for c in fresh['recommendations']}
+        by_id={c['catalog_recipe_id']:c for c in [*fresh['recommendations'],*fresh.get('allergy_review_candidates',[])]}
         if any(c['catalog_recipe_id'] not in by_id or any(c.get(k)!=by_id[c['catalog_recipe_id']].get(k)
-            for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status')) for c in chosen):
-            result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
+            for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status','can_start_cooking','allergen_conflicts')) for c in chosen):
+            result.update(status='stale_unvalidated',recommendations=[],allergy_review_candidates=[],requires_confirmation=True)
     # Recheck public release immediately before publishing; never persist a
     # raw profile, history, weekly memory or a model prompt in conditions JSON.
-    current=repo.release()
-    if not current or any(c['recipe_ref']['release_id']!=current['release_id'] or c['recipe_ref']['version']!=str(current['version'])
-        for c in result.get('recommendations',[])):
-        result.update(status='stale_unvalidated',recommendations=[],requires_confirmation=True)
+    from .lg_kini_recommendations import references_current
+    if not references_current(repo,[*result.get('recommendations',[]),*result.get('allergy_review_candidates',[])]):
+        result.update(status='stale_unvalidated',recommendations=[],allergy_review_candidates=[],requires_confirmation=True)
     result.pop('profile_snapshot',None); result.pop('weekly_memory',None)
+    report('saving_recommendation')
     return repo.save_recommendation(conditions,result,request_key=request_key)
 
 
 @api.get('/api/recommendations/<uuid:request_id>')
 @scoped
 def recommendation_get(repo,account,request_id):
-    row=repo.recommendation(request_id); release=repo.release()
+    row=repo.recommendation(request_id)
     candidates=row['candidates']
-    stale=not release or any(c.get('recipe_ref',{}).get('release_id')!=release['release_id'] or
-        c.get('recipe_ref',{}).get('version')!=str(release['version']) for c in candidates)
+    from .lg_kini_recommendations import references_current
+    stale=not references_current(repo,candidates)
     result={**row['conditions'].get('_outcome',{}),'request_id':row['id'],'participant_ids':row['participant_ids'],
-        'recommendations':[] if stale else candidates}
+        'recommendations':[] if stale else [c for c in candidates if c.get('can_start_cooking') is not False],
+        'allergy_review_candidates':[] if stale else [c for c in candidates if c.get('can_start_cooking') is False]}
     if stale: result['status']='stale_unvalidated'
+    elif result.get('status')=='recommendations_available' and not result['recommendations'] and result['allergy_review_candidates']:
+        result['status']='no_safe_recommendation'
     return jsonify(result)
 
 
@@ -296,13 +425,20 @@ def recommendation_get(repo,account,request_id):
 def refine_recommendation(repo,account):
     from .recommendation_refinement import refine, pending_base
     data=payload()
-    if set(data)-{'request_id','text','prior_turns','pending_conditions'}: raise ValueError()
+    if set(data)-{'request_id','text','prior_turns','pending_conditions','prior_answers','awaiting_clarification','external_dialogue_consent'}: raise ValueError()
     source=repo.recommendation(data['request_id'])
+    effective_consent = data.get('external_dialogue_consent') is True or dialogue_consent(account)
+    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and not effective_consent:
+        return jsonify(code='dialogue_consent_required',error='대화 텍스트의 OpenAI 전달 안내를 확인하고 동의해 주세요.'),403
     stored={k:v for k,v in source['conditions'].items() if k in Conditions.model_fields}
     conditions=pending_base(stored,data.get('pending_conditions'),model=Conditions)
     try:
         result=refine(conditions,data['text'],prior_turns=data.get('prior_turns',[]),
-            parser=current_app.config.get('B_REFINEMENT_PARSER'),model=Conditions)
+            parser=current_app.config.get('B_REFINEMENT_PARSER'),model=Conditions,
+            prior_answers=data.get('prior_answers',[]),source_conditions=stored,
+            proposal_ready=data.get('pending_conditions') is not None,
+            awaiting_clarification=data.get('awaiting_clarification',False),
+            external_dialogue_consent=effective_consent)
     except Exception:
         return jsonify(status='refinement_unavailable',message='조건 해석이 지연되고 있어요. 기존 조건은 유지됩니다. 다시 말씀해 주세요.'),503
     return jsonify(source_request_id=source['id'],**result)
@@ -453,7 +589,7 @@ def inventory_quantity_update(repo, account, item_id):
     from .lg_kini_cooking import update_inventory_quantity
 
     data = payload()
-    if set(data) - {'quantity', 'unit', 'client_event_id'} or ('client_event_id' in data and 'unit' not in data):
+    if set(data) - {'quantity', 'unit', 'client_event_id'}:
         raise ValueError()
     quantity = inventory_amount(data['quantity'], data.get('unit', 'g'))
     if not quantity.is_finite() or not 0 < quantity <= 1000000:
@@ -492,19 +628,21 @@ def catalog(repo,account):
     if len(term)>100: raise ValueError()
     limit=min(100,max(1,int(request.args.get('limit',30))))
     offset=max(0,int(request.args.get('offset',0)))
-    rows=[r for r in repo.recipes() if term.casefold() in r['name'].casefold()]
+    rows,total,release=repo.recipe_page(term,limit,offset)
     return jsonify(items=[{**r,'external_id':r['id'],'source_external_id':r['external_id'],
         'estimated_cook_time_minutes':r['cook_time_minutes'] if r['cook_time_status']=='estimated' else None}
-        for r in rows[offset:offset+limit]],total=len(rows),release=repo.release(),offset=offset,limit=limit,has_more=offset+limit<len(rows))
+        for r in rows],total=total,release=release,offset=offset,limit=limit,has_more=offset+limit<total)
 
 
 @api.get('/api/data/catalog/recipes/<path:recipe_id>')
 @scoped
 def recipe_get(repo,account,recipe_id):
-    row=next((r for r in repo.recipes() if r['id']==recipe_id),None)
-    if not row: return jsonify(error='레시피를 찾지 못했습니다.'),404
     from .lg_kini_catalog import LGPublicCatalog
-    item=LGPublicCatalog().read(repo.db,'mfds_recipe','recipe',recipe_id).item
+    from .public_catalog import PublicRecordMissing
+    try:
+        item=LGPublicCatalog().read(repo.db,recipe_source(),'recipe',recipe_id).item
+    except PublicRecordMissing:
+        return jsonify(error='레시피를 찾지 못했습니다.'),404
     return jsonify(item=item,cooking_available=True)
 
 
@@ -522,12 +660,14 @@ def period():
 def meal_records(repo,account):
     from .lg_kini_catalog_meals import external_records
     from .lg_kini_reporting import hydrate
+    from .lg_kini_cooking_review import preload_legacy_estimates
 
     start,end=period(); mid=request.args.get('member_id')
-    if mid: repo.members([mid])
     limit=min(100,max(1,int(request.args.get('limit',20)))); offset=max(0,int(request.args.get('offset',0)))
-    people={p['id']:p for p in repo.members()}
-    rows=[hydrate(repo,r,people) for r in reversed(repo.meals(str(start),str(end),[mid] if mid else None))
+    people={p['id']:p for p in repo.members([mid] if mid else None)}
+    stored = list(repo.meals(str(start),str(end),[mid] if mid else None))
+    preload_legacy_estimates(repo, stored)
+    rows=[hydrate(repo,r,people) for r in reversed(stored)
           if r['status']=='confirmed']
     rows.extend(external_records(repo.db,repo.account_id,start,end,member_id=mid))
     rows.sort(key=lambda row: (row['meal_date'],row['eaten_at']),reverse=True)
@@ -635,7 +775,9 @@ def profile_save(repo,account,household_id,member_id=None):
     if member_id and not old: raise PermissionError()
     profile=obj(old['profile']) if old else {}; preferences=obj(old['preferences']) if old else {}
     if usual is not ...:
-        profile['habitual_servings'] = usual
+        profile['habitual_servings'] = 1 if usual is None else usual
+    elif profile.get('habitual_servings') is None:
+        profile['habitual_servings'] = 1
     for k in ('height_cm','weight_kg','activity_level','reference_sex'):
         if k in changes: profile[k]=changes[k]
     if 'dislikes' in changes:
@@ -698,10 +840,11 @@ def meal_save(repo,account):
         if item['quantity_type']=='ratio' and item['quantity']>1: raise ValueError()
     # Nutrition supplied by a browser is not trusted as a verified intake.
     # Recompute from the current release/recipe, or store explicit pending facts.
-    recipes={r['id']:r for r in repo.recipes()}
+    ids={ref for item in items if isinstance(ref:=obj(item.get('recipe_ref')).get('id'),str)}
+    recipes={r['id']:r for r in repo.recipes(ids=sorted(ids))}
     from .lg_kini_recommendations import reference,fiber_from_ingredients
-    from .lg_kini_repository import WEEK_NUTRIENTS
-    ingredient_rows=repo.ingredients()
+    from .lg_kini_repository import WEEK_NUTRIENTS, recipe_ingredient_ids
+    ingredient_rows=repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes.values())))
     from uuid import uuid5
     from .lg_kini_repository import meal_snapshot
     key=uid(data['request_key'])
@@ -710,7 +853,7 @@ def meal_save(repo,account):
         ref=obj(item.get('recipe_ref')); recipe=recipes.get(ref.get('id'))
         facts=dict.fromkeys(WEEK_NUTRIENTS)
         quantity=item['quantity']
-        if recipe and ref==reference(recipe):
+        if recipe and ref==reference(recipe) and recipe.get('nutrition_status') != 'estimated':
             basis=recipe['nutrition_basis']
             servings=quantity if item['quantity_type']=='servings' else quantity*recipe['servings'] if recipe['servings'] else None
             if servings is not None and basis['unit']=='serving' and basis['amount']:
@@ -729,6 +872,8 @@ def meal_save(repo,account):
         # Serialize a household's writes using an existing account row. This
         # protects absent-slot inserts too, without adding a lock table.
         repo.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)).fetchone()
+        from .private_deletion import assert_not_deleted
+        assert_not_deleted(repo,key)
         replay=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND member_id=? AND save_request_key=?',(repo.account_id,mid,key)).fetchone()
         if replay:
             if replay['payload_hash']!=digest: return jsonify(error='같은 저장 키로 다른 식사를 저장할 수 없습니다.'),409
@@ -761,12 +906,22 @@ def data_status(repo,account):
 @api.get('/api/data-releases')
 @scoped
 def releases(repo,account):
-    return jsonify(releases=[p for source in ('mfds_recipe','mfds_food_csv') if (p:=repo.release(source))])
+    return jsonify(releases=[p for source in (recipe_source(),'mfds_food_csv') if (p:=repo.release(source))])
 
 
 @api.get('/api/data-quality/summary')
 @scoped
 def quality(repo,account):
+    if recipe_source() == '10000recipe':
+        release = repo.release()
+        if not release:
+            return jsonify(recipes=0,estimated_cook_time_count=0,missing_cook_time_count=0,recipe_fiber_count=0)
+        row = repo.db.execute('''SELECT count(*) AS recipes,
+            count(*) FILTER (WHERE estimated_cook_time_minutes BETWEEN 1 AND 600) AS estimated_cook_time_count,
+            count(*) FILTER (WHERE COALESCE(estimated_cook_time_minutes,0) NOT BETWEEN 1 AND 600) AS missing_cook_time_count,
+            count(*) FILTER (WHERE COALESCE(nutrition->>'식이섬유_g',nutrition->>'fiber_g',nutrition->>'dietary_fiber_g') IS NOT NULL) AS recipe_fiber_count
+            FROM public.recipes WHERE release_id=?''', (release['release_id'],)).fetchone()
+        return jsonify(dict(row))
     recipes=repo.recipes()
     return jsonify(recipes=len(recipes),estimated_cook_time_count=sum(r['cook_time_status']=='estimated' for r in recipes),
         missing_cook_time_count=sum(r['cook_time_minutes'] is None for r in recipes),
@@ -778,8 +933,8 @@ def quality(repo,account):
 def inventory_recipes(repo,account):
     from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, match_catalog_recipe_stock
     from .lg_kini_recommendations import verified_grams
+    from .lg_kini_repository import recipe_ingredient_ids
 
-    catalog = repo.ingredients()
     available = defaultdict(Decimal)
     unknown_weight = set()
     today = kst_today()
@@ -796,7 +951,9 @@ def inventory_recipes(repo,account):
     stock_ids = available.keys() | unknown_weight
 
     ready, review = [], []
-    recipes = repo.recipes()
+    recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT, stock_ids=sorted(stock_ids), require_stock=True)
+               if recipe_source() == '10000recipe' else repo.recipes())
+    catalog = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)))
     for recipe in recipes:
         lines = []
         for line in recipe['ingredients']:
@@ -816,35 +973,84 @@ def inventory_recipes(repo,account):
     return jsonify(catalog_available=bool(recipes), ready=ready[:10], needs_review=review[:10])
 
 
+def cooking_response(result, status=200):
+    from .pre_cooking_substitutions import META
+    ingredients = []
+    for line in result['ingredients']:
+        plan = line.get(META)
+        if isinstance(plan, dict) and 'evidence' in plan:
+            line = {**line, META: {key: value for key, value in plan.items() if key != 'evidence'}}
+        ingredients.append(line)
+    return jsonify({**result, 'ingredients': ingredients}), status
+
+
 @api.post('/api/cooking-sessions')
 @scoped
 def cooking_create(repo,account):
     from .lg_kini_cooking import CookingWeightError, create
     try:
-        return jsonify(create(repo,payload())),201
+        return cooking_response(create(repo,payload()), 201)
     except CookingWeightError as error:
         return jsonify(error=str(error), code='cooking_weight_confirmation_required'),400
+
+
+@api.post('/api/recommendations/<uuid:request_id>/pre-cooking-substitutions')
+@scoped
+def pre_cooking_candidates(repo, account, request_id):
+    from .pre_cooking_substitutions import candidates
+    from .recommendation_api import meal_planning_dependencies
+    data = payload()
+    if set(data) - {'recipe_id', 'source_ingredient_id', 'stage', 'work_token', 'planned_servings', 'preparation_token','food_choices'}:
+        raise ValueError()
+    return jsonify(candidates(repo, str(request_id), data['recipe_id'], data['source_ingredient_id'],
+        stage=data.get('stage', 'cache'), work_token=data.get('work_token'), servings=data.get('planned_servings'),
+        dependencies=meal_planning_dependencies, cache=current_app.config.get('B_PRE_COOKING_CACHE'),
+        search=current_app.config.get('B_PUBLIC_FOOD_SEARCH'), preparation_token=data.get('preparation_token'),food_choices=data.get('food_choices')))
+
+
+@api.post('/api/recommendations/<uuid:request_id>/pre-cooking-substitutions/preview')
+@scoped
+def pre_cooking_preview(repo, account, request_id):
+    from .pre_cooking_substitutions import preview
+    from .recommendation_api import meal_planning_dependencies
+    data = payload()
+    if set(data) - {'recipe_id', 'selection_token', 'planned_servings', 'preparation_token', 'alternative_preparation_token','food_choices','stage'}: raise ValueError()
+    return jsonify(preview(repo, str(request_id), data['recipe_id'], data['selection_token'],
+        servings=data.get('planned_servings'), cache=current_app.config.get('B_PRE_COOKING_CACHE'),
+        preparation_token=data.get('preparation_token'), alternative_preparation_token=data.get('alternative_preparation_token'), dependencies=meal_planning_dependencies,food_choices=data.get('food_choices'),stage=data.get('stage','generate')))
+
+
+@api.post('/api/recommendations/<uuid:request_id>/preparation')
+@scoped
+def pre_cooking_preparation(repo, account, request_id):
+    from .pre_cooking_preparation import endpoint
+    from .substitution_search import PublicEvidenceCache
+    data = payload()
+    if set(data) - {'recipe_id','action','target','selection_token','preparation_token','confirmation','line_index','ingredient_id'}:
+        raise ValueError()
+    cache = current_app.config.get('B_PRE_COOKING_CACHE')
+    return jsonify(endpoint(repo, str(request_id), cache=cache if cache is not None else PublicEvidenceCache(), **data))
 
 
 @api.get('/api/cooking-sessions/<uuid:session_id>')
 @scoped
 def cooking_get(repo,account,session_id):
     from .lg_kini_cooking import session
-    return jsonify(session(repo,session_id))
+    return cooking_response(session(repo,session_id))
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/ingredients')
 @scoped
 def cooking_change(repo,account,session_id):
     from .lg_kini_cooking import change
-    return jsonify(change(repo,session_id,payload()))
+    return cooking_response(change(repo,session_id,payload()))
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/complete')
 @scoped
 def cooking_complete(repo,account,session_id):
     from .lg_kini_cooking import complete
-    return jsonify(complete(repo,session_id,payload())),201
+    return cooking_response(complete(repo,session_id,payload()), 201)
 
 
 @api.post('/api/data/inventory/events')
@@ -875,10 +1081,12 @@ def event_reject(repo,account,event_id):
 @api.get('/api/recipes/<path:recipe_id>/instructions')
 @scoped
 def instructions(repo,account,recipe_id):
-    r=next((r for r in repo.recipes() if r['id']==recipe_id),None)
+    r=next(iter(repo.recipes(ids=[recipe_id])),None)
     if not r: raise ValueError()
+    from .lg_kini_recommendations import reference
+    ref=reference(r)
     return jsonify(recipe_id=recipe_id,status='linked' if r['steps'] else 'unavailable',steps=r['steps'],
-        available=bool(r['steps']),source='mfds_recipe',external_id=r['id'],release_id=r['release_id'])
+        available=bool(r['steps']),source=ref['source'],external_id=r['id'],release_id=ref['release_id'])
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/dialogue')
@@ -898,7 +1106,8 @@ def cooking_dialogue(repo,account,session_id):
         recommendation = repo.recommendation(draft['request_id'])
         people = repo.members(recommendation['participant_ids'])
         context['base_ingredients'] = list(context['ingredients'])
-        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in repo.ingredients().values()]
+        rows = repo.db.execute('SELECT id,name FROM public.ingredients ORDER BY id')
+        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in rows]
         context['participants'] = people
         context['blocked_ids'] = []
         context['safety_check'] = lambda ingredient: any(known_food_conflict(repo.db, p, [ingredient['name']], ingredient['ingredient_id']) for p in people)
@@ -911,10 +1120,13 @@ def cooking_dialogue(repo,account,session_id):
 def ingredient_search(repo,account):
     query=request.args.get('q','').strip()
     if not 0<len(query)<=150: raise ValueError()
-    rows=[{'id':r['id'],'ingredient_id':r['id'],'canonical_name':r['name'],'category':r['category'],
-           'image_url':r.get('image_url')}
-        for r in repo.ingredients().values() if query.casefold() in r['name'].casefold()]
-    return jsonify(ingredients=rows[:30])
+    # Search metadata in SQL: never transfer the entire nutrition/details
+    # catalog to find thirty labels. Escape LIKE metacharacters as literals.
+    pattern = '%' + query.replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%'
+    rows = repo.db.execute('''SELECT id,name,category,image_url FROM public.ingredients
+        WHERE lower(name) LIKE lower(?) ESCAPE '!' ORDER BY id LIMIT 30''', (pattern,))
+    return jsonify(ingredients=[{'id':r['id'],'ingredient_id':r['id'],
+        'canonical_name':r['name'],'category':r['category'],'image_url':r['image_url']} for r in rows])
 
 
 @api.post('/api/inventory/normalize')
@@ -924,7 +1136,7 @@ def normalize(repo,account):
     from .unit_conversion import convert_quantity
     from .recipe_combinations import canonical
     value=InventoryNormalizeRequest.model_validate(payload())
-    ingredients=repo.ingredients().values()
+    ingredients=repo.db.execute('SELECT id,name FROM public.ingredients ORDER BY id').fetchall()
     name=canonical(value.name)
     rows=[r for r in ingredients if name==canonical(r['name'])]
     if not rows and name=='계란':
@@ -942,10 +1154,20 @@ def normalize(repo,account):
 @scoped
 def ingredient_nutrition(repo,account):
     from .lg_kini_repository import nutrients
-    iid=request.args.get('ingredient_id'); name=request.args.get('food_name')
-    rows=[r for r in repo.ingredients().values() if r['id']==iid] if iid else [r for r in repo.ingredients().values() if r['name']==name]
-    if len(rows)!=1: return jsonify(error='표준 식재료 하나를 선택해 주세요.'),404
-    row=rows[0]; facts,basis,unit=nutrients(row['nutrition'])
+    ingredient_id = request.args.get('ingredient_id')
+    if ingredient_id:
+        rows = repo.db.execute(
+            'SELECT id, name, nutrition FROM public.ingredients WHERE id = ?', (ingredient_id,),
+        ).fetchall()
+    else:
+        rows = repo.db.execute(
+            'SELECT id, name, nutrition FROM public.ingredients WHERE name = ? LIMIT 2',
+            (request.args.get('food_name'),),
+        ).fetchall()
+    if len(rows) != 1:
+        return jsonify(error='표준 식재료 하나를 선택해 주세요.'), 404
+    row = rows[0]
+    facts, basis, unit = nutrients(row['nutrition'])
     return jsonify(ingredient_id=row['id'],food_name=row['name'],**facts,serving_size=f'{basis:g} {unit}' if basis else '기준 미확인',
         source='DB 식재료 영양',match_note='현재 DB의 해당 식재료와 기준량을 조회했습니다. 개별 제품 영양은 확인이 필요합니다.')
 
@@ -978,7 +1200,9 @@ def usage(repo,account):
     package=value.package_capacity.model_dump() if value.package_capacity else obj(item['weight_info']).get('package_capacity')
     conversion=convert_quantity(repo.db,value.quantity,value.unit,item['ingredient_id'],package_capacity=package,
         input_status=value.input_status,preparation_state=value.preparation_state)
-    ingredient=repo.ingredients().get(item['ingredient_id']); values=dict.fromkeys(WEEK_NUTRIENTS)
+    ingredient=repo.db.execute('SELECT nutrition FROM public.ingredients WHERE id=?',
+                               (item['ingredient_id'],)).fetchone()
+    values=dict.fromkeys(WEEK_NUTRIENTS)
     if ingredient:
         facts,basis,unit=nutrients(ingredient['nutrition'])
         if basis and conversion['quantity'] is not None and conversion['unit']==unit:
@@ -1020,7 +1244,7 @@ def apply_substitution(repo,account,session_id):
         repo.db.execute('''UPDATE kini_private.cooking_sessions SET ingredients=?::jsonb,revision=revision+1,
             updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',
             (json.dumps(choice['_ingredients']),repo.account_id,uid(session_id)))
-    return jsonify(session(repo,session_id))
+    return cooking_response(session(repo,session_id))
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/substitutions/evidence')
@@ -1060,3 +1284,119 @@ def cooking_review_save(repo, account, session_id):
 def cooking_review_eat(repo, account, session_id):
     from .lg_kini_cooking_review import eat_review
     return jsonify(eat_review(repo, session_id, payload())), 201
+
+
+@api.route('/api/reports/period/<kind>', methods=['GET','POST'])
+@scoped
+def period_report(repo, account, kind):
+    from modules.report.meal_report_service import build_reports
+    from .lg_kini_period_reports import ReportSource
+    if os.getenv('KINI_PERIOD_REPORTS_ENABLED') != '1':
+        return jsonify(error='기간 보고서 연결이 아직 활성화되지 않았어요.', code='period_reports_disabled'),503
+    allowed = {'household_id', 'member_id', 'estimate_policy'}
+    if (kind not in ('weekly', 'monthly') or set(request.args)-allowed
+            or any(len(request.args.getlist(k)) != 1 for k in request.args)):
+        raise ValueError()
+    data=dict(request.args) if request.method=='GET' else payload()
+    if request.method=='POST':
+        if set(data)-{'member_id','estimate_policy','report_ai_consent'} or data.get('report_ai_consent') is not True:
+            return jsonify(error='보고서 AI 해설의 외부 전달 안내를 확인하고 동의해 주세요.'),403
+        from .feature_consents import state
+        if not state(account,'report_ai')['granted']:
+            return jsonify(error='가족 관리에서 보고서 AI 이용 동의를 설정하거나 갱신해 주세요.',code='report_consent_required'),403
+    mid = uid(data['member_id'])  # one member per bounded request
+    policy = data.get('estimate_policy', 'reference')
+    if policy not in ('reference', 'exclude'):
+        raise ValueError('추정값 포함 방식을 명시해 주세요.')
+    writer=None
+    if (request.method=='POST' and os.getenv('KINI_PERIOD_REPORT_AI_ENABLED')=='1'
+            and os.getenv('KINI_B_EXTERNAL_APPROVED')=='1' and os.getenv('KINI_B_AI_MODE')=='real'):
+        from .period_report_ai import RuntimeReportWriter
+        writer=RuntimeReportWriter(p['name'] for p in repo.members())
+    repo.db.execute('SET TRANSACTION READ ONLY')
+    values = build_reports(kind, ReportSource(repo), repo.account_id, mid,
+                           today=kst_today(), writer=writer, policy=policy)
+    return jsonify(reports=values, persisted=False, automatic_generation=False,
+                   external_meals_included=True,
+                   notice='끼니가 지정된 외식은 해당 끼니에 합산해요. 기존 끼니 미지정 외식은 별도로 표시해요.')
+
+
+@api.route('/api/meal-reminders', methods=['GET', 'POST'])
+@scoped
+def meal_reminders(repo, account):
+    from datetime import datetime, timezone
+    from .lg_kini_reminders import configuration, evaluate, active, ReminderStoreError
+    config = configuration()
+    if config is None:
+        return jsonify(enabled=False, reminders=[], code='reminder_policy_pending')
+    if request.method == 'GET':
+        if set(request.args)-{'household_id'} or any(len(request.args.getlist(k)) != 1 for k in request.args):
+            raise ValueError()
+    elif set(payload())-{'household_id'}:
+        raise ValueError()
+    now = datetime.now(timezone.utc)
+    try:
+        with repo.db:
+            if request.method == 'POST':
+                result = evaluate(repo, config, now=now)
+                if result.hold_reason or any(d.outcome == 'hold' and d.reason != 'draft_in_progress' for d in result.decisions):
+                    raise ReminderStoreError()
+            reminders = active(repo, config, now=now)
+        return jsonify(enabled=True, reminders=reminders,
+                       voice_delivery_enabled=os.getenv('KINI_REMINDER_VOICE_ENABLED') == '1')
+    except ReminderStoreError:
+        return jsonify(error='식사 알림 상태를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
+                       code='reminder_storage_unavailable'),503
+
+
+@api.post('/api/meal-reminders/respond')
+@scoped
+def meal_reminder_response(repo, account):
+    from datetime import datetime, timezone
+    from modules.meal_record.meal_reminders import MealKey, respond
+    from .lg_kini_reminders import configuration, ReminderStore, ReminderStoreError
+    from .lg_kini_cooking import lock_account, digest
+    config = configuration()
+    if config is None:
+        return jsonify(error='식사 알림 정책 확인이 필요해요.', code='reminder_policy_pending'),503
+    data = payload()
+    if (set(data)-{'household_id','member_id','meal_date','meal_slot','action','attempt'}
+            or type(data.get('attempt')) is not int or data['attempt'] < 1):
+        raise ValueError()
+    mid = uid(data['member_id']); repo.members([mid])
+    key = MealKey(repo.account_id, mid, date.fromisoformat(data['meal_date']), data['meal_slot'])
+    now = datetime.now(timezone.utc)
+    from modules.meal_record.meal_reminders import KST
+    if key.meal_date != now.astimezone(KST).date():
+        return jsonify(error='지난 날짜 알림은 기록 화면에서 확인해 주세요.'),409
+    try:
+        with repo.db:
+            lock_account(repo)
+            store = ReminderStore(repo, draft_policy=config['draft'])
+            store.meal_status(key)  # runtime responses fail closed on a source outage
+            result = respond(store, key,
+                             data['action'], attempt=data['attempt'], now=now)
+            if not result.accepted:
+                if result.reason in ('store_unavailable','status_unavailable'):
+                    raise ReminderStoreError()
+                return jsonify(accepted=False, reason=result.reason),409
+            if result.skip_request:
+                # Explicit not-eaten confirmation and reminder transition commit
+                # together. Never overwrite a concurrently confirmed meal/draft.
+                old = repo.db.execute('''SELECT id FROM kini_private.meals WHERE account_id=?
+                    AND member_id=? AND meal_date=? AND meal_slot=?''',
+                    (repo.account_id, mid, str(key.meal_date), key.meal_slot)).fetchone()
+                if old:
+                    raise ValueError('기존 식사 기록을 먼저 확인해 주세요.')
+                repo.db.execute('''INSERT INTO kini_private.meals
+                    (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
+                    VALUES (?,?,?,?,?,'skipped','[]'::jsonb,?,?,CURRENT_TIMESTAMP)''',
+                    (str(uuid4()), repo.account_id, mid, str(key.meal_date), key.meal_slot,
+                     result.skip_request['request_key'], digest(result.skip_request)))
+        return jsonify(accepted=True, reason=result.reason, record_context=result.record_context)
+    except ReminderStoreError:
+        return jsonify(error='응답을 저장하지 못했어요. 다시 확인해 주세요.', code='reminder_storage_unavailable'),503
+
+
+from . import meal_reminder_voice_api  # noqa: E402,F401
+from . import private_deletion_api  # noqa: E402,F401

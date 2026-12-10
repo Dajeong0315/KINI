@@ -34,7 +34,7 @@ def fingerprint(value):
 
 
 def normalized_request(data):
-    allowed = {'turn_id', 'base_revision', 'action', 'text', 'input_mode', 'confirmed_turn_id'}
+    allowed = {'turn_id', 'base_revision', 'action', 'text', 'input_mode', 'confirmed_turn_id', 'external_dialogue_consent'}
     if not isinstance(data, dict) or set(data)-allowed:
         raise ValueError('발화 요청 형식을 확인해 주세요.')
     result = {'turn_id': uid(data['turn_id']), 'base_revision': data['base_revision'],
@@ -46,12 +46,14 @@ def normalized_request(data):
             or not isinstance(result['text'], str) or not 0 < len(result['text'].strip()) <= 1000
             or ((result['action'] == 'confirm') != bool(result['confirmed_turn_id']))):
         raise ValueError('발화 요청 형식을 확인해 주세요.')
+    if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and data.get('external_dialogue_consent') is True:
+        result['external_dialogue_consent']=True
     result['text'] = result['text'].strip()
     # Control actions are explicit commands, never an arbitrary text interpreted
     # as consent merely because a caller supplied action=confirm.
     compact = re.sub(r'[\s.!?。,，]', '', result['text'])
     controls = {
-        'confirm': r'(?:네|예|응|그래|좋아|좋아요|맞아|맞아요|확인|추천해줘|그렇게해줘|그대로추천해줘|(?:좋아(?:요)?|응|네|그래)?(?:그|이)조건으로(?:다시)?추천해(?:줘(?:요)?|주세요))',
+        'confirm': r'(?:네|예|응|그래|좋아|좋아요|맞아|맞아요|확인|추천해줘|그렇게해줘|그대로추천해줘|(?:좋아(?:요)?|응|네|그래)?(?:그|이)조건으로(?:다시)?추천해(?:줘(?:요)?|주세요)|(?:아니(?:요)?)?(?:지금)?좋아(?:요)?(?:이대로|그대로)(?:진행|추천)해(?:줘(?:요)?|주세요))',
         'cancel': r'(?:아니|아니요|취소|적용하지마)',
         'end': r'(?:그만|종료|대화종료|끝내줘)',
     }
@@ -64,6 +66,11 @@ class Conversations:
     def __init__(self, repo, model, *, parser=None, execute=None):
         self.repo, self.db, self.account = repo, repo.db, repo.account_id
         self.model, self.parser, self.execute = model, parser, execute
+
+    def has_dialogue_consent(self):
+        from .lg_kini_api import dialogue_consent
+        row = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account,)).fetchone()
+        return dialogue_consent(dict(row) if row else {})
 
     def session(self, session_id, *, lock=False):
         row = self.db.execute('SELECT * FROM kini_private.conversation_sessions '
@@ -116,7 +123,8 @@ class Conversations:
             'revision':turn['revision'], 'action':turn['action'], 'status':status,
             'conditions':obj(turn['conditions_after']), 'changed_fields':obj(turn['changed_fields'],list),
             'execution_status':turn['execution_status'], 'answer':answer, 'question':answer,
-            'message':answer, 'reason_code':turn['reason_code']}
+            'message':answer, 'reason_code':turn['reason_code'],
+            'confirmation_offered':turn['reason_code']!='held'}
         if turn['result_recommendation_id']:
             result['result_request_id'] = str(turn['result_recommendation_id'])
         elif turn['action']=='confirm':
@@ -143,6 +151,11 @@ class Conversations:
         # invoking a model. A concurrent request must win with the same revision.
         with self.db:
             session = self.session(sid, lock=True)
+            if (os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local') == 'openai'
+                    and data['action'] == 'refine'
+                    and not (data.get('external_dialogue_consent') is True or self.has_dialogue_consent())):
+                raise ConversationError('dialogue_consent_required', 403)
+            effective_consent = data.get('external_dialogue_consent') is True or self.has_dialogue_consent()
             old = self.read_turn(sid, data['turn_id'])
             if old:
                 if old['payload_hash'] != digest:
@@ -165,6 +178,10 @@ class Conversations:
                 "WHERE account_id=? AND session_id=? AND role='user' AND expires_at>CURRENT_TIMESTAMP "
                 'ORDER BY sequence_no DESC LIMIT 4', (self.account,sid)).fetchall()
             prior = [r['content'] for r in reversed(prior)]
+            answers=self.db.execute("SELECT content FROM kini_private.conversation_messages "
+                "WHERE account_id=? AND session_id=? AND role='assistant' AND expires_at>CURRENT_TIMESTAMP "
+                'ORDER BY sequence_no DESC LIMIT 4',(self.account,sid)).fetchall()
+            answers=[r['content'][:500] for r in reversed(answers)]
         action=data['action']; audit={}; after=deepcopy(base); changed=[]
         interpretation='not_applicable'; decision='not_applicable'; reason=None
         answer='음성 조건 조정을 마쳤어요.'; execution='not_requested'
@@ -173,11 +190,22 @@ class Conversations:
                 hold=re.fullmatch(r'(?:아니(?:요)?)?(?:아직)?(?:다시)?추천(?:하지마(?:요)?|하지말아줘(?:요)?|하지말아주세요)',
                     re.sub(r'[\s.!?。,，]','',data['text']))
                 if hold:
+                    reason='held'
                     result={'status':'conditions_proposed','conditions':deepcopy(base),
                         'message':'지금은 다시 추천하지 않고 기존 메뉴와 변경안을 유지할게요.'}
                     audit.update(parser_type='rule',parser_version='conversation-controls-v1',extracted_changes={})
                 else:
-                    result=refine(base,data['text'],prior_turns=prior,parser=self.parser,model=self.model,audit=audit)
+                    result=refine(base,data['text'],prior_turns=prior,prior_answers=answers,source_conditions=original,
+                        proposal_ready=bool(last and last['decision_status']=='proposed' and last['interpretation_status']=='success'),
+                        awaiting_clarification=bool(last and last['interpretation_status']!='success'),
+                        parser=self.parser,model=self.model,audit=audit,
+                        external_dialogue_consent=effective_consent)
+                    semantic=result.get('action')
+                    if semantic in {'confirm','cancel','end'}:
+                        action=semantic
+                        if semantic=='confirm': data['confirmed_turn_id']=str(last['id'])
+                    if semantic in {'hold','explain'}: hold=True
+                    if semantic=='hold': reason='held'
                 interpretation='success' if result['status']=='conditions_proposed' else 'clarification_required'
                 answer=result.get('question') or result.get('message')
                 if interpretation=='success':
@@ -199,7 +227,7 @@ class Conversations:
             except Exception:
                 interpretation='failed'; reason='interpretation_unavailable'
                 answer='조건 해석을 완료하지 못했어요. 기존 메뉴와 마지막 조건은 유지됩니다.'
-        elif action == 'confirm':
+        if action == 'confirm':
             if (not last or str(last['id'])!=data['confirmed_turn_id'] or
                     last['decision_status']!='proposed' or last['interpretation_status']!='success'):
                 raise ConversationError('confirmation_requires_current_proposal')
@@ -208,6 +236,10 @@ class Conversations:
         elif action == 'cancel':
             after=original; decision='cancelled'; changed=[k for k in after if after[k]!=base.get(k)]
             answer='변경안을 취소했어요. 기존 추천 조건으로 돌아갑니다.'
+        if action!='refine':
+            interpretation='not_applicable';reason=None
+            audit={}
+            if action=='end':decision='not_applicable'
         with self.db:
             current=self.session(sid,lock=True)
             old=self.read_turn(sid,data['turn_id'])

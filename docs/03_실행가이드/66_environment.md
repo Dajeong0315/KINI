@@ -1,5 +1,40 @@
 # 공통 환경 설정
 
+## ENV-AI-SHARED-WEIGHTS-1210 · 모델 파일 공유 후보
+
+상위 KPI-AI-SHARED-WEIGHTS-1210, NFR-002·003·007. 관리: 통합 전다정·서버 김재웅, 코드/합성 확인2026-12-10. `KINI_OLLAMA_SHARED_WEIGHTS=0`이 기본이며 기존 요청을 그대로 보낸다. `1`은 모든 로컬 생성/검사/정책 준비의 options에 `use_mmap:true`를 더한다. 0/1 이외 값은 시작 시 거절한다. 모델·정책·입력/출력·context·temperature·시간 제한·동의·예산·실패 시 차단은 바꾸지 않는다. LangChain 구조화 호출은 생성자에서 지원하지 않는 옵션을 넣지 않고 실제 invoke의 전체 options로 전달한다.
+
+공용/검사 Ollama **두 서비스 모두** `deploy/api/ollama-shared-weights.conf`의 `LLAMA_ARG_REPACK=0`을 적용해야 가중치 repack 익명 사본을 남기지 않는다. 앱 후보는 `deploy/api/kini-shared-weights.conf`로 파일 공유와isolated모드를 함께 선택한다. 파일만 추가했으며 설치/enable·운영 전환은 하지 않았다. mmap만 켜거나 일부 호출에서 옵션이 누락되는 혼합 설정은 모델 재로딩/중복 사본을 유발할 수 있어 채택하지 않는다. 공유하는 것은 변경 불가한 모델 가중치 파일이며 사용자 프롬프트/개인정보 검사 승인은 공유하지 않는다. 두 context는 별도 프로세스다.
+
+사람 결정: 운영 적용 보류 유지. 실제 기능/동시·긴 입력/장시간 검수·메모리 보장 후 적용 시점을 정한다. 메모리 절감은 같은 EC2의 시간당 요금을 낮추지 않으며 실제 청구/크레딧은 별도 비공개 자료에서 확인한다. 준비/복구는 [배포 기준](../../deploy/README.md#ops-ai-shared-weights-1210--모델-파일-공유-후보)을 따른다.
+
+## ENV-AI-ISOLATION-1210 · 개인정보 검사 전용 로컬 컨텍스트
+
+상위 AI-PREFILL-NEXT-1210, NFR-002·003·007. 관리: 통합/배포 전다정, 서버 연동 김재웅. 코드/후보 확인 2026-12-10; 운영 활성화 기록이 아니다. `KINI_PRIVACY_INSPECTOR_MODE=shared`가 기본이며 기존 `127.0.0.1:11434`를 사용한다. `isolated`는 같은 모델 파일을 읽는 전용 `127.0.0.1:11435`를 사용한다. 다른 값은 오류다. 주소/포트를 사용자 입력·원격 URL·프록시로 바꿀 수 없고 전용 경로 장애 시 shared로 우회하지 않는다.
+
+전용 모드는 시작 시 공개 고정 정책을 준비하고, 요청마다 같은 정책/2048 context/temperature 0/최대8 출력 토큰/기존 timeout으로 **전체 입력을 새로 검사**한다. 3인 이상 요청의 중복 정책 준비 호출만 생략한다. 검사 승인·응답을 애플리케이션 캐시로 재사용하지 않는다. 같은 모델 digest를 쓰며 모델 교체·외부 AI 전송·임상 판정 변경은 없다. 입력 프레임은 허용 필드·열 분할·개수·타입·영양값·구간·목표 코드로 재검증하고, 유효한 프레임은 반드시 로컬 모델의 fresh boolean 승인을 받아야 한다. 불완전 응답·문자열 true·잘린 context·접속/시간 초과는 승인으로 처리하지 않는다.
+
+전용 service 후보는 `deploy/api/kini-privacy-inspector.service`, 앱 opt-in 후보는 같은 폴더의 `kini-privacy-inspector.conf`다. 새 프로세스는 기존 모델 경로를 read-only로 사용하며 localhost 외 통신을 차단하고 stdout/stderr를 보관하지 않는다. 모델 파일을 다운로드하거나 기존 Ollama 설정을 바꾸지 않는다. 메모리 상한 3GiB·Tasks128이므로 실제 여유와 OOM/재시작을 먼저 확인한다. 준비/실행/성공·실패 대응은 [서버 기준](../../deploy/README.md#ops-ai-isolation-1210--검사-전용-컨텍스트-후보)을 따른다. 사람이 결정해야 할 것: **[먼저 결정] DB 이관 후 실제 추천 종단 확인과 운영 opt-in 시점**. 추가 메모리 사용을 운영에 허용할지도 실측 자원과 함께 결정한다.
+
+**ENV-AI-CAPACITY-1210** — 상위 KPI-AI-CAPACITY-1210. 2026-12-10 메모리/제한 동시 호출 검수 후 기본shared와 운영환경을 유지했다. 가용약1.41GiB·검사기3GiB 상한 도달 및 기존AI 과거 최고치 때문에 현재사양의 상시isolated 전환은 보류 권장이다. 자원 예산/상주 구조와 실제 부하 검수를 먼저 결정한다. 실제 메모리·시험 보호와 영구unit의 차이는 [배포 기준](../../deploy/README.md)의 OPS-AI-CAPACITY-1210을 따른다.
+
+## ENV-PERF-1210 · 조회 프로세스 재사용 후보
+
+> 아래 후보·승인 대기 설명은 최초 측정 시점의 이력이다. 2026-12-10 사용자가 PR #193 검토 후 main 병합·운영 배포를 승인했다. 최신 배포 결과는 후속 운영 기록을 따른다.
+
+상위 NFR-001·003·005·007. 관리: 통합 전다정/DB 김재웅/화면 이원준. 확인 2026-12-10, 운영 환경의 별도 후보 검증이며 운영 활성화 확인일은 아니다. `KINI_PERSISTENT_READS=1`은 B의 LG_KINI 조회 allowlist에만 앱 프로세스 2개를 재사용한다. 기본 미설정/0은 기존 일회용 프로세스다. 세션 복원·가구·재고·카탈로그·식재료 검색·자료 상태·식사 기록·영양 집계·주간/월간 GET을 포함한다. POST AI/저장·음성과 완료 상태를 동기화할 수 있는 알림 GET은 기존 dispatcher를 유지한다. Gunicorn 시작 때 SELECT 1로 앱/연결을 준비하며, 준비 실패 시 다음 요청에 재생성한다. 대기열 시간도 원래 기한에 포함하며 기한 초과 프로세스는 종료한다.
+
+인증·auth_version·가구 RLS·보고서 동의는 매번 재검사한다. 조회 자식은 DB 소켓 재사용을 명시 활성화한다. 별도 `KINI_DB_REUSE=1`은 다른 지속 프로세스에도 스레드별 유휴 소켓 1개를 허용하며 기본은 off다. 반환 전에 rollback으로 미커밋 작업·로컬 가구/로그인 범위·트랜잭션 잠금을 없애고 매 요청 새 어댑터를 만든다. 깨진 소켓/설정 변경/반환 실패는 폐기한다. 개인 응답·쿠키·개인정보 검사 승인은 캐시하지 않는다. LangChain HTTP 연결도 스레드/프로세스별 재사용하고 요청별 키·시간 제한·예산·store=false·추적 비활성은 유지한다. DB URL/스키마/권한/모델/tier/요금 한도는 바꾸지 않는다. 보고서의 기존 Luna/Sol은 추천 클라이언트와 같은 none/low 추론 강도를 명시하며 다른 모델의 기존 설정은 유지한다.
+
+공개 JS/CSS는 gzip, 내용 해시 URL만 장기 캐시한다. 서버 실행 중 정적 파일을 수정하면 다음 페이지 요청부터 새 내용 해시 URL과 gzip 본문을 사용한다. 이전 해시 URL 요청은 재검증하며 API/HTML은 no-store다. 로고는 원본 PNG와 RGBA 픽셀이 같은 무손실 WebP와 PNG fallback을 사용한다. 준비/복구는 [배포 기준](../../deploy/README.md#ops-perf-1210--조회-재사용-후보-적용)을 따른다. 사람이 결정해야 할 것: **[먼저 결정] DB 이관 완료 후 실제 레시피 재검수와 운영 활성화 여부**. 69번의 실제 서버/PC 소표본 측정과 한국 Wi-Fi·LTE·5G별 p95 합격 판정은 구분한다.
+**ENV-RELEASE-FINAL-1210** — 상위 KPI-RELEASE-FINAL-1210-01, ENV-MEAL-COMPLETE-1210. 확인2026-12-10, 관리: 배포/통합 전다정·DB 김재웅. 완료 main `8db2843`에서 기존 보호 meal-services.env에 `KINI_PERIOD_REPORT_AI_ENABLED=1`, `KINI_REMINDER_VOICE_ENABLED=1`을 추가했다. 기존 모델·비용 정책·DB 신원·추천 대화 동의·나머지 환경은 유지한다. 두 기능은 사용자별 유효한 별도 동의가 있어야 동작하며 브라우저 마이크/재생 권한은 별개다. 성능 개선 브랜치의 조회 재사용·새 프로세스/DB 연결 설정은 적용하지 않았다. 앞선 04:00 영양 보완 계획은 이번 사용자 제외 결정으로 운영 대상에서 뺐으며 관련 정책·예약·과거 기록 보완을 실행하지 않는다. 절차·복구는 [배포 안내](../../deploy/README.md)의 KPI-RELEASE-FINAL-1210-01을 따른다.
+
+**ENV-MEAL-POLICY-1210** — 상위 105번 DEC-MEAL-POLICY-1210. 음성 알림·보고서 AI 동의는 accounts.settings.feature_consents의 별도 항목으로 각 1년간 저장하며 `PUT /api/account/feature-consents/voice_reminders` 또는 `/report_ai`의 `{granted:boolean}`으로 설정/철회한다. household 응답의 feature_consents에는 유효 여부·expires_at·갱신 필요를 반환한다. 동의는 서비스 설정이고 브라우저 마이크 권한·재생 잠금 해제는 기기 권한이다. 기기별 끄기만 비식별 localStorage 값으로 보존하며 동의 기록은 브라우저 저장소에 보관하지 않는다. 정기 영양 보완은 04:00 KST·최근 90일로 확정했다. 실제 서버 플래그·예약 설치 여부는 코드 결정과 구분한다.
+
+**ENV-MEAL-COMPLETE-1210** — 상위 105번 ENV-MEAL-COMPLETE-01. 잔여 기능 후보에서 `KINI_PERIOD_REPORT_AI_ENABLED=1`은 별도 보고서 동의 후 기존 예산·모델을 사용하는 AI 해설을 허용하고, `KINI_REMINDER_VOICE_ENABLED=1`은 저장된 이용 동의와 브라우저 권한을 갖춘 음성 식사 알림을 허용한다. 기본값은 모두 off다. `OPENAI_REPORT_MODEL`은 기존 요금표에 있는 모델이어야 하며 미설정이면 `OPENAI_RECOMMENDATION_MODEL`을 따른다. 실제 키·검토 식품 연결 JSON·가구 allowlist는 Git 밖 보호 경로에 둔다. 신규 RLS·컬럼·예약 및 실제 활성 상태는 [확인 필요]. 준비·실행·성공/실패 조건은 [105번](105_식사알림_보고서_연결_검수.md#2026-12-10-잔여-기능-구현-후보)을 따른다.
+
+**현재 운영 예산(2026-12-09 사용자 승인): OpenAI `unlimited` 모드. 앱의 비용·횟수 상한 없음. 아래 API-ENV-UNLIMITED-20261209를 기준으로 하며 이전 limited 기록은 당시 이력이다.**
+
 ## ENV-CINT-CONTEXT-01 · 조리 최근 문맥 해석(2026-12-08)
 
 상위: 08번 API-CINT-CONTEXT-01~03, 99번 DEC-CINT-CONTEXT-20261208. 직전 질문의 짧은 답변 연결은 모델 없이 동작한다. 선택적인 복합 문맥 해석은 기존 `KINI_COOKING_LOCAL_AI=1` 설정과 `configured_model()`의 기존 모델 선택을 사용한다. 이번 작업은 실제 환경 설정을 변경하지 않았다.
@@ -83,6 +118,10 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 `KINI_PERSISTENT_SPEECH=1`은 로컬 음성 모델을 별도 프로세스에서 재사용한다. `LOCAL_STT_MODEL_DIR`·`LOCAL_TTS_MODEL_DIR`는 사전 준비된 모델의 위치이며 원문 음성 저장 경로가 아니다. 운영 의존성은 deploy/api/requirements.lock.txt를 사용한다. 실제 추천의 `KINI_B_AI_MODE=real`·`KINI_B_STORAGE=postgres`·`KINI_RECOMMENDATION_PIPELINE=langchain`, Ollama·외부 AI 승인·예산은 [서버 배포 절차](../../deploy/README.md)를 함께 따른다. 관련 Linux 합성 검사 328개와 JS 39개는 12월 3일 검증 결과다. 12월 4일 비밀번호 갱신 후 인증·TLS는 통과했고 최초 gate는 권한 부족(42501)으로 실패했다. 이후 DB 담당자 반영 완료 안내를 받고 읽기 전용 gate와 운영 코드의 INSERT/UPDATE 83개 컬럼 권한 대조가 통과했다. 실제 계정 인증·행 격리·쓰기·운영 앱 전환은 아직 검증하지 않았다. 최신 확인 범위는 배포 절차의 KPI-DEPLOY-GUIDE-004를 따른다. 비밀번호·서버 환경·DB 권한을 저장소에 반영하지 않는다.
 
 
+**API-ENV-LG-RECIPE-01 · 레시피 출처 전환** — 상위 API-ENV-002, API-LG-KINI-01-07. 대상은 LG_KINI 추천·조리 운영 후보이며 관리 역할은 DB·배포 담당이다. `KINI_RECIPE_SOURCE`의 기본값과 `.env.example`은 `10000recipe`다. `public.recipes` 중 해당 출처의 `approved`·`published` 활성 릴리스만 조회한다. 기존 출처를 사용해야 하는 환경은 `KINI_RECIPE_SOURCE=mfds_recipe`를 명시한다. 승인된 활성 릴리스가 준비된 환경에서 운영 보호 파일에도 `KINI_RECIPE_SOURCE=10000recipe`를 명시하고 서비스를 재시작한다. 출처 전환은 기존 MFDS 릴리스나 과거 추천·조리 기록을 삭제하지 않는다. 출처당 활성 릴리스는 하나이며, 여러 배치의 레시피를 쓰려면 검증한 레시피를 같은 릴리스에 포함한다. 시연 때는 선택 사항인 `KINI_DEMO_RECIPE_IDS`에 검수한 `10000recipe:<ID>`를 쉼표로 구분해 추천 후보를 제한한다. 운영 전환 전에 후보의 `/health/ready`와 [시연 검수](69_시연_및_검수.md#kpi-demo-manre-01--만개의레시피-전환-검수)를 확인한다. 승인된 활성 데이터가 없으면 503이므로 출처 상태와 활성 연결을 점검한다.
+
+`/health/ready`는 가구 세션 없이 공개 카탈로그에서 만개의레시피 활성 릴리스와 해당 릴리스에 연결된 레시피의 존재를 확인한다.
+
 **API-ENV-003 · 2026-12-04 운영 후보 준비** — 상위: API-ENV-002. 404469e 소스의 별도 release와 보호 설정 후보를 준비했다. 기존 runtime.env·cooking-local-ai.env·recommendations.env의 effective 값을 보존하고 새 DB 계약·32자 이상 새 세션 키·서비스 계정용 음성 모델 경로·persistent speech를 후보에만 반영했다. 기존 OpenAI 원장을 유지하며 사용자가 승인한 누적 150회·총 $0.25를 후보 한도로 설정했다. 확인 당시 누적 112회·예약 비용 $0.1305870이었고 이 준비에서 유료 호출은 하지 않았다. 기존 운영 환경·drop-in·current·서비스 상태는 변경하지 않았다. 후보 검수·복구 경로와 실제 전환 전 확인 항목은 deploy/README.md의 KPI-DEPLOY-GUIDE-005를 따른다.
 
 
@@ -164,3 +203,94 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 이 결정은 앞선 03:00 KST·catch-up 승인 대기 및 `Persistent=true` 제안을 대체한다. 기존 true/false 격리 검증과 실패 이력은 당시 결과로 보존한다. 운영 DB 적용, 전용 신원·권한 인수, 가구 목록·감시 준비, 운영 설치·예약 가동·저장 활성화 완료를 뜻하지 않는다.
 
 **사람이 결정해야 할 것:** 예약 시각·시간대·즉시 보충 여부는 추가 결정 불필요. [먼저 결정] DB·권한 인수, 가구 목록 갱신·실패/누락 감시 담당과 확인 기한. 실행 host, 처리량·자원 상한, 로그·백업 보관 기준은 기존 미확정 사항으로 남긴다.
+
+
+## API-ENV-PRE-SUB-01 · 조리 전 대체 검색
+
+상위 API-PRE-SUB-01, NFR-PRE-SUB-01. 기존 `OPENAI_RECOMMENDATION_MODEL`·OpenAI 예산·`OLLAMA_MODEL`·`TAVILY_API_KEY`·`KINI_TAVILY_BUDGET_FILE`·Tavily 호출/금액 상한을 재사용한다. 새 API 키·별도 무제한 예산을 만들지 않는다. DB/검증 캐시로 해결되면 외부 모델 설정 없이도 조회할 수 있다. 캐시 파일에는 기존 보호 권한을 유지한다. 후속 실제 호출·출력/지연·후보 상태는 69번 KPI-PREP-FINAL을 따른다. 코드 변경 자체는 설정 파일/비밀값/운영 예산을 수정하지 않는다. 별도 사용자 승인 실측 원장은 아래 ENV-PREP-01~02처럼 구분한다.
+
+
+**ENV-PREP-01 · 재검증 경계(2026-12-08)** — 상위 API-PREP-01, NFR-PREP-01. 기존 OpenAI/Tavily/루프백 검사/보호 캐시 설정을 재사용한다. 제안 1536·근거 3072 토큰 예약은 기존 호출 원장에 먼저 반영한다. 한도 초과는 재시도/새 원장 자동 생성/안전 검증 우회로 해결하지 않는다. 사용자가 이번 실측에 추가 승인한 최대 30회·예약 USD0.10은 격리된 실측 원장에만 적용했고 운영 환경과 기존 원장을 수정하지 않았다. 예산은 실제 청구액이 아닌 보수적 예약액이다. 활성 식품 release/권리 확인이 실패하면 식품 확인을 보류한다.
+
+
+**ENV-PREP-02 · 최종 일괄 실측 승인** — 상위 ENV-PREP-01. 사용자가 추가 승인한 최종 20회·예약 USD0.05는 이전 30회·USD0.10 실측과 별도의 격리 원장으로 제한한다. 동일 승인이 별도 대화에서 재전달된 것은 중복 예산으로 추가하지 않는다. 기존 150회/이전 추가 30회 원장과 운영 환경은 유지한다. 최종 원장은 신규 실제 HTTP 시도만 예약하고, 로컬 차단/공개 DB 조회/이전 실측 제안 재사용은 새 OpenAI 호출로 세지 않는다. 69번 최종 결과에서 실제 소비량·완료 범위를 확인한다.
+
+### ENV-PREP-REVIEW-01 · 외부 공개 레시피 검토 (2026-12-08)
+
+상위 API-PREP-RAW-02, TBL-PREP-RAW-01. `python scripts/review_pre_cooking_recipe.py --help`로 실행 옵션을 확인한다. fetch 모드는 허용 출처의 공개 Recipe JSON-LD 영수증만 만들고 선택/승인하지 않는다. 기본 입력 검증은 파일 등록 없이 수행한다. 등록에는 `--publish --human-reviewed --reviewer-code`와 실제 전체 재료/분량/조리법 확인이 필요하다. 가족 원본·사용자 원문·비밀 키를 파일에 넣지 않는다. 허용 도메인·타임아웃·1MB 상한·redirect 거부·공개 캐시를 적용한다. 새 환경변수나 API 예산을 자동 발급하지 않는다. 운영 등록은 실제 검토 담당자가 사실을 확인한 자료에만 수행한다.
+
+## API-ENV-009 · 추천 호출 누적 한도 확대(2026-12-08)
+
+상위: API-ENV-006, API-ENV-008, 사용자의 2026-12-08 추천 오류 확인·한도 확대 지시. 실행·검증·기록: Codex. 운영 원장을 읽기 전용으로 확인한 결과 누적 150회·예약 USD0.1908944로 기존 150회 한도에 도달했다. 이는 날짜별 초기화 한도가 아니라 기존 원장 전체의 누적 제한이다. 공급자 결제 한도 초과로 단정하지 않는다.
+
+`call_budget.reserve`의 제한 모드 설정 검증 상한과 실제 `/etc/kini-b/runtime.env`의 `KINI_OPENAI_TEST_MAX_CALLS`를 300으로 높였다. `KINI_OPENAI_BUDGET_MODE=limited`, `KINI_OPENAI_TEST_MAX_USD=0.25`, 원장 경로·기존 사용 이력·키·세션·DB 설정은 유지했다. 비용 한도에 먼저 도달하면 300회 이전에도 차단된다. 무제한 모드·원장 초기화·사용 이력 환불은 적용하지 않았다.
+
+로컬 합성 예산 검사 12개 통과. 실제 원장 복사본으로 151번째 예약 가능을 검증했고 운영 반영 전후 원장은 동일했다. 이후 개인정보·업무 데이터 없는 합성 후보 1개로 실제 OpenAI 설명 호출 1회가 성공했다(입력255/출력75 tokens). 검증 후 원장은 151회·예약 USD0.1914342다. 전체 사용자 추천·조리·재고 저장 흐름의 재검수와 구분한다. 운영 준비·복구·미검증 범위는 [배포 기준 문서](../../deploy/README.md#kpi-deploy-budget-001--추천-호출-한도-확대2026-12-08)를 따른다. 비용 한도 추가 확대는 이번 작업에 포함하지 않으며 필요 시 사람이 결정한다.
+
+
+### 2026-12-09 운영 추천 재검증 예산 승인
+
+- ID: NFR-COST-20261209 / 상위: AI-CATALOG-03~05
+- 사용자 승인으로 `KINI_OPENAI_TEST_MAX_USD=0.32` 반영·서비스 재시작·실효값 확인. limited 모드와 최대 300회는 유지한다. 기존 사용 장부는 초기화하지 않았다(변경 시점 176회, 예약액 $0.2465217).
+- 24조건은 가족 4조합 × 15/30/60분 × 구매 금지/허용이며 요청마다 잔여 예산을 확인한다. 이 문서는 증액 승인·설정 확인 기록이며 24조건 통과 기록은 검수 문서에 별도로 남긴다.
+- 운영 준비·복구 기준은 [배포 안내](../../deploy/README.md)를 따른다. 사람이 추가로 결정할 사항 없음.
+
+
+## API-ENV-UNLIMITED-20261209 · 개발 중 OpenAI 호출 한도 해제
+
+상위: API-ENV-009, NFR-COST-20261209, 사용자의 2026-12-09 개발 기간 무제한 지시. 담당 전다정. 운영 `/etc/kini-b/runtime.env`에서 `KINI_OPENAI_BUDGET_MODE`만 limited→unlimited로 변경하고 서비스를 재시작해 실효값을 확인했다. 현재 운영 모드는 unlimited이며 앱의 OpenAI 누적 비용·호출 횟수 상한을 모두 적용하지 않는다. 공급자 계정의 결제·사용량 정책은 별도다.
+
+`KINI_OPENAI_TEST_MAX_USD=0.32`, `KINI_OPENAI_TEST_MAX_CALLS=300` 값은 limited로 되돌릴 때 쓰도록 남겨 둔 비활성 설정이다. 현재 제한으로 안내하지 않는다. 제한 모드로 복원할 때 원장이 이미 해당 값을 넘었으면 호출이 차단되며 이력을 초기화하지 않는다. 과거 limited/$0.32 기록은 당시 검증 이력이다.
+
+기존 장부는208회·예약USD0.3170530으로 변경 전후 동일했다. 모델·키·DB·세션·요청 기한·개인정보 검사·동시 처리 제한·다른 설정은 유지했다. 변경 전 환경 파일은 root 전용 `/var/backups/kini-b/budget-unlimited-20261209T072147Z/runtime.env.before`에 보존했다. 환경 파일·키는 Git에 포함하지 않는다.
+
+검증: 기존 예산 자동 검사12개 통과. 운영 원장을 격리 복사한 뒤 합성208회 이상의 값(1000회/USD10)을 넣고 unlimited에서1001번째 예약이 성공하며 limited 복원 시 차단됨을 확인했다. 실제 운영 장부는 변경하지 않았고 검증의 유료 공급자 호출은0회다. 재시작 후 ready200, PC HTTPS live200·real/PostgreSQL을 확인했다. 앱 코드는 이미 무제한 모드를 지원하므로 코드 변경·릴리스 교체는 없으며 운영 소스f51665b를 유지한다.
+
+사람이 추가로 결정할 사항 없음. 무제한 전환은 이번 사용자 지시로 승인됐다. 다시 제한할 값과 시점은 추후 사용자 지시를 따른다.
+
+**ENV-ADAPT-20261209-01 · AI 수정 레시피 경계** — 상위 API-PRE-SUB-06~08, NFR-PREP-01. 작업 시작은 12월 8일, 최종 로컬 검증 정리는 12월 9일이다. 신규 키/예산/모델/운영 환경은 만들거나 변경하지 않는다. `adapt`와 AI 작성이 가능한 preview는 기존 단일 추론 admission gate·프로세스 deadline을 공유한다. 공개 DB 근거가 있으면 후보 제안/검색 모델 호출 없이 조정만 수행하고, 같은 조건의 성공한 조정안은 짧은 캐시로 재사용한다. 신규 프롬프트는 기존 LangChainRanker._invoke의 3072 출력 토큰 예약·15초 provider timeout·재시도 0·tracing off·호출 원장을 사용한다. 운영 적용/실기 재검증 날짜는 이번 로컬 정리 날짜로 갱신하지 않는다. 실측 호출/데이터 부족은69번 KPI-ADAPT-20261208을 따른다.
+
+
+**ENV-ADAPT-20261209-02 · 공개 검사 캐시/격리 재현** — 상위 API-ADAPT-INSPECT-01, TBL-PRE-SUB-03. 선택 환경 변수 `KINI_PUBLIC_EVIDENCE_CACHE_FILE`은 공개 출처/개인정보 승인 캐시만 분리한다. 미설정 시 기존 KINI_TAVILY_BUDGET_FILE을 사용한다. OpenAI/Tavily 호출 예산 원장을 대체하거나 초기화하지 않는다. 검사 캐시는 쓰기 권한이 필요하며 실제 가족 payload를 저장하지 않는다. 격리 검증은 `scripts/serve_adaptation_rehearsal.py`와 `scripts/verify_adaptation_rehearsal.py`를 사용한다. 전자는 명시적 `KINI_ADAPTATION_TEST_ADMIN_URL`의 loopback/비5432포트/전용DB명/임시data_directory를 확인하며 기설정 데이터 삭제를 거부한다. 운영 접속 문자열을 사용하지 않는다. 실제 kini_app RLS/컬럼 권한을 적용하며 fake 가구/계량 재고만 넣는다. 기존 승인 원장/호출 상한을 그대로 전달한다. `--replay-model-result`는 전체 공개 입력과 SHA가 같은 과거 실제 모델 출력을 수정 없이 재현하는 별도 모드이며 live 성공으로 기록하지 않는다. 책임: 전다정 검토 대상; 확인일2026-12-09. 운영 배포/기기 음성은 미검증이다.
+
+
+**ENV-ADAPT-20261209-03 · 새 호출 검수 옵션** — 상위 ENV-ADAPT-20261209-02, KPI-ADAPT-LIVE-01~04. 과거 출력 없는 연속 검수에는 verify 스크립트의 `--require-live-model`을 사용한다. 새 별도DB/빈조정안캐시/serve의 `--max-calls 1`로 시작하고 `--replay-model-result`를 지정하지 않는다. 검증기가 모델모드·호출수·재현수를 전후에 검사하며 기존 유료 원장의 증가1회도 별도로 확인한다. 이전DB의 세션을 삭제하여0건으로 위장하지 않는다. 새 임시 source 묶음에는 app/와 modules/의 로컬 도메인 의존성, 실제 greenfield migrations와 serve 스크립트를 포함하고 .env/키를 복제하지 않는다. 성공 후 해당 임시 앱/PG/터널만 종료하고 증거를 보존한다. 확인일2026-12-09이며 운영 적용일이 아니다.
+
+
+**ENV-ADAPT-20261209-04 · 다중 사례/합성 음성 검수** — 상위 FR-029-SUB-15~16, API-ADAPT-ROLE-01, API-ADAPT-SPEECH-01. serve 검증기에 --source-external-id/--source-ingredient-id/--target-ingredient-id/--food-choices를 추가해 공개 원본과 원하는 후보를 설정한다. 운영 API/공용 원본을 쓰기 변경하는 옵션이 아니다. verify는 state의 source/target으로 후보·프로필·재고를 검사한다. --verify-local-speech는 새 변경 단계1개를 실제 로컬TTS→STT에 통과시키는 합성 음성 검사이며 물리마이크/재생 성공이 아니다. 기존 LOCAL_STT_MODEL_DIR/LOCAL_TTS_MODEL_DIR의 사전 배치 모델을 읽기 사용하고 런타임 다운로드/모델 예산 확대는 하지 않는다. 합성 WAV만 로컬검증 첨부에 보존한다. 단계형 요청의 기존16회×40초 상한에 맞춰 브라우저 검수의 총 대기만 조정했으며 HTTP/provider timeout은 늘리지 않았다. 2026-12-09 격리 확인, 운영 적용은 미확인이다.
+
+
+**ENV-ADAPT-PRODUCT-20261209-01 · 공개 제품 조사/PC 장치 검수** — 상위 API-ADAPT-PRODUCT-20261209-01, SCR-ADAPT-PRODUCT-20261209-01. 제품 원본은 공식 페이지의 공개 추출문과 URL/조회일/SHA로 보존한다. direct HTTP403이 난 Hikari는 공개 웹 읽기 결과를 보존했으며 원본HTML 해시라고 주장하지 않는다. 원재료 공개 범위/지역/용량별 참조이며 국내 제품/다른 SKU와 자동 동일시하지 않는다. 제조시설 혼입정보가 없다는 것은 혼입 부재의 증거가 아니다. 실제 포장과 제품 일치 확인은 필요하다. 음성 장치 검수는 Windows 실제 Chrome158, loopback 시험 페이지와 이미 생성한 공개 조리안내 WAV, 실제 OS출력으로 진행했다. --mute-audio를 제거하고 가상 미디어 플래그를 쓰지 않았다. 마이크 접근은 NotFoundError였고 음성 입력/휴대폰/냉장고 실기로 대체 성공을 기록하지 않는다. 원본 가정음성 수집/외부 전송/운영 환경 변경은 없으며 시험 Chrome과 임시 HTTP서버는 종료했다.
+
+
+**ENV-ADAPT-PRODUCT-LIVE-20261209-01 · 제품 포함 연속 검수 옵션** — 상위 KPI-ADAPT-PRODUCT-01~05, API-ADAPT-PRODUCT-20261209-01. serve의 --product-test-allergy는 격리 합성 가족에만 제품 성분 충돌을 추가·복원하는 시험 옵션이다. verify의 --require-product-reference <code>는 해당 제품이 최종 전체 재료와 영양 스냅샷에 존재하고 식사 저장 후에도 유지되는지 강제한다. --require-live-model과 함께 사용해 새 호출1/재현0을 확인한다. 기존 원장/프로세스 단일 호출 상한/타임아웃을 유지하고, 이전 성공 DB를 지우지 않고 새 전용클러스터로 검수한다. 운영 API/사용자 프로필을 완화하는 기능이 아니다.
+
+**ENV-ADAPT-CS-20261209-01 · DB를 보완하지 않는 제품 연결 검수** — 상위 ENV-ADAPT-PRODUCT-LIVE-20261209-01, API-ADAPT-PRODUCT-20261209-01. 사용자 요청에 따라 `--verification-form-bindings`의 기존 식자재ID/표시명/검토된 제품코드/사유 목록을 격리 서버의 메모리 조회에만 적용한다. 새 식자재 행을 만들거나 기존 공용 영양을 갱신하지 않는다. 기존 ID는 재고/FK 식별용이며 일반 된장과 CS492의 영양 동등성을 뜻하지 않는다. 실제 제품 선택 후에만 제조사 참조를 사용하며 제품명·출처·기준량·성분·영양은 해당 조리/식사 스냅샷에 보존한다. 실행 전 loopback/전용DB명/비운영포트/임시 data_directory를 확인한다. 실행 후 원본 snapshot의 공용1889행 여섯 열 해시와 공개 원본 레시피를 대조한다. 운영 DB에 이 옵션을 적용하지 않는다.
+
+**ENV-ADAPT-CS-20261209-02 · 전송 장애와 검수 범위 기록** — 상위 ENV-ADAPT-CS-20261209-01, KPI-ADAPT-CS-20261209-02. SSH 정적자원 전송에 한해 검수기 navigation120초/초기 화면60초/진단 조회60초로 기다린다. 서비스 프론트 API40초·모델15초·privacy·예산은 유지한다. 브라우저 후속 전송 실패 시 같은 서버·계획 토큰·세션의 실제 API로 이어간 결과를 별도 원문으로 남긴다. 계획/모델출력 재생성·DB 직접 업무쓰기·성공응답 대체를 하지 않는다. 브라우저에서 확인하지 못한 시작 버튼 동작을 성공으로 기록하지 않는다.
+
+**ENV-ADAPT-CS-BROWSER-20261209-01 · 터널을 거치지 않는 전체 브라우저 검수** — 상위 ENV-ADAPT-CS-20261209-01~02, API-ADAPT-PRODUCT-20261209-02. 대상은 전용 임시PG/합성가족/공개snapshot이며 Codex가 실행·정리하고 데이터 담당이 영구연결 여부를 관리한다. 2026-12-09 Windows→Tailscale→SSH 경로에서 TCP연결 뒤 SSH banner 시간초과도 관찰했다. 레시피 API만의 지연으로 단정하지 않는다. 브라우저를 임시앱과 같은 서버에서 실행해 화면·API를 모두 loopback으로 연결하고 SSH는 실행지시·증거회수에만 사용한다. 원격 제어가 끊겨도 검수 자식프로세스가 독립적으로 끝나도록 로그/PID를 먼저 보존한다. 서비스 timeout을 늘리거나 API결과를 대신 저장하는 복구로 브라우저 성공을 만들지 않는다.
+
+**ENV-ADAPT-CS-BROWSER-20261209-02 · 준비/성공/실패 기준과 승인 예산** — 상위 ENV-ADAPT-CS-BROWSER-20261209-01. 새 임시경로에만 Playwright/Chromium Headless Shell/필요 공유라이브러리·한글폰트를 준비하고 OS패키지 설치/운영서비스 변경은 하지 않는다. `PYTHONPATH`, `PLAYWRIGHT_BROWSERS_PATH`, `LD_LIBRARY_PATH`, `FONTCONFIG_FILE`은 해당 검수프로세스에만 지정한다. 브라우저 smoke와 loopback 정적파일/상태/DB응답을 유료호출 전에 검사한다. `scripts/verify_adaptation_rehearsal.py --base-url http://127.0.0.1:<test-port> --out <test-output> --require-live-model --browser-through-meal --require-product-reference clearspring-brown-rice-miso-soup-4x15g`로 시작·review·eat 최초쓰기 모두 UI클릭에서 발생함을 요구한다. API중복검사는 UI로 저장한 동일 요청만 재전송한다. 화면/요청별 시간·상태/실제DB/모델호출·재현횟수가 모두 근거다. 실패 시 로그·화면을 보존하고 유료실행을 자동 재시작하지 않는다. 사용자의 이번 한도증액 요청에 따라 기존원장 누적값15회/USD0.0333753은 유지하고 검수프로세스 상한만20→25회/USD0.05→0.07로 제한했다. 목적은 Clearspring 전체브라우저검수이며 추가상한5회/USD0.02, 실행별모델상한1이다. 운영예산/설정은 변경하지 않는다.
+
+
+### ENV-REC-CONTEXT-20261209 — 대화 해석 제공자와 전달 동의
+상위 AI-REC-CONTEXT-20261209. 기본 `KINI_RECOMMENDATION_DIALOGUE_PROVIDER=local`은 로컬 처리다. `openai`는 대화 텍스트 전달 범위에 대한 승인 후 설정하고, 각 요청의 명시적 동의를 요구한다. 설정만으로 원문을 자동 전달하지 않는다. `KINI_RECOMMENDATION_DIALOGUE_MODEL` 기본값은gpt-6.2-sol이며 기본 추천의 `OPENAI_RECOMMENDATION_MODEL=gpt-6-luna`와 분리한다. 모델 가격/low reasoning 계약은 공식 문서를 확인했고 기존 예산 원장을 그대로 사용한다. provider/model을 숨겨서 바꾸거나 미승인 외부 fallback을 사용하지 않는다. DB URL/키/권한/텍스트 저장·보관 플래그는 변경하지 않는다. 현재 운영 활성화·실기 검수는[확인 필요]이며 승인 회신 대기다. 실제 적용은 deploy 기준 안내의 백업/후보/회귀/전환/롤백 절차로 한다.
+
+
+**DEC-REC-CONTEXT-APPROVED-20261209** — 상위 AI-REC-CONTEXT-20261209. 사용자가 OpenAI 맥락 해석과 운영 배포를 승인했다. 원본 음성·DB 가족 프로필은 전송하지 않고, 현재 발화/최근 대화 텍스트는 화면에서 전달 동의를 받은 경우에만 처리한다. 기존 승인 대기 기록은 당시 상태로 보존하며 운영 검증 결과는 후속 기록으로 남긴다. 새로운 사람 결정은 없다.
+
+
+**ENV-REC-CONTEXT-ACTIVE-20261209** — 상위 ENV-REC-CONTEXT-20261209, DEC-REC-CONTEXT-APPROVED-20261209. 확인 2026-12-09, 담당 전다정. 사용자 승인 후 운영 provider=openai를 `/etc/systemd/system/kini-b.service.d/95-recommendation-dialogue-openai.conf`의 Environment로 활성화했다. runtime.env와 기존 보호 설정은 유지했다. 현재 해석 gpt-6.2-sol/low, 추천 gpt-6-luna, 예산 unlimited/누적 원장 유지, 음성 텍스트 저장·보관 비활성 실효값 확인. 원본 음성·DB 가족 프로필은 맥락 해석 payload에 첨부하지 않으며 현재/최근 대화 텍스트는 화면 동의와 요청의 bool true가 모두 있어야 전달한다. 새로고침은 재동의를 요구한다. 실행·성공 확인·실패 대응은 [배포 기준](../../deploy/README.md), 검증 범위는 [69번](69_시연_및_검수.md)을 따른다. 이후 460e932 경계 수정 배포에서 설정을 재변경하지 않았다.
+
+
+**AI-REC-CONTEXT-LATENCY-20261209** — 상위 AI-REC-CONTEXT-20261209, KPI-QA-REC-CONTEXT-LIVE-FINAL-20261209. 담당 전다정, 확인2026-12-09. 이전 운영 해석 왕복9~12초를 개선하기 위해 같은 gpt-6.2-sol/low·원문맥/스키마를 유지하고 해석 호출에만 Ultrafast를 지정한다. 기본 추천의 model/tier는 바꾸지 않는다. 공식 [Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode)·[요금](https://developers.openai.com/api/docs/pricing)을 확인했다. 현재Sol단가는Standard의3배이며2027-03-01미국태평양시부터6배다. 기존누적원장을유지하면서해당tier요금으로호출전에예약한다. 사용자승인unlimited모드를유지한다.
+실제모델합성16맥락사례(그중1개로컬미지원절차단)는모두기대값통과,고속실호출15건응답의tier=ultrafast확인. 기존표현·상대시간·질문·보류뒤응·취소·재료지시어·오타·보류후적용·의료목표추론금지를포함했다. 교차순서4쌍에서동일입력default/ultrafast기대값유지. 모듈준비포함수치와실호출범위를구분하며장기정확도보장으로사용하지않는다.
+같은서버실제DB/인증내부엔드포인트상대5분감소4건에서default5.113/5.140초,ultrafast3.077/2.709초. DB연결약0.56초·인증0.28초·추천조회0.19초,모델호출default3.370/4.113초·ultrafast2.038/1.675초였다. 외부HTTPS/프로세스생성은이측정에포함하지않는다. 기존공개dispatcher는매턴spawn/앱·SDK준비를반복하므로추천조건해석전용프로세스를시작시에준비하고재사용한다. 대화/응답/인증은캐시하지않고매요청DB연결·토큰버전·가구RLS·bool동의를재검사한다. 요청별컨텍스트/쿠키는유지하지않고처리뒤참조를비운다. 인입크기16KB·공유추론잠금·최대20초벽시계제한·초과시프로세스종료/다음요청재기동·SDK15초/재시도0/store=false/추적off를유지한다. 시작준비는라이브러리/앱만준비하고유료호출·사용자대화·프로필을사용하지않는다. 기존보관작업/원본음성로컬처리는유지한다. 운영반영과최종왕복속도는후속검증기록을따른다. 신규사람결정없음.
+
+
+**ENV-MEAL-CONNECT-20261209** — 상위 105번 ENV-MEAL-CONNECT-01. 알림 기본 off: KINI_MEAL_REMINDERS_ENABLED=1만 명시 활성화한다. 합의 기본값 KINI_REMINDER_DRAFT_POLICY=hold, KINI_REMINDER_AFTER_HOURS=hide, KINI_REMINDER_PRESENTATION=individual; 잘못된 값은 off다. 기간 보고서 기본 off: KINI_PERIOD_REPORTS_ENABLED=1은 읽기 전용 수동 조회만 노출한다. 앱 원문 저장·음성 보관 플래그와 무관하며 선제 음성을 활성화하지 않는다. 운영 적용 확인 날짜가 아니다. DB 정책 후보/allowlist/dry-run/예약·복구는 [105번](105_식사알림_보고서_연결_검수.md), 서버 설치 기준은 [deploy](../../deploy/README.md)를 따른다.
+
+## ENV-MEAL-PROD-1210 · 식사 서비스 활성 설정
+
+상위 API-MEAL-CONNECT-03~06, API-MEAL-RECALC-01. 관리 역할: 통합/배포 전다정, DB 김재웅. 확인일 2026-12-10, 실제 B 서버 프로세스·운영 HTTPS·예약 실행 범위. main `7461e74`의 운영 설정은 root 전용 `/etc/kini-b/meal-services.env`와 `96-meal-services.conf`로 분리한다. 기존 runtime.env·DB 자격 증명·AI 모델/예산은 유지한다. `KINI_MEAL_REMINDERS_ENABLED=1`, `KINI_PERIOD_REPORTS_ENABLED=1`, `KINI_REMINDER_DRAFT_POLICY=hold`, `KINI_REMINDER_PRESENTATION=individual`, `KINI_REMINDER_AFTER_HOURS=hide`다. 예약 allowlist는 `/etc/kini-b/meal-reminders.accounts`의 기존 공유 시연 가구 1곳이며 root:kini-b 0640이다. 다른 가구 추가는 명시적으로 목록을 관리한다. 준비·실행·성공 확인·실패 복구는 [deploy/README.md](../../deploy/README.md)의 KPI-MEAL-DEPLOY-1210-01을 따른다. 영양 재계산에는 활성 플래그/자동 예약이 없고 기존 CLI의 적격 기록 보완만 지원한다. 이 항목은 앞선 과거 off·후보 상태와 최신 운영값을 구분한다.

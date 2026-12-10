@@ -121,11 +121,45 @@ def inspect_payload(payload, inspector, *, reuse_approval=False):
         if isinstance(value,dict): return {k:public_reference(v) for k,v in value.items()}
         return value
     checked=deepcopy(payload)
+    if payload.get('schema_version')=='pre-cooking-public-v1':
+        # The legacy address detector interprets "중불로 10분" as an address.
+        # Match culinary units narrowly, only in this typed public frame. The
+        # mandatory inspector still sees the original, complete outgoing text.
+        import re
+        def culinary_units(value):
+            if isinstance(value,str): return re.sub(r'(로|동|구)(\s*\d+(?:\.\d+)?\s*(?:kg|mg|g|mL|ml|분|초|도|℃|cm|큰술|작은술))',r'[culinary-unit]\2',value)
+            if isinstance(value,list): return [culinary_units(v) for v in value]
+            if isinstance(value,dict): return {k:culinary_units(v) for k,v in value.items()}
+            return value
+        checked=culinary_units(checked)
+        # A three-syllable catalog food such as 강낭콩/오렌지 can match the
+        # legacy Korean personal-name heuristic. Namespace only food-name
+        # fields of a completely validated public culinary contract. All
+        # identifiers/secrets, excerpts and the mandatory original-text local
+        # inspection retain their checks.
+        from .ai.pre_cooking_schema import PublicCulinaryPayload,PublicCulinaryEvidencePayload
+        try:
+            schema=PublicCulinaryEvidencePayload if 'alternative_recipe' in payload else PublicCulinaryPayload
+            schema.model_validate(payload)
+        except ValueError: pass
+        else:
+            from .ai.privacy_gateway import KOREAN_NAME_PATTERN
+            def food_name(value): return 'public_food:'+value if KOREAN_NAME_PATTERN.fullmatch(value) else value
+            for field in ('ingredients','available_replacements'): checked[field]=[food_name(v) for v in checked[field]]
+            checked['source_term']=food_name(checked['source_term'])
+            if 'target_term' in checked: checked['target_term']=food_name(checked['target_term'])
+            if 'alternative_recipe' in checked:
+                checked['alternative_recipe']['ingredients']=[food_name(v) for v in checked['alternative_recipe']['ingredients']]
     if payload.get('schema_version') in {'family-meal-v1','substitution-discovery-v1'}:
         for key in ('meal','evidence'):
             if key in checked: checked[key]=public_reference(checked[key])
-    if _contains_forbidden(checked):
-        raise ValueError('private_meal_payload_rejected')
+    forbidden = _contains_forbidden(checked)
+    if forbidden:
+        error=ValueError('private_meal_payload_rejected')
+        # Field names only, never rejected text. Distinguish a deterministic
+        # rejection from model refusal or a provider outage in diagnostics.
+        error.frame_kind='deterministic_'+forbidden
+        raise error
     clearance=None
     if reuse_approval:
         # Store only a short-lived exact-input hash and approval, never profiles
@@ -155,7 +189,38 @@ def inspect_payload(payload, inspector, *, reuse_approval=False):
                 batch=[]
             batch.append(person)
         if batch:frames.append({'schema_version':payload['schema_version'],'participants':batch})
+    elif payload.get('schema_version')=='pre-cooking-public-v1':
+        # Every field is checked before external transmission, in bounded frames
+        # compatible with the existing local inspector's context window.
+        collections={'steps','ingredients','available_replacements','replacement_roles','sources','alternative_recipe'}
+        frames=[{k:v for k,v in payload.items() if k not in collections}]
+        def public_frames(key, values):
+            batch=[]
+            for value in values:
+                frame={'schema_version':payload['schema_version'],key:[*batch,value]}
+                if batch and len(json.dumps(frame,ensure_ascii=False).encode())>750:
+                    frames.append({'schema_version':payload['schema_version'],key:batch})
+                    batch=[]
+                batch.append(value)
+            if batch: frames.append({'schema_version':payload['schema_version'],key:batch})
+        for key in ('steps','ingredients','available_replacements','replacement_roles','sources'):
+            public_frames(key,payload.get(key,[]))
+        alternative=payload.get('alternative_recipe')
+        if alternative:
+            frames.append({'schema_version':payload['schema_version'],
+                'alternative_recipe':{'recipe_title':alternative['recipe_title']}})
+            public_frames('alternative_steps',alternative['steps'])
+            public_frames('alternative_ingredients',alternative['ingredients'])
+    frame_cache=None
+    if payload.get('schema_version')=='pre-cooking-public-v1':
+        # Exact public frames only. Never cache a profile, raw frame or model
+        # response; reuse the existing policy/model-bound hash/boolean handoff.
+        from .substitution_discovery import clearance_key,cache_json
+        from .substitution_search import PublicEvidenceCache
+        frame_cache=PublicEvidenceCache()
     for frame in frames:
+        frame_key=clearance_key(frame,inspector) if frame_cache is not None else None
+        if frame_key and cache_json(frame_cache,frame_key)=={'approved':True}: continue
         try:
             allowed = inspector.inspect(deepcopy(frame))
         except Exception as exc:
@@ -167,7 +232,14 @@ def inspect_payload(payload, inspector, *, reuse_approval=False):
         if type(allowed) is not bool:
             raise InspectionUnavailable('required_meal_inspector_invalid')
         if not allowed:
-            raise ValueError('meal_inspector_rejected')
+            error = ValueError('meal_inspector_rejected')
+            error.frame_kind = next((k for k in ('sources','steps','ingredients','available_replacements',
+                'alternative_steps','alternative_ingredients','evidence') if k in frame), 'public_metadata')
+            raise error
+        if frame_key:
+            from .integrations.cache import CacheUnavailable
+            try: frame_cache.set(frame_key,b'{"approved":true}',300)
+            except CacheUnavailable: pass
     if clearance:
         from .integrations.cache import CacheUnavailable
         try:cache.set(clearance,b'{"approved":true}',300)
@@ -346,7 +418,8 @@ def known_food_conflict(db, person, food_names, ingredient_id=None):
             item=db.execute('SELECT name FROM public.ingredients WHERE id=?',(ingredient_id,)).fetchone()
             if item: food_names=[*food_names,item['name']]
         normalized=[str(n).replace(' ','').casefold() for n in food_names]
-        return any(str(t).replace(' ','').casefold() in n for t in terms for n in normalized if t)
+        from .allergen_terms import positive_match
+        return any(positive_match(t,normalized) for t in terms if t)
     if ingredient_id is not None:
         item = db.execute('SELECT name,category FROM ingredients WHERE id=?', (ingredient_id,)).fetchone()
         if item: food_names = [*food_names, item['name'], item['category']]
@@ -376,7 +449,8 @@ def adjustments(db, obj, inspector, planner):
     # base preparation. Adjusting amounts of its existing ingredients does not
     # invent a new ingredient combination. New substitutes still need repeated
     # DB/external co-use evidence in substitution_discovery.
-    existing_public_recipe=context['provenance'].get('source')=='mfds_recipe'
+    from .lg_kini_repository import PUBLIC_RECIPE_SOURCES
+    existing_public_recipe=context['provenance'].get('source') in PUBLIC_RECIPE_SOURCES
     support['existing_published_recipe']=existing_public_recipe
     if not support['supported'] and not existing_public_recipe:
         return {'status':'meal_combination_unverified','adjustments':[],'combination_support':support,

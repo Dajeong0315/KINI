@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 import requests
 
 from .cooking_context import key
+from .ollama_options import model_memory_options
 from .ollama import configured_model
 
 
@@ -105,6 +106,11 @@ def validate_proposal(parsed, text, context, state, ingredients, people):
                 raise ValueError('Unknown correction source')
             if prior is not None and key(source) != key(prior):
                 raise ValueError('Correction would overwrite another target')
+            if old['ingredient_id'] != item['ingredient_id'] and old['ingredient_id'] in explicit_ids:
+                from .cooking_capture import QUANTITY_PATTERN
+                old_clause = ingredient_clause(text, old, hits)
+                if QUANTITY_PATTERN.search(old_clause) and quantity(old_clause) != (source.quantity, source.unit):
+                    raise ValueError('Restated source amount does not match the recorded change')
             remove.append(key(source))
         elif proposal.correction_source_ref is not None:
             raise ValueError('Unexpected correction source')
@@ -168,7 +174,7 @@ def understand_capture(text, context, state):
             'model': configured_model(), 'stream': False, 'think': False,
             'format': Interpretation.model_json_schema(),
             'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': encoded}],
-            'options': {'temperature': 0, 'num_ctx': 4096, 'num_predict': 220}},
+            'options': model_memory_options({'temperature': 0, 'num_ctx': 4096, 'num_predict': 220})},
             timeout=(1, 6), allow_redirects=False, proxies={'http': '', 'https': '', 'all': ''})
         if response.status_code != 200:
             return None

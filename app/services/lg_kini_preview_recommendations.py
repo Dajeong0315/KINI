@@ -11,16 +11,21 @@ from .postgres_repository import PostgresConnection
 
 
 class PreviewRepository(Repository):
-    def release(self, source="mfds_recipe"):
+    def release(self, source=None):
+        if source is None:
+            from .lg_kini_repository import recipe_source
+            source = recipe_source()
+        if source == '10000recipe':
+            return super().release(source)
         active = self.db.execute(
             """SELECT release_id,cache_version FROM sources.active_data_releases
                WHERE source_code=? AND release_status='published'""", (source,),
         ).fetchone()
         if active is None:
             return None
-        return {"release_id": str(active["release_id"]), "version": active["cache_version"], "source": source}
+        return {"release_id": str(active["release_id"]), "version": str(active["cache_version"]), "source": source}
 
-    def inventory(self):
+    def inventory(self, *, ingredient_catalog=None):
         rows = inventory_rows()
         for row in rows:
             row["quantity"] = number(row["quantity"])
@@ -40,7 +45,7 @@ def recommendations():
     repo = PreviewRepository(PostgresConnection(g.db), g.account["id"])
     try:
         result = recommend(repo, conditions, only_recipe_id=conditions["inventory_recipe_external_id"],
-                           ignore_ambient_stock=True, include_allergy_review=True)
+                           include_allergy_review=True)
     except PermissionError as error:
         raise ScopeError("이 가구의 식사 대상을 선택해 주세요.", 403) from error
 
@@ -60,7 +65,7 @@ def recommendations():
     elif release is None:
         message = "현재 공개된 식약처 레시피가 없어요."
     elif review:
-        message = "후보를 골랐어요. 실제 제품 성분표와 조리 중 교차접촉을 확인해 주세요."
+        message = "알레르기 충돌 메뉴는 대체 검토용이에요. 원본으로 조리할 수 없어요."
     elif not candidates:
         if excluded and all(ALLERGY_STATUS_UNKNOWN_REASON in row["reasons"] for row in excluded):
             message = "선택한 가족의 알레르기 확인이 필요해요."

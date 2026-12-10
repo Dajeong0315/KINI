@@ -1,5 +1,28 @@
 # 음성 조리 대화 API 및 팀 연결
 
+## API-CINT-REMAIN-20261209 · 명확한 복합·정정 발화의 모델 대기 제거
+
+상위 FR-047, FR-061~063, API-CINT-CONTEXT-01~04. 사용자 잔여 업무 처리 요청으로 전다정/Codex가 origin/main2b0256e 기준으로 보완했다. API 필드·저장 확인·AI timeout/활성 설정은 변경하지 않는다.
+
+- **API-CINT-REMAIN-01:** `아까 소금 2g 넣고 설탕 3g 넣었어`처럼 이름·수량·사용 절이 명확한 복합 입력은 선두 시간 부사만 분리해 기존 로컬 처리를 사용한다. 시간 부사 뒤 첫 재료 전에 미해석 표현이 남으면 처리하지 않는다. 다른 대명사/가족/정정·불명확 수량은 단축 처리하지 않는다.
+- **API-CINT-REMAIN-02:** `아까 소금 2g이라고 했는데 설탕 3g 추가한 거야` 형태는 원래 공통 기록의 재료·수량·단위가 정확히 일치하고 새 재료의 공통 기록과 충돌하지 않을 때만 바꾼다. 제외·가족 대상 미상·교체 원재료·불명확 분량은 적용하지 않으며 기존 예정 상태를 보존한다. 원래 수량이 불일치하면 모델 제안도 이를 덮어쓸 수 없다.
+- **API-CINT-REMAIN-03:** `아까 그거 민수 것은 3g으로 수정해줘`는 유일한 직전 대상·등록 가족 이름/별칭·명시 수량/단위·정정 문구가 모두 있을 때만 해당 기록을 옮긴다. 다른 대기 질문·제외/교체 기록·기존 가족 기록 충돌은 차단하고, 다른 재료·추가/전체량 기준·예정 상태는 유지한다.
+- **API-CINT-REMAIN-04:** 등록 이름/별칭으로 연결되지 않는 가족 호칭의 소유 표현은 모델로 추정하지 않고 로컬에서 이름 확인을 요청한다. 식품명 안 문자열을 가족 호칭으로 잘라 이 단축 거부를 적용하지 않는다. 기존 모델 검증은 독립적으로 유지한다.
+- **API-CINT-REMAIN-05:** `scripts/benchmark_cooking_context.py --pipeline`은 실제 reducer→필요 시 모델→검증/대체까지 합성 사례로 검사한다. 기본 모드는 이전 model-only probe다. pipeline의 accepted는 실제 draft_updated일 때만 true이고 질문/안전/미등록 가족 거부를 변경 성공으로 세지 않는다. 모델 선택기 자체의 품질 개선이나 마이크/STT/TTS 지연 측정으로 표현하지 않는다.
+
+실제 녹음·격리 PostgreSQL 결과 및 Android 실기 미확인 범위는 [69번 잔여 검수](../03_실행가이드/69_시연_및_검수.md#kpi-cint-remain-20261209--잔여-해석db-검수)를 따른다.
+
+## API-CINT-STABILITY-20261209 · 총사용량 정정과 음성 중단 처리
+
+상위: FR-047, FR-061~063, API-CINT-CONTEXT-01~04. 작성·변경 책임: 전다정 요청에 따른 Codex 구현, 2026-12-09. 기준 소스는 origin/main `463bc19`이며 이번 변경은 로컬 작업 브랜치에 있다.
+
+- **API-CINT-STABILITY-01:** 직전 변경이 `소금 2g 더 넣었어`일 때 `아니, 총 50g이야`, `그거 총 50g으로 고쳐줘`, `총 오십 그램`은 해당 변경을 `operation=set, quantity=50, unit=g`로 정정한다. `그거 3g으로 고쳐줘`처럼 총량을 명시하지 않은 정정은 기존 추가/사용량 기준을 유지한다. 직전 대상이 유일할 때만 처리하고, 다른 재료의 질문이 대기 중이거나 가족 대상/교체 원재료 확인이 필요하면 이 단축 정정을 적용하지 않는다. 질문·음수·단위 누락·복수 수량·제외 기록에는 자동 적용하지 않는다. 개인 대상·다른 변경·사용 예정 상태는 유지한다. 모델 호출을 추가하지 않는다.
+- **API-CINT-STABILITY-02:** 브라우저 오디오 track의 mute/ended 또는 취득 시 muted/ended 상태는 수신 중단으로 처리해 마이크·재생·타이머를 정리한다. 기존 화면의 중단 안내·누락 구간·초안 보존 경로를 사용하며 실패한 발화나 저장을 자동 재전송하지 않는다. 일시적인 mute에도 재연결이 필요할 수 있으므로 실제 기기 검수를 남긴다.
+- **API-CINT-STABILITY-03:** 기존 연속 발화 제한 9초에 도달해 아직 침묵 경계가 없으면 잘린 녹음을 전사/조리 API에 보내지 않는다. 기존 초안을 유지하고 짧게 나눠 다시 말하도록 안내한다. 정상적인 침묵 대기는 제한 시간으로 종료하지 않는다. 이는 자동 요약·부분 발화 확정 기능이 아니다.
+- **API-CINT-STABILITY-04:** 음성 요청별 타임아웃을 각각 소유한다. 요약 재생 중 끼어들기 후 이전 요청의 finally가 실행돼도 다음 요청의 타임아웃을 해제하지 않는다. 컨트롤러 종료 때는 남은 요청 타이머를 모두 정리한다. API 필드·인증·AI 1/6초 제한·모델/환경·최종 저장 확인 계약은 그대로다.
+
+합성 및 실제 Chrome/합성 API 결과와 실기기 미검증 범위는 [69번 2026-12-09 검수](../03_실행가이드/69_시연_및_검수.md#kpi-cint-stability-20261209--음성-조리-로컬-수정검수)를 따른다.
+
 ## API-CINT-CONTEXT-01 · 직전 질문과 최근 문맥 연결(2026-12-08)
 
 상위: AI-CINT-01~11, RET-CINT-03~04, 사용자 2026-12-08 보강 요청. `purpose: "change_tracking"` 전용 보강이며 아래 기존 guidance 계약과 구분한다.
@@ -51,6 +74,8 @@
 
 응답은 기존 `answer/state/audio`와 `review_rows/ingredient_labels/requires_confirmation`을 반환한다. `complete`는 `effect: "review_usage"`, 명시 확인은 `effect: "save_cooking_review"`이며 **둘 다 대화 endpoint 자체의 저장 성공이 아니다**(`persisted:false`). 질문·제안은 변경 초안(capture)을 변경하지 않고, 변경에는 짧게 답한다. 최근 발화 문맥은 API-CINT-CONTEXT-01에 따라 갱신할 수 있다. 알레르기 판단은 `known_food_conflict` 로컬 규칙을 사용한다. 답변 근거가 부족하면 조리법 확인을 안내하며, guidance의 LLM은 기존 승인 단계 선택 범위를 사용하고, change_tracking의 추가 의미 해석은 AI-CINT-CONTEXT-02의 제한을 따른다.
 
+변경 기록 대화의 재고 단위와 재료 이름은 사진을 제외한 동일한 재료 카탈로그를 참조한다. 조리 화면에서 대화 요청이 시간 초과되면 다시 시도할 수 있도록 안내하고, 마지막으로 받은 변경 초안은 유지한다.
+
 ## API-CINT-IMPL-02 · 조리 요약 저장
 
 상위: UC-CINT-01-C/F/G, AI-CINT-09~10, NFR-032. `POST /api/cooking-sessions/{uuid}/review`:
@@ -66,6 +91,8 @@
 
 `capture.phase`가 `review/confirmed`일 때만 허용한다. 현재 프로필·레시피·세션 revision으로 문맥 버전을 다시 계산한다. 가족별 사용 재료와 영양값은 서버가 다시 계산한다. 양 미상은 저장할 수 있지만 영향받는 영양과 재고 반영은 대기로 남긴다. 프로필의 평소 식사량 미설정·대상 미상·미해결 재료는 저장 전에 수정해야 한다. 전체 요약 확인은 예정 재료의 실제 사용 확인도 포함한다.
 
+영양 계산은 추천 시점의 원본 레시피 1인분 영양과 가족별 배식량을 사용한다. 조리 전에 실제 재료·분량을 확인했거나 대체안을 확정한 세션은 당시 확정한 조리안의 1인분 영양을 사용한다. 재료 추가·제외·사용량 변경이 있으면 해당 재료의 확인된 중량 차이와 영양 기준을 반영한다. 남긴 비율은 조정 뒤 적용한다. 변경량이나 영양 근거가 부족한 항목은 계산 대기로 유지한다. 원문부터 ‘적당량’인 재료를 그대로 사용한 경우에는 원본 레시피 영양값에 포함된 것으로 처리하고 재고 차감은 사용량 확인을 기다린다.
+
 선택한 가족의 평소 식사량이 비어 있으면 400 `cooking_review_servings_required`를 반환한다. 프로필·레시피·조리 세션이 바뀌어 문맥 버전이 달라지면 409 `cooking_review_context_changed`와 최신 요약을 확인하라는 안내를 반환한다.
 
 200 응답은 `{status:"cooking_saved",review:{...},replayed:false}`다. `review`에는 참여자·가중치 스냅샷, `portions`, `usage`, `changes`, 잔량·누락 구간, `inventory_event_ids/inventory_pending`, 원요청 `request_key/payload_hash`가 있다. 같은 요청 ID와 본문 재전송은 기존 결과를 반환하며 다른 본문으로 덮어쓰지 않는다. 확인한 정확 질량 사용량만 A의 기존 `kini_private.apply_inventory_event`로 한 번 처리한다. 이미 연결된 A 이벤트나 조리 시작 뒤 관련 미연결 출고가 있으면 재차 차감하지 않고 대조 대기로 표시한다. 식사 행은 아직 생성하지 않는다.
@@ -80,11 +107,13 @@
 
 조리 요약이 먼저 저장되어야 한다. 확인 당시 가중치·개인 재료·남긴 음식 기준으로 가족별 식사 행을 저장하고 `status:"completed"`로 전환한다. 식사 항목 UUID·6종 기본 영양 상태·단위·산출 근거는 기존 운영 `meal_snapshot` 계약을 공유하고, 식이섬유는 `additional_nutrition.fiber_g`에 보존한다. 201 응답은 `{status:"saved",record_ids:[...],replayed:false}`다. 같은 원요청 재전송은 기존 결과이며 재고 함수는 호출하지 않는다. 같은 날짜·끼니의 기존 식사와 충돌하면 새 중복 기록을 만들지 않는다. 수량·영양은 실측이 아닌 **프로필 기준 추정 섭취량**으로 표시한다.
 
+기존 조리 식사의 목록·상세·영양 집계에서는 당시 레시피와 사용 재료가 일치하는 기록의 영양 대기 항목을 원본 레시피와 기록된 인분으로 추정한다. 현재 카탈로그 값 대신 당시 추천에 저장된 영양값을 사용하며 기존 저장값과 재고 원장은 보존한다. 식사 상세에 원본 기준 추정 또는 재료 변경 반영 근거를 표시한다.
+
 `GET /api/cooking-sessions/{uuid}`는 `cooking_review/effective_ingredients`를 추가 반환한다. 응답 유실 뒤에는 `review.request_key` 또는 `review.meal_request_key/meal_record_ids`로 원요청 결과를 확인한다. 클라이언트는 결과 불명 요청의 본문·키를 고정하고, 사용자가 결과 확인·재시도를 눌렀을 때 GET을 먼저 수행한다. 자동 모델 재호출·쓰기 재전송은 없다. 저장한 요약은 기존 재료 수정·대체 적용·통합 `complete`로 덮어쓸 수 없다.
 
 ## API-CINT-IMPL-04 · 프로필·음성·보관
 
-상위: AI-CINT-CALC-01, RET-CINT-01~06. 기존 가족 PATCH에 `habitual_servings`를 추가한다. `null` 또는 `0 < 값 <= 10`인 숫자를 받으며 기존 `members.profile` JSON에 저장한다. 누락된 가중치를 1로 채우지 않는다. 별도 컬럼·테이블·권한 변경은 없다. 상세 JSON 매핑은 [56번](56_테이블정의서.md#tbl-cint-json-01--기존-json-필드-매핑)을 따른다.
+상위: AI-CINT-CALC-01, RET-CINT-01~06. 가족 생성 POST·수정 PATCH는 `habitual_servings`에 `0 < 값 <= 10`인 숫자를 받아 기존 `members.profile` JSON에 저장한다. **2026-12-08 사용자 결정 반영:** 기본값은 1인분이며 가족 관리의 추가·수정 화면에서 소수 인분까지 직접 설정한다. 신규 생성 시 필드 생략 또는 `null`은 1로 저장한다. PATCH에서 생략하면 기존 값을 보존하고, 기존 값도 누락·`null`이면 1을 저장한다. 명시적 `null`은 기본 1로 초기화한다. 기존 누락·`null`은 조회·조리 배분에도 1을 적용하되 조회만으로 DB를 쓰지 않는다. 이미 저장한 0.5 등 사용자 지정값과 과거 확정 스냅샷은 유지한다. 숫자가 아닌 값·0 이하·10 초과는 400으로 거절하고 화면에 오류를 안내한다. 별도 컬럼·테이블·권한 변경은 없다. 상세 JSON 매핑은 [56번](56_테이블정의서.md#tbl-cint-json-01--기존-json-필드-매핑)을 따른다.
 
 냉장고 v2 화면은 `cooking_review.js`와 기존 `cooking_voice.js`를 연결한다. 연속 청취·요약 읽기·음성/화면 수정·명시 저장·별도 식사 완료를 지원한다. 전사/합성은 기존 인증된 로컬 음성 endpoint를 사용하며 긴 요약은 450자 이하로 분할한다. 외부 제공업체로 자동 전환하지 않는다. 오디오는 일시 처리하고 구조화 capture와 API-CINT-CONTEXT-01의 제한된 최근 발화 문맥을 같은 페이지 메모리에 유지한다. 로그아웃·종료는 마이크와 요청을 정리한다. 새로고침 후 미확정 초안 내구 복구는 제공하지 않는다. 추천 대화의 30일 보관·03:00 KST 삭제 예약 정책은 변경하지 않는다. 시험 결과와 실기 미검증 범위는 [69번](../03_실행가이드/69_시연_및_검수.md#kpi-cint-impl-01--2026-12-07-구현-검증)에 구분한다.
 
@@ -290,3 +319,104 @@ state는 **브라우저 메모리의 미확정 초안**이다. 신뢰할 수 있
 ## API-CINT-CONTEXT-04 · 모델 실패의 원자적 보류(2026-12-08)
 
 상위: API-CINT-CONTEXT-01~03, 99번 DEC-CINT-CONTEXT-20261208. 다중 재료 record 제안이 명시한 재료 일부만 포함하거나, 더/추가 발언을 set으로 바꾸면 전체 제안을 거부한다. 수량·단위·ID·가족·안전 검증과 1/6초 timeout은 유지한다. 입력 4,000자·num_ctx4096·num_predict220으로 범위를 줄이고 초과·불완전 출력은 기존 초안을 보존하며 재질문한다. 인터페이스 변경은 없으며 임시 conversation_context는 확정 capture나 DB에 저장하지 않는다. 최신 main의 식사량 입력·요약 편집 화면에서도 수동 편집 때 임시 문맥을 초기화한다. 실제 모델의 활성화 판단과 검증 한계는 69번 KPI-CINT-LOCAL-MODEL-20261208을 따른다.
+
+## API-PRE-SUB-01 · 조리 전 대체 확정 API (2026-12-08)
+
+상위: FR-029-SUB-01~09, SCR-PRE-SUB-01~07, REQ-03·REQ-04. 운영 `lg_kini_v2` 계약에 추가한다. 일반/미리보기 모두 알려진 알레르기 가족이라는 이유로 전체 메뉴를 차단하지 않으며, 실제 충돌 메뉴의 원본 시작만 차단한다.
+
+| ID | 경로/입력 | 결과 |
+| --- | --- | --- |
+| API-PRE-SUB-02 | `POST /api/recommendations/{request_id}/pre-cooking-substitutions`; `recipe_id`, `source_ingredient_id`, 선택 `stage`·`work_token`·`planned_servings` | cache → suggest → verify → inspect → assess(세부 API-PREP-07). cache는 검토 목록/검증 캐시를 먼저 조회한다. 진행 중은 `research_required`·`next_stage`·`work_token`, 외부 전용 문서는 별도 `review_materials`이며 선택 불가다. 완료는 `substitutions_available` 또는 `no_verified_substitution`, 외부/검사/캐시 실패는 `substitution_unavailable`이다. 후보는 `{name, selection_token}`만 반환한다. |
+| API-PRE-SUB-03 | 위 경로에 `/preview`; `recipe_id`, `selection_token`, 선택 `planned_servings` | 확인 미완료는 API-PREP-05의 `preparation_required`; 확인 완료는 `substitution_preview`, `ingredients`, `planned_servings`, `steps`, `nutrition_per_serving`, `confirmation_token`. 변경 전체 구성을 다시 검사한다. |
+| API-PRE-SUB-04 | 기존 `POST /api/cooking-sessions`; `recommendation_request_id`, `recipe_id`, `confirmed:true`, `confirmation_token` | 계정 잠금 안에서 확인 토큰·최신 조건·최종 구성을 검사하고 단일 세션 생성. 같은 토큰 재요청은 기존 세션을 반환한다. 브라우저가 재료·영양·단계를 지정하는 입력은 받지 않는다. |
+| API-PRE-SUB-05 | 기존 조리 세션 조회 및 dialogue | 변경안 세션은 확정한 `steps`를 제공한다. 클라이언트 조리 순서와 서버 음성 문맥이 같은 스냅샷을 사용한다. 이후 재료/중량이 달라져 단계의 근거를 잃으면 이전 단계를 검증된 변경안으로 재사용하지 않는다. |
+
+**AI-PRE-SUB-01 · 역할 분리:** OpenAI는 요리 역할·조리 방식·식감의 후보/비교 의견과 정확한 근거 인용만 제안한다. 새 `StrictModel` 허용 필드, 기존 `inspect_payload`와 로컬 Ollama 검사를 통과한 공개 요리명·재료명·단계·검색 발췌만 전송한다. 가족 원본·개인 ID·질환·알레르기 목록·자유 입력은 전송하지 않는다. Tavily 검색어는 공개 요리/원재료/후보와 고정 조리 검색 문구뿐이다. 서버가 실제 제한 검사·영양 계산·최종 허용을 담당한다.
+
+**AI-PRE-SUB-02 · 재사용과 검증:** 기존 `reviewed_pairs`, `PublicEvidenceCache`, Tavily `_search`, `reserve_search`, LangChain `_invoke` 및 OpenAI 호출 예산을 재사용한다. 검토 목록의 선택 `pre_cooking` 필드는 `variant_recipe_id`, `assessment`, `sources`다. 기존 필드만 있는 항목을 조리 전 적용 가능한 검토 근거로 승격하지 않는다. 검색 결과/AI 출력은 목록에 자동 추가하지 않는다. 검증 캐시는 공개 원본 레시피·변경 레시피·검증 코드/스키마/모델 정책 해시와 묶고, 읽을 때 인용·URL·현재 조건을 재검사한다. 토큰 기록은 난수·상황 해시·공개 구성 식별자·조리 인분을 보관하며 원본 프로필은 저장하지 않는다.
+
+**AI-PRE-SUB-03 · 근거 종류:** 같은 요리 종류, 남기는 재료와의 동시 사용, 원재료→후보의 직접 대체 인용, 명시적 유사 식감 인용을 분리한다. 직접 대체 방향·부정 표현·실제 발췌 포함 여부를 검사한다. 최종 분량/단계는 현재 승인된 공개 DB의 유사 레시피를 근거로 한다. 원래 레시피의 일부 문구만 바꾸거나 검색/AI가 추정한 g을 쓰지 않는다. URL의 추적 매개변수·같은 경로·동일 발췌·동일 제목은 중복을 제거한다. `distinct_recipe_documents`는 보수적 문서 수이며 `independent_authors_verified:false`, `popularity:not_measured`를 기록한다. 재게시 변형/저자 동일성을 완전히 증명하지 못하므로 검색 결과 수/순위를 사용 빈도로 해석하지 않는다.
+
+**AI-PRE-SUB-04 · 순위/정책:** 공개 DB의 실제 원재료/후보 1인분 사용량으로 5개 영양 성분 차이를 계산하고, 다른 후보보다 모든 차이가 작거나 같고 하나 이상 작은 후보를 우선하는 Pareto 비교를 사용한다. 영양값 누락은 유사성 근거가 아니다. 2026-12-08 사용자 정정 후 역할/방식 및 실제 변경 레시피의 같은 요리/핵심 재료 근거를 검증하되 직접 대체·동일 식감 문장은 필수 승인 조건으로 사용하지 않는다. 검증된 식감 유사성 인용이 있으면 우선하고 나머지는 기존 DB 영양 비교 순서를 유지한다. 모델 different/unknown을 단독 차단 사유로 사용하지 않는다. 종합 가중치·통과 점수·임상 동등성 임계값은 만들지 않는다.
+
+**NFR-PRE-SUB-01 · 실패/수명:** OpenAI 단계별 10초, Tavily의 기존 연결 2초/응답 10초 및 기존 통합 예산을 유지한다. 클라이언트는 cache 1회·제안 1회·최대 후보 3개의 검증 요청을 순차 수행하고 실패 호출은 재시도하지 않는다. 3개는 기존 제안 출력/호출 상한이며 레시피 근거 충분성의 수치가 아니다. 확인 토큰은 기존 관례의 300초, 공개 근거 캐시는 86400초이며 안전 승인 기간을 뜻하지 않는다. 캐시가 없어도 이미 저장한 같은 시작 요청의 결과는 조회할 수 있다.
+
+**KPI-PRE-SUB-01 · 후보 부족 관측:** 후속 확정 NFR-PREP-01·KPI-PREP-01에 따라 데이터 준비·정상 무후보·기술 실패·사용자 평가를 분리한다. 기존 complete 전체 분모는 모델 무후보율에 사용하지 않는다. 개인정보는 로그에 남기지 않는다.
+
+**NFR-PRE-SUB-02 · 운영 경계:** B runtime은 새 suggest/verify/inspect/assess 요청을 기존 추론 동시 실행 gate와 전체 요청 deadline 안에서 처리한다. cache/preview는 외부 추론 없이 처리한다. 최종 시작은 계정·프로필 행 잠금 안에서 재검사하며, 단계와 확정 영양값을 세션 JSON에 함께 보존한다. 운영 DB 동시 쓰기·권한 검수는 KPI-PRE-SUB-03의 미검증 범위다.
+
+
+## API-PREP-01 · 조리 전 실제 사용량 확인 API
+
+상위 FR-PREP-01~02, API-PRE-SUB-02~04. 인증·가구 범위는 기존 경계를 유지한다.
+
+| ID | 요청 | 응답/검증 |
+| --- | --- | --- |
+| API-PREP-02 | `POST /api/recommendations/{request_id}/preparation`, `recipe_id`, `action=inspect`, `target=source/alternative`, 대체 시 `selection_token`, 선택 `preparation_token` | `preparation_required`, `preparation`: snapshot·전체 재료 행/정확 이름 연결 후보·g 초안·기준/조리 인분·단계. |
+| API-PREP-03 | 같은 경로 `action=foods`, `line_index`, `ingredient_id` | 현재 행 연결 후보에 한해 기존 활성 MFDS 식품 조회를 재사용. 실제 `food_id`, `release_id`, 기준량/단위와 영양 사실. 조회 실패는 임의 수치로 대체하지 않음. |
+| API-PREP-04 | 같은 경로 `action=confirm`, `confirmation={snapshot,confirmed:true,recipe_servings,planned_servings,lines:[{line_index,ingredient_id,quantity_g,food_id?,food_release_id?}]}` | 모든 행의 양수 g·연결 허용 목록·활성 식품을 검증. `preparation_confirmed`, `preparation_token`, 준비한 레시피, 확정 분량의 `nutrition_per_serving`과 `planned_servings`를 반환한다. 상세 화면은 확정한 1인분 영양과 여러 인분의 합계를 표시한다. 조리 세션과 공용 마스터에는 쓰지 않는다. |
+| API-PREP-05 | 후보 API에 선택 `preparation_token`; preview에 선택 `preparation_token`, `alternative_preparation_token` | 미확정이면 `preparation_required`, `source_preparation`/`alternative_preparation`. 확인 완료일 때만 최종 구성·알레르기·조건·영양을 재검증해 confirmation token 발급. |
+| API-PREP-06 | 기존 조리 생성: `recommendation_request_id`, `recipe_id`, `confirmed:true`, `preparation_token` 또는 `confirmation_token` 하나 | 전자는 원본 메뉴 시작, 후자는 검증된 대체안 시작. 두 토큰 동시 입력 거부. 프로필/레시피/재고/release 변경 무효화. 동일 토큰 재요청은 기존 세션 반환. |
+
+API-PREP-02의 확인 스냅샷은 식자재 연결과 영양값을 포함한다. 식자재 조회는 사진 원본을 읽는 대신 판단에 필요한 항목을 읽어 같은 요청의 재고 판정에 재사용한다. 재료·인분 요청이 제한 시간을 넘으면 해당 단계의 재시도 안내를 표시한다.
+
+API-PREP-02에서 원본 확인 화면을 다시 열면 현재 데이터로 새 확인 양식을 만든다. 화면은 이전 인분을 표시하고 스냅샷이 일치하면 이전 사용량과 식품 선택을 복원한다. 다시 확인하면 새 토큰이 발급되며, 대체안 검증과 조리 시작에는 유효한 확인 토큰을 사용한다.
+
+API-PREP-02·04·06은 원본 레시피의 재료를 그대로 쓰는 경우 추천에 저장된 공개 1인분 영양값에 사용량 변경분을 반영한다. 공개 원본의 필수 영양값이 모두 있고 조리법·알레르기·가족 제한 검증을 통과해야 한다. 재료를 바꾸거나 개별 식품 영양 항목을 선택하면 확인된 재료 영양값으로 다시 계산한다. 원본 재료로 등록된 무첨가 물은 중량을 확인한다. 무첨가 물의 사용량을 바꾸고 나트륨 근거가 없으면 조리안의 나트륨은 확인 대기로 표시하며, 나트륨 상한을 적용하는 가족이 있으면 확인 후 시작해야 한다.
+
+**AI-PREP-01 · 역할/개인정보 경계** — 상위 NFR-PREP-01. OpenAI는 공개 요리 정보의 후보/비교만, Tavily는 공개 요리/재료/조리 검색만 담당한다. 가족 ID·원본 프로필·알레르기 목록·원문은 외부 payload에 없다. 공개 문서에서 작성자/연락처/불필요 건강 표현을 최소화하고, 각각 로컬 검사 통과한 문서만 모델에 보낸다. typed public food 필드의 강낭콩/오렌지 이름 오탐, 단위가 붙은 ‘중불로 10분’ 주소 오탐만 구분한다. 실제 원문은 필수 로컬 검사에 그대로 전달하며 거부/장애는 승인하지 않는다. 공개 frame hash+boolean만 기존 보호 캐시에 300초 보관한다. 출력 상한은 제안 1536, 근거 3072 토큰으로 조정하고 기존 전역 예산/10초 모델 timeout/재시도 0을 유지한다.
+
+**KPI-PREP-01 · 측정 분리** — 상위 NFR-PREP-01. `technical_failure=1`과 정상 종료 무후보 `shortage=1`을 분리한다. 완료 단계 중복 집계 없이 request/case별 최종 상태를 외부 검수 원장에서 집계한다. 모델 제안, 외부 검토 자료, 인용 검증 후보, 실제 사용량까지 최종 승인된 후보를 구분한다. `complete` 전체를 모델 성능 분모로 사용하지 않는다. 사용자 납득 칸은 사람 입력 전 빈칸이다.
+
+
+**API-PREP-07 · 단계별 deadline** — 상위 API-PRE-SUB-02, NFR-PRE-SUB-02. 적용할 DB 레시피가 있는 후보는 cache → suggest → verify(검색 및 공개 레시피 검사) → inspect(각 출처 검사) → assess(OpenAI 근거 평가)로 분리한다. 후보별 다음 단계를 `next_stage`로 안내하며 동일 work token으로 중간 단계를 건너뛸 수 없다. 마지막 검사 후 가족·recipe·policy가 바뀌면 평가를 진행하지 않는다. 최대 3개 제안의 유한 큐를 클라이언트에서 최대 12단계까지 진행하며 실패 HTTP를 자동 재시도하지 않는다. suggest/verify/inspect/assess 모두 기존 추론 gate와 deadline을 적용하고 클라이언트 대기는 40초로 맞춘다. 외부 전용 자료는 검토용이며 승인 경로에 진입하지 않는다.
+
+**API-PREP-08 · 재료 영양 동일성** — 상위 API-PREP-03~06. 기존 활성 source·rights·release 조회와 식품 영양 reader를 재사용하되, 재료 확인에서는 메뉴 부분 문자열 검색을 사용하지 않는다. 식품명의 첫 재료명 구성요소와 식품 분류가 현재 재료와 일치해야 하며 이 필터를 LIMIT보다 먼저 적용한다. `새우전`·`볶음밥_새우`를 새우 재료의 영양값으로 선택할 수 없다. 재료/분류 표기가 일치하지 않는 항목은 검토 전 자동 연결하지 않는다. 추정 인분인 원본도 preparation token 없이 기존 조리 API로 시작할 수 없다.
+
+**AI-PREP-02 · 알레르기 별칭 적용 범위** — 상위 FR-029-SUB-06, API-PREP-06. 기존 단순 문자열 검사에서 놓친 대두/두부·템페, 생선/동태·민어·코다리, 참깨/참기름, 우유/치즈, 달걀/계란에 양성 차단 별칭을 적용한다. 식품의 기원/표시를 검사하는 초기 서버 규칙이며 임상적 교차반응·정제유 섭취 허용·제품 성분 부재를 확정하지 않는다. 공식 급식 안내의 대두/유제품 주의 식품 분류를 참조하되, 전체 제품/어종/복합 소스의 알레르기 태그를 완성했다고 주장하지 않는다. 참고: https://info.childcare.go.kr/info/pnis/search/PnisFileDownload.jsp?STCODE=11590000410&flag=DNLL&wkyymm=202503 (3쪽). [먼저 결정][확인 필요] 공용 식자재별 검증 태그·별칭 관리/검토 책임과 식품 분류 간 승인된 연결을 정한다. 이름이 비슷하다는 이유로 영양 동일성을 인정하지 않는다.
+
+### API-PREP-RAW-01 · 원재료 식품 확인 확장 (2026-12-08)
+
+상위 API-PRE-SUB-01~05, FR-029-SUB-09. 기존 preparation `foods` 응답에 활성 `mfds_raw_nutrition` 선택지를 포함한다. 선택지의 `identity_confirmation_required`, `ingredient_reference_id`, `identity_relation=catalog_group_choice_not_equivalence`는 종/형태 동등성 자동 판정이 아님을 나타낸다. confirm의 각 line에 `food_identity_confirmed: true`를 요구하며, 기존 food_id/food_release_id·실제 g·인분·snapshot 검사는 유지한다. 미확인/비활성 release는 거부한다. 이 확인 자체가 알레르기 통과를 뜻하지 않는다.
+
+**API-PREP-RAW-02** — 상위 API-PREP-RAW-01. 외부 검토안은 운영자 파일로만 등록하며 공개/가족 사용자 self-approval API를 만들지 않는다. 승인 후 기존 후보→preview→사용자 최종 확인→cooking-sessions 계약을 재사용한다. 실제 원본 recipe FK와 외부 변경안 출처를 분리하고 조리 스냅샷의 재료·분량·단계·영양을 화면/음성에서 공유한다. 파일 내용/원본/프로필/인분이 변경되면 기존 토큰을 무효화한다.
+
+**AI-PREP-RECIPE-01 · 실제 대체 레시피 기준 (2026-12-08 사용자 정정)** — 상위 최신 FR-029-SUB-09, AI-PRE-SUB-03~04. proof의 `application_basis=verified_alternative_recipe`는 실제 변경 레시피를 기준으로 함을 표시한다. `comparison_evidence.direct_substitution_verified`, `texture_similarity_verified`, `model_texture_opinion`을 분리한다. 역방향/부정문/없는 인용은 해당 비교 사실로 저장하지 않는다. 같은 요리·남길 핵심 재료의 실제 인용, 역할·조리 방식 부합을 요구하며, 전체 분량·영양·제한 검사는 기존대로 남긴다. 외부 미검토 문서는 계속 선택 불가다. 허용 필드 검증·로컬 개인정보 검사·출처 허용 목록·타임아웃·예산은 유지한다. 정책 파일 해시 변경으로 이전 후보/확인 토큰을 재검증한다.
+
+**AI-PREP-RECIPE-02 · 검색 구분** — 상위 AI-PREP-RECIPE-01. overview/same_dish/retained_core는 대체 재료 중심으로 실제 레시피를 검색한다. 새우와 오징어를 동시에 넣도록 검색하지 않는다. direct_substitution/texture 비교 검색에만 두 재료를 함께 사용한다. 검색 결과 개수나 순위를 사용 빈도로 저장하지 않는다. 실제 반영 전 전체 레시피 출처·분량·식품 정체성을 검토한다.
+
+**API-PREP-MERGE-01 · 최신 main 호출 호환 (2026-12-08)** — 상위 API-PRE-SUB-02~05, FR-032-STORAGE-01. 조리 시작 클라이언트의 기존 네 번째 중량 객체는 missing_weights_g로, 대체 확인 문자열은 confirmation_token으로 전송하며 서로 혼합하지 않는다. 명시 중량 객체가 있으면 이전 preparation_token을 자동 병합하지 않는다. 서버는 토큰 경로를 별도 검증하고 일반 조리의 누락 중량 입력·미계량 재료 기록·음성 문맥을 보존한다. 대체안은 전체 분량·제한·영양 검사를 통과한 스냅샷만 적용한다. 구버전 미리보기의 ignore_ambient_stock 키워드는 호환 인자로 유지하며 현재 확정된 상온 재료 정책을 일반/미리보기/대체 검증에 동일하게 적용한다.
+
+
+## API-PRE-SUB-06~08 · AI 변경안 계약
+
+상위 FR-029-SUB-10~14. 2026-12-08 Codex 구현, 전다정 검토 대상.
+
+**API-ADAPT-FOOD-01 · 실제 식품 확인(2026-12-09)** — 상위 API-PRE-SUB-06~08. 후보/preview의 `food_identity_required`는 재료별 `clarifications`(ingredient_id/name/question/options)를 반환한다. 사용자는 종류·제품 code만 `food_choices`로 선택하며 g/조리법은 AI가 작성한다. 원본 단계에만 나온 물도 작성 전에 확인한다. 등록된 USDA 수돗물/무첨가 생수 참조를 구분하며 임의 영양값 입력을 받지 않는다. 제조사 소스/육수의 전체 기원 미확인과 혼입 표시를 통과로 취급하지 않는다.
+
+**API-ADAPT-INSPECT-01 · 분할 개인정보 검사** — 상위 API-PRE-SUB-06, NFR-PREP-01. preview의 `stage=inspect`는 요청당 최대2개 미캐시 공개 프레임을 기존 로컬 inspector로 검사하고 `recipe_inspection_pending` 또는 `recipe_inspection_ready`를 반환한다. 다음 `stage=generate`에서만 모델을 호출한다. 클라이언트는 최대16회로 제한하고 실패를 자동 재시도하지 않는다. 정확한 payload/model/policy 승인 캐시를 요구하며 검사 중간 응답은 승인이 아니다. 캐시 저장 불가 시 `privacy_cache_unavailable`로 종료한다. 기존 provider15초/클라이언트40초 timeout·호출 예산을 늘리지 않는다.
+
+**API-PRE-SUB-06**: 기존 `pre-cooking-substitutions` 단계에 `adapt`를 추가한다. `cache → suggest → verify → inspect → assess → adapt`는 외부 근거 경로이며, 활성 공식 DB 근거가 있으면 cache 응답 후 후보 선택/preview에서 조정만 수행한다. 클라이언트는 최대 16개 HTTP 단계 안에서 기존 deadline·예산·privacy guard를 재사용한다. AI 입력은 공개 요리/식품명·분량·조리법·식품 코드·근거뿐이며 실제 가족 ID/원문 조건을 포함하지 않는다.
+
+**API-PRE-SUB-07**: preview는 서버 연결된 food 코드로 생성한 전체 `ingredients`·`steps`·`planned_servings`·`nutrition_per_serving`·`nutrition_comparison.before/after.{per_serving,total}`·`changes`·`adaptation`과 `confirmation_token`을 반환한다. 각 변경 재료에는 `quantity_basis`(original_recipe/ai_adjustment), 원본 이름/g, 손질, 변경 이유, 실제 `nutrition_reference` 이름·형태·출처를 포함한다. AI 조리법·시간·추정 인분은 원문 사실과 구분한다. `requires_confirmation:false`는 추가 체크박스를 요구하지 않는다는 뜻이며, 시작 요청의 `confirmed:true`·서버 재검사는 유지한다.
+
+**API-PRE-SUB-08**: `POST /api/cooking-sessions`의 confirmation_token은 화면의 ‘조리 시작’에서 제출한다. 원본 공개 참조는 유지하고, 조리 전용 AI 버전·출처/DB 근거·영양 비교 스냅샷을 저장한다. 최신 프로필/카탈로그/공개 근거가 바뀌면 시작을 거부한다. 동일 토큰 재전송은 캐시 만료 후에도 저장된 세션을 반환한다. 미확인 성분(`composition_unknown`), 가족 충돌(`family_condition_conflict`), 식품 형태(`food_identity_required`), 영양 연결(`nutrition_mapping_missing`), 조리 근거(`recipe_basis_missing`), 검색/모델/예산 실패를 구분하며 미확인 결과에는 세션이 없다.
+
+
+**API-ADAPT-ROLE-01 · 요리 역할 코드** — 상위 FR-029-SUB-15, API-PRE-SUB-06~08. typed public payload의 source_role/replacement_roles에 blended_body를 추가했다. 라떼의 과일·곡류·견과를 갈아 넣는 역할이며 알레르기/영양 동등성 코드가 아니다. 새 역할의 schema 누락으로 개인정보 검사 전에400이 난 것을 격리 검증에서 발견해 수정했다(당시 유료호출0). 모델/검색의 실제 사용 시에는 동일한 strict public schema·로컬privacy·최종 제한/영양 검사를 유지한다.
+
+**API-ADAPT-SPEECH-01 · 조리 단위 발음** — 상위 FR-029-SUB-16. 기존 local_tts의 바이트/파일 합성 공통 경로에서 명시적 SI 수량·섭씨 숫자를 한국어로 발음한다. 예:100g→백 그램,200°C→이백 도. 단위 없는 숫자·시간·사용자 STT를 다시 쓰지 않으며 밀도/양을 추정하지 않는다. API text/저장 스냅샷은 원문을 유지하고 모델 호출/새 외부 음성 서비스는 추가하지 않는다.
+
+
+**API-ADAPT-PRODUCT-20261209-01 · 공식 제품 참조 확장** — 상위 API-ADAPT-FOOD-01, FR-029-SUB-12~14. reviewed_food_references에 Hikari Red Miso 캐나다용500g과 Clearspring CS492 영국용4×15g의 공식 표시 정보를 추가했다. 원래18g당 영양표를100g으로 강제 바꾸지 않고 양수g기준을 허용한다. nutrition_reference에 nutrition_evidence·사용법usage·출처스냅샷 종류를 보존한다. Clearspring의 제조사15g+물200ml 사용법은 공개 모델 입력의 최대3개 source프레임에 요약해 전달하고, AI 조정 분량과 구분한다. 표시 소금13.8g에서 계산한 나트륨5520mg/100g은 EU1169/2011 Annex I.11의 salt=sodium×2.5에 따른 파생값이며 직접 측정값으로 표시하지 않는다. 레시피에서 제거할 원재료는 제품 확인/최종 성분 검사 대상으로 다시 요구하지 않아, 제거할 된장의 대두 때문에 대체 작성 자체가 막히지 않는다. 유지/추가할 제품은 모든 가족의 조건을 검사한다. 원본 레시피/업무DB 갱신은 없다.
+
+**API-ADAPT-PRODUCT-20261209-02 · 제품 형태 변경의 분량 출처** — 상위 API-ADAPT-PRODUCT-20261209-01, FR-029-SUB-12~14. 선택한 제품 참조가 있고 기존 재료명과 최종 식품명이 달라지면 같은 식자재ID·같은 g이더라도 `quantity_basis=ai_adjustment`, `quantity_status=ai_proposed`로 표시한다. 원본 된장1g을 농축 미소 수프1g으로 작성한 값은 AI가 요리 간을 위해 제안한 수치다. 제조사 표준1봉15g+뜨거운물 약200ml의 원문 수치를 준수한 완성 수프나 원본에 게시된 제품량으로 표현하지 않는다. 영양은 실제 선택 제품의100g기준에 최종1g을 곱해 계산하고 제조사 사용법/출처를 별도 보존한다. 검수 전용 메모리 연결은 공용 DB 등록·운영 연결 완료를 뜻하지 않는다.
+
+
+## API-PURCHASE-01 · 구매 제안 조회 · 2026-12-10
+
+상위: FR-PURCHASE-01~03, SCR-PURCHASE-01. 작성: Codex, 사용자 인터뷰 반영. `GET /api/purchase-suggestions`를 기존 정수형 저장소와 LG_KINI v2 UUID/JSON 저장소에 연결한다. Bearer 세션 인증 후 서버가 가구를 결정한다. 쿼리 인자는 받지 않는다(400); 미인증은 401, 다른 가구 요청은 403이다. 외부 호출·쓰기·스키마 변경은 없다.
+
+**AI-PURCHASE-01 · 상위 API-PURCHASE-01:** 규칙 계산이며 LLM을 호출하지 않는다. LG_KINI는 현재 가구의 `kini_private.inventory_events`에서 KST 30일의 applied stock_out/cooking을 읽고 음수 delta만 센다. 각 줄의 inventory_item_id를 같은 가구 lot와 연결하여 식자재 ID를 확인한다. 식자재 ID가 명시되어 있으면 lot와 일치해야 한다. 한 이벤트의 같은 재료는 한 번만 집계한다. 전체 lot 중 원단위 잔량이 양수 또는 미확인이면 소진으로 보지 않는다. 공개 식자재 카탈로그의 ID·이름을 사용하며 이름 유사도로 합치지 않는다. 기존 저장소는 applied stock_out와 inventory_event_changes의 양수 출고량을 이벤트별로 집계한다. 횟수·최근 시각·ID 순 최대 20개다.
+
+**API-PURCHASE-02 · 상위 API-PURCHASE-01:** 응답은 policy_version, window_days(30), start_date/end_date(KST 날짜), items, automatic_ordering(false), notice다. items는 ingredient_id(기존 저장소 정수/LG_KINI 문자열), name, use_count(이벤트 수), last_used_at(KST ISO 시각), current_quantity_g(0), suggested_purchase_quantity_g(null), reason을 가진다. 빈 결과도 동일 형태의 items=[]이며 오류를 빈 정상 결과로 바꾸지 않는다. 프론트는 매 조회 전 이전 결과를 비우고 세션 변경 후 늦게 도착한 결과를 폐기한다. 업체·상품·결제 관련 필드는 없다. API의 use_count와 집계 기준은 유지하되 사용자 화면·reason·notice에는 ‘자주 사용한 재료’와 ‘사용’ 표현을 사용한다.

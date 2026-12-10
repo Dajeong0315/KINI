@@ -1,0 +1,550 @@
+{
+  "scope": "real_public_facts_with_unconfirmed_scenario_amounts",
+  "source_review_confirmed": true,
+  "adaptation_direction_confirmed": true,
+  "portion_product_confirmation": "not_yet_confirmed_by_user",
+  "source": {
+    "id": "reviewed-public:10000recipe:7080907",
+    "name": "새우볶음밥",
+    "release_id": null,
+    "version": "aa728aeda61950a6ef110e8e08fc256356316ebc4fed4cdc779616d5b1da8882",
+    "servings": 1.0,
+    "servings_status": "source_confirmed",
+    "cook_time_minutes": 15,
+    "cook_time_status": "published",
+    "category": "밥",
+    "_preparation_pending": true,
+    "_reviewed_source_url": "https://www.10000recipe.com/recipe/7080907",
+    "ingredients": [
+      {
+        "ingredient_id": "ingredient:cooked-rice",
+        "name": "밥",
+        "quantity_g": 130,
+        "mapping_status": "review_proposal",
+        "quantity_status": "published_grams",
+        "quantity_basis": "원문 g"
+      },
+      {
+        "ingredient_id": "ingredient:cocktail-shrimp",
+        "name": "칵테일새우",
+        "quantity_g": 50,
+        "mapping_status": "review_proposal",
+        "quantity_status": "published_grams",
+        "quantity_basis": "원문 g; 실제 종/형태 식품 선택은 미확정"
+      },
+      {
+        "ingredient_id": "ingredient:korean-summer-squash",
+        "name": "애호박",
+        "quantity_g": 65,
+        "mapping_status": "review_proposal",
+        "quantity_status": "published_grams",
+        "quantity_basis": "원문 g"
+      },
+      {
+        "ingredient_id": "ingredient:onion",
+        "name": "양파",
+        "quantity_g": 40,
+        "mapping_status": "review_proposal",
+        "quantity_status": "published_grams",
+        "quantity_basis": "원문 g"
+      },
+      {
+        "ingredient_id": "ingredient:large-green-onion",
+        "name": "대파",
+        "quantity_g": 25,
+        "mapping_status": "review_proposal",
+        "quantity_status": "published_grams",
+        "quantity_basis": "원문 g"
+      },
+      {
+        "ingredient_id": "ingredient:oyster-sauce",
+        "name": "굴 소스",
+        "quantity_g": 14.4,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "참고 환산 초안: 원문 하한0.8큰술×DB참고18g. 실제 제품/숟가락 중량 확인 필요"
+      },
+      {
+        "ingredient_id": "ingredient:salt",
+        "name": "소금",
+        "quantity_g": 0.3,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "검토용 계량 초안0.3g. 원문1~2꼬집의 검증된 환산값이 아님"
+      },
+      {
+        "ingredient_id": "ingredient:cooking-oil",
+        "name": "식용유",
+        "quantity_g": 27.2,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "참고 환산 초안: 표준큰술2×옥수수기름13.6g. 실제 기름 종류/달걀후라이 추가량 확인 필요"
+      },
+      {
+        "ingredient_id": "ingredient:egg",
+        "name": "달걀",
+        "quantity_g": 50,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "껍질 제외 생달걀50g 검토 초안. 원문의 후라이1개와 같은 중량이라는 확정 아님"
+      },
+      {
+        "ingredient_id": "ingredient:sesame-seed",
+        "name": "참깨",
+        "quantity_g": 1,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "검토용 계량 초안1g. 원문 솔솔의 검증된 환산값이 아님; 볶은 흰깨 가정"
+      }
+    ],
+    "steps": [
+      "대파와 기름으로 향을 내고 채소를 볶습니다.",
+      "새우를 넣고 익힙니다.",
+      "밥과 양념을 넣고 고르게 볶습니다.",
+      "따로 익힌 달걀과 참깨를 곁들입니다."
+    ],
+    "_published_document_sha256": "f4797a0bfdfc1d07527bf9c92261b8c8b2305a77997fa35a5b542cdbd134eed7",
+    "_reviewed_public_reference": {
+      "source": "reviewed_public_recipe",
+      "id": "reviewed-public:10000recipe:7080907",
+      "release_id": null,
+      "version": "aa728aeda61950a6ef110e8e08fc256356316ebc4fed4cdc779616d5b1da8882"
+    },
+    "ingredients_text": "밥 칵테일새우 애호박 양파 대파 굴 소스 소금 식용유 달걀 참깨",
+    "nutrition": {
+      "energy_kcal": 622.2080000000001,
+      "protein_g": 22.83036,
+      "carbohydrate_g": 54.782669999999996,
+      "fat_g": 32.865579999999994,
+      "sodium_mg": 910.723
+    },
+    "nutrition_basis": {
+      "amount": 1.0,
+      "unit": "serving"
+    },
+    "nutrition_status": "unconfirmed_reference_scenario"
+  },
+  "variant": {
+    "id": "adaptation-draft:shrimp-rice-to-squid",
+    "name": "오징어볶음밥",
+    "release_id": null,
+    "version": "b933a8bab9efe90c1cda5b434785d2030be2a8ddf68615d5d9789b3a383fbac1",
+    "servings": 1.0,
+    "servings_status": "source_confirmed",
+    "cook_time_minutes": 15,
+    "cook_time_status": "published",
+    "category": "밥",
+    "_preparation_pending": true,
+    "_reviewed_source_url": "https://www.10000recipe.com/recipe/6832091",
+    "ingredients": [
+      {
+        "ingredient_id": "ingredient:cooked-rice",
+        "name": "밥",
+        "quantity_g": 130,
+        "mapping_status": "review_proposal",
+        "quantity_status": "published_grams",
+        "quantity_basis": "원문 g"
+      },
+      {
+        "ingredient_id": "ingredient:squid",
+        "name": "오징어",
+        "quantity_g": 50,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "동일 중량 비교를 위한50g 검토 초안. 출처가 검증한1:1 대체 비율/영양 동등성이 아님"
+      },
+      {
+        "ingredient_id": "ingredient:korean-summer-squash",
+        "name": "애호박",
+        "quantity_g": 65,
+        "mapping_status": "review_proposal",
+        "quantity_status": "published_grams",
+        "quantity_basis": "원문 g"
+      },
+      {
+        "ingredient_id": "ingredient:onion",
+        "name": "양파",
+        "quantity_g": 40,
+        "mapping_status": "review_proposal",
+        "quantity_status": "published_grams",
+        "quantity_basis": "원문 g"
+      },
+      {
+        "ingredient_id": "ingredient:large-green-onion",
+        "name": "대파",
+        "quantity_g": 25,
+        "mapping_status": "review_proposal",
+        "quantity_status": "published_grams",
+        "quantity_basis": "원문 g"
+      },
+      {
+        "ingredient_id": "ingredient:oyster-sauce",
+        "name": "굴 소스",
+        "quantity_g": 14.4,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "참고 환산 초안: 원문 하한0.8큰술×DB참고18g. 실제 제품/숟가락 중량 확인 필요"
+      },
+      {
+        "ingredient_id": "ingredient:salt",
+        "name": "소금",
+        "quantity_g": 0.3,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "검토용 계량 초안0.3g. 원문1~2꼬집의 검증된 환산값이 아님"
+      },
+      {
+        "ingredient_id": "ingredient:cooking-oil",
+        "name": "식용유",
+        "quantity_g": 27.2,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "참고 환산 초안: 표준큰술2×옥수수기름13.6g. 실제 기름 종류/달걀후라이 추가량 확인 필요"
+      },
+      {
+        "ingredient_id": "ingredient:egg",
+        "name": "달걀",
+        "quantity_g": 50,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "껍질 제외 생달걀50g 검토 초안. 원문의 후라이1개와 같은 중량이라는 확정 아님"
+      },
+      {
+        "ingredient_id": "ingredient:sesame-seed",
+        "name": "참깨",
+        "quantity_g": 1,
+        "mapping_status": "review_proposal",
+        "quantity_status": "unconfirmed_proposal",
+        "quantity_basis": "검토용 계량 초안1g. 원문 솔솔의 검증된 환산값이 아님; 볶은 흰깨 가정"
+      }
+    ],
+    "steps": [
+      "손질한 오징어를 먹기 좋은 크기로 썹니다.",
+      "대파와 기름으로 향을 내고 양파·애호박을 볶습니다.",
+      "오징어를 넣어 익힌 뒤 밥과 굴소스를 넣고 고르게 볶습니다.",
+      "계량한 소금·참깨와 따로 익힌 달걀을 곁들입니다."
+    ],
+    "_published_document_sha256": "f4797a0bfdfc1d07527bf9c92261b8c8b2305a77997fa35a5b542cdbd134eed7",
+    "_reviewed_public_reference": {
+      "source": "recipe_adaptation_draft",
+      "id": "adaptation-draft:shrimp-rice-to-squid",
+      "release_id": null,
+      "version": "b933a8bab9efe90c1cda5b434785d2030be2a8ddf68615d5d9789b3a383fbac1"
+    },
+    "ingredients_text": "밥 오징어 애호박 양파 대파 굴 소스 소금 식용유 달걀 참깨",
+    "_adaptation_draft": true,
+    "nutrition": {
+      "energy_kcal": 618.7080000000001,
+      "protein_g": 21.325360000000003,
+      "carbohydrate_g": 54.67267,
+      "fat_g": 33.22058,
+      "sodium_mg": 940.723
+    },
+    "nutrition_basis": {
+      "amount": 1.0,
+      "unit": "serving"
+    },
+    "nutrition_status": "unconfirmed_reference_scenario"
+  },
+  "catalog": {
+    "ingredient:cooked-rice": {
+      "id": "ingredient:cooked-rice",
+      "name": "밥",
+      "category": "곡류가공품",
+      "nutrition": {
+        "상태": "기존 자료로 보완",
+        "당류_g": 0.01,
+        "지방_g": 0.38,
+        "기준량": 100,
+        "단백질_g": 2.61,
+        "열량_kcal": 152,
+        "기준단위": "g",
+        "기준형태": "멥쌀, 백미, 밥",
+        "나트륨_mg": 1,
+        "식이섬유_g": null,
+        "탄수화물_g": 32.86
+      },
+      "details": {}
+    },
+    "ingredient:cocktail-shrimp": {
+      "id": "ingredient:cocktail-shrimp",
+      "name": "칵테일새우",
+      "category": "어패류 및 기타 수산물",
+      "nutrition": {
+        "상태": "레시피 재료명 확인 · 대표 영양값 미확인",
+        "식이섬유_g": null
+      },
+      "details": {}
+    },
+    "ingredient:squid": {
+      "id": "ingredient:squid",
+      "name": "오징어",
+      "category": "어패류 및 기타 수산물",
+      "nutrition": {
+        "상태": "기존 영양값",
+        "당류_g": 0,
+        "지방_g": 1.44,
+        "기준량": 100,
+        "단백질_g": 18.84,
+        "열량_kcal": 94,
+        "기준단위": "g",
+        "기준형태": "오징어, 생것",
+        "나트륨_mg": 199,
+        "식이섬유_g": null,
+        "탄수화물_g": 0.16
+      },
+      "details": {}
+    },
+    "ingredient:egg": {
+      "id": "ingredient:egg",
+      "name": "달걀",
+      "category": "난류",
+      "nutrition": {
+        "상태": "기존 영양값",
+        "당류_g": 0.22,
+        "지방_g": 8.51,
+        "기준량": 100,
+        "단백질_g": 12.86,
+        "열량_kcal": 140,
+        "기준단위": "g",
+        "기준형태": "달걀, 생것",
+        "나트륨_mg": 137,
+        "식이섬유_g": 0.0,
+        "탄수화물_g": 1.07
+      },
+      "details": {}
+    },
+    "ingredient:large-green-onion": {
+      "id": "ingredient:large-green-onion",
+      "name": "대파",
+      "category": "채소류",
+      "nutrition": {
+        "상태": "기존 영양값",
+        "당류_g": 2.63,
+        "지방_g": 0.15,
+        "기준량": 100,
+        "단백질_g": 1.78,
+        "열량_kcal": 23,
+        "기준단위": "g",
+        "기준형태": "파, 대파, 생것",
+        "나트륨_mg": 0,
+        "식이섬유_g": 1.6,
+        "탄수화물_g": 4.8
+      },
+      "details": {}
+    },
+    "ingredient:onion": {
+      "id": "ingredient:onion",
+      "name": "양파",
+      "category": "채소류",
+      "nutrition": {
+        "상태": "기존 영양값",
+        "당류_g": 4.71,
+        "지방_g": 0.17,
+        "기준량": 100,
+        "단백질_g": 0.96,
+        "열량_kcal": 29,
+        "기준단위": "g",
+        "기준형태": "양파, 생것",
+        "나트륨_mg": 2,
+        "식이섬유_g": 1.6,
+        "탄수화물_g": 6.52
+      },
+      "details": {}
+    },
+    "ingredient:korean-summer-squash": {
+      "id": "ingredient:korean-summer-squash",
+      "name": "애호박",
+      "category": "채소류",
+      "nutrition": {
+        "상태": "기존 영양값",
+        "당류_g": 2.43,
+        "지방_g": 0.09,
+        "기준량": 100,
+        "단백질_g": 1.07,
+        "열량_kcal": 22,
+        "기준단위": "g",
+        "기준형태": "호박, 애호박, 생것",
+        "나트륨_mg": 0,
+        "식이섬유_g": 2.2,
+        "탄수화물_g": 5.14
+      },
+      "details": {}
+    },
+    "ingredient:cooking-oil": {
+      "id": "ingredient:cooking-oil",
+      "name": "식용유",
+      "category": "유지류",
+      "nutrition": {
+        "상태": "확인 필요",
+        "누락이유": "기름 종류와 중량·부피 기준 확인 필요",
+        "식이섬유_g": null
+      },
+      "details": {}
+    },
+    "ingredient:oyster-sauce": {
+      "id": "ingredient:oyster-sauce",
+      "name": "굴 소스",
+      "category": "가공식품류",
+      "nutrition": {
+        "상태": "기존 자료로 보완",
+        "당류_g": 20.64,
+        "지방_g": 0.05,
+        "기준량": 100,
+        "단백질_g": 2.07,
+        "열량_kcal": 117,
+        "기준단위": "g",
+        "기준형태": "굴 소스",
+        "나트륨_mg": 4608,
+        "식이섬유_g": null,
+        "탄수화물_g": 27.14
+      },
+      "details": {}
+    },
+    "ingredient:salt": {
+      "id": "ingredient:salt",
+      "name": "소금",
+      "category": "조미식품",
+      "nutrition": {
+        "상태": "형태별 참고 범위",
+        "참고범위": {
+          "기준량": 100,
+          "종류수": 2,
+          "최대_kcal": 20,
+          "최소_kcal": 2,
+          "기준단위": "g"
+        },
+        "식이섬유_g": null
+      },
+      "details": {}
+    },
+    "ingredient:sesame-seed": {
+      "id": "ingredient:sesame-seed",
+      "name": "참깨",
+      "category": "견과 및 종실류",
+      "nutrition": {
+        "상태": "형태별 참고 범위",
+        "참고범위": {
+          "기준량": 100,
+          "종류수": 4,
+          "최대_kcal": 557,
+          "최소_kcal": 539,
+          "기준단위": "g"
+        },
+        "식이섬유_g": null
+      },
+      "details": {}
+    },
+    "ingredient:chamkkae-huinkkae-stir-fried": {
+      "id": "ingredient:chamkkae-huinkkae-stir-fried",
+      "name": "참깨, 흰깨, 볶은것",
+      "category": "견과 및 종실류",
+      "nutrition": {
+        "상태": "공식 원재료성식품 표준데이터",
+        "당류_g": 0.0,
+        "지방_g": 45.11,
+        "기준량": 100,
+        "단백질_g": 25.96,
+        "열량_kcal": 557.0,
+        "기준단위": "g",
+        "기준형태": "참깨, 흰깨, 볶은것",
+        "나트륨_mg": 2.0,
+        "식이섬유_g": 14.1,
+        "탄수화물_g": 21.83
+      },
+      "details": {
+        "source": "mfds_raw_nutrition",
+        "release_id": "7c97e7c6-248c-4db0-9aae-f7598a4e4b38",
+        "external_id": "R105-026020058-0000"
+      }
+    },
+    "ingredient:oksusugireum": {
+      "id": "ingredient:oksusugireum",
+      "name": "옥수수기름",
+      "category": "유지류",
+      "nutrition": {
+        "상태": "공식 원재료성식품 표준데이터",
+        "당류_g": 0.0,
+        "지방_g": 99.74,
+        "기준량": 100,
+        "단백질_g": 0.0,
+        "열량_kcal": 919.0,
+        "기준단위": "g",
+        "기준형태": "옥수수기름",
+        "나트륨_mg": 25.0,
+        "식이섬유_g": 0.0,
+        "탄수화물_g": 0.17
+      },
+      "details": {
+        "source": "mfds_raw_nutrition",
+        "release_id": "7c97e7c6-248c-4db0-9aae-f7598a4e4b38",
+        "external_id": "R114-016000000-0000"
+      }
+    },
+    "ingredient:salt-sea-salt-ganeunsogeum": {
+      "id": "ingredient:salt-sea-salt-ganeunsogeum",
+      "name": "소금, 천일염, 가는소금",
+      "category": "조미료류",
+      "nutrition": {
+        "상태": "공식 원재료성식품 표준데이터",
+        "당류_g": 0.0,
+        "지방_g": 0.0,
+        "기준량": 100,
+        "단백질_g": 0.06,
+        "열량_kcal": 24.0,
+        "기준단위": "g",
+        "기준형태": "소금, 천일염, 가는소금",
+        "나트륨_mg": 33417.0,
+        "식이섬유_g": 2.1,
+        "탄수화물_g": 5.99
+      },
+      "details": {
+        "source": "mfds_raw_nutrition",
+        "release_id": "7c97e7c6-248c-4db0-9aae-f7598a4e4b38",
+        "external_id": "R318-020035800-0000"
+      }
+    },
+    "ingredient:shrimp-group-huindarisaeu-farmed-flesh-raw-representative-average": {
+      "id": "ingredient:shrimp-group-huindarisaeu-farmed-flesh-raw-representative-average",
+      "name": "새우류, 흰다리새우, 양식,육, 생것, 대표, 평균",
+      "category": "어패류 및 기타 수산물",
+      "nutrition": {
+        "energy_kcal": 101.0,
+        "protein_g": 21.85,
+        "carbohydrate_g": 0.38,
+        "fat_g": 0.73,
+        "sodium_mg": 139.0,
+        "sugar_g": null,
+        "fiber_g": null,
+        "basis_amount": 100,
+        "basis_unit": "g"
+      },
+      "details": {
+        "source": "mfds_raw_nutrition",
+        "release_id": "7c97e7c6-248c-4db0-9aae-f7598a4e4b38",
+        "external_id": "R211-717417401-0000"
+      }
+    }
+  },
+  "food_choice_ids": {
+    "ingredient:cocktail-shrimp": "ingredient:shrimp-group-huindarisaeu-farmed-flesh-raw-representative-average",
+    "ingredient:cooking-oil": "ingredient:oksusugireum",
+    "ingredient:salt": "ingredient:salt-sea-salt-ganeunsogeum",
+    "ingredient:sesame-seed": "ingredient:chamkkae-huinkkae-stir-fried"
+  },
+  "sources": [
+    {
+      "url": "https://www.10000recipe.com/recipe/6832091",
+      "title": "오징어볶음밥",
+      "snippet": "오징어볶음밥. 오징어(몸통), 당근, 애호박, 양파, 대파, 밥."
+    }
+  ],
+  "nutrition_delta": {
+    "energy_kcal": -3.5,
+    "protein_g": -1.5049999999999955,
+    "carbohydrate_g": -0.10999999999999943,
+    "fat_g": 0.355000000000004,
+    "sodium_mg": 30.0
+  },
+  "nutrition_note": "동일50g·선택한 식품·미확정 양념량을 가정한 시나리오. 실제 최종 영양/동등성 아님."
+}

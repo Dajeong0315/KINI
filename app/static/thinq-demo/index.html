@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>LG ThinQ · KINI 시연</title>
+  <link rel="stylesheet" href="/static/thinq-demo/demo.css">
+  <link rel="preload" as="image" href="/static/thinq-demo/home.jpg">
+  <link rel="preload" as="image" href="/static/thinq-demo/menu-top.jpg">
+  <link rel="preload" as="image" href="/static/thinq-demo/menu-middle.jpg">
+  <link rel="preload" as="image" href="/static/thinq-demo/menu-bottom.jpg">
+</head>
+<body>
+  <main class="phone" aria-label="LG ThinQ 시연">
+    <section class="screen home" id="home" aria-label="홈">
+      <header class="capture header">
+        <h1 class="home-name">wonjoon 홈</h1>
+      </header>
+      <div class="scroll" role="region" aria-label="홈 화면" tabindex="0">
+        <div class="capture home-content" aria-hidden="true"></div>
+      </div>
+      <nav class="capture bottom-bar" aria-label="탭">
+        <a class="tab home-tab" href="#home" aria-label="홈" aria-current="page"></a>
+        <a class="tab menu-tab" href="#menu" aria-label="메뉴"></a>
+      </nav>
+    </section>
+
+    <section class="screen menu" id="menu" aria-label="메뉴">
+      <header class="capture header" aria-hidden="true"></header>
+      <div class="scroll" role="region" aria-label="메뉴 목록" tabindex="0">
+        <div class="menu-content">
+          <div class="capture menu-top" aria-hidden="true"></div>
+          <div class="menu-apps">
+            <div class="capture menu-middle" aria-hidden="true"></div>
+            <a class="entry product-entry" href="/mobile?demo_login=1#home" aria-label="제품 및 앱 활용"></a>
+            <a class="entry recipe-entry" href="/mobile?demo_login=1#home" aria-label="ThinQ Recipe"></a>
+            <div class="menu-apps-extension">
+              <a class="kini-entry" href="/mobile?demo_login=1#home">
+                <img src="/static/images/kini-logo.png" alt="" width="1969" height="799">
+                <span>ThinQ KINI</span>
+              </a>
+            </div>
+          </div>
+          <div class="capture menu-middle-tail" aria-hidden="true"></div>
+          <div class="capture menu-bottom" aria-hidden="true"></div>
+        </div>
+      </div>
+      <nav class="capture bottom-bar" aria-label="탭">
+        <a class="tab home-tab" href="#home" aria-label="홈"></a>
+        <a class="tab menu-tab" href="#menu" aria-label="메뉴" aria-current="page"></a>
+      </nav>
+    </section>
+  </main>
+</body>
+</html>

@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from contextlib import contextmanager
+
+_idle_connection = threading.local()
 
 
 def _qmark_to_postgres(query: str) -> str:
@@ -33,8 +36,9 @@ def hybrid_row(cursor):
 class PostgresConnection:
     is_postgres = True
 
-    def __init__(self, connection):
+    def __init__(self, connection, *, release=None):
         self._connection = connection
+        self._release = release
         self._lg_scope = None
         self._lg_scope_pending = False
 
@@ -84,6 +88,21 @@ class PostgresConnection:
             self._lg_scope_pending = self._lg_scope is not None
 
     def close(self):
+        if self._release is not None:
+            connection, self._connection = self._connection, None
+            if connection is None:
+                return
+            try:
+                # Drop all transaction-local account/login scope, locks and
+                # uncommitted work BEFORE another request can lease this socket.
+                connection.rollback()
+            except Exception:
+                connection.close()
+                return
+            self._lg_scope = None
+            self._lg_scope_pending = False
+            self._release(connection)
+            return
         return self._connection.close()
 
     def __enter__(self):
@@ -149,11 +168,37 @@ def connect_postgres():
     timeout = int(os.getenv("KINI_DB_CONNECT_TIMEOUT", "5"))
     if not 1 <= timeout <= 60:
         raise RuntimeError("KINI_DB_CONNECT_TIMEOUT must be between 1 and 60 seconds")
-    # Session pooler/direct connections only. No public fallback or implicit DDL.
-    return PostgresConnection(psycopg.connect(
+    # A single idle connection per thread, only on explicitly opted-in runtimes.
+    # Persistent read children are single-threaded; sockets are never shared
+    # concurrently, and a NEW adapter carries each request's RLS identity.
+    reuse = os.getenv('KINI_DB_REUSE') == '1'
+    key = (os.getpid(), url, schema, timeout)
+    cached = getattr(_idle_connection, 'slot', None) if reuse else None
+    if reuse:
+        _idle_connection.slot = None
+    connection = None
+    if cached is not None:
+        previous_key, previous = cached
+        if previous_key == key and not previous.closed and not previous.broken:
+            connection = previous
+        else:
+            previous.close()
+    if connection is None:
+        connection = psycopg.connect(
         url, row_factory=hybrid_row, connect_timeout=timeout,
         options=f"-c search_path={schema},pg_catalog -c statement_timeout=15000",
-    ))
+        )
+    if not reuse:
+        return PostgresConnection(connection)
+    def release(raw):
+        if raw.closed or raw.broken:
+            raw.close()
+            return
+        old = getattr(_idle_connection, 'slot', None)
+        if old is not None:
+            old[1].close()
+        _idle_connection.slot = (key, raw)
+    return PostgresConnection(connection, release=release)
 
 
 @contextmanager

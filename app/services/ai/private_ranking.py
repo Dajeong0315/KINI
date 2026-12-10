@@ -76,6 +76,15 @@ class RankingPayload(StrictModel):
     weekly_nutrition_directions: list[Literal['protein_g:increase', 'fiber_g:increase', 'sodium_mg:decrease', 'sugar_g:decrease']] = Field(default_factory=list, max_length=4)
 
 
+# Public, constant field names only: no participant facts or request values.
+RANKING_INSPECTION_SCHEMA = {
+    'request_columns': [k for k in RankingPayload.model_fields if k not in {'participant_context','candidates'}],
+    'participant_columns': list(RankingParticipant.model_fields),
+    'candidate_columns': list(CandidateFacts.model_fields),
+    'nutrient_columns': list(NutrientFacts.model_fields),
+}
+
+
 class RankedItem(StrictModel):
     candidate_code: str
     reason_codes: list[Literal['time_fit', 'nutrient_support', 'inventory_use', 'preference_fit', 'variety']] = Field(min_length=1, max_length=5)
@@ -130,6 +139,57 @@ def profile_goal_codes(person):
     return goals
 
 
+def _inspection_number(value):
+    # JSON numbers keep their exact value; never round a fractional quantity.
+    return int(value) if type(value) is float and value.is_integer() else value
+
+
+def valid_inspection_frame(frame):
+    """Revalidate the lossless wire frame before local inference, not a clearance.
+
+    Unknown fields must not be ignored by an LLM interpreting a tabular schema.
+    All valid frames still require the unchanged local model's fresh approval.
+    """
+    try:
+        common = {'inspection_schema','shared_columns','shared_values','candidate_count',
+                  'candidate_columns','candidate_rows'}
+        header = {'request_values','participant_rows'}
+        if set(frame) not in (common | header, common | {'schema_version'}): return False
+        if frame['inspection_schema'] != RANKING_INSPECTION_SCHEMA: return False
+        columns = RANKING_INSPECTION_SCHEMA['candidate_columns']
+        shared, varying = frame['shared_columns'], frame['candidate_columns']
+        if not isinstance(shared,list) or not isinstance(varying,list): return False
+        if any(type(i) is not int for i in shared + varying): return False
+        if sorted(shared + varying) != list(range(len(columns))): return False
+        if len(shared) != len(frame['shared_values']): return False
+        count, rows = frame['candidate_count'], frame['candidate_rows']
+        if type(count) is not int or not 1 <= count <= 4 or len(rows) != count: return False
+        candidates = []
+        for row in rows:
+            if not isinstance(row,list) or len(row) != len(varying): return False
+            candidate = {**dict(zip((columns[i] for i in shared),frame['shared_values'],strict=True)),
+                         **dict(zip((columns[i] for i in varying),row,strict=True))}
+            facts = candidate['nutrition_per_serving']
+            if not isinstance(facts,list) or len(facts) != len(NutrientFacts.model_fields): return False
+            candidate['nutrition_per_serving'] = dict(zip(NutrientFacts.model_fields,facts,strict=True))
+            candidates.append(CandidateFacts.model_validate(candidate).model_dump())
+        if 'schema_version' in frame:
+            return frame['schema_version'] == 'private-ranking-v1'
+        request = dict(zip(RANKING_INSPECTION_SCHEMA['request_columns'],frame['request_values'],strict=True))
+        people = [dict(zip(RANKING_INSPECTION_SCHEMA['participant_columns'],row,strict=True))
+                  for row in frame['participant_rows']]
+        payload = RankingPayload.model_validate({**request,'participant_context':people,'candidates':candidates}).model_dump()
+        if payload['schema_version'] != 'private-ranking-v1': return False
+        if set(payload['goal_codes']) - GOALS or _contains_forbidden(payload): return False
+        for person in payload['participant_context']:
+            if set(person['goal_codes']) - GOALS: return False
+            if person['age_band_start'] is not None and person['age_band_start'] % 10: return False
+            if person['bmi_interval_start'] is not None and person['bmi_interval_start'] % 5: return False
+        return True
+    except (KeyError,TypeError,ValueError):
+        return False
+
+
 def prepare_payload(request, result, inspector):
     if _unsafe_source_field(request):
         raise ValueError('private_source_rejected')
@@ -174,17 +234,38 @@ def prepare_payload(request, result, inspector):
     # Lossless tabular encoding for the local inspector: every field name and
     # value is inspected, without repeating the same twelve keys for every row.
     # The external payload stays unchanged and strictly validated above.
-    inspection = {k: deepcopy(v) for k,v in payload.items() if k != 'candidates'}
-    columns = [k for k in CandidateFacts.model_fields if k != 'nutrition_per_serving']
+    inspection = {
+        'request_values': [deepcopy(payload[k]) for k in RANKING_INSPECTION_SCHEMA['request_columns']],
+        'participant_rows': [[_inspection_number(person[k]) for k in RANKING_INSPECTION_SCHEMA['participant_columns']]
+                             for person in payload['participant_context']],
+    }
+    columns = list(CandidateFacts.model_fields)
     nutrient_columns = list(NutrientFacts.model_fields)
-    frames = [inspection]
-    for offset in range(0, len(payload['candidates']), 2):
-        frames.append({'schema_version': payload['schema_version'],
-            'candidate_columns': [*columns, *('nutrition_per_serving.' + k for k in nutrient_columns)],
-            'candidate_rows': [[*(candidate[k] for k in columns),
-                *(candidate['nutrition_per_serving'][k] for k in nutrient_columns)]
-                for candidate in payload['candidates'][offset:offset+2]]})
+    frames = []
+    for offset in range(0, len(payload['candidates']), 4):
+        # The normal four-candidate request fits in one complete frame. Do not
+        # pay for a separate model generation for its header and each pair.
+        # Larger pools remain bounded; the inspector still rejects truncation.
+        batch = payload['candidates'][offset:offset+4]
+        # Common facts are still inspected, once with their full field names.
+        # Factoring them out preserves every row while avoiding repeated tokens.
+        shared = {k: _inspection_number(deepcopy(batch[0][k])) for k in columns
+                  if len(batch) > 1 and k != 'nutrition_per_serving'
+                  and all(candidate[k] == batch[0][k] for candidate in batch)}
+        varying = [k for k in columns if k not in shared]
+        frames.append({'inspection_schema': deepcopy(RANKING_INSPECTION_SCHEMA),
+            **(inspection if offset == 0 else {'schema_version': payload['schema_version']}),
+            'shared_columns': [columns.index(k) for k in shared],
+            'shared_values': list(shared.values()),
+            'candidate_count': len(batch),
+            'candidate_columns': [columns.index(k) for k in varying],
+            'candidate_rows': [[([_inspection_number(candidate[k][n]) for n in nutrient_columns]
+                                if k == 'nutrition_per_serving' else _inspection_number(candidate[k])) for k in varying]
+                               for candidate in batch]})
     try:
+        if len(payload['participant_context']) >= 3 and getattr(inspector, 'requires_request_prime', True):
+            prime = getattr(inspector, 'prime', None)
+            if callable(prime): prime()
         for frame in frames:
             decision = inspector.inspect(deepcopy(frame))
             if type(decision) is not bool:

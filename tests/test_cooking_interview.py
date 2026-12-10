@@ -131,16 +131,81 @@ def seed_cooking(db, client, headers):
     return cooking.json
 
 
+def test_cooking_completion_opens_review_without_reading_ingredient_photos(http, db):
+    client, headers = http
+    cooking = seed_cooking(db, client, headers)
+    path = f"/api/cooking-sessions/{cooking['id']}/dialogue"
+    db.execute('ALTER TABLE public.ingredients ADD COLUMN image_bytes BLOB')
+    db.execute('UPDATE public.ingredients SET image_bytes=?', (b'ingredient photo',))
+    db.connection.commit()
+    started = client.post(path, headers=headers, json={
+        'request_id': 'start', 'purpose': 'change_tracking', 'action': 'start',
+    })
+    assert started.status_code == 200
+    state = started.json['state']
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        completed = client.post(path, headers=headers, json={
+            'request_id': 'complete', 'purpose': 'change_tracking', 'action': 'complete', 'state': state,
+        })
+    finally:
+        db.connection.set_trace_callback(None)
+    assert completed.status_code == 200
+    assert [query for query in queries if 'FROM public.ingredients' in query] == [
+        "SELECT name FROM public.ingredients WHERE id='ingredient:bean'",
+        'SELECT id,name FROM public.ingredients ORDER BY id',
+    ]
+    assert completed.json['state']['capture']['phase'] == 'review'
+    assert completed.json['state']['capture']['participant_ids'] == [PERSON]
+    assert completed.json['state']['context_version'] == state['context_version']
+    assert completed.json['effect'] == 'review_usage'
+    assert completed.json['persisted'] is False
+
+
 def test_profile_amount_validation_and_preservation(http,db):
     client,headers=http
     before=dict(db.execute('SELECT * FROM kini_private.members WHERE id=?',(PERSON,)).fetchone())
     path=f'/api/households/{ACCOUNT}/members/{PERSON}'
-    for invalid in [0,-1,11,True,'1']:
+    for invalid in [0,-1,11,True,'1',float('nan'),float('inf')]:
         assert client.patch(path,headers=headers,json={'habitual_servings':invalid}).status_code==400
     r=client.patch(path,headers=headers,json={'habitual_servings':2})
     assert r.status_code==200 and r.json['habitual_servings']==2
     after=dict(db.execute('SELECT * FROM kini_private.members WHERE id=?',(PERSON,)).fetchone())
     assert {k:v for k,v in before.items() if k not in {'profile','updated_at'}}=={k:v for k,v in after.items() if k not in {'profile','updated_at'}}
+
+
+@pytest.mark.parametrize('supplied', [{}, {'habitual_servings':None}, {'habitual_servings':.5}, {'habitual_servings':1.5}])
+def test_new_member_servings_default_and_custom_value_persist(http,db,supplied):
+    client,headers=http
+    response=client.post(f'/api/households/{ACCOUNT}/members',headers=headers,
+        json={'name':'합성 구성원','age':30,**supplied})
+    expected=supplied.get('habitual_servings') or 1
+    assert response.status_code==201 and response.json['habitual_servings']==expected
+    stored=json.loads(db.execute('SELECT profile FROM kini_private.members WHERE id=?',(response.json['id'],)).fetchone()[0])
+    assert stored['habitual_servings']==expected
+
+
+def test_servings_edit_reload_preserve_and_reset(http,db):
+    client,headers=http
+    path=f'/api/households/{ACCOUNT}/members/{PERSON}'
+    assert client.patch(path,headers=headers,json={'habitual_servings':.5}).json['habitual_servings']==.5
+    assert Repository(db,ACCOUNT).members([PERSON])[0]['habitual_servings']==.5
+    assert client.patch(path,headers=headers,json={'name':'변경한 호칭'}).json['habitual_servings']==.5
+    assert client.patch(path,headers=headers,json={'habitual_servings':None}).json['habitual_servings']==1
+    assert json.loads(db.execute('SELECT profile FROM kini_private.members WHERE id=?',(PERSON,)).fetchone()[0])['habitual_servings']==1
+
+
+@pytest.mark.parametrize('physical',[{}, {'habitual_servings':None}])
+def test_unconfigured_servings_read_default_without_write_and_persist_on_save(http,db,physical):
+    client,headers=http
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',(json.dumps(physical),PERSON))
+    before=db.connection.total_changes
+    assert Repository(db,ACCOUNT).members([PERSON])[0]['habitual_servings']==1
+    assert db.connection.total_changes==before
+    response=client.patch(f'/api/households/{ACCOUNT}/members/{PERSON}',headers=headers,json={'name':'합성 호칭'})
+    assert response.status_code==200 and response.json['habitual_servings']==1
+    assert json.loads(db.execute('SELECT profile FROM kini_private.members WHERE id=?',(PERSON,)).fetchone()[0])['habitual_servings']==1
 
 
 def test_save_review_then_eat_once_unknown_amount_and_other_household(http,db,monkeypatch):
@@ -175,9 +240,28 @@ def test_save_review_then_eat_once_unknown_amount_and_other_household(http,db,mo
     assert client.get(path,headers=headers).status_code==403
 
 
-def test_missing_profile_quantity_blocks_estimation_not_default_equal_shares(http,db):
+@pytest.mark.parametrize('physical',[{}, {'habitual_servings':None}])
+def test_missing_profile_quantity_uses_one_serving_weight(http,db,physical):
     client,headers=http;cooking=seed_cooking(db,client,headers)
-    db.execute("UPDATE kini_private.members SET profile='{}' WHERE id=?",(PERSON,))
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',(json.dumps(physical),PERSON))
+    repo=Repository(db,ACCOUNT)
+    review=materialize(repo,cooking,Capture(phase='review',participant_ids=[PERSON]))
+    assert review['portions'][0]['weight']==1
+    assert review['portions'][0]['servings']==cooking['planned_servings']
+
+
+@pytest.mark.parametrize('invalid',[0,-1,11,True,'1'])
+def test_invalid_stored_profile_quantity_still_blocks_estimation(http,db,invalid):
+    client,headers=http;cooking=seed_cooking(db,client,headers)
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',(json.dumps({'habitual_servings':invalid}),PERSON))
+    repo=Repository(db,ACCOUNT)
+    with pytest.raises(ValueError,match='평소 식사량'):
+        materialize(repo,cooking,Capture(phase='review',participant_ids=[PERSON]))
+
+
+def test_invalid_profile_quantity_requires_confirmation_and_refresh(http,db):
+    client,headers=http;cooking=seed_cooking(db,client,headers)
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',(json.dumps({'habitual_servings':0}),PERSON))
     path = f"/api/cooking-sessions/{cooking['id']}"
     dialogue = {'purpose': 'change_tracking'}
     state = client.post(path + '/dialogue', headers=headers,
@@ -227,6 +311,78 @@ def test_weighted_portions_leftover_and_personal_exclusion(db):
     assert result['portions'][0]['nutrition']['energy_kcal']==0
     assert result['portions'][1]['nutrition']['energy_kcal']==100
     assert result['usage'][0]['quantity_g']==200
+
+
+def test_published_nutrition_uses_deltas_for_changed_ingredients(http, db):
+    client, headers = http
+    salt = 'ingredient:salt'
+    db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)', (salt, '소금', 'seasoning', json.dumps({
+        '기준량': 100, '기준단위': 'g', '열량_kcal': 0, '단백질_g': 0, '나트륨_mg': 40000,
+    }), '{}', 'ambient'))
+    db.execute('UPDATE public.recipes SET ingredients=?', (json.dumps([
+        {'식자재ID': 'ingredient:bean', '이름': '콩', '중량_g': 200},
+        {'식자재ID': salt, '이름': '소금', '원문': '소금 약간'},
+    ]),))
+    draft = seed_cooking(db, client, headers)
+    repo = Repository(db, ACCOUNT)
+    capture = Capture(phase='review', participant_ids=[PERSON], leftover_ratio=.5, leftover_declared=True)
+    capture.changes = [Change(ingredient_id=salt, operation='add', quantity=.5, unit='g')]
+    added = materialize(repo, draft, capture)['portions'][0]
+    assert added['nutrition_source'] == 'published_recipe_adjusted'
+    assert added['nutrition']['energy_kcal'] == 100 and added['nutrition']['sodium_mg'] == 125
+    assert added['nutrition']['protein_g'] == 10 and added['nutrition']['fat_g'] is None
+    assert next(line for line in added['ingredients'] if line['ingredient_id'] == salt)['quantity_g'] is None
+
+    capture.changes = [Change(ingredient_id='ingredient:bean', operation='set', quantity=80, unit='g')]
+    changed = materialize(repo, draft, capture)['portions'][0]
+    assert changed['nutrition']['energy_kcal'] == 90 and changed['nutrition']['sodium_mg'] == 25
+
+    capture.changes = [Change(ingredient_id=salt, operation='exclude')]
+    excluded = materialize(repo, draft, capture)['portions'][0]
+    assert excluded['nutrition']['energy_kcal'] == 100 and excluded['nutrition']['sodium_mg'] is None
+
+
+@pytest.mark.parametrize('changes_recorded, saved_weight, expected', [(False, 100, 100), (True, 100, None), (False, 80, None)])
+def test_legacy_meal_fills_only_pending_unmodified_recipe_values(http, db, changes_recorded, saved_weight, expected):
+    from app.services.lg_kini_cooking_review import KEY
+    from app.services.lg_kini_repository import meal_snapshot
+
+    client, headers = http
+    draft = seed_cooking(db, client, headers)
+    original_lines = draft['ingredients']
+    saved_lines = deepcopy(original_lines)
+    saved_lines[0][KEY] = {'changes': [{}] if changes_recorded else []}
+    db.execute("UPDATE kini_private.cooking_sessions SET status='completed',ingredients=? WHERE id=?",
+               (json.dumps(saved_lines), draft['id']))
+    item = meal_snapshot(str(uuid4()), draft['menu_name'], .5, 'servings', {'fat_g': 1.5},
+                         recipe_ref=draft['recipe_ref'], basis={'source': 'previous_calculation'})
+    migrated = [{**original_lines[0], 'ingredient_id': 'ingredient:renamed-bean', 'quantity_g': saved_weight}]
+    item.update(cooking_session_id=draft['id'], ingredients=migrated,
+                estimate={'ratio': 1, 'leftover_ratio': .5, 'policy_version': 'cooking-profile-estimate-v1'})
+    record_id = str(uuid4())
+    stored = json.dumps([item])
+    db.execute('''INSERT INTO kini_private.meals(id,account_id,member_id,meal_date,meal_slot,status,items)
+        VALUES (?,?,?,'2026-12-08','dinner','confirmed',?)''', (record_id, ACCOUNT, PERSON, stored))
+    db.execute("UPDATE public.recipes SET nutrition='{}'")
+    reply = client.get('/api/meal-records/' + record_id, headers=headers)
+    assert reply.status_code == 200
+    totals = reply.json['nutrition_totals']
+    assert totals['energy_kcal'] == expected
+    assert totals['fat_g'] == 1.5
+    assert reply.json['items'][0]['estimate'].get('nutrition_source') == (
+        None if expected is None else 'published_recipe_fallback')
+    assert db.execute('SELECT items FROM kini_private.meals WHERE id=?', (record_id,)).fetchone()[0] == stored
+    from datetime import date
+    from app.services.lg_kini_nutrition_recalc import recalculate
+    repo = Repository(db, ACCOUNT)
+    result = recalculate(repo, date(2026,12,8), date(2026,12,8))
+    assert result['candidate_records'] == (1 if expected is not None else 0)
+    assert db.execute('SELECT items FROM kini_private.meals WHERE id=?', (record_id,)).fetchone()[0] == stored
+    recalculate(repo, date(2026,12,8), date(2026,12,8), apply=True)
+    saved = repo.meals('2026-12-08','2026-12-08')[0]
+    assert saved['revision'] == (2 if expected is not None else 1)
+    assert saved['items'][0]['nutrition']['fat_g']['amount'] == 1.5
+    assert recalculate(repo,date(2026,12,8),date(2026,12,8),apply=True)['candidate_records'] == 0
 
 
 @pytest.mark.parametrize('text',['설탕 넣자','설탕 더 넣어','설탕 넣으면 어때?','요리 끝났어?'])
@@ -331,3 +487,23 @@ def test_decimal_inventory_balance_matches_postgres_json_constraint(http,db,monk
     events,pending=deduct_known_usage(Repository(db,ACCOUNT),cooking['id'],
         {'usage':[{'ingredient_id':'ingredient:bean','quantity_g':.1}]},str(uuid4()))
     assert events==[event] and not pending
+
+
+@pytest.mark.parametrize('expiry,balance', [('2000-01-01', 100), (None, 0), (None, -1)])
+def test_auto_deduction_never_uses_expired_or_nonpositive_stock(http, db, monkeypatch, expiry, balance):
+    from app.services.lg_kini_cooking_review import deduct_known_usage
+    client, headers = http
+    cooking = seed_cooking(db, client, headers)
+    db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit,expires_on) '
+               'VALUES (?,?,?,?,?,?,?)', (str(uuid4()), ACCOUNT, 'ingredient:bean', '콩', balance, 'g', expiry))
+    original = db.execute
+    def execute(sql, params=()):
+        if 'pg_advisory_xact_lock' in sql:
+            return original('SELECT 1')
+        if 'apply_inventory_event' in sql:
+            raise AssertionError('unusable stock must remain unchanged')
+        return original(sql, params)
+    monkeypatch.setattr(db, 'execute', execute)
+    events, pending = deduct_known_usage(Repository(db, ACCOUNT), cooking['id'],
+        {'usage': [{'ingredient_id': 'ingredient:bean', 'quantity_g': 1}]}, str(uuid4()))
+    assert not events and pending[0]['reason'] == 'usage_or_stock_quantity_unconfirmed'
