@@ -1,6 +1,8 @@
 import os
 import time
 from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,6 +38,44 @@ def login(client, name='synthetic-b', household=1):
 
 def payload(**changes):
     return {'household_id': 1, 'participant_ids': [1, 3], 'meal_type': 'dinner', **changes}
+
+
+def test_ingredient_images_serve_catalog_bytes_at_existing_inventory_urls(store, monkeypatch):
+    from app.services import ingredient_images
+
+    monkeypatch.setenv('KINI_DB_CONTRACT', 'lg_kini_v2')
+    app = create_app()
+    static = Path(app.static_folder) / 'images' / 'ingredients'
+    packaged = (static / 'onion.webp').read_bytes()
+    catalog = (static / 'carrot.webp').read_bytes()
+    catalog_only = (static / 'broccoli.webp').read_bytes()
+    onion = '/static/images/ingredients/onion.webp'
+    tofu = '/static/images/ingredients/catalog-239f541d8ef173ff.webp'
+    rows = {}
+    closed = []
+
+    def execute(query, params):
+        assert 'SELECT image_bytes FROM public.ingredients' in query
+        data = rows.get(params[0])
+        return SimpleNamespace(fetchone=lambda: {'image_bytes': data} if data else None)
+
+    monkeypatch.setattr(ingredient_images, 'connect_postgres',
+                        lambda: SimpleNamespace(execute=execute, close=lambda: closed.append(True)))
+    with app.test_client() as client:
+        original = client.get(onion)
+        assert original.data == packaged
+        original_etag = original.headers['ETag']
+        rows.update({onion: memoryview(catalog), tofu: memoryview(catalog_only)})
+        for path, expected in ((onion, catalog), (tofu, catalog_only)):
+            image = client.get(path, headers={'If-None-Match': original_etag})
+            assert image.status_code == 200
+            assert image.mimetype == 'image/webp'
+            assert image.data == expected
+            assert client.get(path, headers={'If-None-Match': image.headers['ETag']}).status_code == 304
+        assert client.get('/static/images/ingredients/unknown.webp').status_code == 404
+        assert len(closed) == 6
+        assert client.get('/static/images/ingredients/credits.html').status_code == 200
+        assert len(closed) == 6
 
 
 def test_lg_conversation_delete_dispatch_and_opt_in_screen(monkeypatch):
