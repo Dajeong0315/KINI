@@ -3610,6 +3610,16 @@
     return [date, mealLabels[record.meal_type], names.join(", ")].filter(Boolean).join(" · ");
   }
 
+  function appendMealDeletion(detail, record) {
+    if(window.KINI_DB_CONTRACT!=='lg_kini_v2' || !api.previewDeletion)return;
+    for(const person of record.participants || []){
+      const remove=button(`${person.name || person.member_name || '선택한 가족'}의 이 식사 삭제`,()=>
+        openPrivateDeletion('meal',record.record_id,record.recipe_name || '식사',person.id || person.member_id));
+      remove.disabled=busy || active() || s.session.role==='viewer';
+      detail.append(remove);
+    }
+  }
+
   function showFamilyMeal(record) {
     const detail = node("div", undefined, "recipe-detail");
     detail.append(note(familyMealCaption(record)));
@@ -3626,6 +3636,7 @@
           node("h3", "외식 영양 추정 합계"));
         nutrition(detail, record.nutrition_totals, [...reportNutrients, ["fiber_g", "식이섬유", "g"]]);
       }
+      appendMealDeletion(detail,record);
       openDialog(record.recipe_name || "외식 기록", detail);
       return;
     }
@@ -3644,14 +3655,7 @@
     detail.append(node("h3", "기록된 영양 합계"));
     nutrition(detail, record.nutrition_totals, reportNutrients);
     detail.append(button("식후 평가", () => feedbackDialog(record)));
-    if(window.KINI_DB_CONTRACT==='lg_kini_v2' && api.previewDeletion){
-      for(const person of record.participants || []){
-        const remove=button(`${person.name || '선택한 가족'}의 이 식사 삭제`,()=>
-          openPrivateDeletion('meal',record.record_id,record.recipe_name || '식사',person.id || person.member_id));
-        remove.disabled=busy || active() || s.session.role==='viewer';
-        detail.append(remove);
-      }
-    }
+    appendMealDeletion(detail,record);
     openDialog(record.recipe_name || "식사", detail);
   }
 

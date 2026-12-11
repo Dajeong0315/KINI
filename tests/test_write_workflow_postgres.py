@@ -138,7 +138,7 @@ def test_profile_create_update_and_compact_roundtrip(workflow):
     h=workflow
     body={'name':'Synthetic added member','age':30,'reference_sex':'male','height_cm':170.0,'weight_kg':70.0,
           'activity_level':'active','allergies':[],'dislikes':['Synthetic dislike'],'likes':['Synthetic like'],
-          'nutrition_goals':['balanced_nutrition'],'habitual_servings':1.2}
+          'nutrition_goals':['영양 균형'],'habitual_servings':1.2}
     r=request(h,'POST',f'/api/households/{h.owner.id}/members',body)
     assert r.status_code==201,r.json
     mid=r.json['id'];assert mid.startswith('M') and r.json['habitual_servings']==1.2

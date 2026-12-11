@@ -877,6 +877,12 @@ def profile_save(repo,account,household_id,member_id=None):
     diet_goal = dict(old).get('diet_goal') if old else None
     if compact:
         if goals is not None:
+            # The shared onboarding wizard sends these established display names.
+            # Persist only the same five canonical compact goal codes.
+            aliases={'영양 균형':'balanced_nutrition','체중·열량 관리':'weight_energy_management',
+                     '나트륨 줄이기':'sodium_management','단백질 관리':'protein_management',
+                     '채소 섭취 확대':'vegetable_intake'}
+            goals=[aliases.get(goal,goal) for goal in goals]
             allowed={'vegetable_intake','protein_management','sodium_management','weight_energy_management',
                      'balanced_nutrition'}
             if len(goals)>1 or (goals and goals[0] not in allowed):
