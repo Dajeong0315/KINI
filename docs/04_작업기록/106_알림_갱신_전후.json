@@ -1,0 +1,42 @@
+{
+  "before": {
+    "id": "KPI-FIX106-REMINDER-EVALUATION",
+    "release": "compact-private-20261210-a994caa",
+    "scope": "normal authenticated reminder evaluation only; no meals/inventory writes or voice delivery",
+    "rows": [
+      {
+        "http": 200,
+        "ms": 9486.7
+      },
+      {
+        "http": 200,
+        "ms": 9302.8
+      },
+      {
+        "http": 200,
+        "ms": 10057.9
+      }
+    ]
+  },
+  "after": {
+    "id": "KPI-FIX106-REMINDER-EVALUATION",
+    "release": "main-20261211-a1331e7",
+    "scope": "normal authenticated reminder evaluation only; no meals/inventory writes or voice delivery",
+    "rows": [
+      {
+        "http": 200,
+        "ms": 2151.8
+      },
+      {
+        "http": 200,
+        "ms": 1606.9
+      },
+      {
+        "http": 200,
+        "ms": 1610.7
+      }
+    ]
+  },
+  "reduction_pct": 83.0,
+  "id": "KPI-FIX106-REMINDER-COMPARE"
+}
