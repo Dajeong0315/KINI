@@ -394,3 +394,77 @@ def test_consent_withdrawal_and_inventory_storage_choices_persist(workflow):
         assert response.status_code==200,response.json
     assert request(h,'PUT','/api/data/inventory/items/'+lot+'/storage-class',{'storage_class':'regular'},h.foreign).status_code==403
     assert next(i for i in request(h,'GET','/api/data/inventory').json['items'] if i['id']==lot)['quantity']==30
+
+
+def test_late_member_delete_failure_rolls_back_rows_and_blocked_keys(workflow):
+    import psycopg
+    from psycopg import sql
+    h=workflow;family=h.new_account('rollback')
+    body=meal_input(h,day='2026-01-20');body['member_id']=family.member
+    saved=request(h,'POST','/api/meal-records',body,family);assert saved.status_code==201
+    mid=saved.json['record_id'];proof=delete_proof(h,'member',family.member,family=family)
+    with psycopg.connect(h.dsn) as admin:
+        before=admin.execute('SELECT settings FROM kini_private.accounts WHERE id=%s',(family.id,)).fetchone()[0]
+        admin.execute("CREATE FUNCTION kini_private.qa_perf_reject_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic late failure' USING ERRCODE='23514'; END $$")
+        admin.execute(sql.SQL('CREATE TRIGGER qa_perf_reject_delete BEFORE DELETE ON kini_private.members FOR EACH ROW WHEN (OLD.id={}) EXECUTE FUNCTION kini_private.qa_perf_reject_delete()').format(sql.Literal(family.member)))
+    try:
+        failed=request(h,'POST','/api/private-data/delete',proof,family)
+        assert failed.status_code==503,failed.json
+        assert request(h,'GET','/api/meal-records/'+mid,family=family).status_code==200
+        with psycopg.connect(h.dsn) as admin:
+            assert admin.execute('SELECT settings FROM kini_private.accounts WHERE id=%s',(family.id,)).fetchone()[0]==before
+    finally:
+        with psycopg.connect(h.dsn) as admin:
+            admin.execute('DROP TRIGGER qa_perf_reject_delete ON kini_private.members')
+            admin.execute('DROP FUNCTION kini_private.qa_perf_reject_delete()')
+    assert request(h,'POST','/api/private-data/delete',proof,family).status_code==200
+    retry=request(h,'POST','/api/private-data/delete',proof,family)
+    assert retry.status_code==200 and retry.json['replayed'] is True
+    assert request(h,'GET','/api/meal-records/'+mid,family=family).status_code in (403,404)
+
+
+def test_scoped_erase_detects_a_delete_policy_hiding_selected_rows(workflow):
+    import psycopg
+    from psycopg import sql
+    from app.services.lg_kini_repository import Repository
+    from app.services import private_deletion as deletion
+    h=workflow;family=h.new_account('masked')
+    body={'request_id':str(uuid4()),'meal_date':'2026-01-21','participant_ids':[family.member],
+          'menu_name':'Synthetic masked outside meal','input_method':'text'}
+    response=request(h,'POST','/api/external-meals/catalog/records',body,family)
+    assert response.status_code==201;mid=response.json['record_id']
+    with psycopg.connect(h.dsn) as admin:
+        admin.execute(sql.SQL('CREATE POLICY qa_perf_mask_delete ON kini_private.external_meals AS RESTRICTIVE FOR DELETE TO kini_app USING (id<>{}::uuid)').format(sql.Literal(mid)))
+    try:
+        with closing(h.connect()) as db:
+            db.set_lg_scope(account_id=family.id)
+            with pytest.raises(deletion.DeletionError) as error:
+                with db:deletion.erase(Repository(db,family.id),'external_meals','account_id=? AND id=?',(family.id,mid))
+            assert error.value.status==503
+        assert request(h,'GET','/api/meal-records/'+mid,family=family).status_code==200
+    finally:
+        with psycopg.connect(h.dsn) as admin:admin.execute('DROP POLICY qa_perf_mask_delete ON kini_private.external_meals')
+
+
+def test_member_delete_batches_many_meals_and_preserves_shared_outside_participant(workflow):
+    import psycopg
+    h=workflow;family=h.new_account('many')
+    other=request(h,'POST',f'/api/households/{family.id}/members',{'name':'Synthetic survivor','age':35,'allergies':[]},family)
+    assert other.status_code==201;survivor=other.json['id'];keys=[]
+    for day in range(1,4):
+        for slot in ('breakfast','lunch','dinner'):
+            body=meal_input(h,day=f'2026-02-{day:02d}',slot=slot);body['member_id']=family.member
+            assert request(h,'POST','/api/meal-records',body,family).status_code==201
+            keys.append(body['request_key'])
+    outside={'request_id':str(uuid4()),'meal_date':'2026-02-04','participant_ids':[family.member,survivor],
+             'menu_name':'Synthetic shared outside','input_method':'text'}
+    assert request(h,'POST','/api/external-meals/catalog/records',outside,family).status_code==201
+    proof=delete_proof(h,'member',family.member,family=family)
+    result=request(h,'POST','/api/private-data/delete',proof,family);assert result.status_code==200,result.json
+    with psycopg.connect(h.dsn) as admin:
+        assert admin.execute('SELECT count(*) FROM kini_private.meals WHERE account_id=%s AND member_id=%s',(family.id,family.member)).fetchone()[0]==0
+        assert admin.execute('SELECT member_id FROM kini_private.external_meal_members WHERE account_id=%s AND meal_id=%s',(family.id,outside['request_id'])).fetchall()==[(survivor,)]
+        settings=admin.execute('SELECT settings FROM kini_private.accounts WHERE id=%s',(family.id,)).fetchone()[0]
+        assert set(keys+[outside['request_id']])<=set(settings['private_deletion_v1']['requests'])
+    assert request(h,'GET','/api/meal-records/'+outside['request_id'],family=family).status_code==200
+    assert request(h,'POST','/api/external-meals/catalog/records',outside,family).status_code==409

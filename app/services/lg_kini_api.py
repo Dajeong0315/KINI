@@ -22,6 +22,7 @@ from werkzeug.security import check_password_hash
 
 from .lg_kini_ids import entity_id
 from .lg_kini_repository import Repository, EntityID, uid, obj, number, recipe_source, CONTRACT, MANRE_CANDIDATE_LIMIT
+from .lg_kini_repository import profile as stored_profile
 from .recommendation_models import RecommendationRequest, FamilyMealRequest, DiscoveryRequest, DiscoveryPreviewRequest
 from .recommendation_repository import open_db
 from .meal_reporting import kst_today
@@ -900,18 +901,19 @@ def profile_save(repo,account,household_id,member_id=None):
         json.dumps(profile),status,json.dumps(allergy),json.dumps(preferences),json.dumps(nutrition))
     with repo.db:
         if old:
-            repo.db.execute('''UPDATE kini_private.members SET name=?,age=?,profile=?::jsonb,allergy_status=?,allergies=?::jsonb,
+            row=repo.db.execute('''UPDATE kini_private.members SET name=?,age=?,profile=?::jsonb,allergy_status=?,allergies=?::jsonb,
                 preferences=?::jsonb,nutrition_targets=?::jsonb,updated_at=CURRENT_TIMESTAMP'''+
-                (',diet_goal=?' if compact else '')+' WHERE account_id=? AND id=?',
-                (*values,*((diet_goal,) if compact else ()),repo.account_id,identifier))
+                (',diet_goal=?' if compact else '')+' WHERE account_id=? AND id=? RETURNING *',
+                (*values,*((diet_goal,) if compact else ()),repo.account_id,identifier)).fetchone()
+            if not row: raise PermissionError()
         else:
             row = repo.db.execute('''INSERT INTO kini_private.members
                 (account_id,name,age,profile,allergy_status,allergies,preferences,nutrition_targets'''+
                 (',diet_goal' if compact else '')+''')
-                VALUES (?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb'''+(',?' if compact else '')+') RETURNING id',
+                VALUES (?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb'''+(',?' if compact else '')+') RETURNING *',
                 (repo.account_id,*values,*((diet_goal,) if compact else ()))).fetchone()
             identifier = entity_id(row['id'])
-    return jsonify(member_profile_view(repo.members([identifier])[0])),200 if old else 201
+    return jsonify(member_profile_view(stored_profile(row))),200 if old else 201
 
 
 @api.post('/api/meal-records')
@@ -973,9 +975,10 @@ def meal_save(repo,account):
     with repo.db:
         # Serialize a household's writes using an existing account row. This
         # protects absent-slot inserts too, without adding a lock table.
-        repo.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)).fetchone()
+        locked=repo.db.execute('SELECT settings FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)).fetchone()
         from .private_deletion import assert_not_deleted
-        assert_not_deleted(repo,key)
+        account_settings=obj(locked['settings'])
+        assert_not_deleted(repo,key,account_settings=account_settings)
         replay=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND member_id=? AND save_request_key=?',(repo.account_id,mid,key)).fetchone()
         if replay:
             if replay['payload_hash']!=digest: return jsonify(error='같은 저장 키로 다른 식사를 저장할 수 없습니다.'),409
@@ -986,7 +989,7 @@ def meal_save(repo,account):
             if data.get('revision')!=old['revision']: return jsonify(error='식사 기록이 변경됐습니다. 다시 열어 주세요.'),409
             identifier=entity_id(old['id'])
             from .private_deletion import remember_replaced_request
-            remember_replaced_request(repo,old['save_request_key'])
+            remember_replaced_request(repo,old['save_request_key'],account_settings=account_settings)
             repo.db.execute('''UPDATE kini_private.meals SET status=?,items=?::jsonb,feedback='{}'::jsonb,
                 save_request_key=?,payload_hash=?,revision=revision+1,confirmed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
                 WHERE account_id=? AND id=?''',(status,items_json(items),key,digest,repo.account_id,identifier))

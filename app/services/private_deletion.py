@@ -5,6 +5,7 @@ Confirmation tokens contain identifiers and digests only, never record contents.
 """
 import hashlib
 import json
+from contextlib import contextmanager
 from decimal import Decimal
 from uuid import uuid4
 
@@ -32,6 +33,8 @@ def digest(value):
 
 
 def settings(repo):
+    pending=getattr(repo,'_pending_deletion_settings',None)
+    if pending is not None: return pending['value']
     row=repo.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',
                         (repo.account_id,)).fetchone()
     if not row: raise DeletionError('account_deleted',401)
@@ -39,30 +42,70 @@ def settings(repo):
 
 
 def save_settings(repo, value):
+    pending=getattr(repo,'_pending_deletion_settings',None)
+    if pending is not None:
+        pending.update(value=value,dirty=True)
+        return
     repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
                     (json.dumps(value,ensure_ascii=False),repo.account_id))
 
 
-def assert_not_deleted(repo, request_key=None, cooking_id=None):
-    state=obj(settings(repo).get(STATE))
+@contextmanager
+def buffered_settings(repo,value):
+    """One final settings write while this transaction holds the account lock."""
+    pending={'value':obj(value),'dirty':False}
+    repo._pending_deletion_settings=pending
+    try:
+        yield
+        if pending['dirty']:
+            repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                            (json.dumps(pending['value'],ensure_ascii=False),repo.account_id))
+    finally:
+        del repo._pending_deletion_settings
+
+
+def reads(repo,statements):
+    batch=getattr(repo.db,'read_batch',None)
+    return batch(statements) if callable(batch) else [repo.db.execute(q,a) for q,a in statements]
+
+
+def lock_deletion_account(repo,account):
+    current,_=reads(repo,[('SELECT id,settings,auth_version,active FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)),
+                         ('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))',(repo.account_id,))])
+    row=current.fetchone()
+    if not row or not row['active'] or row['auth_version']!=account['auth_version']:
+        raise DeletionError('account_deleted',401)
+    return dict(row)
+
+
+def assert_not_deleted(repo, request_key=None, cooking_id=None, *, account_settings=None):
+    state=obj((settings(repo) if account_settings is None else account_settings).get(STATE))
     if ((request_key and str(request_key) in state.get('requests',[])) or
             (cooking_id and str(cooking_id) in state.get('cooking',[]))):
         raise DeletionError('deleted_record_cannot_be_replayed',409)
 
 
-def remember_replaced_request(repo, request_key):
+def remember_replaced_request(repo, request_key, *, account_settings=None):
     """Keep obsolete save keys blocked after a later edit or deletion.
 
     Called inside the meal write transaction with the household row locked.
     Only the request key is retained, never the old meal contents.
     """
-    value=settings(repo);state=obj(value.get(STATE))
+    value=settings(repo) if account_settings is None else account_settings
+    state=obj(value.get(STATE))
     state['requests']=list(dict.fromkeys([*state.get('requests',[]),str(request_key)]))
     value[STATE]=state;save_settings(repo,value)
 
 
 def exists(repo, table):
     assert table in TABLES
+    if callable(getattr(repo.db,'read_batch',None)):
+        present=getattr(repo,'_deletion_table_presence',None)
+        if present is None:
+            cursors=repo.db.read_batch([('SELECT to_regclass(?) IS NOT NULL AS found',('kini_private.'+t,)) for t in TABLES])
+            present={t:cursor.fetchone()['found'] for t,cursor in zip(TABLES,cursors)}
+            repo._deletion_table_presence=present
+        return present[table]
     return repo.db.execute('SELECT to_regclass(?) IS NOT NULL AS found',
                            ('kini_private.'+table,)).fetchone()['found']
 
@@ -79,23 +122,27 @@ def require_capability(repo, kind):
     if kind=='account':
         require_privilege(repo,'accounts','DELETE')
         return
-    for table in ('meals','operation_logs'):
-        require_privilege(repo,table,'SELECT,DELETE')
+    checks=[]
+    def table_rights(table):
+        checks.extend(('SELECT has_table_privilege(current_user,?,?) AS allowed',
+                       ('kini_private.'+table,privilege)) for privilege in ('SELECT','DELETE'))
+    for table in ('meals','operation_logs'): table_rights(table)
     for table in ('external_meals','external_meal_members','ai_preference_analysis'):
-        if exists(repo,table): require_privilege(repo,table,'SELECT,DELETE')
+        if exists(repo,table): table_rights(table)
     if kind=='member':
         for table in ('members','recommendations'):
-            require_privilege(repo,table,'SELECT,DELETE')
+            table_rights(table)
         for table in ('recommendations','cooking_sessions'):
             # Column grants are deliberately tested individually, not promoted.
             columns=(('participant_ids','conditions','candidates','selected_candidate_id','status','completed_at')
                      if table=='recommendations' else ('recommendation_id','ingredients','revision','status','completed_at','updated_at'))
             for col in columns:
-                row=repo.db.execute('SELECT has_column_privilege(current_user,?,?,?) AS allowed',
-                    ('kini_private.'+table,col,'UPDATE')).fetchone()
-                if not row['allowed']: raise DeletionError('deletion_permission_required',503)
+                checks.append(('SELECT has_column_privilege(current_user,?,?,?) AS allowed',
+                               ('kini_private.'+table,col,'UPDATE')))
         if exists(repo,'conversation_sessions'):
-            require_privilege(repo,'conversation_sessions','SELECT,DELETE')
+            table_rights('conversation_sessions')
+    if not all(cursor.fetchone()['allowed'] for cursor in reads(repo,checks)):
+        raise DeletionError('deletion_permission_required',503)
 
 
 def target(repo,kind,identifier,member_id=None):
@@ -105,7 +152,7 @@ def target(repo,kind,identifier,member_id=None):
         row=repo.db.execute('SELECT id,auth_version,updated_at FROM kini_private.accounts WHERE id=?',
                             (identifier,)).fetchone()
     elif kind=='member':
-        row=repo.db.execute('SELECT * FROM kini_private.members WHERE account_id=? AND id=?',
+        row=repo.db.execute('SELECT * FROM kini_private.members WHERE account_id=? AND id=? FOR UPDATE',
                             (repo.account_id,identifier)).fetchone()
     elif kind=='meal':
         row=repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND id=?',
@@ -126,32 +173,34 @@ def target(repo,kind,identifier,member_id=None):
 
 def target_fingerprint(repo,kind,row):
     if kind=='account':
-        hashes=[]
-        for table in TABLES:
-            if exists(repo,table):
-                value=repo.db.execute("SELECT md5(COALESCE(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY to_jsonb(t)::text),'')) AS value FROM kini_private."+table+' t WHERE account_id=?',
-                                      (repo.account_id,)).fetchone()['value']
-                hashes.append([table,value])
+        tables=[t for t in TABLES if exists(repo,t)]
+        cursors=reads(repo,[("SELECT md5(COALESCE(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY to_jsonb(t)::text),'')) AS value FROM kini_private."+t+' t WHERE account_id=?',
+                            (repo.account_id,)) for t in tables])
+        hashes=[[t,cursor.fetchone()['value']] for t,cursor in zip(tables,cursors)]
         return digest([row,hashes])
     if kind!='member': return digest(row)
     identifier=entity_id(row['id'])
     # New linked records after preview require the user to review the scope again.
-    related=[dict(r) for r in repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND member_id=? ORDER BY id',
-                                             (repo.account_id,identifier)).fetchall()]
-    outside=[]
+    statements=[('SELECT * FROM kini_private.meals WHERE account_id=? AND member_id=? ORDER BY id',
+                 (repo.account_id,identifier))]
+    labels=['meals']
     if exists(repo,'external_meal_members'):
-        outside=[dict(r) for r in repo.db.execute('SELECT * FROM kini_private.external_meal_members WHERE account_id=? AND member_id=? ORDER BY meal_id',
-                                                  (repo.account_id,identifier)).fetchall()]
-    recs=[dict(r) for r in repo.db.execute('SELECT * FROM kini_private.recommendations WHERE account_id=? AND participant_ids @> ?::jsonb ORDER BY id',
-                                          (repo.account_id,json.dumps([identifier]))).fetchall()]
-    drafts=[dict(r) for r in repo.db.execute('''SELECT c.* FROM kini_private.cooking_sessions c
+        statements.append(('SELECT * FROM kini_private.external_meal_members WHERE account_id=? AND member_id=? ORDER BY meal_id',
+                           (repo.account_id,identifier)));labels.append('external')
+    statements.extend([('SELECT * FROM kini_private.recommendations WHERE account_id=? AND participant_ids @> ?::jsonb ORDER BY id',
+                        (repo.account_id,json.dumps([identifier]))),('''SELECT c.* FROM kini_private.cooking_sessions c
         JOIN kini_private.recommendations r ON r.account_id=c.account_id AND r.id=c.recommendation_id
         WHERE c.account_id=? AND r.participant_ids @> ?::jsonb ORDER BY c.id''',
-        (repo.account_id,json.dumps([identifier]))).fetchall()]
-    return digest([row,related,outside,recs,drafts])
+        (repo.account_id,json.dumps([identifier])))])
+    labels.extend(['recommendations','cooking'])
+    snapshot={label:[dict(r) for r in cursor.fetchall()] for label,cursor in zip(labels,reads(repo,statements))}
+    snapshot.setdefault('external',[])
+    repo._deletion_member_snapshot=(identifier,snapshot)
+    return digest([row,snapshot['meals'],snapshot['external'],snapshot['recommendations'],snapshot['cooking']])
 
 
 def preview(repo,account,kind,identifier,member_id,signer):
+    repo._deletion_table_presence=None
     row=target(repo,kind,identifier,member_id)
     require_capability(repo,kind)
     value={'account_id':repo.account_id,'auth_version':account['auth_version'],'kind':kind,
@@ -159,21 +208,17 @@ def preview(repo,account,kind,identifier,member_id,signer):
            'fingerprint':target_fingerprint(repo,kind,row)}
     counts={}
     if kind=='account':
-        for table in TABLES:
-            if exists(repo,table):
-                counts[table]=repo.db.execute('SELECT count(*) AS n FROM kini_private.'+table+' WHERE account_id=?',
-                                              (repo.account_id,)).fetchone()['n']
+        tables=[t for t in TABLES if exists(repo,t)]
+        counts={t:cursor.fetchone()['n'] for t,cursor in zip(tables,reads(repo,[
+            ('SELECT count(*) AS n FROM kini_private.'+t+' WHERE account_id=?',(repo.account_id,)) for t in tables]))}
     elif kind=='member':
-        counts['meals']=repo.db.execute('SELECT count(*) AS n FROM kini_private.meals WHERE account_id=? AND member_id=?',
-                                        (repo.account_id,entity_id(identifier))).fetchone()['n']
+        snapshot=repo._deletion_member_snapshot[1]
+        counts['meals']=len(snapshot['meals'])
         if exists(repo,'external_meal_members'):
-            counts['external_meals']=repo.db.execute('SELECT count(*) AS n FROM kini_private.external_meal_members WHERE account_id=? AND member_id=?',
-                                                    (repo.account_id,entity_id(identifier))).fetchone()['n']
+            counts['external_meals']=len(snapshot['external'])
         args=(repo.account_id,json.dumps([entity_id(identifier)]))
-        counts['recommendations']=repo.db.execute('SELECT count(*) AS n FROM kini_private.recommendations WHERE account_id=? AND participant_ids @> ?::jsonb',args).fetchone()['n']
-        counts['cooking_sessions']=repo.db.execute('''SELECT count(*) AS n FROM kini_private.cooking_sessions c
-            JOIN kini_private.recommendations r ON r.account_id=c.account_id AND r.id=c.recommendation_id
-            WHERE c.account_id=? AND r.participant_ids @> ?::jsonb''',args).fetchone()['n']
+        counts['recommendations']=len(snapshot['recommendations'])
+        counts['cooking_sessions']=len(snapshot['cooking'])
         if exists(repo,'conversation_sessions'):
             counts['conversation_sessions']=repo.db.execute('''SELECT count(*) AS n FROM kini_private.conversation_sessions c
                 JOIN kini_private.recommendations r ON r.account_id=c.account_id AND r.id=c.source_recommendation_id
@@ -207,6 +252,15 @@ def clear_derived(repo):
 def erase(repo,table,where,args):
     """RLS must not silently turn a requested deletion into partial success."""
     assert table in TABLES
+    if getattr(repo.db,'is_postgres',False):
+        # Both scans use the same command snapshot and the same scoped role.
+        # Keep the expected/deleted comparison; combine only the round trip.
+        row=repo.db.execute('WITH expected AS MATERIALIZED (SELECT count(*) AS n FROM kini_private.'+table+' WHERE '+where+'), '
+            'removed AS (DELETE FROM kini_private.'+table+' WHERE '+where+' RETURNING 1) '
+            'SELECT (SELECT n FROM expected) AS expected,(SELECT count(*) FROM removed) AS removed',
+            (*args,*args)).fetchone()
+        if row['removed']!=row['expected']: raise DeletionError('deletion_permission_required',503)
+        return
     count=repo.db.execute('SELECT count(*) AS n FROM kini_private.'+table+' WHERE '+where,args).fetchone()['n']
     result=repo.db.execute('DELETE FROM kini_private.'+table+' WHERE '+where,args)
     if result.rowcount!=count: raise DeletionError('deletion_permission_required',503)
@@ -261,23 +315,65 @@ def scrub_member(value,identifier):
     return value
 
 
+def remove_member_meals(repo,rows):
+    if not rows: return
+    if not getattr(repo.db,'is_postgres',False):
+        for row in rows: remove_personal_meal(repo,dict(row),offer=False)
+        return
+    ids=[entity_id(row['id']) for row in rows]
+    removed=repo.db.execute('DELETE FROM kini_private.meals WHERE account_id=? AND id::text=ANY(?::text[]) RETURNING id',
+                            (repo.account_id,ids))
+    if removed.rowcount!=len(ids): raise DeletionError('deletion_permission_required',503)
+    audits=repo.db.execute("SELECT details FROM kini_private.operation_logs WHERE account_id=? AND category='nutrition_recalc' AND details->>'record_id'=ANY(?::text[])",
+                           (repo.account_id,ids)).fetchall()
+    earlier=[str(v) for a in audits if (v:=obj(a['details']).get('previous_request_key'))]
+    value=settings(repo);state=obj(value.get(STATE))
+    state['requests']=list(dict.fromkeys([*state.get('requests',[]),*[str(r['save_request_key']) for r in rows],*earlier]))
+    state['slots']=list(dict.fromkeys([*state.get('slots',[]),*[digest([entity_id(r['member_id']),str(r['meal_date']),r['meal_slot']]) for r in rows]]))
+    state['cooking']=list(dict.fromkeys([*state.get('cooking',[]),*sorted(set().union(*(cooking_ids(r) for r in rows)))]))
+    value[STATE]=state;save_settings(repo,value)
+    # Member-wide reminder cleanup follows below; enrichment may have no member_id.
+    erase(repo,'operation_logs',"account_id=? AND category='nutrition_recalc' AND details->>'record_id'=ANY(?::text[])",
+          (repo.account_id,ids))
+
+
+def remove_member_external(repo,identifier,rows):
+    if not rows: return
+    if not getattr(repo.db,'is_postgres',False):
+        for row in rows: remove_personal_meal(repo,{'id':row['meal_id'],'member_id':identifier,'external':True},offer=False)
+        return
+    ids=[uid(row['meal_id']) for row in rows]
+    removed=repo.db.execute('DELETE FROM kini_private.external_meal_members WHERE account_id=? AND member_id=? AND meal_id=ANY(?::uuid[])',
+                            (repo.account_id,identifier,ids))
+    if removed.rowcount!=len(ids): raise DeletionError('deletion_permission_required',503)
+    value=settings(repo);state=obj(value.get(STATE))
+    state['requests']=list(dict.fromkeys([*state.get('requests',[]),*ids]))
+    value[STATE]=state;save_settings(repo,value)
+    erase(repo,'external_meals','''account_id=? AND id=ANY(?::uuid[]) AND NOT EXISTS
+        (SELECT 1 FROM kini_private.external_meal_members em WHERE em.account_id=kini_private.external_meals.account_id
+         AND em.meal_id=kini_private.external_meals.id)''',(repo.account_id,ids))
+
+
 def remove_member(repo,identifier):
     identifier=entity_id(identifier)
-    meals=repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND member_id=?',
-                          (repo.account_id,identifier)).fetchall()
-    for row in meals: remove_personal_meal(repo,dict(row),offer=False)
+    saved=getattr(repo,'_deletion_member_snapshot',None)
+    snapshot=saved[1] if saved and saved[0]==identifier else None
+    meals=snapshot['meals'] if snapshot is not None else repo.db.execute(
+        'SELECT * FROM kini_private.meals WHERE account_id=? AND member_id=?',(repo.account_id,identifier)).fetchall()
+    remove_member_meals(repo,meals)
     if exists(repo,'external_meal_members'):
-        outside=repo.db.execute('SELECT meal_id FROM kini_private.external_meal_members WHERE account_id=? AND member_id=?',
-                                (repo.account_id,identifier)).fetchall()
-        for row in outside: remove_personal_meal(repo,{'id':row['meal_id'],'member_id':identifier,'external':True},offer=False)
+        outside=snapshot['external'] if snapshot is not None else repo.db.execute(
+            'SELECT meal_id FROM kini_private.external_meal_members WHERE account_id=? AND member_id=?',(repo.account_id,identifier)).fetchall()
+        remove_member_external(repo,identifier,outside)
     # Delete linked raw conversations before removing their recommendation context.
-    recs=repo.db.execute('''SELECT id,participant_ids,conditions FROM kini_private.recommendations
+    recs=snapshot['recommendations'] if snapshot is not None else repo.db.execute('''SELECT id,participant_ids,conditions FROM kini_private.recommendations
         WHERE account_id=? AND participant_ids @> ?::jsonb''',(repo.account_id,json.dumps([identifier]))).fetchall()
     for rec in recs:
         if exists(repo,'conversation_sessions'):
             erase(repo,'conversation_sessions','account_id=? AND source_recommendation_id=?',(repo.account_id,rec['id']))
-        drafts=repo.db.execute('SELECT id,ingredients,status FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=?',
-                               (repo.account_id,rec['id'])).fetchall()
+        drafts=([d for d in snapshot['cooking'] if str(d['recommendation_id'])==str(rec['id'])] if snapshot is not None else
+                repo.db.execute('SELECT id,ingredients,status FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=?',
+                                (repo.account_id,rec['id'])).fetchall())
         for draft in drafts:
             # Detach from an invalidated recommendation; keep shared journal references.
             lines=scrub_member(obj(draft['ingredients'],list),identifier)
@@ -318,36 +414,35 @@ def confirm(repo,account,data,signer):
     except (BadSignature,SignatureExpired,TypeError): raise DeletionError('deletion_confirmation_expired') from None
     if proof.get('account_id')!=repo.account_id or proof.get('auth_version')!=account['auth_version']:
         raise PermissionError()
+    repo._deletion_table_presence=None
+    repo._deletion_member_snapshot=None
     with repo.db:
-        lock_account(repo)
-        current=repo.db.execute('SELECT auth_version,active FROM kini_private.accounts WHERE id=?',
-                                (repo.account_id,)).fetchone()
-        if not current or not current['active'] or current['auth_version']!=proof['auth_version']:
-            raise DeletionError('account_deleted',401)
-        receipt=digest(proof)
-        state=obj(settings(repo).get(STATE))
-        if receipt in state.get('receipts',[]):
-            return {'deleted':True,'kind':proof['kind'],'target_id':proof['target_id'],
-                    'inventory_automatically_restored':False,'replayed':True}
-        row=target(repo,proof['kind'],proof['target_id'],proof.get('member_id'))
-        require_capability(repo,proof['kind'])
-        if target_fingerprint(repo,proof['kind'],row)!=proof['fingerprint']: raise DeletionError('deletion_target_changed')
-        if proof['kind']=='account':
-            from werkzeug.security import check_password_hash
-            password=data.get('password')
-            if not isinstance(password,str) or not 0<len(password)<=4096: raise ValueError('현재 비밀번호를 입력해 주세요.')
-            saved=repo.db.execute('SELECT password_hash FROM kini_private.accounts WHERE id=?',(repo.account_id,)).fetchone()
-            if not saved or not check_password_hash(saved['password_hash'],password):
-                raise DeletionError('deletion_password_invalid',403)
-            result=repo.db.execute('DELETE FROM kini_private.accounts WHERE id=?',(repo.account_id,))
-            if result.rowcount!=1: raise DeletionError('deletion_permission_required',503)
-        else:
-            if proof['kind']=='member': remove_member(repo,proof['target_id'])
-            else: remove_personal_meal(repo,row,offer=True)
-            clear_derived(repo)
-            value=settings(repo);state=obj(value.get(STATE))
-            state['receipts']=list(dict.fromkeys([*state.get('receipts',[]),receipt]))
-            value[STATE]=state;save_settings(repo,value)
+        current=lock_deletion_account(repo,account)
+        with buffered_settings(repo,current['settings']):
+            receipt=digest(proof)
+            state=obj(settings(repo).get(STATE))
+            if receipt in state.get('receipts',[]):
+                return {'deleted':True,'kind':proof['kind'],'target_id':proof['target_id'],
+                        'inventory_automatically_restored':False,'replayed':True}
+            row=target(repo,proof['kind'],proof['target_id'],proof.get('member_id'))
+            require_capability(repo,proof['kind'])
+            if target_fingerprint(repo,proof['kind'],row)!=proof['fingerprint']: raise DeletionError('deletion_target_changed')
+            if proof['kind']=='account':
+                from werkzeug.security import check_password_hash
+                password=data.get('password')
+                if not isinstance(password,str) or not 0<len(password)<=4096: raise ValueError('현재 비밀번호를 입력해 주세요.')
+                saved=repo.db.execute('SELECT password_hash FROM kini_private.accounts WHERE id=?',(repo.account_id,)).fetchone()
+                if not saved or not check_password_hash(saved['password_hash'],password):
+                    raise DeletionError('deletion_password_invalid',403)
+                result=repo.db.execute('DELETE FROM kini_private.accounts WHERE id=?',(repo.account_id,))
+                if result.rowcount!=1: raise DeletionError('deletion_permission_required',503)
+            else:
+                if proof['kind']=='member': remove_member(repo,proof['target_id'])
+                else: remove_personal_meal(repo,row,offer=True)
+                clear_derived(repo)
+                value=settings(repo);state=obj(value.get(STATE))
+                state['receipts']=list(dict.fromkeys([*state.get('receipts',[]),receipt]))
+                value[STATE]=state;save_settings(repo,value)
     return {'deleted':True,'kind':proof['kind'],'target_id':proof['target_id'],
             'inventory_automatically_restored':False}
 

@@ -24,8 +24,13 @@ def digest(value):
 
 
 def lock_account(repo):
-    repo.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)).fetchone()
-    repo.db.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))',(repo.account_id,))
+    statements=[('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)),
+                ('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))',(repo.account_id,))]
+    if callable(getattr(repo.db,'read_batch',None)):
+        # Pipeline preserves server execution order: row lock, then journal lock.
+        repo.db.read_batch(statements)
+    else:
+        for query,args in statements: repo.db.execute(query,args).fetchone()
 
 
 def lock_profiles(repo):
@@ -345,7 +350,6 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
     })
     with repo.db:
         lock_account(repo)
-        repo.db.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))', (repo.account_id,))
         prior = repo.db.execute(
             '''SELECT id,payload_hash,event_type,status,items FROM kini_private.inventory_events
                WHERE account_id=? AND request_key=?''', (repo.account_id, request_id),
@@ -386,7 +390,6 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
 def lock_inventory_item(repo, item_id):
     lock_account(repo)
     # Match the inventory journal's lock order before reading the balance.
-    repo.db.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))', (repo.account_id,))
     item = repo.db.execute(
         '''SELECT quantity,unit,weight_info FROM kini_private.inventory_items
            WHERE account_id=? AND id=? FOR UPDATE''', (repo.account_id, item_id),
