@@ -1,0 +1,37 @@
+{
+  "id": "EVIDENCE-FIX106-TEST",
+  "results": [
+    {
+      "id": "TEST-FIX106-unit",
+      "tests": 1968,
+      "failures": 0,
+      "skipped": 362,
+      "seconds": 523.15
+    },
+    {
+      "id": "TEST-FIX106-ui",
+      "tests": 107,
+      "failures": 2,
+      "skipped": 7,
+      "seconds": 357.37
+    },
+    {
+      "id": "TEST-FIX106-ui-final-delta",
+      "tests": 5,
+      "failures": 0,
+      "skipped": 0,
+      "seconds": 19.873
+    },
+    {
+      "id": "TEST-FIX106-server",
+      "tests": 167,
+      "failures": 0,
+      "skipped": 0,
+      "seconds": 23.37
+    }
+  ],
+  "js": {
+    "tests": 132,
+    "failures": 0
+  }
+}
