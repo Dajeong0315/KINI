@@ -14,6 +14,8 @@ def hydrate(repo,row,people=None):
     raw_items = [legacy_recipe_estimate(repo, item) for item in obj(row['items'], list)]
     items = []
     for item in raw_items:
+        if 'entry_type' in item:
+            item={**item,'quantity_type':'servings'}
         values=meal_nutrition([item])
         items.append({**item,'quantity_type':'ratio' if item.get('quantity_type')=='whole_recipe_ratio' else item.get('quantity_type'),'member_id':mid,'member_name':person.get('name',''),
             'servings':number(item.get('quantity')) if item.get('quantity_type')=='servings' else None,

@@ -1,0 +1,179 @@
+{
+  "id": "EVIDENCE106-TEST",
+  "results": [
+    {
+      "id": "TEST106-unit",
+      "tests": 1929,
+      "passed": 1565,
+      "failures": 2,
+      "errors": 0,
+      "skipped": 362,
+      "elapsed_s": 524.959,
+      "failures_list": [
+        {
+          "test": "tests.test_b_api_handoff.test_planned_batch_and_actual_intake[ids0-portions0]",
+          "elapsed_s": 1.375,
+          "kind": "fiber_g schema mismatch"
+        },
+        {
+          "test": "tests.test_b_api_handoff.test_planned_batch_and_actual_intake[ids1-portions1]",
+          "elapsed_s": 1.155,
+          "kind": "fiber_g schema mismatch"
+        }
+      ],
+      "skip_reasons": [
+        {
+          "reason": "requires disposable PostgreSQL",
+          "count": 178
+        },
+        {
+          "reason": "requires an explicitly configured isolated PostgreSQL database",
+          "count": 76
+        },
+        {
+          "reason": "empty disposable DB required",
+          "count": 4
+        },
+        {
+          "reason": "could not import 'langchain_openai': No module named 'langchain_openai'",
+          "count": 11
+        },
+        {
+          "reason": "Disposable account RLS database not configured",
+          "count": 29
+        },
+        {
+          "reason": "greenfield rehearsal DB required",
+          "count": 3
+        },
+        {
+          "reason": "requires explicitly opted-in disposable PostgreSQL",
+          "count": 10
+        },
+        {
+          "reason": "could not import 'cv2': No module named 'cv2'",
+          "count": 1
+        },
+        {
+          "reason": "disposable PostgreSQL required",
+          "count": 7
+        },
+        {
+          "reason": "explicit disposable PostgreSQL URL required",
+          "count": 20
+        },
+        {
+          "reason": "owned disposable PostgreSQL opt-in",
+          "count": 18
+        },
+        {
+          "reason": "dedicated disposable DB required",
+          "count": 1
+        },
+        {
+          "reason": "child liveness check requires Linux/POSIX",
+          "count": 1
+        },
+        {
+          "reason": "real flock requires Linux/POSIX",
+          "count": 1
+        },
+        {
+          "reason": "cross-process flock requires Linux/POSIX",
+          "count": 1
+        },
+        {
+          "reason": "real process check requires Linux/POSIX",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "TEST106-ui",
+      "tests": 107,
+      "passed": 98,
+      "failures": 2,
+      "errors": 0,
+      "skipped": 7,
+      "elapsed_s": 342.85,
+      "failures_list": [
+        {
+          "test": "tests.ui.test_feedback_flow.test_shared_meal_skip_save_edit_and_reconnect",
+          "elapsed_s": 19.944,
+          "kind": "UI locator timeout; see report classification"
+        },
+        {
+          "test": "tests.ui.test_live_flow.test_external_meal_add_hides_when_switching_to_fridge[lg_kini_v2]",
+          "elapsed_s": 12.21,
+          "kind": "UI locator timeout; see report classification"
+        }
+      ],
+      "skip_reasons": [
+        {
+          "reason": "protected synthetic credential required",
+          "count": 5
+        },
+        {
+          "reason": "protected synthetic demo credential required",
+          "count": 1
+        },
+        {
+          "reason": "protected synthetic login required",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "TEST106-ui-retry",
+      "tests": 2,
+      "passed": 0,
+      "failures": 2,
+      "errors": 0,
+      "skipped": 0,
+      "elapsed_s": 32.303,
+      "failures_list": [
+        {
+          "test": "tests.ui.test_feedback_flow.test_shared_meal_skip_save_edit_and_reconnect",
+          "elapsed_s": 18.728,
+          "kind": "UI locator timeout; see report classification"
+        },
+        {
+          "test": "tests.ui.test_live_flow.test_external_meal_add_hides_when_switching_to_fridge[lg_kini_v2]",
+          "elapsed_s": 12.298,
+          "kind": "UI locator timeout; see report classification"
+        }
+      ],
+      "skip_reasons": []
+    },
+    {
+      "id": "TEST106-deployed",
+      "tests": 151,
+      "passed": 149,
+      "failures": 2,
+      "errors": 0,
+      "skipped": 0,
+      "elapsed_s": 22.6,
+      "failures_list": [
+        {
+          "test": "tests.test_b_api_handoff.test_planned_batch_and_actual_intake[ids0-portions0]",
+          "elapsed_s": 1.157,
+          "kind": "fiber_g schema mismatch"
+        },
+        {
+          "test": "tests.test_b_api_handoff.test_planned_batch_and_actual_intake[ids1-portions1]",
+          "elapsed_s": 1.14,
+          "kind": "fiber_g schema mismatch"
+        }
+      ],
+      "skip_reasons": []
+    },
+    {
+      "id": "TEST106-node",
+      "tests": 132,
+      "passed": 132,
+      "failures": 0,
+      "skipped": 0,
+      "elapsed_s": 0.4393
+    }
+  ]
+}

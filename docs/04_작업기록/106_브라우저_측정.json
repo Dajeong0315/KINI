@@ -1,0 +1,63 @@
+{
+  "id": "KPI-AUDIT106-UI",
+  "date_kst": "2026-12-11",
+  "method": "Chrome CDP Network requestWillBeSent to loadingFinished; network time only, not click-to-paint",
+  "samples": [
+    {
+      "feature": "meal_reminders",
+      "http": 200,
+      "duration_ms": 7514
+    },
+    {
+      "feature": "ingredient_nutrition",
+      "http": 200,
+      "duration_ms": 600
+    },
+    {
+      "feature": "inventory_menus",
+      "http": 200,
+      "duration_ms": 1668
+    },
+    {
+      "feature": "meal_reminders",
+      "http": 503,
+      "duration_ms": 508
+    },
+    {
+      "feature": "recipe_detail",
+      "http": 200,
+      "duration_ms": 1126
+    },
+    {
+      "feature": "meal_reminders",
+      "http": 200,
+      "duration_ms": 10371
+    },
+    {
+      "feature": "nutrition_report",
+      "http": 200,
+      "duration_ms": 1446
+    },
+    {
+      "feature": "meal_reminders",
+      "http": 200,
+      "duration_ms": 10514
+    },
+    {
+      "feature": "meal_feedback_read",
+      "http": 200,
+      "duration_ms": 2594
+    },
+    {
+      "feature": "meal_reminders",
+      "http": 200,
+      "duration_ms": 7027
+    },
+    {
+      "feature": "meal_reminders",
+      "http": 200,
+      "duration_ms": 7056
+    }
+  ],
+  "artifact_id": "EVIDENCE106-브라우저_측정"
+}

@@ -1,4 +1,5 @@
 """Authenticated outside-meal review and explicit save, using meal_record domain logic."""
+from .meal_storage import items_json
 import base64
 from dataclasses import replace
 from datetime import date, datetime

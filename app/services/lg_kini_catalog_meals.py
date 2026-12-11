@@ -102,6 +102,9 @@ def external_records(db, account, first=date.min, last=date.max, *, member_id=No
              AND (%s::text IS NULL OR EXISTS (
                  SELECT 1 FROM kini_private.external_meal_members selected
                  WHERE selected.account_id=e.account_id AND selected.meal_id=e.id AND selected.member_id=%s))
+             AND NOT EXISTS (SELECT 1 FROM kini_private.meals linked
+                 WHERE linked.account_id=em.account_id AND linked.member_id=em.member_id
+                 AND linked.id::text=to_jsonb(em)->'intake'->>'meal_record_id' AND linked.status='confirmed')
            GROUP BY e.account_id,e.id ORDER BY e.created_at DESC,e.id DESC""",
         (account, first, last, record_id, record_id, member_id, member_id),
     )

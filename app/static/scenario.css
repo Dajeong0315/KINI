@@ -564,9 +564,9 @@
 .recommendation-card-grid .nutrient-grid > div { min-inline-size: 0; padding: 8px clamp(3px, 1.6cqi, 8px); }
 .recommendation-card-grid .nutrient-grid dt { font-size: clamp(.75rem, 5.7cqi, .86rem); white-space: nowrap; }
 .recommendation-card-grid .nutrient-grid dd {
-  font-size: clamp(.875rem, 6.5cqi, 1.125rem);
+  font-size: clamp(.8rem, 5.7cqi, 1.05rem);
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 @container recommendation-nutrition (width < 205px) {
   .recommendation-card-grid .nutrient-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -1,4 +1,5 @@
 """Complete pending nutrients from reviewed exact references, with atomic history."""
+from .meal_storage import items_json
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
@@ -111,7 +112,7 @@ def recalculate(repo,start,end,*,references=(),apply=False):
             updated=repo.db.execute("""UPDATE kini_private.meals SET items=?::jsonb,revision=revision+1,
                 save_request_key=?,payload_hash=?,updated_at=CURRENT_TIMESTAMP
                 WHERE account_id=? AND id=? AND revision=? AND status='confirmed'""",
-                (json.dumps(items),audit_id,fingerprint({'operation':audit_id,'items':items}),
+                (items_json(items),audit_id,fingerprint({'operation':audit_id,'items':items}),
                  repo.account_id,row['id'],row['revision']))
             if updated.rowcount!=1:raise ValueError('사용자가 수정한 기록은 재계산하지 않아요.')
             audit={'record_id':row['id'],'previous_revision':row['revision'],'applied_revision':row['revision']+1,
@@ -145,7 +146,7 @@ def restore(repo,audit_id,*,apply=False):
             result=repo.db.execute("""UPDATE kini_private.meals SET items=?::jsonb,revision=revision+1,
                 save_request_key=?,payload_hash=?,updated_at=CURRENT_TIMESTAMP
                 WHERE account_id=? AND id=? AND revision=?""",
-                (json.dumps(audit['previous_items']),restore_id,fingerprint({'operation':restore_id,'items':audit['previous_items']}),
+                (items_json(audit['previous_items']),restore_id,fingerprint({'operation':restore_id,'items':audit['previous_items']}),
                  repo.account_id,audit['record_id'],current['revision']))
             if result.rowcount!=1:raise ValueError('기록이 변경됐어요.')
             repo.db.execute("""INSERT INTO kini_private.operation_logs

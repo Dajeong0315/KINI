@@ -33,6 +33,11 @@ from .meal_reminders import (
     evaluate_household, list_active, respond, to_kst,
 )
 
+def _stored_items(items):
+    from app.services.meal_storage import stored_items
+    return stored_items(items) if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1' else items
+
+
 DSN_ENV = 'KINI_PRIVATE_DATABASE_URL'
 DEFAULT_STATE_DB = '.meal_reminder_state.sqlite3'
 _MEAL_STATUS = {'confirmed': 'recorded', 'skipped': 'skipped'}
@@ -40,9 +45,10 @@ _MEAL_STATUS = {'confirmed': 'recorded', 'skipped': 'skipped'}
 
 def _uuid(value, name) -> str:
     try:
-        return str(uuid.UUID(str(value)))
+        from app.services.private_ids import private_id
+        return private_id(value)
     except (ValueError, TypeError, AttributeError):
-        raise ValueError(f'{name} must be a UUID') from None
+        raise ValueError(f'{name} must be a valid private ID') from None
 
 
 def _error_kind(error) -> str:
@@ -118,6 +124,14 @@ class KiniPrivateMealSource:
                  'preferences': r[4] or {}} for r in rows]
 
     def meal_times(self, household_id, member_id) -> dict:
+        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+            rows=self._query('''SELECT a.settings FROM {schema}.accounts a
+                JOIN {schema}.members m ON m.account_id=a.id WHERE a.id=%s AND m.id=%s''',
+                (_uuid(household_id,'household_id'),_uuid(member_id,'member_id')))
+            if not rows:raise ReminderStoreError('member not visible')
+            settings=rows[0][0] or {}
+            return {x['meal_type']:{'enabled':x['enabled'],'time':x.get('meal_time')}
+                    for x in settings.get('household_meals',[]) if isinstance(x,dict) and x.get('meal_type') in MEAL_SLOTS}
         rows = self._query('SELECT reminder_settings FROM {schema}.members WHERE account_id=%s AND id=%s',
                            (entity_id(household_id), entity_id(member_id)))
         if not rows:
@@ -272,12 +286,12 @@ class KiniPrivateMealRecordStore:
                                 '''UPDATE {schema}.meals SET status=%s, items=%s, feedback='{{}}'::jsonb,
                                    save_request_key=%s, payload_hash=%s, revision=revision+1,
                                    confirmed_at=now(), updated_at=now() WHERE account_id=%s AND id=%s'''),
-                                (row['status'], Jsonb(row['items']), key, digest, account, old[0]))
+                                (row['status'], Jsonb(_stored_items(row['items'])), key, digest, account, old[0]))
                         else:
                             conn.execute(self._sql(
                                 '''INSERT INTO {schema}.meals (account_id, member_id, meal_date, meal_slot, status, items,
                                    save_request_key, payload_hash, confirmed_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,now())'''),
-                                (account, member, meal_date, meal_slot, row['status'], Jsonb(row['items']), key, digest))
+                                (account, member, meal_date, meal_slot, row['status'], Jsonb(_stored_items(row['items'])), key, digest))
                     result = self._rows(conn, account, key)
                 return result
         except (MealSaveRejected, MealSaveUnknown):

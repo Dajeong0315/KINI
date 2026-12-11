@@ -218,6 +218,9 @@
   const recommendationConversation = { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "", awaitingClarification:false };
   const preferenceLabels = {
     protein_management: "단백질 관리",
+    vegetable_intake: "채소 섭취 늘리기",
+    weight_energy_management: "체중·열량 관리",
+    balanced_nutrition: "균형 잡힌 식사",
     weight_management: "체중 관리",
     inventory_efficiency: "재고 우선",
     nutrition_balance: "영양 균형",
@@ -839,21 +842,29 @@
     let displayed;
     if (globalThis.KINI_DB_CONTRACT === 'lg_kini_v2') {
       api.mealReminders({ evaluate: false }).then(value => {
-        if (mealReminderState.request !== refresh || !list.isConnected || !value.reminders.length) return;
+        if (mealReminderState.request !== refresh || !list.isConnected) return;
         mealReminderState.items = value.reminders;
         updateMealReminderMenu();
         displayed = JSON.stringify(value.reminders);
         renderMealReminderGroups(list);
+        const status = note('새 알림을 확인하고 있어요.');
+        status.dataset.reminderRefreshStatus = '1';
+        status.setAttribute('role', 'status');
+        list.append(status);
       }).catch(() => {});
     }
     try {
       await refresh;
+      list.querySelector('[data-reminder-refresh-status]')?.remove();
       if (list.isConnected && !busy && !list.querySelector('.meal-reminder-confirmation') &&
           displayed !== JSON.stringify(mealReminderState.items)) renderMealReminderGroups(list);
     } catch (error) {
       if (!list.isConnected) return;
       if (!s.session) closeDialog();
-      else list.replaceChildren(connectionState('error', error.message), button('다시 확인', openMealReminderDialog));
+      else if (displayed !== undefined) {
+        list.querySelector('[data-reminder-refresh-status]')?.remove();
+        list.append(connectionState('error', error.message), button('알림 다시 확인', openMealReminderDialog));
+      } else list.replaceChildren(connectionState('error', error.message), button('다시 확인', openMealReminderDialog));
     }
   }
 
@@ -1135,7 +1146,7 @@
     appendRecipeTimeEstimate(content, item);
     appendRecipePortionEstimate(content, item);
     content.append(node("h3", "영양 정보"));
-    publicRecipeNutrition(content, item.nutrition, metrics);
+    publicRecipeNutrition(content, item.nutrition, metrics, item);
     const steps = normalizedRecipeSteps(item.steps);
     content.append(node("h3", "재료"), note(item.ingredients_display_text || item.ingredients_text));
     if (allergyReview) content.append(node("p", "성분표 확인 필요 · 실제 제품의 성분과 조리 중 교차접촉을 확인해 주세요.", "inline-warning"));
@@ -1257,7 +1268,7 @@
     root.append(photo);
   }
 
-  function publicRecipeNutrition(root, nutrients, metrics = reportNutrients) {
+  function publicRecipeNutrition(root, nutrients, metrics = reportNutrients, recipe = {}) {
     const facts = Object.fromEntries(metrics.map(([key]) => [key, nutrients?.[key]])
       .filter(([, row]) => Number.isFinite(row?.amount) && row.amount >= 0 &&
         Number.isFinite(row.basis_amount) && row.basis_amount > 0 && ["serving", "g", "ml"].includes(row.basis_unit)));
@@ -1270,7 +1281,11 @@
       `${displayNumber.format(basis_amount)}${basis_unit === "serving" ? "인분" : ` ${basis_unit}`} 기준`;
     const sharedBasis = rows.every(row => row.basis_amount === rows[0].basis_amount &&
       row.basis_unit === rows[0].basis_unit);
-    root.append(note(sharedBasis ? `식약처 제공 · ${basis(rows[0])}` : "식약처 제공"));
+    const estimated = recipe.nutrition_status === 'estimated';
+    const source = estimated ? '재료·분량 기반 추정 영양' : recipe.source === 'mfds_recipe'
+      ? '식약처 제공' : recipe.source === '10000recipe' ? '만개의레시피 영양 정보' : '영양 정보';
+    root.append(note(sharedBasis ? `${source} · ${basis(rows[0])}` : source));
+    if (estimated) root.append(note('레시피 영양은 재료와 분량을 바탕으로 추정한 참고값입니다.'));
     nutrition(root, facts, metrics, (row, unit) =>
       sharedBasis ? formatAmount(row.amount, unit) : `${formatAmount(row.amount, unit)} · ${basis(row)}`);
   }
@@ -2461,7 +2476,7 @@
     root.append(labels);
     appendRecipePortionEstimate(root, publicRecipe);
     appendInventoryRecipeNotes(root, inventoryMatch, { showMatched: false });
-    publicRecipeNutrition(root, publicRecipe.nutrition, mainNutrients);
+    publicRecipeNutrition(root, publicRecipe.nutrition, mainNutrients, publicRecipe);
     root.append(
       node("h3", publicRecipe.ingredients_display_text ? "레시피 재료량" : "원문 레시피 재료량"),
       note(publicRecipe.ingredients_display_text || publicRecipe.ingredients_text),
@@ -3686,6 +3701,7 @@
       const result = await api.saveFeedback(receipt.record_id, Number(respondent.input.value), {
         status: "submitted", expected_revision: existing.revision, ratings,
       });
+      if (current === "report") await reloadReports();
       feedbackWindow("평가 저장 완료", note("이 식사의 평가를 저장했습니다. 다음 추천부터 반영하며 수정·재시도로 평가 횟수가 늘어나지 않습니다."),
         note(`평가 버전 ${result.revision}`), button("닫기", closeDialog));
     }), "primary");
@@ -4259,8 +4275,13 @@
     usual.input.setAttribute('aria-describedby', usualHint.id);
     usual.wrap.append(usualHint);
     const likes=field('좋아하는 음식 (쉼표 구분)',{value:(member.preferences || []).filter(p=>p.kind==='like').map(p=>p.value).join(', ')});
-    const goals=field('영양 목표 (쉼표 구분)',{value:(member.preferences || []).filter(p=>p.kind==='nutrition_goal').map(p=>p.value).join(', '),
-      placeholder:'예: 식이섬유 섭취 확대, 단백질 관리'});
+    const savedGoal=(member.preferences || []).filter(p=>p.kind==='nutrition_goal').map(p=>p.value).join(', ');
+    const goalOptions=[['','선택 안 함'],['balanced_nutrition','균형 잡힌 식사'],
+      ['weight_energy_management','체중·열량 관리'],['sodium_management','나트륨 관리'],
+      ['protein_management','단백질 관리'],['vegetable_intake','채소 섭취 늘리기']];
+    // Preserve an existing legacy goal when opening an older profile.
+    if(savedGoal && !goalOptions.some(([value])=>value===savedGoal))goalOptions.push([savedGoal,savedGoal]);
+    const goals=field('식사 관리 목표',{value:savedGoal,options:goalOptions});
     const fiber=field('직접 정한 하루 식이섬유 목표 (g)',{type:'number',min:0,max:1000000,step:'any',value:member.targets?.fiber_g ?? ''});
     familyTitle.input.required = age.input.required = true;
     familyTitle.input.maxLength = 100;
@@ -4463,7 +4484,7 @@
       ? `한 끼 나트륨 최대 ${formatAmount(condition.value, "mg")}`
       : condition.kind === "excluded_ingredient" ? `제외 재료 ${condition.value}` : "설정 있음");
     const preferences = (member.preferences || []).map(option =>
-      `${option.kind === "dislike" ? "비선호 " : ""}${preferenceLabels[option.value] || option.value}`);
+      `${option.kind === "dislike" ? "비선호 " : ""}${preferenceLabels[option.value] || (option.kind === "nutrition_goal" ? "기타 식사 관리 목표" : option.value)}`);
     const rows = [
       ["키·몸무게", measurements || "미설정"],
       ["알레르기", allergies],

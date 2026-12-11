@@ -90,6 +90,25 @@ def failure(code):
             'message': message}
 
 
+
+def operation_failure(value, path):
+    """Describe dispatcher failures in the feature the user actually requested."""
+    if not isinstance(value, dict) or value.get('status') != 'api_error':
+        return value
+    if path.startswith('/api/recommendation') or path.startswith('/api/meal-plans'):
+        return value
+    feature = next((label for prefix, label in (
+        ('/api/meal-reminders', '식사 알림'), ('/api/cooking-sessions', '조리'),
+        ('/api/reports', '영양 보고서'), ('/api/meal-records', '식사 기록'),
+        ('/api/fridges', '냉장고 사진'), ('/api/data/inventory', '식재료'),
+        ('/api/auth', '로그인'),
+    ) if path.startswith(prefix)), '요청')
+    message = (f'{feature} 처리 시간이 초과됐습니다. 잠시 후 다시 시도해 주세요.'
+               if value.get('ai_error_code') == 'deadline_exceeded' else
+               f'{feature} 처리를 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.')
+    return {**value, 'message': message, 'error': message}
+
+
 def settings():
     from app.services.ollama_options import shared_weights_enabled
     shared_weights_enabled()  # Reject an invalid opt-in before serving requests.
@@ -571,6 +590,11 @@ def create_app():
 
     @app.after_request
     def no_cache(response):
+        if response.status_code >= 500 and response.is_json:
+            value = response.get_json(silent=True)
+            updated = operation_failure(value, request.path)
+            if updated is not value:
+                response.set_data(app.json.dumps(updated))
         if request.endpoint != 'ingredient_images.packaged_thumbnail' or response.status_code not in (200, 304):
             response.headers['Cache-Control'] = 'no-store'
         if request.path == '/api/fridges/latest-photos':

@@ -1,4 +1,4 @@
-﻿/* Same-origin local API boundary. No demo fallback or external model calls. */
+/* Same-origin local API boundary. No demo fallback or external model calls. */
 (() => {
   class APIError extends Error {
     constructor(message, status = 0, details = {}) {
@@ -57,7 +57,7 @@
     let inventoryEpoch = 0;
     let conversationHistoryEpoch = 0, conversationListOffset = 0;
     const validPrivateId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
-      ? typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
+      ? typeof value === 'string' && /^(?:(?:H|M|ME|SR|MS)[0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)
       : Number.isSafeInteger(value) && value > 0;
     function eventKey() {
       const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));

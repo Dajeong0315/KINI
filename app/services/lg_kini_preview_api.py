@@ -56,7 +56,8 @@ def database():
 
 def uuid_value(value):
     try:
-        return str(UUID(str(value)))
+        from .private_ids import private_id
+        return private_id(value)
     except (ValueError, TypeError, AttributeError) as error:
         raise ScopeError("요청한 기록의 ID를 확인해 주세요.") from error
 
@@ -177,6 +178,10 @@ def logout():
 
 
 def member_view(row):
+    if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+        from .lg_kini_repository import profile
+        person=profile(row)
+        return {**person,**profile_goals(person)}
     stored = {"fiber_g" if key == "dietary_fiber_g" else key: value
               for key, value in row["nutrition_targets"].items()}
     member = {
@@ -358,7 +363,7 @@ MEAL_ROWS = """SELECT e.id,e.member_id,e.meal_date,e.meal_slot,e.items,e.confirm
 def meal_rows(member_id, first_day, last_day):
     return g.db.execute(
         MEAL_ROWS + """ WHERE e.account_id=%s AND e.status='confirmed' AND e.meal_date BETWEEN %s AND %s
-              AND (%s::uuid IS NULL OR e.member_id=%s) ORDER BY e.confirmed_at DESC,e.id DESC""",
+              AND (%s::text IS NULL OR e.member_id=%s) ORDER BY e.confirmed_at DESC,e.id DESC""",
         (g.account["id"], first_day, last_day, member_id, member_id),
     ).fetchall()
 
@@ -416,7 +421,7 @@ def meal_detail(record_id):
     return jsonify({**record, "household_id": str(g.account["id"]), "units": reporting.UNITS})
 
 
-@api.route("/api/meal-records/<uuid:record_id>/feedback", methods=["GET", "POST"])
+@api.route("/api/meal-records/<string:record_id>/feedback", methods=["GET", "POST"])
 @session_required
 def meal_feedback(record_id):
     from .lg_kini_repository import Repository

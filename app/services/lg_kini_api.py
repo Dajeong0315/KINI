@@ -3,6 +3,7 @@
 Opt in explicitly with KINI_DB_CONTRACT=lg_kini_v2. This module never changes
 schema, permissions, deployment settings, or a connection URL.
 """
+from .meal_storage import items_json
 from collections import defaultdict
 from contextlib import closing
 from datetime import date, timedelta
@@ -302,9 +303,12 @@ def member_profile_view(person):
 def household(repo,account):
     from .lg_kini_reminders import configuration
     from .feature_consents import VERSIONS,state
-    setup = obj(obj(account.get('settings')).get('household_setup'))
+    settings = obj(account.get('settings'))
+    setup = obj(settings.get('household_setup'))
+    meal_times = {x['meal_type']:{'enabled':x['enabled'],'time':x.get('meal_time')}
+                  for x in settings.get('household_meals',[]) if isinstance(x,dict) and x.get('meal_type') in {'breakfast','lunch','dinner'}}
     return {'id':repo.account_id,'name':setup.get('name') or account['household_name'],
-        'meal_times':obj(setup.get('meal_times')),
+        'meal_times':meal_times or obj(setup.get('meal_times')),
         'activity_level_supported':True, 'nutrition_profile_supported':True,
         'external_dialogue_consent': dialogue_consent(account),
         'feature_consents':{scope:state(account,scope) for scope in VERSIONS},
@@ -387,9 +391,16 @@ def household_settings_update(repo, account, household_id):
         if row is None:
             raise PermissionError()
         settings = obj(row['settings'])
-        settings['household_setup'] = setup
-        repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
-                        (json.dumps(settings, ensure_ascii=False), repo.account_id))
+        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+            settings.pop('household_setup',None)
+            settings['household_meals']=[{'meal_type':key,'enabled':value['enabled'],'meal_time':value['time']}
+                                         for key,value in setup['meal_times'].items()]
+        else:
+            settings['household_setup'] = setup
+        compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1'
+        repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP'+
+                        (',household_name=?' if compact else '')+' WHERE id=?',
+                        (json.dumps(settings, ensure_ascii=False), *((setup['name'],) if compact else ()), repo.account_id))
     return jsonify(setup)
 
 
@@ -827,6 +838,9 @@ def profile_save(repo,account,household_id,member_id=None):
         (repo.account_id,identifier)).fetchone() if identifier is not None else None
     if member_id and not old: raise PermissionError()
     profile=obj(old['profile']) if old else {}; preferences=obj(old['preferences']) if old else {}
+    if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1' and 'food' not in preferences:
+        preferences['food']=[{'kind':kind,'value':value} for kind,key in (('like','likes'),('dislike','dislikes'))
+                             for value in obj(preferences.get('food_preferences')).get(key,[])]
     if usual is not ...:
         profile['habitual_servings'] = 1 if usual is None else usual
     elif profile.get('habitual_servings') is None:
@@ -858,17 +872,37 @@ def profile_save(repo,account,household_id,member_id=None):
         if any(not valid_number(v) or v>1000000 for v in targets.values()): raise ValueError()
         nutrition={k:(nutrition[k] if isinstance(nutrition.get(k),dict) and nutrition[k].get('amount')==v else
             {'amount':float(v),'source_type':'configured'}) for k,v in targets.items()}
+    compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1'
+    diet_goal = dict(old).get('diet_goal') if old else None
+    if compact:
+        if goals is not None:
+            allowed={'vegetable_intake','protein_management','sodium_management','weight_energy_management',
+                     'balanced_nutrition'}
+            if len(goals)>1 or (goals and goals[0] not in allowed):
+                raise ValueError('등록된 식사 관리 목표 중 하나를 선택해 주세요.')
+            diet_goal=goals[0] if goals else None
+        if 'reference_sex' in profile: profile['sex']=profile.pop('reference_sex')
+        food=preferences.pop('food',[])
+        preferences['food_preferences']={key:[x['value'] for x in food if x.get('kind')==kind]
+                                         for kind,key in (('like','likes'),('dislike','dislikes'))}
+        nutrition={('dietary_fiber_g' if k=='fiber_g' else k):{
+            'amount':v.get('amount') if isinstance(v,dict) else v,
+            'source':v.get('source',v.get('source_type','configured')) if isinstance(v,dict) else 'configured',
+            'unit':'kcal' if k=='energy_kcal' else 'mg' if k=='sodium_mg' else 'g'} for k,v in nutrition.items()}
     values=(changes.get('name',old['name'] if old else None),changes.get('age',old['age'] if old else None),
         json.dumps(profile),status,json.dumps(allergy),json.dumps(preferences),json.dumps(nutrition))
     with repo.db:
         if old:
             repo.db.execute('''UPDATE kini_private.members SET name=?,age=?,profile=?::jsonb,allergy_status=?,allergies=?::jsonb,
-                preferences=?::jsonb,nutrition_targets=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',
-                (*values,repo.account_id,identifier))
+                preferences=?::jsonb,nutrition_targets=?::jsonb,updated_at=CURRENT_TIMESTAMP'''+
+                (',diet_goal=?' if compact else '')+' WHERE account_id=? AND id=?',
+                (*values,*((diet_goal,) if compact else ()),repo.account_id,identifier))
         else:
             row = repo.db.execute('''INSERT INTO kini_private.members
-                (account_id,name,age,profile,allergy_status,allergies,preferences,nutrition_targets)
-                VALUES (?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb) RETURNING id''',(repo.account_id,*values)).fetchone()
+                (account_id,name,age,profile,allergy_status,allergies,preferences,nutrition_targets'''+
+                (',diet_goal' if compact else '')+''')
+                VALUES (?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb'''+(',?' if compact else '')+') RETURNING id',
+                (repo.account_id,*values,*((diet_goal,) if compact else ()))).fetchone()
             identifier = entity_id(row['id'])
     return jsonify(member_profile_view(repo.members([identifier])[0])),200 if old else 201
 
@@ -898,7 +932,7 @@ def meal_save(repo,account):
     from .lg_kini_recommendations import reference,fiber_from_ingredients
     from .lg_kini_repository import WEEK_NUTRIENTS, recipe_ingredient_ids
     ingredient_rows=repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes.values())))
-    from uuid import uuid5
+    from uuid import uuid5, NAMESPACE_URL
     from .lg_kini_repository import meal_snapshot
     key=uid(data['request_key'])
     clean=[]
@@ -914,10 +948,18 @@ def meal_save(repo,account):
                 fiber=fiber_from_ingredients(recipe,ingredient_rows)
                 if facts['fiber_g'] is None and fiber is not None: facts['fiber_g']=fiber*servings
         else: recipe=None
-        snapshot=meal_snapshot(str(uuid5(UUID(key),str(index))),recipe['name'] if recipe else item['name'],
+        snapshot=meal_snapshot(str(uuid5(NAMESPACE_URL,key+'/'+str(index))),recipe['name'] if recipe else item['name'],
             quantity,item['quantity_type'],facts,recipe_ref=ref if recipe else None,
             basis={'source':'published_recipe','recipe_ref':ref,'quantity':quantity,'quantity_type':item['quantity_type']})
-        snapshot['ingredients']=recipe['ingredients'] if recipe else []
+        snapshot['ingredients']=[]
+        if recipe:
+            scale=servings/recipe['servings'] if recipe.get('servings') else None
+            snapshot['ingredients']=[{**line,'quantity_g':
+                number(line.get('quantity_g'))*scale
+                if number(line.get('quantity_g')) is not None and scale is not None else None}
+                for line in recipe['ingredients']]
+            if os.getenv('KINI_PRIVATE_STORAGE_VERSION')=='compact_v1':
+                snapshot['quantity']=servings
         clean.append(snapshot)
     items=clean
     key=uid(data['request_key']); digest=hashlib.sha256(json.dumps([mid,day,slot,status,items],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -938,12 +980,12 @@ def meal_save(repo,account):
             identifier=entity_id(old['id'])
             repo.db.execute('''UPDATE kini_private.meals SET status=?,items=?::jsonb,feedback='{}'::jsonb,
                 save_request_key=?,payload_hash=?,revision=revision+1,confirmed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
-                WHERE account_id=? AND id=?''',(status,json.dumps(items),key,digest,repo.account_id,identifier))
+                WHERE account_id=? AND id=?''',(status,items_json(items),key,digest,repo.account_id,identifier))
         else:
             row = repo.db.execute('''INSERT INTO kini_private.meals
                 (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                 VALUES (?,?,?,?,?,?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
-                (repo.account_id,mid,day,slot,status,json.dumps(items),key,digest)).fetchone()
+                (repo.account_id,mid,day,slot,status,items_json(items),key,digest)).fetchone()
             identifier = entity_id(row['id'])
     return jsonify(record_id=identifier,status='saved'),201
 

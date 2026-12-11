@@ -3,6 +3,7 @@
 Imported by the opt-in adapter only. No live migration/seed/deployment commands.
 Every write is scoped to one account, serialized and replay checked.
 """
+from .meal_storage import items_json
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
@@ -40,6 +41,13 @@ def session(repo,identifier):
     if not row: raise PermissionError()
     result=dict(row)
     result['id']=uid(result['id']); result['ingredients']=obj(result['ingredients'],list); result['recipe_ref']=obj(result['recipe_ref'])
+    if set(result['recipe_ref'])=={'id'}:
+        rows=repo.recipes(ids=[result['recipe_ref']['id']])
+        if rows:
+            from .lg_kini_recommendations import reference
+            result['recipe_ref']=reference(rows[0])
+    for index,line in enumerate(result['ingredients']):
+        if 'id' not in line:line['id']=str(uuid5(UUID(result['id']),'ingredient/'+str(index)))
     ingredients = result['ingredients']
     result['unmeasured_ingredients'] = obj(ingredients[0].get(UNMEASURED_KEY), list) if ingredients else []
     result['recipe_id']=result['recipe_ref']['id']; result['household_id']=repo.account_id
@@ -566,7 +574,12 @@ def complete(repo,identifier,data):
                 {n:v*intake['servings'] if v is not None else None for n,v in draft['nutrition_per_serving'].items()},
                 recipe_ref=draft['recipe_ref'],basis={'source':draft['nutrition_source'],'servings':intake['servings']})
             snapshot.update(cooking_session_id=draft['id'],
-                            ingredients=[{'name':i.get('name')} for i in draft['ingredients']])
+                            ingredients=[{'ingredient_id':i.get('ingredient_id'),'name':i.get('name'),'unit':'g',
+                                          'allocated_quantity':number(i.get('quantity_g'))*intake['servings']/draft['planned_servings']
+                                              if number(i.get('quantity_g')) is not None else None,
+                                          'consumed_quantity':number(i.get('quantity_g'))*intake['servings']/draft['planned_servings']
+                                              if number(i.get('quantity_g')) is not None else None}
+                                         for i in draft['ingredients'] if not i.get('_state')])
             # The v2 DB has one slot per profile/day. Never overwrite a previous
             # meal silently; edit that record explicitly instead.
             if repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
@@ -574,7 +587,7 @@ def complete(repo,identifier,data):
             row = repo.db.execute('''INSERT INTO kini_private.meals
                 (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                 VALUES (?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
-                (repo.account_id,mid,day,slot,json.dumps([snapshot]),draft['id'],signature)).fetchone()
+                (repo.account_id,mid,day,slot,items_json([snapshot]),draft['id'],signature)).fetchone()
             record_ids.append(entity_id(row['id']))
         repo.db.execute("UPDATE kini_private.cooking_sessions SET status='completed',revision=revision+1,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?",
             (repo.account_id,draft['id']))
