@@ -1640,3 +1640,28 @@ def test_saved_conversation_requires_explicit_affirmative_action(phrase,accepted
     if accepted:assert normalized_request(body)['action']=='confirm'
     else:
         with pytest.raises(ValueError):normalized_request(body)
+
+@pytest.mark.parametrize('compact',[False,True])
+def test_deleted_edited_meal_cannot_replay_any_earlier_save(http,db,monkeypatch,compact):
+    if compact:monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v1')
+    from app.services.private_deletion import remove_personal_meal
+    db.execute('CREATE TABLE kini_private.operation_logs(account_id TEXT,member_id TEXT,category TEXT,details TEXT)')
+    client,headers=http
+    original={'member_id':PERSON,'meal_date':'2026-01-02','meal_slot':'lunch','status':'confirmed',
+              'request_key':str(uuid4()),'items':[{'name':'Synthetic meal','quantity':1,'quantity_type':'servings'}]}
+    saved=client.post('/api/meal-records',json=original,headers=headers)
+    assert saved.status_code==201
+    mid=saved.json['record_id'];versions=[original]
+    for amount in (1.2,1.5):
+        detail=client.get('/api/meal-records/'+mid,headers=headers).json
+        updated={**original,'request_key':str(uuid4()),'revision':detail['revision'],
+                 'items':[{'name':'Synthetic edited meal','quantity':amount,'quantity_type':'servings'}]}
+        assert client.post('/api/meal-records',json=updated,headers=headers).status_code==201
+        versions.append(updated)
+    with db:
+        row=dict(db.execute('SELECT * FROM kini_private.meals WHERE id=?',(mid,)).fetchone())
+        remove_personal_meal(Repository(db,ACCOUNT),row,offer=False)
+    for version in versions:
+        response=client.post('/api/meal-records',json=version,headers=headers)
+        assert response.status_code==409 and response.json['code']=='deleted_record_cannot_be_replayed'
+    assert db.execute('SELECT count(*) FROM kini_private.meals WHERE id=?',(mid,)).fetchone()[0]==0

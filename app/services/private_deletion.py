@@ -50,6 +50,17 @@ def assert_not_deleted(repo, request_key=None, cooking_id=None):
         raise DeletionError('deleted_record_cannot_be_replayed',409)
 
 
+def remember_replaced_request(repo, request_key):
+    """Keep obsolete save keys blocked after a later edit or deletion.
+
+    Called inside the meal write transaction with the household row locked.
+    Only the request key is retained, never the old meal contents.
+    """
+    value=settings(repo);state=obj(value.get(STATE))
+    state['requests']=list(dict.fromkeys([*state.get('requests',[]),str(request_key)]))
+    value[STATE]=state;save_settings(repo,value)
+
+
 def exists(repo, table):
     assert table in TABLES
     return repo.db.execute('SELECT to_regclass(?) IS NOT NULL AS found',

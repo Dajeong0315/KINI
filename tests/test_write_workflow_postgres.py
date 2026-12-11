@@ -192,6 +192,11 @@ def test_meal_create_update_idempotency_and_stale_revision(workflow):
     r=request(h,'POST','/api/meal-records',changed);assert r.status_code==201,r.json
     assert request(h,'POST','/api/meal-records',{**changed,'request_key':str(uuid4())}).status_code==409
     assert request(h,'GET','/api/meal-records/'+mid,family=h.foreign).status_code in (403,404)
+    proof=delete_proof(h,'meal',mid)
+    assert request(h,'POST','/api/private-data/delete',proof).status_code==200
+    for previous in (body,changed):
+        assert request(h,'POST','/api/meal-records',previous).status_code==409
+    assert request(h,'GET','/api/meal-records/'+mid).status_code in (403,404)
 
 
 def test_canonical_nutrition_uses_catalog_not_browser(workflow):

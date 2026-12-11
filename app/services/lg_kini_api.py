@@ -974,11 +974,13 @@ def meal_save(repo,account):
         if replay:
             if replay['payload_hash']!=digest: return jsonify(error='같은 저장 키로 다른 식사를 저장할 수 없습니다.'),409
             return jsonify(record_id=entity_id(replay['id']),status='saved',replayed=True)
-        old=repo.db.execute('SELECT id,revision FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
+        old=repo.db.execute('SELECT id,revision,save_request_key FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
             (repo.account_id,mid,day,slot)).fetchone()
         if old:
             if data.get('revision')!=old['revision']: return jsonify(error='식사 기록이 변경됐습니다. 다시 열어 주세요.'),409
             identifier=entity_id(old['id'])
+            from .private_deletion import remember_replaced_request
+            remember_replaced_request(repo,old['save_request_key'])
             repo.db.execute('''UPDATE kini_private.meals SET status=?,items=?::jsonb,feedback='{}'::jsonb,
                 save_request_key=?,payload_hash=?,revision=revision+1,confirmed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
                 WHERE account_id=? AND id=?''',(status,items_json(items),key,digest,repo.account_id,identifier))
