@@ -1665,3 +1665,20 @@ def test_deleted_edited_meal_cannot_replay_any_earlier_save(http,db,monkeypatch,
         response=client.post('/api/meal-records',json=version,headers=headers)
         assert response.status_code==409 and response.json['code']=='deleted_record_cannot_be_replayed'
     assert db.execute('SELECT count(*) FROM kini_private.meals WHERE id=?',(mid,)).fetchone()[0]==0
+
+@pytest.mark.parametrize('label,code',[('영양 균형','balanced_nutrition'),('체중·열량 관리','weight_energy_management'),
+    ('나트륨 줄이기','sodium_management'),('단백질 관리','protein_management'),('채소 섭취 확대','vegetable_intake')])
+def test_compact_onboarding_goal_labels_store_canonical_codes(http,db,monkeypatch,label,code):
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v1')
+    db.execute('ALTER TABLE kini_private.members ADD COLUMN diet_goal TEXT')
+    client,headers=http
+    path=f'/api/households/{ACCOUNT}/members'
+    payload={'name':'Synthetic wizard member','age':30,'reference_sex':'male','allergies':[],
+             'nutrition_goals':[label],'likes':[],'dislikes':[]}
+    created=client.post(path,json=payload,headers=headers)
+    assert created.status_code==201
+    mid=created.json['id']
+    assert db.execute('SELECT diet_goal FROM kini_private.members WHERE id=?',(mid,)).fetchone()[0]==code
+    for invalid in (['Unsupported goal'],[label,'protein_management']):
+        assert client.patch(path+'/'+mid,json={'nutrition_goals':invalid},headers=headers).status_code==400
+    assert db.execute('SELECT diet_goal FROM kini_private.members WHERE id=?',(mid,)).fetchone()[0]==code
