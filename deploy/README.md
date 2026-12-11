@@ -547,3 +547,16 @@ sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
 
 
 **OPS-FIX106-COMPLETE · 2026-12-11:** PR220/main a1331e7 운영 배포 완료. main2799파일/lock·후보27/운영30검수·보호 설정/실효 환경·SQLite3개 논리값 유지 확인. POST알림 중앙값9.49→1.61초(83.0% 단축), 전/후 각3회 모두200. 실제 Chrome은 세션 만료로 로그인 후 화면 검수 대기다. 실패 시 root 백업의 rollback.py --apply로 이전 코드만 복구하며 DB/원장은 되돌리지 않는다. 상세·한계·비식별 원자료와 복구 경로는 [106번 완료 기록](../docs/04_작업기록/106_운영_전체기능_검수_2026-12-11.md)을 따른다.
+
+
+## OPS-WRITE107 · 저장·수정·삭제 수정 배포 · 2026-12-11
+
+상위 ISSUE-WRITE107-01~03·KPI-WRITE107-CHECK, 작성 Codex(전다정 작업 지원). 대상 kini-b·LG_KINI compact_v1, 관리 앱/DB 배포 담당. [107번 검수 기록](../docs/04_작업기록/107_저장_수정_삭제_검수_2026-12-11.md)의 합성 결과와 운영 결과를 구분한다.
+
+준비: schema-only 별도 PostgreSQL에서 실제 kini_app 권한으로 14개 쓰기 시나리오·가구 격리·재전송·복구를 통과하고 기존 함수/ACL/정책과 릴리스·보호 환경을 보관한다. 실제 행을 복사하지 않으며 유료 AI 호출·증설을 하지 않는다.
+
+실행: 운영 권한 확대의 적용 시점 확인 후 DB 소유자 세션으로 [권한 SQL](lg-kini-greenfield/20261211130000_app_write_access.sql) → [복구 계약 SQL](lg-kini-greenfield/20261211131000_restore_stock_out.sql)을 적용한다. 검증 함수의 한 조건만 변경하며 나머지 검증/속성은 보존한다. 앱 역할을 owner/superuser/bypass로 승격하지 않는다. 이어 검증된 main 산출물로 후보 검사와 current 전환을 진행한다.
+
+성공 확인: 별도 DB 14개·일반 회귀 통과, 실제 운영 ACL/정책/함수 read-only 대조, live/ready·인증/가구 격리·기존 사진 조회·정적 파일/소스 해시·보호 설정 유지. 운영 실제 완료 상태는 107번에 후속 기록한다.
+
+실패 대응: 앱 코드는 기존 릴리스로 원자 복귀한다. DB 권한/함수는 후속 의존 변경 검토 후 각 rollback SQL을 사용한다. rollback은 삭제된 업무 행이나 이미 복구된 재고를 되살리거나 되돌리지 않는다. 적용 전에는 운영 미반영으로 표시한다.

@@ -52,6 +52,19 @@ def test_participant_order_does_not_change_idempotent_content(http,db):
     assert replay.json['record_ids'] == first.json['record_ids']
 
 
+def test_manual_save_uses_compact_meal_contract(http,db,monkeypatch):
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v1')
+    client,headers=http
+    response=client.post('/api/external-meals',json=save_body(),headers=headers)
+    assert response.status_code==200
+    row=db.execute('SELECT items FROM kini_private.meals WHERE id=?',
+                   (response.json['record_ids'][0],)).fetchone()
+    item=json.loads(row['items'])[0]
+    assert set(item)=={'name','quantity','entry_type','cooking_session_id','recipe_id','nutrition','ingredients'}
+    assert len(item['nutrition'])==7
+    assert all(fact=={'amount':None,'status':'UNKNOWN'} for fact in item['nutrition'].values())
+
+
 def test_text_analysis_is_review_only_and_estimates_are_not_verified(http,db):
     client,headers = http
     client.application.config['EXTERNAL_MEAL_TEST_ANALYZER'] = FakeMealAnalyzer()

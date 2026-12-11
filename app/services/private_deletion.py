@@ -228,7 +228,7 @@ def remove_personal_meal(repo,row,*,offer):
         offers=obj(state.get('restore_offers'))
         for cid in ids:
             if linked_meals(repo,cid): continue
-            events=repo.db.execute("SELECT id,items FROM kini_private.inventory_events WHERE account_id=? AND cooking_session_id=? AND event_type='cooking' AND status='applied'",
+            events=repo.db.execute("SELECT id,items FROM kini_private.inventory_events WHERE account_id=? AND cooking_session_id=? AND event_type IN ('cooking','stock_out') AND status='applied'",
                                    (repo.account_id,cid)).fetchall()
             if events: offers.setdefault(cid,{'status':'pending'})
         state['restore_offers']=offers
@@ -346,7 +346,7 @@ def restoration_offers(repo):
     for cid,offer in obj(state.get('restore_offers')).items():
         if offer.get('status')!='pending' or linked_meals(repo,cid): continue
         lines=[]
-        events=repo.db.execute("SELECT id,items FROM kini_private.inventory_events WHERE account_id=? AND cooking_session_id=? AND event_type='cooking' AND status='applied'",
+        events=repo.db.execute("SELECT id,items FROM kini_private.inventory_events WHERE account_id=? AND cooking_session_id=? AND event_type IN ('cooking','stock_out') AND status='applied'",
                                (repo.account_id,cid)).fetchall()
         for event in events:
             for line in obj(event['items'],list):
