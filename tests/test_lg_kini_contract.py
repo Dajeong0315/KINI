@@ -76,12 +76,12 @@ def db(monkeypatch):
     db.connection.executescript('''
       CREATE TABLE kini_private.accounts(id TEXT PRIMARY KEY,login_name TEXT,password_hash TEXT,household_name TEXT,
         settings TEXT DEFAULT '{}',active BOOLEAN DEFAULT TRUE,auth_version INTEGER DEFAULT 1,updated_at TEXT);
-      CREATE TABLE kini_private.members(id TEXT PRIMARY KEY,account_id TEXT,name TEXT,age INTEGER,profile TEXT DEFAULT '{}',
+      CREATE TABLE kini_private.members(id TEXT PRIMARY KEY DEFAULT ('M-'||lower(hex(randomblob(8)))),account_id TEXT,name TEXT,age INTEGER,profile TEXT DEFAULT '{}',
         allergy_status TEXT DEFAULT 'none',allergies TEXT DEFAULT '[]',preferences TEXT DEFAULT '{}',nutrition_targets TEXT DEFAULT '{}',
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
       CREATE TABLE kini_private.inventory_items(id TEXT PRIMARY KEY,account_id TEXT,ingredient_id TEXT,name TEXT,quantity REAL,
         unit TEXT,weight_info TEXT,received_at TEXT,expires_on TEXT,updated_at TEXT);
-      CREATE TABLE kini_private.meals(id TEXT PRIMARY KEY,account_id TEXT,member_id TEXT,meal_date TEXT,meal_slot TEXT,
+      CREATE TABLE kini_private.meals(id TEXT PRIMARY KEY DEFAULT ('ME-'||lower(hex(randomblob(8)))),account_id TEXT,member_id TEXT,meal_date TEXT,meal_slot TEXT,
         status TEXT,items TEXT,feedback TEXT DEFAULT '{}',save_request_key TEXT,payload_hash TEXT,revision INTEGER DEFAULT 1,
         confirmed_at TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(account_id,member_id,meal_date,meal_slot),UNIQUE(account_id,save_request_key,member_id));
@@ -569,6 +569,55 @@ def http(db,monkeypatch):
     return client,headers
 
 
+def test_string_ids_connect_login_members_recommendations_and_meal_records(db, monkeypatch):
+    from flask import Flask
+    from app.services import lg_kini_api
+
+    household, member = 'A-01001', 'M-02001'
+    db.execute('UPDATE kini_private.accounts SET id=? WHERE id=?', (household, ACCOUNT))
+    db.execute('UPDATE kini_private.members SET id=?,account_id=? WHERE id=?', (member, household, PERSON))
+    db.connection.commit()
+    monkeypatch.setattr(lg_kini_api, 'open_db', lambda: db)
+    app = Flask('string-id-contract')
+    app.register_blueprint(lg_kini_api.api)
+    client = app.test_client()
+    credentials = {'login_name': 'synthetic', 'password': 'synthetic-password'}
+    login = client.post('/api/auth/login', json=credentials)
+    assert login.status_code == 200 and login.json['household_id'] == household
+    headers = {'Authorization': 'Bearer ' + login.json['access_token']}
+    session = client.get('/api/auth/session').json
+    assert session['household_id'] == household and 'household' not in session
+    family_url = f'/api/households/{household}'
+    family = client.get(family_url, headers=headers)
+    assert family.json['members'][0]['id'] == member
+    restored = client.get('/api/auth/session?include_household=1')
+    assert restored.json['household'] == family.json
+    assert app.test_client().get('/api/auth/session?include_household=1').status_code == 401
+    assert client.get('/api/households/a-01001', headers=headers).status_code == 403
+    assert client.get('/api/households/A-01002', headers=headers).status_code == 403
+    created = client.post(f'{family_url}/members', json={'name': 'New member', 'age': 30}, headers=headers)
+    assert created.status_code == 201 and created.json['id'].startswith('M-')
+    edited = client.patch(f'{family_url}/members/{member}', json={'name': 'Updated'}, headers=headers)
+    assert edited.status_code == 200 and edited.json['id'] == member
+
+    response = client.post('/api/recommendations',
+        json=request_conditions(household_id=household, participant_ids=[member]), headers=headers)
+    assert response.status_code == 201
+    assert response.json['participant_ids'] == [member]
+    assert UUID(response.json['request_id'])
+
+    meal = {'member_id': member, 'meal_date': '2026-11-23', 'meal_slot': 'dinner',
+            'status': 'confirmed', 'request_key': str(uuid4()),
+            'items': [{'name': 'Synthetic', 'quantity': 1, 'quantity_type': 'servings'}]}
+    saved = client.post('/api/meal-records', json=meal, headers=headers)
+    assert saved.status_code == 201, saved.json
+    record_id = saved.json['record_id']
+    assert record_id.startswith('ME-')
+    assert client.get(f'/api/meal-records/{record_id}', headers=headers).json['record_id'] == record_id
+    assert client.post('/api/meal-records', json=meal, headers=headers).json['record_id'] == record_id
+    assert client.get('/api/meal-records/ME-unknown', headers=headers).status_code == 403
+
+
 def test_summary_cards_keep_portions_and_fetch_complete_detail_separately(http):
     client, headers = http
     full = client.get('/api/data/catalog/recipes', headers=headers).json
@@ -936,6 +985,44 @@ def test_uuid_recommendation_round_trip_and_cross_account_denial(http,db):
     assert client.get('/api/households/'+OTHER,headers=headers).status_code==403
     db.execute('UPDATE kini_private.recommendations SET account_id=?',(OTHER,))
     assert client.get('/api/recommendations/'+identifier,headers=headers).status_code==403
+
+
+def test_recommendation_batch_preserves_ai_shortlist_and_saves_all_visible_cards(db, monkeypatch):
+    from app.services import lg_kini_api
+    from app.services.ai import recommendation_chain
+
+    for index in range(40):
+        db.execute('''INSERT INTO public.recipes
+            SELECT ?,release_id,?,name,category,nutrition,ingredients,cooking,servings,
+                estimated_cook_time_minutes,cooking_steps,ingredients_text,image_url
+            FROM public.recipes WHERE id='recipe:beans' ''', (f'recipe:batch-{index:02}', f'batch-{index:02}'))
+    monkeypatch.setattr(lg_kini_api, 'open_db', lambda: db)
+    app = Flask('recommendation-batch')
+    app.register_blueprint(api)
+    app.config.update(TESTING=True, B_AI_MODE='real')
+    calls = []
+
+    def rank(conditions, result):
+        assert 'result_limit' not in conditions
+        calls.append([candidate['recipe_id'] for candidate in result['recommendations']])
+        return {**result, 'recommendations': result['recommendations'][1:4], 'ranking_source': 'langchain_openai'}
+
+    monkeypatch.setattr(recommendation_chain, '_rank_with_langchain', rank)
+    client = app.test_client()
+    login = client.post('/api/auth/login', json={'login_name': 'synthetic', 'password': 'synthetic-password'})
+    headers = {'Authorization': 'Bearer ' + login.json['access_token']}
+    conditions = request_conditions()
+    baseline = client.post('/api/recommendations', json=conditions, headers=headers)
+    assert baseline.status_code == 201 and len(baseline.json['recommendations']) == 3
+    batch = client.post('/api/recommendations', json={**conditions, 'result_limit': 30}, headers=headers)
+    assert batch.status_code == 201, batch.json
+    ids = [candidate['recipe_id'] for candidate in batch.json['recommendations']]
+    assert len(ids) == len(set(ids)) == 30
+    assert ids[:3] == [candidate['recipe_id'] for candidate in baseline.json['recommendations']]
+    assert len(calls) == 2 and len(calls[0]) == 4 and calls[0] == calls[1]
+    saved = client.get('/api/recommendations/' + batch.json['request_id'], headers=headers)
+    assert [candidate['recipe_id'] for candidate in saved.json['recommendations']] == ids
+    assert client.post('/api/recommendations', json={**conditions, 'result_limit': 31}, headers=headers).status_code == 400
 
 
 def test_recommendation_reads_only_needed_ingredient_fields_once_per_pass(http, db):

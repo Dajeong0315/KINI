@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from itsdangerous import BadSignature, SignatureExpired
 
+from .lg_kini_ids import entity_id
 from .lg_kini_repository import obj, uid
 from .lg_kini_cooking import lock_account
 
@@ -87,7 +88,7 @@ def require_capability(repo, kind):
 
 
 def target(repo,kind,identifier,member_id=None):
-    identifier=uid(identifier)
+    identifier=entity_id(identifier)
     if kind=='account':
         if identifier!=repo.account_id: raise PermissionError()
         row=repo.db.execute('SELECT id,auth_version,updated_at FROM kini_private.accounts WHERE id=?',
@@ -99,13 +100,13 @@ def target(repo,kind,identifier,member_id=None):
         row=repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND id=?',
                             (repo.account_id,identifier)).fetchone()
         if row:
-            if member_id and uid(row['member_id'])!=uid(member_id): raise PermissionError()
+            if member_id and entity_id(row['member_id'])!=entity_id(member_id): raise PermissionError()
         elif exists(repo,'external_meals'):
             if not member_id: raise ValueError('외식에서 삭제할 구성원을 선택해 주세요.')
             row=repo.db.execute('''SELECT e.*,em.member_id,em.intake FROM kini_private.external_meals e
                 JOIN kini_private.external_meal_members em ON em.account_id=e.account_id AND em.meal_id=e.id
-                WHERE e.account_id=? AND e.id=? AND em.member_id=?''',
-                (repo.account_id,identifier,uid(member_id))).fetchone()
+                WHERE e.account_id=? AND e.id::text=? AND em.member_id=?''',
+                (repo.account_id,identifier,entity_id(member_id))).fetchone()
             if row: row={**dict(row),'external':True}
     else: raise ValueError('삭제 대상을 확인해 주세요.')
     if not row: raise DeletionError('deletion_target_not_found',404)
@@ -122,7 +123,7 @@ def target_fingerprint(repo,kind,row):
                 hashes.append([table,value])
         return digest([row,hashes])
     if kind!='member': return digest(row)
-    identifier=uid(row['id'])
+    identifier=entity_id(row['id'])
     # New linked records after preview require the user to review the scope again.
     related=[dict(r) for r in repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND member_id=? ORDER BY id',
                                              (repo.account_id,identifier)).fetchall()]
@@ -143,7 +144,7 @@ def preview(repo,account,kind,identifier,member_id,signer):
     row=target(repo,kind,identifier,member_id)
     require_capability(repo,kind)
     value={'account_id':repo.account_id,'auth_version':account['auth_version'],'kind':kind,
-           'target_id':uid(identifier),'member_id':uid(row['member_id']) if kind=='meal' else None,
+           'target_id':entity_id(identifier),'member_id':entity_id(row['member_id']) if kind=='meal' else None,
            'fingerprint':target_fingerprint(repo,kind,row)}
     counts={}
     if kind=='account':
@@ -153,11 +154,11 @@ def preview(repo,account,kind,identifier,member_id,signer):
                                               (repo.account_id,)).fetchone()['n']
     elif kind=='member':
         counts['meals']=repo.db.execute('SELECT count(*) AS n FROM kini_private.meals WHERE account_id=? AND member_id=?',
-                                        (repo.account_id,uid(identifier))).fetchone()['n']
+                                        (repo.account_id,entity_id(identifier))).fetchone()['n']
         if exists(repo,'external_meal_members'):
             counts['external_meals']=repo.db.execute('SELECT count(*) AS n FROM kini_private.external_meal_members WHERE account_id=? AND member_id=?',
-                                                    (repo.account_id,uid(identifier))).fetchone()['n']
-        args=(repo.account_id,json.dumps([uid(identifier)]))
+                                                    (repo.account_id,entity_id(identifier))).fetchone()['n']
+        args=(repo.account_id,json.dumps([entity_id(identifier)]))
         counts['recommendations']=repo.db.execute('SELECT count(*) AS n FROM kini_private.recommendations WHERE account_id=? AND participant_ids @> ?::jsonb',args).fetchone()['n']
         counts['cooking_sessions']=repo.db.execute('''SELECT count(*) AS n FROM kini_private.cooking_sessions c
             JOIN kini_private.recommendations r ON r.account_id=c.account_id AND r.id=c.recommendation_id
@@ -167,7 +168,7 @@ def preview(repo,account,kind,identifier,member_id,signer):
                 JOIN kini_private.recommendations r ON r.account_id=c.account_id AND r.id=c.source_recommendation_id
                 WHERE c.account_id=? AND r.participant_ids @> ?::jsonb''',args).fetchone()['n']
     else: counts['personal_meals']=1
-    return {'kind':kind,'target_id':uid(identifier),'member_id':value['member_id'],
+    return {'kind':kind,'target_id':value['target_id'],'member_id':value['member_id'],
             'counts':counts,'confirmation_token':signer.dumps(value),'expires_in':300,
             'inventory_automatically_restored':False,
             'notice':('가구 계정과 연결된 프로필·재고·식사·대화·알림을 삭제합니다. 백업과 외부 제공업체의 사본 삭제는 별도 운영 정책을 따릅니다.'
@@ -218,10 +219,10 @@ def remove_personal_meal(repo,row,*,offer):
     # Do not regenerate a deleted meal via a lost/replayed save or old cooking.
     value=settings(repo);state=obj(value.get(STATE))
     audits=repo.db.execute("SELECT details FROM kini_private.operation_logs WHERE account_id=? AND category='nutrition_recalc' AND details->>'record_id'=?",
-                           (repo.account_id,uid(row['id']))).fetchall()
+                           (repo.account_id,entity_id(row['id']))).fetchall()
     earlier=[str(v) for a in audits if (v:=obj(a['details']).get('previous_request_key'))]
     state['requests']=list(dict.fromkeys([*state.get('requests',[]),str(row['save_request_key']),*earlier]))
-    state['slots']=list(dict.fromkeys([*state.get('slots',[]),digest([uid(row['member_id']),str(row['meal_date']),row['meal_slot']])]))
+    state['slots']=list(dict.fromkeys([*state.get('slots',[]),digest([entity_id(row['member_id']),str(row['meal_date']),row['meal_slot']])]))
     ids=cooking_ids(row);state['cooking']=list(dict.fromkeys([*state.get('cooking',[]),*sorted(ids)]))
     if offer:
         offers=obj(state.get('restore_offers'))
@@ -236,7 +237,7 @@ def remove_personal_meal(repo,row,*,offer):
     erase(repo,'operation_logs','''account_id=? AND
         ((category='nutrition_recalc' AND details->>'record_id'=?) OR
          (category='reminder' AND member_id=? AND details->>'meal_date'=? AND details->>'meal_slot'=?))''',
-        (repo.account_id,uid(row['id']),row['member_id'],str(row['meal_date']),row['meal_slot']))
+        (repo.account_id,entity_id(row['id']),row['member_id'],str(row['meal_date']),row['meal_slot']))
 
 
 def scrub_member(value,identifier):
@@ -250,7 +251,7 @@ def scrub_member(value,identifier):
 
 
 def remove_member(repo,identifier):
-    identifier=uid(identifier)
+    identifier=entity_id(identifier)
     meals=repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND member_id=?',
                           (repo.account_id,identifier)).fetchall()
     for row in meals: remove_personal_meal(repo,dict(row),offer=False)
@@ -291,8 +292,8 @@ def remove_member(repo,identifier):
             if updated.rowcount!=1: raise DeletionError('deletion_permission_required',503)
         else:
             erase(repo,'recommendations','account_id=? AND id=?',(repo.account_id,rec['id']))
-    erase(repo,'operation_logs','account_id=? AND (member_id=? OR details::text LIKE ?)',
-          (repo.account_id,identifier,'%'+identifier+'%'))
+    erase(repo,'operation_logs','account_id=? AND (member_id=? OR strpos(details::text,to_jsonb(?::text)::text)>0)',
+          (repo.account_id,identifier,identifier))
     repo.db.execute("UPDATE kini_private.meals SET feedback='{}'::jsonb WHERE account_id=? AND (feedback->>'member_id'=? OR feedback->>'respondent_member_id'=?)",
                     (repo.account_id,identifier,identifier))
     result=repo.db.execute('DELETE FROM kini_private.members WHERE account_id=? AND id=?',(repo.account_id,identifier))
@@ -394,7 +395,7 @@ def respond_restoration(repo,cooking_id,data):
                 changes.append({'id':str(uuid4()),'inventory_item_id':line['inventory_item_id'],'unit':line['unit'],
                     'before':float(before),'after':float(before+delta),'delta':float(delta),
                     'original_event_id':key[0],'original_item_id':key[1]})
-            repo.db.execute("SELECT kini_private.apply_inventory_event(?::uuid,?::uuid,?,'restore','manual',?::uuid,?::jsonb)",
+            repo.db.execute("SELECT kini_private.apply_inventory_event(?,?::uuid,?,'restore','manual',?::uuid,?::jsonb)",
                             (repo.account_id,str(uuid4()),digest(changes),cid,json.dumps(changes)))
         elif data.get('items'): raise ValueError()
         offers[cid]={'status':'restored' if data['action']=='restore' else 'dismissed'}

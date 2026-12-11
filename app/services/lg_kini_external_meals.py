@@ -6,7 +6,7 @@ from functools import partial
 import json
 import os
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from flask import current_app, jsonify, request
@@ -18,7 +18,8 @@ from modules.meal_record import meal_intake as intake
 
 from .lg_kini_api import api, scoped, payload
 from . import lg_kini_catalog_meals as catalog
-from .lg_kini_repository import uid, obj
+from .lg_kini_ids import entity_id
+from .lg_kini_repository import EntityID, obj
 from .meal_reporting import kst_today
 
 MAX_PHOTO_BYTES = 900 * 1024
@@ -38,10 +39,10 @@ def external_analysis_enabled():
 
 class Context(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    household_id: UUID | None = None
+    household_id: EntityID | None = None
     meal_date: date
     meal_slot: Literal['breakfast','lunch','dinner']
-    participant_ids: list[UUID] = Field(min_length=1,max_length=8)
+    participant_ids: list[EntityID] = Field(min_length=1,max_length=8)
 
 
 class AnalysisInput(Context):
@@ -52,7 +53,7 @@ class AnalysisInput(Context):
 
 class Portion(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    member_id: UUID
+    member_id: EntityID
     quantity: StrictFloat | StrictInt = Field(gt=0,le=100)
     quantity_type: Literal['servings','ratio'] = 'servings'
     ratio_basis: Literal['one_serving','whole_dish'] | None = None
@@ -181,7 +182,7 @@ class ScopedMealStore:
                 assert_not_deleted(self.repo,request_key)
                 existing = self.lookup(household_id,request_key)
                 if existing:
-                    if ({uid(r['member_id']) for r in existing} != {r['member_id'] for r in rows}
+                    if ({entity_id(r['member_id']) for r in existing} != {r['member_id'] for r in rows}
                             or any(r['payload_hash'] != digest for r in existing)):
                         raise intake.MealSaveRejected('같은 요청 번호의 저장 내용이 달라요.')
                     return existing
@@ -193,9 +194,9 @@ class ScopedMealStore:
                     if old:
                         raise intake.MealSaveRejected('이미 기록된 끼니입니다. 기존 기록을 확인해 주세요.')
                     self.repo.db.execute('''INSERT INTO kini_private.meals
-                        (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
-                        VALUES (?,?,?,?,?,?,?::jsonb,?,?,CURRENT_TIMESTAMP)''',
-                        (str(uuid4()),household_id,row['member_id'],str(meal_date),meal_slot,row['status'],
+                        (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
+                        VALUES (?,?,?,?,?,?::jsonb,?,?,CURRENT_TIMESTAMP)''',
+                        (household_id,row['member_id'],str(meal_date),meal_slot,row['status'],
                          json.dumps(row['items'],ensure_ascii=False,allow_nan=False),request_key,digest))
                 result = self.lookup(household_id,request_key)
             return result
@@ -243,7 +244,7 @@ def save_external_meal(repo, account):
         return jsonify(request_id=str(body.request_id),status='checking',
                        recovery_url='/api/external-meals/'+str(body.request_id)),503
     return jsonify(request_id=str(body.request_id),status='saved',
-        record_ids=[uid(r['id']) for r in saved.saved_rows],
+        record_ids=[entity_id(r['id']) for r in saved.saved_rows],
         review=intake.summary(saved,{p['id']:p['name'] for p in profiles})),200
 
 
@@ -253,7 +254,7 @@ def external_meal_result(repo, account, request_id):
     rows = ScopedMealStore(repo).lookup(repo.account_id,str(request_id))
     if not rows:
         return jsonify(status='not_found',request_id=str(request_id)),404
-    return jsonify(status='saved',request_id=str(request_id),record_ids=[uid(r['id']) for r in rows])
+    return jsonify(status='saved',request_id=str(request_id),record_ids=[entity_id(r['id']) for r in rows])
 
 
 def catalog_ai():

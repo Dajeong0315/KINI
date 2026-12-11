@@ -7,13 +7,14 @@ from uuid import uuid4
 from modules.meal_record.meal_reminders import KST, MealKey
 from .lg_kini_reminders import ReminderStore, active
 from .lg_kini_repository import uid, obj
+from .lg_kini_ids import entity_id
 
 
 def key_from(data, account):
     from datetime import date
     if type(data.get('attempt')) is not int or data['attempt'] < 1:
         raise ValueError('알림 회차를 확인해 주세요.')
-    return MealKey(account, uid(data['member_id']), date.fromisoformat(data['meal_date']), data['meal_slot'])
+    return MealKey(account, entity_id(data['member_id']), date.fromisoformat(data['meal_date']), data['meal_slot'])
 
 
 def eligible(repo, config, data, now):

@@ -6,9 +6,9 @@
   python -m modules.report.make_report monthly --sample
   # 운영 kini_private(읽기 전용, .env의 KINI_PRIVATE_DATABASE_URL)
   python -m modules.report.make_report accounts
-  python -m modules.report.make_report members --account <가구 UUID>
-  python -m modules.report.make_report weekly  --account <가구 UUID> [--member <구성원 UUID>] [--week-of 2026-11-30]
-  python -m modules.report.make_report monthly --account <가구 UUID> [--member <구성원 UUID>] [--month 2026-11]
+  python -m modules.report.make_report members --account <가구 ID>
+  python -m modules.report.make_report weekly  --account <가구 ID> [--member <구성원 ID>] [--week-of 2026-11-30]
+  python -m modules.report.make_report monthly --account <가구 ID> [--member <구성원 ID>] [--month 2026-11]
 
 결과는 --out 폴더(기본 reports/)에 Markdown·JSON으로 저장한다. reports/는 git에 올리지 않는다.
 """
@@ -44,9 +44,9 @@ def _parser() -> argparse.ArgumentParser:
         src.add_argument('--sample', action='store_true', help='합성 시연 가구 사용(DB 접속 없음)')
         src.add_argument('--data', help='같은 모양의 JSON 자료 파일')
         if name != 'accounts':
-            p.add_argument('--account', help='가구 계정 UUID(--sample이면 생략 가능)')
+            p.add_argument('--account', help='가구 계정 ID(--sample이면 생략 가능)')
         if name in ('weekly', 'monthly'):
-            p.add_argument('--member', help='구성원 UUID. 생략하면 가구 전체 구성원')
+            p.add_argument('--member', help='구성원 ID. 생략하면 가구 전체 구성원')
             p.add_argument('--today', type=_date, help='기준 날짜(KST). 생략하면 오늘')
             p.add_argument('--estimates', choices=ESTIMATE_POLICIES,
                            help='AI 추정 영양값: reference(참고로 포함, 기본) | exclude(확정 계산값만)')
@@ -86,7 +86,7 @@ def main(argv=None, *, out=sys.stdout) -> int:
             return 0
         account = args.account or (SAMPLE_ACCOUNT_ID if args.sample else None)
         if not account:
-            print('--account에 가구 계정 UUID를 넣어 주세요(accounts 명령으로 확인).', file=sys.stderr)
+            print('--account에 가구 계정 ID를 넣어 주세요(accounts 명령으로 확인).', file=sys.stderr)
             return 2
         if args.command == 'members':
             rows = [{'member_id': m['id'], 'name': m['name']} for m in source.members(account)]

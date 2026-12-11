@@ -161,7 +161,7 @@
       // A valid proposal/result remains usable even without an installed local
       // voice. Never label a text fallback as successful audible playback.
       afterPlayback(shouldListen);
-      if (isActive()) onStatus("안내 소리를 재생하지 못했어요. 화면의 변경안을 확인하고 말씀해 주세요.", answer);
+      if (isActive()) onStatus("안내 소리를 재생하지 못했어요. 화면의 변경안을 확인하고 말씀해 주세요.", answer, false, { warning: true });
     }
 
     function speakLocal(shouldListen) {

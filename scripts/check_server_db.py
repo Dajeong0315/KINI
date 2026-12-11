@@ -108,7 +108,9 @@ def check_lg_kini():
                 db.execute(psycopg.sql.SQL('SELECT {} FROM {}.{} LIMIT 0').format(
                     psycopg.sql.SQL(projection),psycopg.sql.Identifier(schema),psycopg.sql.Identifier(table)))
         columns={(s,t,c,typ) for s,t,c,typ in db.execute("SELECT table_schema,table_name,column_name,data_type FROM information_schema.columns WHERE table_schema IN ('kini_private','public','sources')")}
-        for col in [('kini_private','members','id','uuid'),('kini_private','members','profile','jsonb'),
+        if not any(('kini_private','members','id',kind) in columns for kind in ('text','uuid')):
+            raise RuntimeError('schema_contract_mismatch')
+        for col in [('kini_private','members','profile','jsonb'),
             ('kini_private','meals','items','jsonb'),('public','ingredients','storage_type','text'),('public','recipes','cooking','jsonb')]:
             if col not in columns: raise RuntimeError('schema_contract_mismatch')
         db.rollback()

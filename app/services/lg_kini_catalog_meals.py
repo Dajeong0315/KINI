@@ -12,6 +12,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
 from .lg_kini_external_nutrition import METRICS, calculate_intake, food_options, menu_key
+from .lg_kini_ids import entity_id
+from .lg_kini_repository import EntityID
 from .meal_reporting import _number, _sum, kst_today
 
 
@@ -39,7 +41,7 @@ class NutritionLookup(BaseModel):
 
 class Portion(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    member_id: UUID
+    member_id: EntityID
     amount: int = Field(strict=True, gt=0, le=5000)
     unit: Literal["g", "ml"]
     source: Literal["estimated", "user_entered"]
@@ -51,7 +53,7 @@ class ExternalMealInput(BaseModel):
     menu_name: MENU_NAME
     meal_date: date
     meal_slot: Literal['breakfast','lunch','dinner'] | None = None
-    participant_ids: list[UUID] = Field(min_length=1, max_length=32)
+    participant_ids: list[EntityID] = Field(min_length=1, max_length=32)
     input_method: Literal["text", "photo"]
     food_ref: FoodReference | None = None
     portions: list[Portion] = Field(default_factory=list, max_length=32)
@@ -79,6 +81,12 @@ def recorded_totals(items):
 
 
 def external_records(db, account, first=date.min, last=date.max, *, member_id=None, record_id=None, available=None):
+    if record_id is not None:
+        try:
+            record_id = UUID(str(record_id))
+        except ValueError:
+            # A short internal meal ID cannot identify an external meal.
+            return []
     if not (external_meals_available(db) if available is None else available):
         return []
     rows = db.execute(
@@ -91,7 +99,7 @@ def external_records(db, account, first=date.min, last=date.max, *, member_id=No
            JOIN kini_private.members m ON m.account_id=em.account_id AND m.id=em.member_id
            WHERE e.account_id=%s AND e.meal_date BETWEEN %s AND %s
              AND (%s::uuid IS NULL OR e.id=%s)
-             AND (%s::uuid IS NULL OR EXISTS (
+             AND (%s::text IS NULL OR EXISTS (
                  SELECT 1 FROM kini_private.external_meal_members selected
                  WHERE selected.account_id=e.account_id AND selected.meal_id=e.id AND selected.member_id=%s))
            GROUP BY e.account_id,e.id ORDER BY e.created_at DESC,e.id DESC""",
@@ -149,8 +157,9 @@ def save_external_meal(db, account, body):
         WHERE table_schema='kini_private' AND table_name='external_meals' AND column_name='meal_slot') AS available""").fetchone()['available']
     if body.meal_slot and not slot_ready:
         raise CatalogMealError('외식 끼니 저장소가 아직 준비되지 않았어요.',503)
-    members = db.execute("SELECT id FROM kini_private.members WHERE account_id=%s AND id=ANY(%s)", (account, ids)).fetchall()
-    if {member["id"] for member in members} != set(ids):
+    marks = ','.join('%s' for _ in ids)
+    members = db.execute(f"SELECT id FROM kini_private.members WHERE account_id=%s AND id IN ({marks})", (account, *ids)).fetchall()
+    if {entity_id(member["id"]) for member in members} != set(ids):
         raise CatalogMealError("이 가구의 구성원을 선택해 주세요.", 403)
     request_content = body.model_dump(mode="json", exclude={"participant_ids", "request_id", "food_ref", "portions"}) | {
         "participant_ids": [str(value) for value in ids],

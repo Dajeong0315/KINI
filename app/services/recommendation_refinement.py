@@ -149,6 +149,22 @@ def minute_number(value):
         +(digits.get(match['t'],1)*10 if '십' in value else 0)+digits.get(match['u'],0))
 
 
+TIME_NUMBER = r'(?:[0-9]{1,3}|[일이삼사오육칠팔구십백]{1,6})'
+TIME_DURATION = rf'(?:(?:{TIME_NUMBER}|[한두세네])시간(?:반|{TIME_NUMBER}분)?|{TIME_NUMBER}분)'
+TIME_DIRECTION = r'(?:줄여|늘려)(?:줘요?|주세요)?'
+
+
+def duration_minutes(value):
+    hour, unit, remainder = value.partition('시간')
+    if not unit:
+        return minute_number(value.removesuffix('분'))
+    hours = {'한': 1, '두': 2, '세': 3, '네': 4}.get(hour) or minute_number(hour)
+    minutes = 30 if remainder == '반' else minute_number(remainder.removesuffix('분') or '0')
+    if hours is None or minutes is None or minutes >= 60:
+        return None
+    return hours * 60 + minutes
+
+
 def fast_intent(text, base):
     """Only complete, unambiguous control phrases bypass local inference."""
     # A punctuation cleanup must never turn 1.5 minutes into 15 minutes.
@@ -171,10 +187,9 @@ def fast_intent(text, base):
     compact=re.sub(r'[\s.!?。]','',text)
     # Entire relative commands only: a second clause must still be interpreted.
     relative=re.fullmatch(r'(?:(?:조리|요리)?시간(?:은|을|는)?)?'
-        r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분(?:만|정도)?(?:더)?'
-        r'(줄여|줄여줘요?|줄여주세요|늘려|늘려줘요?|늘려주세요)',compact)
+        rf'({TIME_DURATION})(?:만|정도)?(?:더)?({TIME_DIRECTION})',compact)
     if relative:
-        minutes=minute_number(relative[1])
+        minutes=duration_minutes(relative[1])
         if minutes and 1<=minutes<=240:
             return {'clarification':'none','time_change':'shorten' if relative[2].startswith('줄') else 'lengthen',
                     'time_minutes':minutes}
@@ -192,10 +207,10 @@ def fast_intent(text, base):
     if re.fullmatch(r'(?:조리|요리|고리|우리)?(?:제한)?시간(?:은|을|는)?(?:좀|조금)?'
             r'(?:줄여줘요?|늘려줘요?|짧게해줘요?|길게해줘요?)',compact):
         return {'clarification':'time'}
-    time_correction=re.fullmatch(r'(?:(?:조리|요리|고리|우리)?시간(?:은|을|는)?)?(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분말고'
-        r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분(?:으로|로)?(?:바꿔줘요?|바꿔주세요|해줘요?|해주세요)',compact)
+    time_correction=re.fullmatch(r'(?:(?:조리|요리|고리|우리)?시간(?:은|을|는)?)?'
+        rf'({TIME_DURATION})말고({TIME_DURATION})(?:으로|로)?(?:바꿔줘요?|바꿔주세요|해줘요?|해주세요)',compact)
     if time_correction:
-        previous,minutes=map(minute_number,time_correction.groups())
+        previous,minutes=map(duration_minutes,time_correction.groups())
         if previous and minutes and 1<=previous<=240 and 1<=minutes<=240:
             return {'clarification':'none','cook_time_limit_minutes':minutes}
         return None
@@ -239,13 +254,13 @@ def fast_intent(text, base):
         if excluded!=base.get('excluded_ingredients',[]): patch['excluded_ingredients']=excluded
         for start,end in sorted(spans,reverse=True): rest=rest[:start]+rest[end:]
     rest=re.sub(r'[\s.!?。]','',rest)
-    # Reviewed ASR homophones belong only to an explicit minute command.
+    # Reviewed ASR homophones belong only to an explicit duration command.
     # Unknown clauses/negations still remain in rest and cannot be discarded.
     durations=list(re.finditer(r'(?<!\d)(?:(?:조리|요리|고리|우리)?(?:제한)?시간(?:은|을|는)?(?:좀|조금)?)?'
-        r'(\d{1,3}|[일이삼사오육칠팔구십백]{1,6})분(?:안에|이내로|이내|으로|로)?',rest))
+        rf'({TIME_DURATION})(?:안에|이내로|이내|(?:으로|로)(?:{TIME_DIRECTION})?)?',rest))
     if len(durations)>1: return None
     if durations:
-        minutes=minute_number(durations[0][1])
+        minutes=duration_minutes(durations[0][1])
         if minutes is None or not 1<=minutes<=240: return None
         patch['cook_time_limit_minutes']=minutes
         rest=rest.replace(durations[0][0],'',1)

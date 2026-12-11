@@ -1,5 +1,11 @@
 # A 데이터 플랫폼 API 명세서
 
+**API-RECOMMEND-PAGE-1211 · 맞춤 메뉴 일괄 조회** — 상위 SCR-RECOMMEND-CARDS-01, SCR-RECOMMEND-01. `POST /api/recommendations`의 `result_limit`은 생략하거나 3~30 사이 정수로 보낼 수 있다. LG_KINI 앱과 냉장고는 한 번에 최대 30개를 요청한다. 상위 AI 순위와 기존의 외부 후보 전송량을 유지하며, 나머지는 같은 조건을 통과한 로컬 순위로 채운다. 후보가 적으면 확인된 수만 반환한다. 추천을 저장하기 전 전체 선택 후보를 같은 데이터와 조건으로 재검증한다. 알레르기 대체 검토 대상은 기존 배열에 유지한다. 각 후보의 조리법과 사진 주소는 기존 응답 형식을 사용한다.
+
+**API-LGK-ID-1211 · 가구·구성원·식사 기록 ID** — 상위 API-DELETE-1210-01, SCR-MEAL-CONNECT-02, API-FRIDGE-PHOTO-01. 2026-12-11 읽기 전용 DB 대조에서 `accounts.id`, `members.id`, `meals.id` 및 해당 참조 열은 `text`로 확인했다. `lg_kini_v2` 로그인 응답과 세션 복원은 `household_id`를 문자열로 유지하며 가구·구성원·식사 URL 및 요청 본문에서도 같은 값을 사용한다. ID의 대소문자를 보존한다. `external_meals.id`, 냉장고, 재고, 추천, 조리 세션 및 중복 방지용 요청 키는 UUID다. 새 구성원·개인 식사 레코드의 ID는 DB 기본값으로 발급한다. 서버는 기존 UUID 데이터도 읽고, 저장된 가구 ID를 기준으로 범위를 검사한다.
+
+**API-LGK-PERF-1211 · 세션 복원과 식사 알림 조회** — 상위 API-LGK-ID-1211, SCR-MEAL-CONNECT-02. LG_KINI의 `GET /api/auth/session?include_household=1`은 기존 세션 필드와 `GET /api/households/{household_id}`와 같은 형태의 `household`를 반환한다. 세션 쿠키 확인과 가구 범위 설정을 거친 뒤 구성원을 조회한다. 화면은 기존 응답 형식도 계속 처리한다. 식사 알림 창은 `GET /api/meal-reminders`에서 저장된 목록을 먼저 표시하고, 기존 `POST /api/meal-reminders` 결과로 갱신한다. POST 판정은 가구 범위에서 오늘의 식사 시간·식사 상태·알림 상태를 함께 읽고 기존 중복 방지와 revision 검사를 적용한다. 냉장고 사진 응답은 기존 가구 인증과 `Cache-Control: no-store`를 유지한다.
+
 ## API-DELETE-1210 · LG_KINI 개인 데이터 삭제 후보
 
 **DOC-DELETE-1210** — 상위 REQ-22~REQ-26, REQ-20·REQ-CHANGE-04. 2026-12-10 전다정 작업을 지원하는 Codex 작성. `feat/dajeong/deletion-dialogue-completion` 코드 계약이며 운영 활성화 기록이 아니다. 기존 `kini_private` 테이블·settings·재고 journal만 사용하며 컬럼·권한·정책·운영 설정을 변경하지 않는다. 현재 운영 앱 신원은 accounts/members/meals DELETE 권한이 없어 삭제 요청이 503으로 거부된다. 새 관리자 접속이나 권한 우회는 없다.

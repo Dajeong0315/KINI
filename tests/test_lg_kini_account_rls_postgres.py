@@ -30,6 +30,7 @@ def isolated_accounts():
         for filename in ('20261203060210_kini_greenfield.sql', '20261203120000_kini_app_access.sql',
                          '20261204080908_kini_ingredient_images.sql'):
             db.execute((root / 'deploy/lg-kini-greenfield' / filename).read_text(encoding='utf-8'))
+        db.execute('GRANT SELECT (settings) ON kini_private.accounts TO kini_app')
         for index, account_id in enumerate(ids):
             db.execute('INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name,active) '
                        'VALUES (%s,%s,%s,%s,%s)',

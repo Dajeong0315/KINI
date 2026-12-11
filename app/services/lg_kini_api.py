@@ -1,4 +1,4 @@
-"""HTTP adapter for the inspected LG_KINI UUID/JSON database contract.
+"""HTTP adapter for the LG_KINI database contract.
 
 Opt in explicitly with KINI_DB_CONTRACT=lg_kini_v2. This module never changes
 schema, permissions, deployment settings, or a connection URL.
@@ -19,7 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from typing import Annotated,Literal
 from werkzeug.security import check_password_hash
 
-from .lg_kini_repository import Repository, uid, obj, number, recipe_source, CONTRACT, MANRE_CANDIDATE_LIMIT
+from .lg_kini_ids import entity_id
+from .lg_kini_repository import Repository, EntityID, uid, obj, number, recipe_source, CONTRACT, MANRE_CANDIDATE_LIMIT
 from .recommendation_models import RecommendationRequest, FamilyMealRequest, DiscoveryRequest, DiscoveryPreviewRequest
 from .recommendation_repository import open_db
 from .meal_reporting import kst_today
@@ -72,8 +73,8 @@ class CookingDialogueInput(DialogueRequest):
 
 class Conditions(RecommendationRequest):
     model_config=ConfigDict(extra='forbid')
-    household_id: UUID
-    participant_ids: list[UUID]=Field(min_length=1,max_length=8)
+    household_id: EntityID
+    participant_ids: list[EntityID]=Field(min_length=1,max_length=8)
     excluded_catalog_recipe_ids: list[str]=Field(default_factory=list,max_length=200)
     meal_type: Literal['breakfast','lunch','dinner','snack']
     cook_time_limit_minutes: int | None=Field(default=None,ge=1,le=600)
@@ -85,17 +86,21 @@ class Conditions(RecommendationRequest):
         return self
 
 
+class RecommendationListInput(Conditions):
+    result_limit: int | None = Field(default=None, strict=True, ge=3, le=30)
+
+
 class FamilyInput(FamilyMealRequest):
-    household_id: UUIDString
-    participant_ids: list[UUIDString]=Field(min_length=1,max_length=8)
+    household_id: EntityID
+    participant_ids: list[EntityID]=Field(min_length=1,max_length=8)
     recipe_id: None = None
     catalog_recipe_id: OpaqueId | None = None
     cooking_session_id: UUIDString | None = None
 
 
 class DiscoveryInput(DiscoveryRequest,FamilyInput):
-    household_id: UUIDString
-    participant_ids: list[UUIDString]=Field(min_length=1,max_length=8)
+    household_id: EntityID
+    participant_ids: list[EntityID]=Field(min_length=1,max_length=8)
     recipe_id: None = None
     catalog_recipe_id: OpaqueId | None = None
     cooking_session_id: UUIDString | None = None
@@ -103,8 +108,8 @@ class DiscoveryInput(DiscoveryRequest,FamilyInput):
 
 
 class PreviewInput(DiscoveryPreviewRequest,FamilyInput):
-    household_id: UUIDString
-    participant_ids: list[UUIDString]=Field(min_length=1,max_length=8)
+    household_id: EntityID
+    participant_ids: list[EntityID]=Field(min_length=1,max_length=8)
     recipe_id: None = None
     catalog_recipe_id: OpaqueId | None = None
     cooking_session_id: UUIDString | None = None
@@ -162,7 +167,7 @@ def identity(db,token=None):
         if scheme.lower()!='bearer': raise AuthenticationError('로그인이 필요합니다.')
     try:
         claims=signer().loads(token,max_age=3600)
-        account_id=uid(claims['account_id'])
+        account_id=entity_id(claims['account_id'])
     except (BadSignature,SignatureExpired,ValueError,KeyError,TypeError):
         raise AuthenticationError('다시 로그인해 주세요.') from None
     query='SELECT id,household_name,settings,auth_version,active FROM kini_private.accounts WHERE id=?'
@@ -188,7 +193,7 @@ def scoped(fn):
                 db.lg_account_id=repo.account_id
                 data=request.get_json(silent=True) if request.is_json else {}
                 hid=(data or {}).get('household_id',request.args.get('household_id')) if isinstance(data or {},dict) else None
-                if hid is not None and uid(hid)!=repo.account_id: raise PermissionError('다른 가구에 접근할 수 없습니다.')
+                if hid is not None and entity_id(hid)!=repo.account_id: raise PermissionError('다른 가구에 접근할 수 없습니다.')
                 return fn(repo,account,*args,**kwargs)
         except AuthenticationError:
             return jsonify(error='다시 로그인해 주세요.'),401
@@ -228,10 +233,12 @@ def purchase_suggestions(repo, account):
     return jsonify(lg_suggestions(repo))
 
 
-def session_response(account):
-    token=signer().dumps({'account_id':uid(account['id']),'auth_version':account['auth_version']})
+def session_response(account, *, household_profile=None):
+    account_id = entity_id(account['id'])
+    token=signer().dumps({'account_id':account_id,'auth_version':account['auth_version']})
     response=jsonify(access_token=token,token_type='Bearer',expires_in=3600,
-        expires_at=int(time.time())+3600,household_id=uid(account['id']),role='owner',db_contract=CONTRACT)
+        expires_at=int(time.time())+3600,household_id=account_id,role='owner',db_contract=CONTRACT,
+        **({'household': household_profile} if household_profile is not None else {}))
     response.set_cookie(COOKIE,token,max_age=3600,path='/api/auth',httponly=True,
         secure=request.is_secure,samesite='Strict')
     return response
@@ -256,7 +263,7 @@ def login():
             from .local_identity import _DUMMY_HASH
             valid=check_password_hash(row['password_hash'] if row else _DUMMY_HASH,password)
             if not row or not valid: raise PermissionError()
-            if data.get('household_id') is not None and uid(data['household_id'])!=uid(row['id']): raise PermissionError()
+            if data.get('household_id') is not None and entity_id(data['household_id'])!=entity_id(row['id']): raise PermissionError()
             return session_response(row)
     except PermissionError: return jsonify(error='로그인 정보를 확인해 주세요.'),401
     except (ValueError,KeyError,TypeError): return jsonify(error='로그인 요청 형식을 확인해 주세요.'),400
@@ -265,7 +272,11 @@ def login():
 @api.get('/api/auth/session')
 def restore():
     try:
-        with closing(open_db()) as db: return session_response(identity(db,request.cookies.get(COOKIE)))
+        with closing(open_db()) as db:
+            account = identity(db, request.cookies.get(COOKIE))
+            profile = (household(Repository(db, account['id']), account)
+                       if request.args.get('include_household') == '1' else None)
+            return session_response(account, household_profile=profile)
     except PermissionError: return jsonify(error='다시 로그인해 주세요.'),401
 
 
@@ -356,17 +367,17 @@ def feature_consent_update(repo,account,scope):
     return jsonify(scope=scope,consent=state({'settings':settings},scope))
 
 
-@api.get('/api/households/<uuid:household_id>')
+@api.get('/api/households/<household_id>')
 @scoped
 def household_get(repo,account,household_id):
-    if uid(household_id)!=repo.account_id: raise PermissionError()
+    if entity_id(household_id)!=repo.account_id: raise PermissionError()
     return jsonify(household(repo,account))
 
 
-@api.put('/api/households/<uuid:household_id>/settings')
+@api.put('/api/households/<household_id>/settings')
 @scoped
 def household_settings_update(repo, account, household_id):
-    if uid(household_id) != repo.account_id:
+    if entity_id(household_id) != repo.account_id:
         raise PermissionError()
     setup = HouseholdSetup.model_validate(payload()).model_dump()
     with repo.db:
@@ -382,39 +393,42 @@ def household_settings_update(repo, account, household_id):
     return jsonify(setup)
 
 
-@api.post('/api/households/<uuid:household_id>/nutrition-targets/preview')
+@api.post('/api/households/<household_id>/nutrition-targets/preview')
 @scoped
 def preview_nutrition_targets(repo,account,household_id):
     from .family_api import NutritionPreview
-    if uid(household_id)!=repo.account_id: raise PermissionError()
+    if entity_id(household_id)!=repo.account_id: raise PermissionError()
     return jsonify(profile_goals(NutritionPreview.model_validate(payload()).model_dump()))
 
 
 @api.get('/api/members')
-@api.get('/api/households/<uuid:household_id>/members')
+@api.get('/api/households/<household_id>/members')
 @scoped
 def members(repo,account,household_id=None):
-    if household_id is not None and uid(household_id)!=repo.account_id: raise PermissionError()
+    if household_id is not None and entity_id(household_id)!=repo.account_id: raise PermissionError()
     return jsonify(members=repo.members())
 
 
 @api.post('/api/recommendations')
 @scoped
 def recommendations(repo,account):
-    conditions=Conditions.model_validate(payload()).model_dump(mode='json')
+    form = RecommendationListInput.model_validate(payload())
+    conditions = form.model_dump(mode='json', exclude={'result_limit'})
     if conditions['household_id']!=repo.account_id: raise PermissionError()
     if conditions['excluded_recipe_ids']: raise ValueError('공개 레시피 ID를 사용해 주세요.')
-    return jsonify(publish_recommendation(repo,conditions)),201
+    return jsonify(publish_recommendation(repo,conditions,result_limit=form.result_limit)),201
 
 
-def publish_recommendation(repo,conditions, *, request_key=None):
+def publish_recommendation(repo,conditions, *, request_key=None, result_limit=None):
     from .lg_kini_recommendations import recommend
     from .recommendation_progress import report
-    result=recommend(repo,conditions,only_recipe_id=conditions.get('inventory_recipe_external_id'))
-    chosen=[*result.get('recommendations',[]),*result.get('allergy_review_candidates',[])]
+    result=recommend(repo,conditions,only_recipe_id=conditions.get('inventory_recipe_external_id'),result_limit=result_limit)
+    recommendations = result.get('recommendations', [])
+    chosen=[*recommendations,*result.get('allergy_review_candidates',[])]
     if chosen:
         report('candidate_revalidation')
-        fresh=recommend(repo,conditions,only_recipe_id=[c['catalog_recipe_id'] for c in chosen],ranker=lambda req,value:value)
+        fresh=recommend(repo,conditions,only_recipe_id=[c['catalog_recipe_id'] for c in chosen],
+                        ranker=lambda req,value:value,result_limit=max(4,len(recommendations)))
         by_id={c['catalog_recipe_id']:c for c in [*fresh['recommendations'],*fresh.get('allergy_review_candidates',[])]}
         if any(c['catalog_recipe_id'] not in by_id or any(c.get(k)!=by_id[c['catalog_recipe_id']].get(k)
             for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status','can_start_cooking','allergen_conflicts')) for c in chosen):
@@ -705,10 +719,11 @@ def meal_records(repo,account):
     return jsonify(history_page(repo.account_id, rows, outside, limit, offset))
 
 
-@api.get('/api/meal-records/<uuid:record_id>')
+@api.get('/api/meal-records/<record_id>')
 @scoped
 def meal_detail(repo,account,record_id):
-    row=repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND id=?',(repo.account_id,uid(record_id))).fetchone()
+    record_id = entity_id(record_id)
+    row=repo.db.execute('SELECT * FROM kini_private.meals WHERE account_id=? AND id=?',(repo.account_id,record_id)).fetchone()
     if not row:
         from .lg_kini_catalog_meals import external_records
         outside=external_records(repo.db,repo.account_id,record_id=record_id)
@@ -719,7 +734,7 @@ def meal_detail(repo,account,record_id):
     return jsonify(hydrate(repo,row))
 
 
-@api.route('/api/meal-records/<uuid:record_id>/feedback',methods=['GET','POST'])
+@api.route('/api/meal-records/<record_id>/feedback',methods=['GET','POST'])
 @scoped
 def meal_feedback(repo,account,record_id):
     data = payload() if request.method == 'POST' else None
@@ -794,12 +809,12 @@ def substitution_preview(repo,account):
     return jsonify(preview(repo.db,PreviewInput.model_validate(payload())))
 
 
-@api.post('/api/households/<uuid:household_id>/members')
-@api.patch('/api/households/<uuid:household_id>/members/<uuid:member_id>')
+@api.post('/api/households/<household_id>/members')
+@api.patch('/api/households/<household_id>/members/<member_id>')
 @scoped
 def profile_save(repo,account,household_id,member_id=None):
     from .family_api import MemberInput,MemberUpdate
-    if uid(household_id)!=repo.account_id: raise PermissionError()
+    if entity_id(household_id)!=repo.account_id: raise PermissionError()
     data=payload(); targets=data.pop('nutrition_targets',None)
     usual = data.pop('habitual_servings', ...)
     if usual is not ... and usual is not None and (number(usual) is None or not 0 < usual <= 10):
@@ -807,8 +822,9 @@ def profile_save(repo,account,household_id,member_id=None):
     likes=data.pop('likes',None); goals=data.pop('nutrition_goals',None); constraints=data.pop('health_constraints',None)
     value=(MemberInput if member_id is None else MemberUpdate).model_validate(data)
     changes=value.model_dump(exclude_unset=True)
+    identifier = entity_id(member_id) if member_id is not None else None
     old=repo.db.execute('SELECT * FROM kini_private.members WHERE account_id=? AND id=?',
-        (repo.account_id,uid(member_id))).fetchone() if member_id else None
+        (repo.account_id,identifier)).fetchone() if identifier is not None else None
     if member_id and not old: raise PermissionError()
     profile=obj(old['profile']) if old else {}; preferences=obj(old['preferences']) if old else {}
     if usual is not ...:
@@ -842,7 +858,6 @@ def profile_save(repo,account,household_id,member_id=None):
         if any(not valid_number(v) or v>1000000 for v in targets.values()): raise ValueError()
         nutrition={k:(nutrition[k] if isinstance(nutrition.get(k),dict) and nutrition[k].get('amount')==v else
             {'amount':float(v),'source_type':'configured'}) for k,v in targets.items()}
-    identifier=uid(member_id) if member_id else str(uuid4())
     values=(changes.get('name',old['name'] if old else None),changes.get('age',old['age'] if old else None),
         json.dumps(profile),status,json.dumps(allergy),json.dumps(preferences),json.dumps(nutrition))
     with repo.db:
@@ -851,9 +866,10 @@ def profile_save(repo,account,household_id,member_id=None):
                 preferences=?::jsonb,nutrition_targets=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',
                 (*values,repo.account_id,identifier))
         else:
-            repo.db.execute('''INSERT INTO kini_private.members
-                (id,account_id,name,age,profile,allergy_status,allergies,preferences,nutrition_targets)
-                VALUES (?,?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb)''',(identifier,repo.account_id,*values))
+            row = repo.db.execute('''INSERT INTO kini_private.members
+                (account_id,name,age,profile,allergy_status,allergies,preferences,nutrition_targets)
+                VALUES (?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb) RETURNING id''',(repo.account_id,*values)).fetchone()
+            identifier = entity_id(row['id'])
     return jsonify(member_profile_view(repo.members([identifier])[0])),200 if old else 201
 
 
@@ -865,7 +881,7 @@ def meal_save(repo,account):
     from .lg_kini_repository import valid_number
     data=payload()
     if set(data)-{'household_id','member_id','meal_date','meal_slot','status','items','request_key','revision'}: raise ValueError()
-    mid=uid(data['member_id']); repo.members([mid])
+    mid=entity_id(data['member_id']); repo.members([mid])
     day=str(date.fromisoformat(data['meal_date'])); slot=data['meal_slot']; status=data['status']
     items=data.get('items',[])
     if slot not in {'breakfast','lunch','dinner'} or status not in {'confirmed','skipped'}: raise ValueError()
@@ -914,21 +930,21 @@ def meal_save(repo,account):
         replay=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND member_id=? AND save_request_key=?',(repo.account_id,mid,key)).fetchone()
         if replay:
             if replay['payload_hash']!=digest: return jsonify(error='같은 저장 키로 다른 식사를 저장할 수 없습니다.'),409
-            return jsonify(record_id=uid(replay['id']),status='saved',replayed=True)
+            return jsonify(record_id=entity_id(replay['id']),status='saved',replayed=True)
         old=repo.db.execute('SELECT id,revision FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
             (repo.account_id,mid,day,slot)).fetchone()
         if old:
             if data.get('revision')!=old['revision']: return jsonify(error='식사 기록이 변경됐습니다. 다시 열어 주세요.'),409
-            identifier=uid(old['id'])
+            identifier=entity_id(old['id'])
             repo.db.execute('''UPDATE kini_private.meals SET status=?,items=?::jsonb,feedback='{}'::jsonb,
                 save_request_key=?,payload_hash=?,revision=revision+1,confirmed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
                 WHERE account_id=? AND id=?''',(status,json.dumps(items),key,digest,repo.account_id,identifier))
         else:
-            identifier=str(uuid4())
-            repo.db.execute('''INSERT INTO kini_private.meals
-                (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
-                VALUES (?,?,?,?,?,?,?::jsonb,?,?,CURRENT_TIMESTAMP)''',
-                (identifier,repo.account_id,mid,day,slot,status,json.dumps(items),key,digest))
+            row = repo.db.execute('''INSERT INTO kini_private.meals
+                (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
+                VALUES (?,?,?,?,?,?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
+                (repo.account_id,mid,day,slot,status,json.dumps(items),key,digest)).fetchone()
+            identifier = entity_id(row['id'])
     return jsonify(record_id=identifier,status='saved'),201
 
 
@@ -1346,7 +1362,7 @@ def period_report(repo, account, kind):
         from .feature_consents import state
         if not state(account,'report_ai')['granted']:
             return jsonify(error='가족 관리에서 보고서 AI 이용 동의를 설정하거나 갱신해 주세요.',code='report_consent_required'),403
-    mid = uid(data['member_id'])  # one member per bounded request
+    mid = entity_id(data['member_id'])  # one member per bounded request
     policy = data.get('estimate_policy', 'reference')
     if policy not in ('reference', 'exclude'):
         raise ValueError('추정값 포함 방식을 명시해 주세요.')
@@ -1405,7 +1421,7 @@ def meal_reminder_response(repo, account):
     if (set(data)-{'household_id','member_id','meal_date','meal_slot','action','attempt'}
             or type(data.get('attempt')) is not int or data['attempt'] < 1):
         raise ValueError()
-    mid = uid(data['member_id']); repo.members([mid])
+    mid = entity_id(data['member_id']); repo.members([mid])
     key = MealKey(repo.account_id, mid, date.fromisoformat(data['meal_date']), data['meal_slot'])
     now = datetime.now(timezone.utc)
     from modules.meal_record.meal_reminders import KST
@@ -1431,9 +1447,9 @@ def meal_reminder_response(repo, account):
                 if old:
                     raise ValueError('기존 식사 기록을 먼저 확인해 주세요.')
                 repo.db.execute('''INSERT INTO kini_private.meals
-                    (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
-                    VALUES (?,?,?,?,?,'skipped','[]'::jsonb,?,?,CURRENT_TIMESTAMP)''',
-                    (str(uuid4()), repo.account_id, mid, str(key.meal_date), key.meal_slot,
+                    (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
+                    VALUES (?,?,?,?,'skipped','[]'::jsonb,?,?,CURRENT_TIMESTAMP)''',
+                    (repo.account_id, mid, str(key.meal_date), key.meal_slot,
                      result.skip_request['request_key'], digest(result.skip_request)))
         return jsonify(accepted=True, reason=result.reason, record_context=result.record_context)
     except ReminderStoreError:

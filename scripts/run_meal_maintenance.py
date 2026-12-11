@@ -8,7 +8,8 @@ from datetime import date, datetime, timezone, timedelta
 import json
 from pathlib import Path
 
-from app.services.lg_kini_repository import Repository, uid, enabled
+from app.services.lg_kini_ids import entity_id
+from app.services.lg_kini_repository import Repository, enabled
 from app.services.recommendation_repository import open_db
 
 
@@ -35,7 +36,7 @@ def main(argv=None):
             if not isinstance(references,list) or len(references)>10000:raise ValueError('invalid_references')
         if not enabled():
             raise ValueError('contract_required')
-        accounts = [uid(v.strip()) for v in Path(args.accounts_file).read_text(encoding='utf-8').splitlines() if v.strip()]
+        accounts = [entity_id(v.strip()) for v in Path(args.accounts_file).read_text(encoding='utf-8').splitlines() if v.strip()]
         if not accounts or len(accounts) > 100 or len(accounts) != len(set(accounts)):
             raise ValueError('invalid_allowlist')
         if args.job == 'nutrition' and (not args.start or not args.end):

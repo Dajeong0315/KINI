@@ -7,6 +7,8 @@ import queue
 import re
 import time
 
+from .lg_kini_ids import ENTITY_ID_PATTERN
+
 
 PATHS = frozenset({
     '/api/auth/session', '/api/data-releases', '/api/data-quality/summary',
@@ -16,7 +18,7 @@ PATHS = frozenset({
     '/api/reports/period/weekly', '/api/reports/period/monthly',
     '/api/members', '/api/households', '/api/meal-reminders',
     '/api/recommendation-conversations',
-    '/api/purchase-suggestions', '/api/nutrition',
+    '/api/purchase-suggestions', '/api/nutrition', '/api/fridges/latest-photos',
 })
 
 
@@ -26,9 +28,9 @@ def accepts(data, *, allow_login=False):
     if allow_login and data[0] == 'POST' and data[1] in {'/api/auth/login', '/api/auth/account-login'}:
         return data[2] == '' and isinstance(data[3], bytes) and len(data[3]) <= 16384
     return (data[0] == 'GET' and (data[1] in PATHS or re.fullmatch(
-                r'/api/(?:households/[a-fA-F0-9-]{36}(?:/members)?|'
+                rf'/api/(?:households/{ENTITY_ID_PATTERN}(?:/members)?|'
                 r'data/catalog/recipes/[A-Za-z0-9_:.-]{1,160}|'
-                r'meal-records/[a-fA-F0-9-]{36}(?:/feedback)?|'
+                rf'meal-records/{ENTITY_ID_PATTERN}(?:/feedback)?|'
                 r'recommendations/[a-fA-F0-9-]{36}|'
                 r'cooking-sessions/[a-fA-F0-9-]{36}|'
                 r'recipes/[A-Za-z0-9_:.-]{1,160}/instructions)', data[1]))

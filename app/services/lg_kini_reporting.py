@@ -2,14 +2,15 @@
 from datetime import timedelta
 from .lg_kini_catalog_meals import external_records, measured_records
 from .lg_kini_cooking_review import legacy_recipe_estimate, preload_legacy_estimates
-from .lg_kini_repository import obj,number,uid,meal_nutrition,WEEK_NUTRIENTS
+from .lg_kini_ids import entity_id
+from .lg_kini_repository import obj,number,meal_nutrition,WEEK_NUTRIENTS
 from .meal_reporting import _sum
 from .nutrition_targets import profile_goals
 
 
 def hydrate(repo,row,people=None):
     row=dict(row); people=people or {p['id']:p for p in repo.members()}
-    mid=uid(row['member_id']); person=people.get(mid,{})
+    mid=entity_id(row['member_id']); person=people.get(mid,{})
     raw_items = [legacy_recipe_estimate(repo, item) for item in obj(row['items'], list)]
     items = []
     for item in raw_items:
@@ -17,7 +18,7 @@ def hydrate(repo,row,people=None):
         items.append({**item,'quantity_type':'ratio' if item.get('quantity_type')=='whole_recipe_ratio' else item.get('quantity_type'),'member_id':mid,'member_name':person.get('name',''),
             'servings':number(item.get('quantity')) if item.get('quantity_type')=='servings' else None,
             'nutrition':values,'data_quality':'recorded' if all(values[k] is not None for k in WEEK_NUTRIENTS[:5]) else 'incomplete'})
-    return {'record_id':uid(row['id']),'household_id':repo.account_id,'meal_date':str(row['meal_date']),
+    return {'record_id':entity_id(row['id']),'household_id':repo.account_id,'meal_date':str(row['meal_date']),
         'meal_type':row['meal_slot'],'status':row['status'],'revision':row['revision'],
         'eaten_at':str(row.get('confirmed_at') or ''),
         'recipe_name':', '.join(i.get('name','식사') for i in raw_items),'items':items,

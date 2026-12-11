@@ -424,7 +424,7 @@ logs/
    SUPABASE_FRIDGE_ID=<냉장고 uuid>
    SUPABASE_CONFIRM_MODE=local
    ```
-   - 스위치가 꺼져 있거나, 하나라도 비었거나 ID 가 uuid 형식이 아니면 **DB 연동을 끄고** 로그만 남긴 채 계속 동작합니다. 냉장고가 그 가구의 것이 아니면 쓰기 전에 거부합니다.
+   - **API-VISION-ACCOUNT-ID-1211** — 상위 API-LGK-ID-1211. `SUPABASE_ACCOUNT_ID`에는 가구 문자열 ID, `SUPABASE_FRIDGE_ID`에는 냉장고 UUID를 설정합니다. 직접 DB 연동 스위치가 꺼져 있거나 해당 설정이 비어 있거나 형식이 잘못되면 로그를 남기고 DB 연결을 사용하지 않습니다. 쓰기 전에 해당 냉장고가 가구에 속하는지 확인합니다.
    - **`.env` 는 공유·커밋·업로드하지 마세요** (`.gitignore` 에 들어 있음). `DB_PASSWORD` 는 전체 권한 계정의 패스워드입니다. 로그·오류에는 host:port 만 나오고 패스워드는 남기지 않습니다.
    - `SUPABASE_PUBLISHABLE_KEY` / `SUPABASE_SECRET_KEY` 는 DB 연동에 필요 없습니다 (사진 업로드를 켤 때만 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`).
 3. `python tools/check_supabase.py` → 읽기 전용 점검 표: 접속, 읽기 전용 여부, `inventory_items`·`inventory_events`·`current_stock` 조회, `apply_inventory_event` 서명과 `source='vision'` 허용(`pg_proc`·`pg_constraint` 로만 확인, 호출하지 않음), 가구·냉장고 ID, `config.ITEMS` 재료 매핑 성공·실패 목록. **DB 를 바꾸지 않습니다.**

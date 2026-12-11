@@ -177,7 +177,26 @@ def mentioned_allergies(recipe, ingredients, terms):
     return [label for label, key in terms.items() if key and positive_match(label,searchable)]
 
 
-def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_review=False):
+def expand_recommendations(result, candidates, limit):
+    if limit is None or result['status'] != 'recommendations_available':
+        return result
+    selection = result['recommendations'][:limit]
+    selected_ids = {candidate['recipe_id'] for candidate in selection}
+    remaining = [candidate for candidate in candidates if candidate['recipe_id'] not in selected_ids]
+    for candidate in remaining[:limit - len(selection)]:
+        if candidate['ranking_facts']['disliked_matches']:
+            candidate = {**candidate, 'requires_confirmation': True, 'data_quality': 'confirmation_required',
+                         'warnings': [*candidate['warnings'], '등록된 비선호 재료가 포함된 후보입니다.']}
+        selection.append(candidate)
+    result['recommendations'] = selection
+    warnings = {warning for candidate in selection for warning in candidate['warnings']}
+    result['warnings'] = sorted(warnings.union(result['warnings']))
+    if any(candidate['requires_confirmation'] for candidate in selection):
+        result.update(requires_confirmation=True, data_quality='confirmation_required')
+    return result
+
+
+def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_review=False, result_limit=None):
     from .ai.private_ranking import profile_goal_codes
     from .recommendation_progress import report
     # Revalidation has its own stage; it must not look like an initial search.
@@ -186,10 +205,10 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     if not people: raise ValueError('참여자를 선택해 주세요.')
     allergies = {label: allergy_key(label) for person in people for label in person['allergies']
                  if isinstance(label, str)}
-    stock_ids = repo.inventory_ingredient_ids()
+    stock = repo.inventory()
+    stock_ids = sorted({item['ingredient_id'] for item in stock if item.get('ingredient_id') is not None})
     recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id)
-    ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes).union(stock_ids)))
-    stock = repo.inventory(ingredient_catalog=ingredients)
+    ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)))
     memory=weekly_memory(repo,people)
     candidates,excluded=[],[]
     if ranker is None: report('candidate_filtering')
@@ -295,13 +314,14 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         -c['ranking_facts']['liked_matches'],c['candidate_key']))
     review=[c for c in candidates if c['can_start_cooking'] is False][:4]
     candidates=[c for c in candidates if c['can_start_cooking'] is not False]
+    shortlist = candidates[:(result_limit or 4) if ranker else 4]
     result={'status':'recommendations_available' if candidates else 'no_safe_recommendation',
-        'recommendations':candidates[:4],'excluded':excluded,'excluded_candidates':excluded,
+        'recommendations':shortlist,'excluded':excluded,'excluded_candidates':excluded,
         'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
         'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.2-weekly-preferences',
         'allergy_review_candidates':review,
-        'warnings':sorted({w for c in [*candidates[:4],*review] for w in c['warnings']}),
-        'requires_confirmation':any(c['requires_confirmation'] for c in [*candidates[:4],*review]),
+        'warnings':sorted({w for c in [*shortlist,*review] for w in c['warnings']}),
+        'requires_confirmation':any(c['requires_confirmation'] for c in [*shortlist,*review]),
         'data_quality':'confirmation_required','ranking_source':'pending_langchain'}
     if not candidates and req.get('featured_ingredients'):
         result['message']='주재료 근거와 현재 조건을 함께 충족하는 메뉴를 찾지 못했어요. 조건과 재료 정보를 확인해 주세요.'
@@ -312,7 +332,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     mode=current_app.config.get('B_AI_MODE') if has_app_context() else os.getenv('KINI_B_AI_MODE')
     if (has_app_context() and current_app.config.get('B_RULES_ONLY') is True) or mode=='rules-only':
         result.update(recommendations=candidates[:3],ranking_source='rules_only',ai_mode='rules-only',ai_status='disabled')
-        return result
+        return expand_recommendations(result,candidates,result_limit)
     if not candidates:
         result['ranking_source']='local_filter'
         return result
@@ -328,4 +348,4 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     ranking_request={k:v for k,v in req.items() if k!='inventory_recipe_external_id'}
     ranked=_rank_with_langchain(ranking_request,result)
     ranked['allergy_review_candidates']=review
-    return ranked
+    return expand_recommendations(ranked,candidates,result_limit)

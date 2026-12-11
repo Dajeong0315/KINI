@@ -13,6 +13,7 @@ from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from .lg_kini_repository import uid,obj,number,nutrients,WEEK_NUTRIENTS,meal_snapshot
+from .lg_kini_ids import entity_id
 
 UNMEASURED_KEY = '_unmeasured_recipe_ingredients'
 
@@ -46,7 +47,7 @@ def session(repo,identifier):
     result['request_id']=uid(result['recommendation_id']) if result['recommendation_id'] else None
     meals=repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
         (repo.account_id,result['id'])).fetchall()
-    result['meal_record_id']=uid(meals[0]['id']) if meals else None
+    result['meal_record_id']=entity_id(meals[0]['id']) if meals else None
     from .pre_cooking_substitutions import effective_steps, stored_plan
     changed_steps = effective_steps(result)
     if changed_steps is not None:
@@ -363,7 +364,7 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
         )
         event = repo.db.execute(
             """SELECT kini_private.apply_inventory_event(
-                ?::uuid,?::uuid,?,'stock_in','manual',NULL,
+                ?,?::uuid,?,'stock_in','manual',NULL,
                 jsonb_build_array(jsonb_build_object(
                     'id',?::text,'inventory_item_id',?::text,'ingredient_id',?::text,'unit',?::text,
                     'before',0,'after',?::numeric,'delta',?::numeric
@@ -393,7 +394,7 @@ def adjust_inventory_quantity(repo, item_id, item, after, reason, *, request_id=
         return
     repo.db.execute(
         """SELECT kini_private.apply_inventory_event(
-            ?::uuid,?::uuid,?,'adjust','manual',NULL,
+            ?,?::uuid,?,'adjust','manual',NULL,
             jsonb_build_array(jsonb_build_object(
                 'id',?::text,'inventory_item_id',?::text,'unit',?::text,
                 'before',?::numeric,'after',?::numeric,'delta',?::numeric,'reason',?::text
@@ -427,7 +428,7 @@ def replace_inventory_unit(repo, item_id, item, quantity, unit, request_id, fing
         (replacement, unit, json.dumps(weight_info), repo.account_id, item_id))
     repo.db.execute(
         """SELECT kini_private.apply_inventory_event(
-            ?::uuid,?::uuid,?,'adjust','manual',NULL,
+            ?,?::uuid,?,'adjust','manual',NULL,
             jsonb_build_array(
                 jsonb_build_object('id',?::text,'inventory_item_id',?::text,'unit',?::text,
                     'before',?::numeric,'after',0,'delta',?::numeric,'reason','inventory_unit_correction'),
@@ -527,11 +528,11 @@ def complete(repo,identifier,data):
             (repo.account_id,draft['id'])).fetchall()
         if draft['status']=='completed':
             if not prior or any(p['payload_hash']!=signature for p in prior): raise ValueError('다른 내용으로 이미 저장한 조리입니다.')
-            return {'record_id':uid(prior[0]['id']),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
+            return {'record_id':entity_id(prior[0]['id']),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
         from .lg_kini_cooking_review import stored_review
         if draft['status']!='active' or stored_review(draft): raise ValueError()
         recommendation=repo.recommendation(draft['request_id']); participants=set(recommendation['participant_ids'])
-        mids=[uid(i['member_id']) for i in items]
+        mids=[entity_id(i['member_id']) for i in items]
         if len(set(mids))!=len(mids) or not set(mids)<=participants: raise PermissionError()
         if any(number(i.get('servings')) is None or not 0<i['servings']<=10 for i in items): raise ValueError()
         if sum(i['servings'] for i in items)>draft['planned_servings']+1e-6:
@@ -560,7 +561,6 @@ def complete(repo,identifier,data):
         if slot not in {'breakfast','lunch','dinner'}: raise ValueError('기록할 식사 구분을 확인해 주세요.')
         record_ids=[]
         for intake,mid in zip(items,mids,strict=True):
-            identifier=str(uuid4()); record_ids.append(identifier)
             snapshot=meal_snapshot(
                 str(uuid5(UUID(draft['id']),mid)),draft['menu_name'],intake['servings'],'servings',
                 {n:v*intake['servings'] if v is not None else None for n,v in draft['nutrition_per_serving'].items()},
@@ -571,10 +571,11 @@ def complete(repo,identifier,data):
             # meal silently; edit that record explicitly instead.
             if repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
                 (repo.account_id,mid,day,slot)).fetchone(): raise ValueError('이미 기록한 끼니입니다. 해당 식사를 편집해 주세요.')
-            repo.db.execute('''INSERT INTO kini_private.meals
-                (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
-                VALUES (?,?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP)''',
-                (identifier,repo.account_id,mid,day,slot,json.dumps([snapshot]),draft['id'],signature))
+            row = repo.db.execute('''INSERT INTO kini_private.meals
+                (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
+                VALUES (?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
+                (repo.account_id,mid,day,slot,json.dumps([snapshot]),draft['id'],signature)).fetchone()
+            record_ids.append(entity_id(row['id']))
         repo.db.execute("UPDATE kini_private.cooking_sessions SET status='completed',revision=revision+1,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?",
             (repo.account_id,draft['id']))
     return {'record_id':sorted(record_ids)[0],'record_ids':sorted(record_ids),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}

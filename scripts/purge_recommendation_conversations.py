@@ -12,11 +12,11 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from app.services.recommendation_repository import open_db
-from app.services.lg_kini_repository import uid
+from app.services.lg_kini_ids import entity_id
 
 
 def purge(db, account_id, *, apply=False):
-    account_id=uid(account_id)
+    account_id=entity_id(account_id)
     with db:
         db.set_lg_scope(account_id=account_id)
         db.execute('SET LOCAL ROLE kini_voice_retention')

@@ -89,7 +89,7 @@ SQL_LOT_UNITS = (
     "group by unit order by unit")
 SQL_APPLY = (
     "select kini_private.apply_inventory_event("
-    "%s::uuid, %s::uuid, %s::text, %s::text, 'vision'::text, null::uuid, %s::jsonb) as event_id")
+    "%s, %s::uuid, %s::text, %s::text, 'vision'::text, null::uuid, %s::jsonb) as event_id")
 SQL_SET_NOTE = ("update kini_private.inventory_items set user_note = %s "
                 "where id = %s and account_id = %s and fridge_id = %s and date_out is null")
 # 원격 보기용 '최근 문 닫힘 이후 내부 사진' (kini_private.fridges.latest_photo, 2026-12-10 마이그레이션)
@@ -400,11 +400,11 @@ class Repository:
         self.mapper = IngredientMapper(self._read, log)
 
     # -- 내부 ----------------------------------------------------------------
-    def _ids(self) -> tuple[uuid.UUID, uuid.UUID]:
+    def _ids(self) -> tuple[str, uuid.UUID]:
         problems = identity_problems(self.account_id, self.fridge_id)
         if problems:
             raise DbError("config", "가구·냉장고 ID 설정 오류 (.env): " + ", ".join(problems))
-        return uuid.UUID(str(self.account_id)), uuid.UUID(str(self.fridge_id))
+        return str(self.account_id), uuid.UUID(str(self.fridge_id))
 
     def _run(self, role: str, fn):
         """fn(cursor) 를 트랜잭션 1개에서 실행. 실패하면 롤백(연결은 계속 씀), 연결 오류면 연결을 버리고 다음에 다시 연결."""

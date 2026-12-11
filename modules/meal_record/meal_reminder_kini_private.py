@@ -7,12 +7,12 @@
   UNIQUE 키 + revision 조건부 갱신으로 운영 저장소가 지켜야 할 원자적 조건을 그대로 구현했다.
 - 접속 정보는 환경변수 KINI_PRIVATE_DATABASE_URL에서만 읽는다(명령행 인자로 받지 않는다).
 
-실행 예 (<계정 UUID>는 accounts 결과의 account_id로 바꿔 넣는다):
+실행 예 (<가구 ID>는 accounts 결과의 account_id로 바꿔 넣는다):
   python -m modules.meal_record.meal_reminder_kini_private accounts
-  python -m modules.meal_record.meal_reminder_kini_private members  --account <계정 UUID>
-  python -m modules.meal_record.meal_reminder_kini_private evaluate --account <계정 UUID> --cooking-state idle
-  python -m modules.meal_record.meal_reminder_kini_private respond  --account <UUID> --member <UUID> --slot lunch --action later --attempt 1
-  python -m modules.meal_record.meal_reminder_kini_private list     --account <계정 UUID>
+  python -m modules.meal_record.meal_reminder_kini_private members  --account <가구 ID>
+  python -m modules.meal_record.meal_reminder_kini_private evaluate --account <가구 ID> --cooking-state idle
+  python -m modules.meal_record.meal_reminder_kini_private respond  --account <가구 ID> --member <구성원 ID> --slot lunch --action later --attempt 1
+  python -m modules.meal_record.meal_reminder_kini_private list     --account <가구 ID>
 """
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ import sqlite3
 import sys
 from typing import Callable
 import uuid
+
+from app.services.lg_kini_ids import entity_id
 
 from .meal_reminders import (
     ACTIONS, COOKING_STATES, KST, MEAL_SLOTS, MealKey, ReminderState, ReminderStoreError,
@@ -99,25 +101,25 @@ class KiniPrivateMealSource:
 
     def members(self, household_id) -> list[str]:
         rows = self._query('SELECT id::text FROM {schema}.members WHERE account_id=%s ORDER BY created_at, id',
-                           (_uuid(household_id, 'household_id'),))
+                           (entity_id(household_id),))
         return [row[0] for row in rows]
 
     def member_names(self, household_id) -> list[tuple[str, str]]:
         return [(r[0], r[1]) for r in self._query(
             'SELECT id::text, name FROM {schema}.members WHERE account_id=%s ORDER BY created_at, id',
-            (_uuid(household_id, 'household_id'),))]
+            (entity_id(household_id),))]
 
     def member_profiles(self, household_id) -> list[dict]:
         """먹은 음식 분석에 쓰는 구성원 건강 정보(알레르기·preferences의 질환·목표). 읽기만 한다."""
         rows = self._query('''SELECT id::text, name, allergy_status, allergies, preferences
                               FROM {schema}.members WHERE account_id=%s ORDER BY created_at, id''',
-                           (_uuid(household_id, 'household_id'),))
+                           (entity_id(household_id),))
         return [{'id': r[0], 'name': r[1], 'allergy_status': r[2], 'allergies': r[3] or [],
                  'preferences': r[4] or {}} for r in rows]
 
     def meal_times(self, household_id, member_id) -> dict:
         rows = self._query('SELECT reminder_settings FROM {schema}.members WHERE account_id=%s AND id=%s',
-                           (_uuid(household_id, 'household_id'), _uuid(member_id, 'member_id')))
+                           (entity_id(household_id), entity_id(member_id)))
         if not rows:
             raise ReminderStoreError('member not visible')
         return dict(rows[0][0] or {})
@@ -131,7 +133,7 @@ class KiniPrivateMealSource:
             '''SELECT (SELECT status FROM {schema}.meals
                         WHERE account_id=m.account_id AND member_id=m.id AND meal_date=%s AND meal_slot=%s)
                FROM {schema}.members m WHERE m.account_id=%s AND m.id=%s''',
-            (key.meal_date, key.meal_slot, _uuid(key.household_id, 'household_id'), _uuid(key.member_id, 'member_id')))
+            (key.meal_date, key.meal_slot, entity_id(key.household_id), entity_id(key.member_id)))
         if not rows:
             raise ReminderStoreError('member not visible')
         status = rows[0][0]
@@ -244,7 +246,7 @@ class KiniPrivateMealRecordStore:
         import psycopg
         from psycopg.types.json import Jsonb
         from .meal_intake import MealSaveRejected, MealSaveUnknown
-        account, key = _uuid(household_id, 'household_id'), _uuid(request_key, 'request_key')
+        account, key = entity_id(household_id), _uuid(request_key, 'request_key')
         try:
             with closing(self._connect()) as conn:
                 conn.read_only = False
@@ -258,7 +260,7 @@ class KiniPrivateMealRecordStore:
                             raise MealSaveRejected('같은 요청 식별자로 다른 내용을 저장할 수 없어요.')
                         return existing
                     for row in rows:
-                        member = _uuid(row['member_id'], 'member_id')
+                        member = entity_id(row['member_id'])
                         old = conn.execute(self._sql(
                             '''SELECT id, status FROM {schema}.meals WHERE account_id=%s AND member_id=%s
                                AND meal_date=%s AND meal_slot=%s FOR UPDATE'''),
@@ -294,7 +296,7 @@ class KiniPrivateMealRecordStore:
         try:
             with closing(self._connect()) as conn:
                 conn.read_only = True
-                rows = self._rows(conn, _uuid(household_id, 'household_id'), _uuid(request_key, 'request_key'))
+                rows = self._rows(conn, entity_id(household_id), _uuid(request_key, 'request_key'))
                 conn.rollback()
                 return rows or None
         except psycopg.Error:
@@ -363,10 +365,10 @@ def _now(value: str | None) -> datetime:
 def main(argv=None, *, connect=None, out=sys.stdout) -> int:
     parser = argparse.ArgumentParser(prog='meal_reminder_kini_private', description='미기록 식사 감지 (kini_private 읽기 전용)')
     sub = parser.add_subparsers(dest='command', required=True)
-    sub.add_parser('accounts', help='읽을 수 있는 가구 계정 목록(UUID 확인용)')
+    sub.add_parser('accounts', help='읽을 수 있는 가구 계정 목록(ID 확인용)')
     for name in ('members', 'evaluate', 'list', 'respond'):
         p = sub.add_parser(name)
-        p.add_argument('--account', required=True, help='kini_private.accounts.id (가구 계정 UUID)')
+        p.add_argument('--account', required=True, help='kini_private.accounts.id (가구 계정 ID)')
         p.add_argument('--now', help='평가 시각 ISO 8601. 시간대가 없으면 KST. 생략 시 현재 시각')
         p.add_argument('--state-db', default=DEFAULT_STATE_DB, help='로컬 안내 상태 SQLite 파일')
         p.add_argument('--draft-status', choices=('unrecorded', 'recorded'), default='unrecorded')
@@ -399,7 +401,7 @@ def _run(args, connect):
     if args.command == 'accounts':
         return [{'account_id': aid, 'household_name': name} for aid, name in source.accounts()]
     now = _now(args.now)
-    account = _uuid(args.account, '--account')
+    account = entity_id(args.account)
     store = CombinedReminderStore(source, SqliteReminderStateStore(args.state_db))
     if args.command == 'members':
         result = [{'member_id': mid, 'name': name} for mid, name in source.member_names(account)]
@@ -411,7 +413,7 @@ def _run(args, connect):
     elif args.command == 'list':
         result = [i.to_dict() for i in list_active(store, account, now=now)]
     else:
-        key = MealKey(account, _uuid(args.member, '--member'),
+        key = MealKey(account, entity_id(args.member),
                       date.fromisoformat(args.date) if args.date else now.date(), args.slot)
         r = respond(store, key, args.action, attempt=args.attempt, now=now)
         result = {'accepted': r.accepted, 'reason': r.reason, 'status': r.state.status if r.state else None,

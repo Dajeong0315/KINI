@@ -78,7 +78,8 @@ def test_read_pool_cannot_dispatch_writes_or_unknown_routes(data):
 
 
 @pytest.mark.parametrize('path', [
-    '/api/meal-reminders', '/api/members', '/api/households',
+    '/api/meal-reminders', '/api/members', '/api/households', '/api/fridges/latest-photos',
+    '/api/households/A-01357/members', '/api/meal-records/ME-05555/feedback',
     '/api/meal-records/00000000-0000-0000-0000-000000000001',
     '/api/cooking-sessions/00000000-0000-0000-0000-000000000001',
     '/api/recipes/10000recipe:1003235/instructions',
@@ -87,7 +88,7 @@ def test_additional_reads_reuse_process_without_accepting_writes(path):
     args = read_args(path)
     assert accepts(args)
     assert not accepts(('POST', *args[1:]))
-    assert not accepts(read_args(path + '/unknown'))
+    assert not accepts(read_args(path + '/invalid!'))
 
 
 def test_pool_queue_time_counts_toward_deadline():

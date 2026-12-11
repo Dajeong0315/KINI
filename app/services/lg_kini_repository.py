@@ -1,19 +1,24 @@
 """LG_KINI's 2026-12-03 contract. No migrations, seed, or implicit writes.
 
-Private IDs are UUIDs; recipe/ingredient IDs are opaque text. All private reads
-are account scoped. Only the explicitly called save methods issue DML.
+Account, member and meal IDs are opaque text. Other private resources such as
+inventory lots and cooking sessions use UUIDs. Private reads are account scoped.
 """
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 import json
 import math
 import os
+from typing import Annotated
 from uuid import UUID, uuid4
 
+from pydantic import BeforeValidator
+
+from .lg_kini_ids import entity_id
 from .meal_reporting import kst_today
 from .recommendation_context import WEEK_NUTRIENTS, REGULAR_MEALS, valid_number
 
 CONTRACT = 'lg_kini_v2'
+EntityID = Annotated[str, BeforeValidator(entity_id)]
 INGREDIENT_FIELDS = 'id,name,category,nutrition,details,storage_type'
 PUBLIC_RECIPE_SOURCES = frozenset({'mfds_recipe', '10000recipe'})
 MANRE_CANDIDATE_LIMIT = 80
@@ -80,7 +85,7 @@ def nutrients(payload, *, basis_amount=None, basis_unit=None):
 def profile(row):
     raw = dict(row)
     physical, preferences, targets = obj(raw.get('profile')), obj(raw.get('preferences')), obj(raw.get('nutrition_targets'))
-    result = {'id':uid(raw['id']), 'household_id':uid(raw['account_id']),
+    result = {'id':entity_id(raw['id']), 'household_id':entity_id(raw['account_id']),
         'name':raw['name'], 'age':raw['age'], 'allergy_status':raw['allergy_status'],
         'allergies':obj(raw.get('allergies'), list),
         'preferences':obj(preferences.get('food'), list),
@@ -196,13 +201,13 @@ def meal_nutrition(items):
 
 class Repository:
     def __init__(self, db, account_id):
-        self.db, self.account_id = db, uid(account_id)
+        self.db, self.account_id = db, entity_id(account_id)
 
     def members(self, ids=None):
         rows = self.db.execute('SELECT * FROM kini_private.members WHERE account_id=? ORDER BY id', (self.account_id,))
         people = [profile(row) for row in rows]
         if ids is not None:
-            wanted = {uid(i) for i in ids}
+            wanted = {entity_id(i) for i in ids}
             people = [p for p in people if p['id'] in wanted]
             if len(people) != len(wanted): raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
         return people
@@ -221,7 +226,7 @@ class Repository:
             ):
                 raise ValueError('맛, 간, 난이도 중 하나 이상을 선택해 주세요.')
             query += ' FOR UPDATE'
-        key = (self.account_id, uid(record_id))
+        key = (self.account_id, entity_id(record_id))
         row = self.db.execute(query, key).fetchone()
         if row is None:
             return None
@@ -229,7 +234,7 @@ class Repository:
         if data is None:
             return feedback
         respondent = data.get('respondent_member_id')
-        if respondent and uid(respondent) != uid(row['member_id']):
+        if respondent and entity_id(respondent) != entity_id(row['member_id']):
             raise PermissionError('평가 대상 구성원을 확인해 주세요.')
         updated = {**feedback, **changes}
         if updated != feedback:
@@ -265,18 +270,39 @@ class Repository:
         if max_minutes is not None:
             conditions.append('estimated_cook_time_minutes BETWEEN 1 AND ?')
             parameters.append(max_minutes)
+        postgres = getattr(self.db, 'is_postgres', False)
+        fields = recipe_fields(summary, postgres)
+        filtered = 'FROM public.recipes WHERE ' + ' AND '.join(conditions)
+        query = f'SELECT {fields} {filtered}'
         order = 'id'
         if stock_ids:
             marks = ','.join('?' for _ in stock_ids)
             stock_match = ('EXISTS (SELECT 1 FROM public.recipe_ingredients AS item '
                            f'WHERE item.recipe_id=recipes.id AND item.ingredient_id IN ({marks}))')
+            if postgres and not require_stock and limit is not None and limit > 0 and not offset:
+                # Keep the CASE ordering (matching IDs first) without sorting the entire release.
+                # Fill any remaining slots in the same snapshot; skip that scan when full.
+                sql = f'''WITH matching AS MATERIALIZED (
+                    SELECT id {filtered} AND {stock_match} ORDER BY id LIMIT ?
+                ), chosen AS (
+                    SELECT id, 0 AS stock_order FROM matching
+                    UNION ALL
+                    SELECT id, 1 AS stock_order FROM (
+                        SELECT id {filtered} AND NOT {stock_match} ORDER BY id
+                        LIMIT (SELECT ? - count(*) FROM matching)
+                    ) AS remaining
+                )
+                SELECT {fields} FROM public.recipes JOIN chosen USING (id)
+                ORDER BY chosen.stock_order, chosen.id'''
+                args = (*parameters, *stock_ids, limit)
+                return [recipe(row, release['version'], release['source'])
+                        for row in self.db.execute(sql, (*args, *args))]
             if require_stock:
-                conditions.append(stock_match)
+                query += ' AND ' + stock_match
             else:
                 order = f'CASE WHEN {stock_match} THEN 0 ELSE 1 END,id'
             parameters.extend(stock_ids)
-        fields = recipe_fields(summary, getattr(self.db, 'is_postgres', False))
-        sql = 'SELECT ' + fields + ' FROM public.recipes WHERE ' + ' AND '.join(conditions) + ' ORDER BY ' + order
+        sql = query + ' ORDER BY ' + order
         if limit is not None:
             sql += ' LIMIT ? OFFSET ?'
             parameters.extend((limit, offset))
@@ -364,7 +390,7 @@ class Repository:
         return stock
 
     def meals(self, start, end, member_ids=None):
-        wanted = {uid(i) for i in member_ids} if member_ids is not None else None
+        wanted = {entity_id(i) for i in member_ids} if member_ids is not None else None
         if wanted == set(): return []
         clause = ' AND member_id IN (' + ','.join('?' for _ in wanted) + ')' if wanted else ''
         rows = self.db.execute('''SELECT * FROM kini_private.meals WHERE account_id=?
@@ -374,7 +400,7 @@ class Repository:
 
     def report_inputs(self, start, end, member_id=None):
         """Fetch independent report inputs together, within this request only."""
-        wanted = uid(member_id) if member_id else None
+        wanted = entity_id(member_id) if member_id else None
         if not hasattr(self.db, 'read_batch'):
             people = self.members([wanted] if wanted else None)
             return people, self.meals(start, end, [p['id'] for p in people]), None
@@ -402,7 +428,7 @@ class Repository:
     def _meal_rows(rows, wanted):
         result = []
         for raw in rows:
-            row = dict(raw); row['id'],row['member_id'] = uid(row['id']),uid(row['member_id'])
+            row = dict(raw); row['id'],row['member_id'] = entity_id(row['id']),entity_id(row['member_id'])
             if wanted is not None and row['member_id'] not in wanted: continue
             row['items'],row['feedback'] = obj(row['items'],list),obj(row['feedback'])
             row['meal_date'] = str(row['meal_date'])

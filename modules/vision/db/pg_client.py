@@ -43,15 +43,18 @@ def connection_problems() -> list[str]:
 
 
 def identity_problems(account_id=None, fridge_id=None) -> list[str]:
-    """SUPABASE_ACCOUNT_ID / SUPABASE_FRIDGE_ID 가 비었거나 uuid 형식이 아니면 그 이름."""
+    """가구 문자열 ID 또는 냉장고 UUID 설정에서 문제가 있는 키 이름."""
     account_id = config.SUPABASE_ACCOUNT_ID if account_id is None else account_id
     fridge_id = config.SUPABASE_FRIDGE_ID if fridge_id is None else fridge_id
     out = []
-    for name, v in (("SUPABASE_ACCOUNT_ID", account_id), ("SUPABASE_FRIDGE_ID", fridge_id)):
-        if not v:
-            out.append(f"{name}(비어 있음)")
-        elif not is_uuid(v):
-            out.append(f"{name}(uuid 형식 아님)")
+    if not account_id:
+        out.append("SUPABASE_ACCOUNT_ID(비어 있음)")
+    elif not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", str(account_id)):
+        out.append("SUPABASE_ACCOUNT_ID(ID 형식 아님)")
+    if not fridge_id:
+        out.append("SUPABASE_FRIDGE_ID(비어 있음)")
+    elif not is_uuid(fridge_id):
+        out.append("SUPABASE_FRIDGE_ID(uuid 형식 아님)")
     return out
 
 

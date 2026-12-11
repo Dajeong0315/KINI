@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field
 
 from .cooking_capture import Capture
+from .lg_kini_ids import entity_id
 from .lg_kini_repository import meal_nutrition, meal_snapshot, number, obj, uid
 from .meal_reporting import kst_today
 from .lg_kini_cooking import (
@@ -312,7 +313,7 @@ def deduct_known_usage(repo, identifier, review, request_id):
     if not changes:
         return [], pending
     event = repo.db.execute("""SELECT kini_private.apply_inventory_event(
-        ?::uuid,?::uuid,?,'cooking','manual',?::uuid,?::jsonb) AS event_id""",
+        ?,?::uuid,?,'cooking','manual',?::uuid,?::jsonb) AS event_id""",
         (repo.account_id, request_id, digest(changes), identifier, json.dumps(changes))).fetchone()
     return [uid(event['event_id'])], pending
 
@@ -372,7 +373,7 @@ def eat_review(repo, identifier, data):
                                    (repo.account_id, key)).fetchall()
             if not rows or any(r['payload_hash'] != signature for r in rows):
                 raise ValueError('이전 식사 완료 요청의 결과를 먼저 확인해 주세요.')
-            return {'status': 'saved', 'record_ids': [uid(r['id']) for r in rows], 'replayed': True}
+            return {'status': 'saved', 'record_ids': [entity_id(r['id']) for r in rows], 'replayed': True}
         if draft['status'] != 'active':
             raise ValueError('진행 상태를 확인해 주세요.')
         recommendation = repo.recommendation(draft['request_id'])
@@ -397,11 +398,11 @@ def eat_review(repo, identifier, data):
                                   'ratio': portion['ratio'], 'leftover_ratio': review['leftover_ratio'],
                                   'label': review['estimation_label'], 'missing_segments': review['missing_segments'],
                                   **({'nutrition_source': source} if source else {})})
-            record = str(uuid4()); result.append(record)
-            repo.db.execute('''INSERT INTO kini_private.meals
-                (id,account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
-                VALUES (?,?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP)''',
-                (record, repo.account_id, mid, day, slot, json.dumps([item]), key, signature))
+            row = repo.db.execute('''INSERT INTO kini_private.meals
+                (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
+                VALUES (?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
+                (repo.account_id, mid, day, slot, json.dumps([item]), key, signature)).fetchone()
+            result.append(entity_id(row['id']))
         if not result:
             raise ValueError('기록할 식사량이 없습니다.')
         review['meal_request_key'], review['meal_record_ids'] = key, result
