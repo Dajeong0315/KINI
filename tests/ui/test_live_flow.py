@@ -80,6 +80,11 @@ def open_recommend(page, base, name='browser-owner', *, from_home=False, token=N
         request_recommend(page)
 
 
+def reopen_home(page):
+    page.locator('[data-view-link=inventory]:visible').first.click()
+    page.locator('[data-view-link=home]:visible').first.click()
+
+
 @pytest.mark.parametrize('width', [390, 1440])
 def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_page, width):
     from uuid import uuid4
@@ -90,7 +95,10 @@ def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_p
     page = browser_page
     page.set_viewport_size({'width': width, 'height': 900})
     page.goto(base + '/mobile')
-    token = sign_in(page)
+    with page.expect_response('**/api/purchase-suggestions'):
+        token = sign_in(page)
+    panel = page.locator('.purchase-suggestions')
+    expect(panel).to_contain_text('다 떨어진 재료가 없어요')
     with closing(open_db()) as db:
         lot = db.execute('''SELECT * FROM inventory_items WHERE household_id=1
             AND quantity_g>0 ORDER BY id LIMIT 1''').fetchone()
@@ -99,10 +107,8 @@ def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_p
         name = db.execute('SELECT name FROM ingredients WHERE id=?', (lot['ingredient_id'],)).fetchone()['name']
         event = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_out', detected_label=name))
         inventory_events.confirm(db, token, event['event_id'], dict(ingredient_id=lot['ingredient_id'], inventory_item_id=lot['id'], quantity_g=lot['quantity_g']))
-    panel = page.locator('.purchase-suggestions')
-    check = panel.get_by_role('button', name='구매 제안 확인', exact=True)
-    with page.expect_response(lambda r: '/api/purchase-suggestions' in r.url) as result:
-        check.click()
+    with page.expect_response('**/api/purchase-suggestions') as result:
+        reopen_home(page)
     assert result.value.status == 200
     row = panel.locator('.purchase-suggestion-item').filter(has_text=name)
     expect(row).to_contain_text('최근 30일 사용 1회')
@@ -116,14 +122,21 @@ def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_p
     with closing(open_db()) as db:
         event = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_in', detected_label=name))
         inventory_events.confirm(db, token, event['event_id'], dict(ingredient_id=lot['ingredient_id'], quantity_g=1))
-    check.click()
+    reopen_home(page)
     expect(row).to_have_count(0)
     expect(panel).to_contain_text('다 떨어진 재료가 없어요')
-    page.route('**/api/purchase-suggestions', lambda route: route.fulfill(status=503, json={'error':'구매 제안 조회 실패. 다시 시도해 주세요.'}))
-    check.click()
-    expect(page.get_by_text('구매 제안 조회 실패. 다시 시도해 주세요.', exact=True)).to_be_visible()
-    expect(check).to_be_enabled()
+    def unavailable(route):
+        route.fulfill(status=503, json={'error': '구매 제안 조회 실패'})
+
+    page.route('**/api/purchase-suggestions', unavailable)
+    reopen_home(page)
+    expect(panel.get_by_text('구매 제안을 불러오지 못했어요.', exact=True)).to_be_visible()
+    retry = panel.get_by_role('button', name='구매 제안 다시 불러오기')
+    expect(retry).to_be_enabled()
     expect(panel).not_to_contain_text('다 떨어진 재료가 없어요')
+    page.unroute('**/api/purchase-suggestions', unavailable)
+    retry.click()
+    expect(panel).to_contain_text('다 떨어진 재료가 없어요')
 
 
 @pytest.mark.parametrize(('device', 'width'), [('mobile', 390), ('fridge', 1440)])
@@ -133,8 +146,6 @@ def test_purchase_suggestions_pages_use_the_same_results(live, browser_page, dev
     base, _ = live
     page = browser_page
     page.set_viewport_size({'width': width, 'height': 900})
-    page.goto(f'{base}/{device}')
-    sign_in(page)
     names = [f'시연 재료 {i:02d}' for i in range(1, 18)]
     results = [{'name': name, 'use_count': 1, 'last_used_at': '2026-12-10T12:00:00+09:00'}
                for name in names]
@@ -147,15 +158,16 @@ def test_purchase_suggestions_pages_use_the_same_results(live, browser_page, dev
                             'notice': '구매 제안 검수용 데이터'})
 
     page.route('**/api/purchase-suggestions', respond)
+    page.goto(f'{base}/{device}')
+    sign_in(page)
     panel = page.locator('.purchase-suggestions')
-    check = panel.get_by_role('button', name='구매 제안 확인', exact=True)
     headings = panel.locator('.purchase-suggestion-item h3')
     pager = panel.get_by_role('navigation', name='구매 제안 페이지')
     previous = pager.get_by_role('button', name='이전 구매 제안')
     next_page = pager.get_by_role('button', name='다음 구매 제안')
 
-    check.click()
     expect(headings).to_have_text(names[:5])
+    expect(panel.get_by_role('button', name='구매 제안 확인', exact=True)).to_have_count(0)
     expect(previous).to_be_disabled()
     expect(pager).to_contain_text('1 / 4')
     for start in (5, 10, 15):
@@ -165,14 +177,16 @@ def test_purchase_suggestions_pages_use_the_same_results(live, browser_page, dev
     expect(next_page).to_be_disabled()
     previous.click()
     expect(headings).to_have_text(names[10:15])
+    page.locator('[data-view-link=home]:visible').first.click()
+    expect(headings).to_have_text(names[10:15])
     assert requests == ['GET']
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
-    check.click()
+    reopen_home(page)
     expect(headings).to_have_text(names[:5])
     expect(pager).to_contain_text('1 / 4')
     expect(previous).to_be_disabled()
-    check.click()
+    reopen_home(page)
     expect(panel).to_contain_text('5개 재료')
     expect(headings).to_have_text(names[:5])
     expect(pager).to_have_count(0)
@@ -713,7 +727,7 @@ def test_family_card_shows_profile_summary_in_header(live, browser_page, device,
     expect(editor.get_by_role('button', name='저장', exact=True)).to_be_disabled()
 
 
-def test_home_is_usable_while_inventory_and_recent_meals_are_loading(live, browser_page):
+def test_home_is_usable_while_inventory_recent_meals_and_purchase_suggestions_are_loading(live, browser_page):
     from playwright.sync_api import expect
 
     base, _ = live
@@ -724,21 +738,28 @@ def test_home_is_usable_while_inventory_and_recent_meals_are_loading(live, brows
     page.on('request', lambda request: requested.append(request.url))
     page.route('**/api/data/inventory', lambda route: pending.update(inventory=route))
     page.route('**/api/meal-records?period=week&limit=3', lambda route: pending.update(meals=route))
+    page.route('**/api/purchase-suggestions', lambda route: pending.update(purchases=route))
     page.goto(base + '/fridge#home')
     with (
         page.expect_request(lambda request: request.url.endswith('/api/data/inventory')),
         page.expect_request(lambda request: request.url.endswith('/api/meal-records?period=week&limit=3')),
+        page.expect_request('**/api/purchase-suggestions'),
     ):
         sign_in(page)
     expect(page.get_by_role('heading', name='오늘은 무엇을 먹을까요?', exact=True)).to_be_visible()
     expect(page.locator('.home-recommendation-link')).to_be_enabled()
     expect(page.get_by_text('재고를 확인하고 있어요.', exact=True)).to_be_visible()
     expect(page.get_by_text('저장된 식사 기록을 확인하고 있어요.', exact=True)).to_be_visible()
+    expect(page.get_by_text('구매 제안을 불러오고 있어요.', exact=True)).to_be_visible()
     assert not any(url.endswith(('/api/data-releases', '/api/data-quality/summary')) for url in requested)
-    for route in pending.values():
-        route.continue_()
+    pending['inventory'].continue_()
+    pending['meals'].continue_()
     expect(page.get_by_text('재고를 확인하고 있어요.', exact=True)).to_have_count(0)
     expect(page.get_by_text('저장된 식사 기록을 확인하고 있어요.', exact=True)).to_have_count(0)
+    page.locator('.home-recommendation-link').click()
+    expect(page).to_have_url(f'{base}/fridge#recommend')
+    pending['purchases'].continue_()
+    expect(page).to_have_url(f'{base}/fridge#recommend')
 
 
 def test_header_groups_meal_reminders_without_requiring_microphone(live, browser_page):

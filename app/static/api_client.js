@@ -38,6 +38,7 @@
       nutritionReport: null,
       dailyNeeds: null,
       purchases: null,
+      purchasesStatus: "idle",
       reportsStatus: "idle",
       reportsError: "",
       recordDetail: null,
@@ -54,7 +55,7 @@
     const visionConfirmations = new Map(), visionBusy = new Set();
     let sessionEpoch = 0, reportEpoch = 0, mealPlanEpoch = 0, preCookingEpoch = 0, owner = null, saving = false;
     let dialogueBusy = false;
-    let inventoryEpoch = 0;
+    let inventoryEpoch = 0, purchasesEpoch = 0;
     let conversationHistoryEpoch = 0, conversationListOffset = 0;
     const validPrivateId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
       ? typeof value === 'string' && /^(?:(?:H|M|ME|SR|MS)[0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)
@@ -138,6 +139,11 @@
       state.reportsStatus = "idle";
       state.reportsError = "";
     }
+    function invalidatePurchases() {
+      purchasesEpoch++;
+      state.purchases = null;
+      state.purchasesStatus = "idle";
+    }
     function invalidate() {
       invalidateReports();
       clearPreCooking();
@@ -145,7 +151,7 @@
       mealPlanEpoch++;
       state.mealAssistance = null;
       state.dailyNeeds = null;
-      state.purchases = null;
+      invalidatePurchases();
       state.result = null;
       state.picked = null;
       seen = [];
@@ -196,7 +202,7 @@
       state.cookingDialogue = null;
       state.cooking = null;
       state.dailyNeeds = null;
-      state.purchases = null;
+      invalidatePurchases();
       state.inventory = null;
       state.inventoryStatus = "idle";
       state.inventoryRecipes = { status: "idle" };
@@ -331,7 +337,6 @@
     }
     async function inventory() {
       const id = ++inventoryEpoch, session = state.session;
-      state.purchases = null;
       state.inventoryStatus = "loading";
       try {
         const data = await request("/api/data/inventory", undefined, true);
@@ -1701,12 +1706,21 @@
       },
       loadReports,
       async purchaseSuggestions() {
-        const epoch = sessionEpoch;
+        const epoch = ++purchasesEpoch, session = sessionEpoch;
         state.purchases = null;
-        const result = await request('/api/purchase-suggestions', undefined, true);
-        if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
-        state.purchases = result;
-        return result;
+        state.purchasesStatus = "loading";
+        try {
+          const result = await request('/api/purchase-suggestions', undefined, true);
+          if (session !== sessionEpoch || epoch !== purchasesEpoch)
+            throw new APIError('구매 제안 조회가 변경되었습니다.', 409);
+          if (!Array.isArray(result?.items)) throw new APIError('구매 제안 결과를 확인할 수 없습니다.');
+          state.purchases = result;
+          state.purchasesStatus = "ready";
+          return result;
+        } catch (error) {
+          if (session === sessionEpoch && epoch === purchasesEpoch) state.purchasesStatus = "error";
+          throw error;
+        }
       },
       async nutritionNeeds(memberId) {
         const epoch = sessionEpoch;

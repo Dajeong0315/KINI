@@ -24,10 +24,8 @@ def test_remaining_features_on_live_server(route, width):
         page.get_by_label('로그인 이름', exact=True).fill(credential['login_name'])
         page.get_by_label('비밀번호', exact=True).fill(credential['password'])
         page.get_by_label('가구 ID', exact=True).fill(str(credential['household_id']))
-        page.get_by_role('button', name='로그인', exact=True).click()
-        page.locator('body[aria-busy=false]').wait_for()
         with page.expect_response(lambda response: '/api/purchase-suggestions' in response.url) as purchase:
-            page.get_by_role('button', name='구매 제안 확인', exact=True).click()
+            page.get_by_role('button', name='로그인', exact=True).click()
         assert purchase.value.status == 200
         assert purchase.value.json()['window_days'] == 30
         page.locator('body[aria-busy=false]').wait_for()
