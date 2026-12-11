@@ -65,6 +65,7 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
 | [루트 `.env.example`](../../.env.example) | 웹·Vision·촬영 공통 설정 예시 |
 | `docs/` | 최종 보고서, DB 설계 설명, 하이퍼파라미터·실험 기록(CSV) |
 | `train_kaggle_cls.py`, `train_clip_probe.py`, `test_fridge_cls.py`, `eval_kaggle_cls.py`, `log_clip_probe.py` | (실험) Kaggle 데이터로 만든 식재료 분류 모델 학습·평가. 메인 실행에는 쓰지 않음 |
+| `tools/build_field_crops.py`, `train_field_probe.py` | (실험) 현장 냉장고 촬영 crop 데이터셋 만들기와 전이학습 방식 비교(9-1절). 메인 실행에는 쓰지 않음 |
 
 실행 중 생기는 파일 (Git 에 올리지 않음)
 
@@ -589,6 +590,28 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 
 데이터: Kaggle `alyamibrahim/smart-fridge-food-dataset` (kagglehub 로 받아 `../kaggle_data/` 에 둠, Git 미포함).
 실사 정확도를 올리려면 부스 냉장고 사진 수집이 필요합니다. 자세한 내용은 [최종 보고서](../../modules/vision/docs/YOLO기반_객체인식_식재료파악_최종보고서.md), 설정값과 실험 기록은 [docs/hyperparameters.csv](../../modules/vision/docs/hyperparameters.csv) 에 있습니다.
+
+
+### 9-1. (실험) 현장 crop 전이학습 비교 (2026-12-11)
+
+실제 시연 냉장고 촬영으로 "분류기를 현장 데이터로 학습하면 나아지는가"를 확인했습니다. **메인 실행에는 연결하지 않았습니다.**
+
+1. `python tools/build_field_crops.py` — `captures/` 의 2026-12-10 10:40 이후 촬영에서 YOLOE(학습 없음)로 상자를 찾아 `runs/field_crops/crops/`, `crops.csv`, 모아보기(`sheet_*.jpg`)를 만듭니다. 사진·DB·갤러리는 바꾸지 않습니다. `crops.csv` 의 `label` 칸은 사람이 모아보기를 보고 채웁니다(`_` 로 시작하는 값은 제외).
+2. `python train_field_probe.py` — 촬영 회차(12/10 오전·12/10 오후·12/11 오전)를 하나씩 시험용으로 빼는 교차검증으로 7개 방식을 비교합니다. 결과는 `runs/field_probe/summary.md`·`summary.csv`·`results.csv` (`runs/` 는 Git 미포함).
+
+| 방식 | 품목당 1장 | 3장 | 5장 | 전부 |
+|---|---|---|---|---|
+| 제로샷 CLIP B/16 (학습 없음) | 1.000 | 1.000 | 1.000 | 1.000 |
+| 생김새 기억 DINOv2 (현재 갤러리 방식, 학습 없음) | 1.000 | 1.000 | 1.000 | 1.000 |
+| 생김새 기억 CLIP B/16 | 0.936 | 0.971 | 0.986 | 0.986 |
+| 선형 프로브 CLIP B/16 | 0.983 | 0.990 | 0.987 | 0.986 |
+| 선형 프로브 DINOv2 | 0.999 | 1.000 | 1.000 | 1.000 |
+| Kaggle 학습 MLP 중간층으로 시작 → 현장 미세조정 | 0.999 | 0.999 | 0.997 | 1.000 |
+| 같은 구조 무작위 시작 | 0.989 | 0.986 | 0.986 | 0.986 |
+
+- 데이터: crop 70개, 5종(귤·김치통·치이카와 틴·더단백·연세두유), seed 10회 평균. 라벨은 사람이 사진을 보고 확인했습니다.
+- 해석: 시연 품목은 학습 없이도 분류가 포화(1.000)되어 분류기 미세조정 효과를 측정할 수 없습니다. 유일한 어려운 crop(더단백 윗부분만 보이는 사진)에서 Kaggle 가중치로 시작한 모델은 31회 중 3회, 무작위 시작은 26회 틀렸습니다(표본 1개라 경향으로만 봅니다).
+- 결론: 12/10 현장 오류는 상자(탐지) 단계였으므로 다음 미세조정 대상은 YOLOE 탐지기입니다. 설치된 ultralytics 8.4.131 에 `YOLOEPESegTrainer`(linear probing)와 `YOLOESegTrainer`(전체 미세조정)가 있습니다. 상자 라벨 데이터는 아직 없습니다.
 
 ---
 
