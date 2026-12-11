@@ -890,11 +890,11 @@
 
     const purchases = panel(grid, "KINI 맞춤 구매 제안");
     purchases.classList.add("purchase-suggestions");
-    purchases.append(note("최근 30일 자주 사용한 재료 중 다 떨어진 재료예요."),
+    purchases.append(note("최근 30일간 자주 쓰고 지금은 다 떨어진 냉장·냉동 재료예요."),
       button("구매 제안 확인", () => run(() => api.purchaseSuggestions())));
     if (s.purchases) {
       if (!s.purchases.items.length) {
-        purchases.append(connectionState("empty", "최근 30일 사용 기록이 있고 다 떨어진 재료가 없어요."));
+        purchases.append(connectionState("empty", "냉장·냉동 재료 중 최근 30일에 사용했고 다 떨어진 재료가 없어요."));
       } else {
         const summary = node('div', undefined, 'purchase-suggestion-summary');
         summary.append(node('strong', `${s.purchases.items.length}개 재료`), note('사용 횟수순'));
@@ -913,7 +913,7 @@
       const criteria = node('details', undefined, 'purchase-suggestion-criteria');
       criteria.append(node('summary', '집계 기준 및 이용 안내'),
         note(`${s.purchases.start_date} ~ ${s.purchases.end_date} · 사용 횟수순, 같으면 최근 사용순 · 최대 20개`),
-        note('등록 재고가 모두 소진된 재료를 제안해요. 잔량이 있거나 수량을 확인하지 못한 재료는 제외해요.'),
+        note('냉장·냉동 재료만 집계해요. 잔량이 있거나 수량을 확인하지 못한 재료는 제외해요.'),
         note(s.purchases.notice));
       purchases.append(criteria);
     }

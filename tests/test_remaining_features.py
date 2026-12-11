@@ -2,6 +2,8 @@ from contextlib import closing
 from datetime import date
 from uuid import uuid4
 
+import pytest
+
 from test_b_runtime import store, login, payload
 from app.b_runtime import internal_app
 from app.services.recommendation_repository import open_db
@@ -9,19 +11,26 @@ from app.services import inventory_events, meal_reporting
 from app.services.purchase_suggestions import suggestions
 
 
-def test_purchase_uses_confirmed_outflow_once_and_sums_all_lots(store):
+@pytest.mark.parametrize(('location', 'eligible'), [
+    ('refrigerator', True), ('freezer', True), ('ambient', False), (None, False),
+])
+def test_purchase_uses_confirmed_outflow_once_and_sums_all_lots(store, location, eligible):
     client = internal_app('synthetic-fake').test_client()
     headers = login(client)
     token = headers['Authorization'][7:]
     with closing(open_db()) as db:
         lot = db.execute('SELECT id,ingredient_id,quantity_g FROM inventory_items WHERE household_id=1 AND quantity_g>0 ORDER BY id').fetchone()
+        with db:
+            db.execute('UPDATE inventory_items SET storage_location=? WHERE id=?', (location, lot['id']))
         event = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_out', detected_label='synthetic'))
         confirmation = dict(ingredient_id=lot['ingredient_id'], inventory_item_id=lot['id'], quantity_g=lot['quantity_g'])
         inventory_events.confirm(db, token, event['event_id'], confirmation)
         inventory_events.confirm(db, token, event['event_id'], confirmation)
         own = suggestions(db, 1)['items']
-        item = next(row for row in own if row['ingredient_id'] == lot['ingredient_id'])
-        assert item['use_count'] == 1 and item['suggested_purchase_quantity_g'] is None
+        items = [row for row in own if row['ingredient_id'] == lot['ingredient_id']]
+        assert bool(items) == eligible
+        if items:
+            assert items[0]['use_count'] == 1 and items[0]['suggested_purchase_quantity_g'] is None
         assert suggestions(db, 2)['items'] == []
         incoming = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_in', detected_label='synthetic'))
         inventory_events.confirm(db, token, incoming['event_id'], dict(ingredient_id=lot['ingredient_id'], quantity_g=1))

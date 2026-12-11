@@ -94,6 +94,8 @@ def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_p
     with closing(open_db()) as db:
         lot = db.execute('''SELECT * FROM inventory_items WHERE household_id=1
             AND quantity_g>0 ORDER BY id LIMIT 1''').fetchone()
+        with db:
+            db.execute("UPDATE inventory_items SET storage_location='refrigerator' WHERE id=?", (lot['id'],))
         name = db.execute('SELECT name FROM ingredients WHERE id=?', (lot['ingredient_id'],)).fetchone()['name']
         event = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_out', detected_label=name))
         inventory_events.confirm(db, token, event['event_id'], dict(ingredient_id=lot['ingredient_id'], inventory_item_id=lot['id'], quantity_g=lot['quantity_g']))
