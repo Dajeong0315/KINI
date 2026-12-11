@@ -1,0 +1,94 @@
+{
+  "id": "EVIDENCE-FIX106-LIVE-UI",
+  "date_kst": "2026-12-11",
+  "checked_until_kst": "19:08",
+  "release": "main-20261211-a1331e7",
+  "method": "Actual signed-in Chrome HTTPS; CDP Network requestWillBeSent to loadingFinished; network duration, not click-to-paint",
+  "checks": {
+    "photo_visible": true,
+    "estimated_nutrition_and_warning_visible": true,
+    "korean_goal_labels_visible": true,
+    "saved_feature_consents_hidden_by_default": true,
+    "report_and_record_detail_visible": true,
+    "feedback_read_form_visible": true,
+    "reminder_list_visible_on_three_manual_opens": true
+  },
+  "requests": [
+    {
+      "feature": "recipe_detail",
+      "method": "GET",
+      "path": "/api/data/catalog/recipes/10000recipe%3A1257380",
+      "http": 200,
+      "duration_ms": 937
+    },
+    {
+      "feature": "reminder_list",
+      "method": "GET",
+      "path": "/api/meal-reminders",
+      "http": 200,
+      "duration_ms": 605
+    },
+    {
+      "feature": "reminder_evaluation",
+      "method": "POST",
+      "path": "/api/meal-reminders",
+      "http": 200,
+      "duration_ms": 2532
+    },
+    {
+      "feature": "reminder_list",
+      "method": "GET",
+      "path": "/api/meal-reminders",
+      "http": 200,
+      "duration_ms": 755
+    },
+    {
+      "feature": "reminder_evaluation",
+      "method": "POST",
+      "path": "/api/meal-reminders",
+      "http": 200,
+      "duration_ms": 1921
+    },
+    {
+      "feature": "reminder_list",
+      "method": "GET",
+      "path": "/api/meal-reminders",
+      "http": 200,
+      "duration_ms": 597
+    },
+    {
+      "feature": "reminder_evaluation",
+      "method": "POST",
+      "path": "/api/meal-reminders",
+      "http": 200,
+      "duration_ms": 1827
+    },
+    {
+      "feature": "reminder_evaluation_background",
+      "method": "POST",
+      "path": "/api/meal-reminders",
+      "http": 200,
+      "duration_ms": 1838
+    },
+    {
+      "feature": "nutrition_report",
+      "method": "GET",
+      "path": "/api/reports/nutrition",
+      "http": 200,
+      "duration_ms": 1246
+    },
+    {
+      "feature": "feedback_read",
+      "method": "GET",
+      "path": "/api/meal-records/:id/feedback",
+      "http": 200,
+      "duration_ms": 632
+    }
+  ],
+  "limits": [
+    "No meal, inventory, profile, consent, or feedback save/delete performed",
+    "Normal reminder evaluation POST and background polling may update operational reminder state",
+    "No new paid AI generation, microphone, camera, real voice, or video checks",
+    "Original photo, signed photo URL, account/member/meal IDs and family names omitted"
+  ]
+}
