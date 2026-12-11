@@ -1,0 +1,345 @@
+{
+  "date_kst": "2026-12-11",
+  "scope": "Actual production server HTTP to Supabase PostgreSQL; not browser click duration",
+  "before_commit": "c2df3117d83ccc52cdf419abf1c550ea4ec8a380",
+  "after_commit": "6e4a7be37c883837b780669fa324039a9a8e46f5",
+  "before": {
+    "scope": "production server HTTP with live Supabase; synthetic new records only",
+    "samples": [
+      {
+        "operation": "member_create",
+        "http": 201,
+        "duration_ms": 1915.43
+      },
+      {
+        "operation": "member_modify",
+        "http": 200,
+        "duration_ms": 1931.68
+      },
+      {
+        "operation": "member_reload",
+        "http": 200,
+        "duration_ms": 399.1
+      },
+      {
+        "operation": "member_invalid",
+        "http": 400,
+        "duration_ms": 1968.73
+      },
+      {
+        "operation": "foreign_household_denied",
+        "http": 403,
+        "duration_ms": 1317.11
+      },
+      {
+        "operation": "inventory_create",
+        "http": 200,
+        "duration_ms": 2277.5
+      },
+      {
+        "operation": "inventory_create_retry",
+        "http": 200,
+        "duration_ms": 1977.05
+      },
+      {
+        "operation": "inventory_modify",
+        "http": 200,
+        "duration_ms": 2375.37
+      },
+      {
+        "operation": "inventory_modify_retry",
+        "http": 200,
+        "duration_ms": 2646.46
+      },
+      {
+        "operation": "inventory_reload",
+        "http": 200,
+        "duration_ms": 645.04
+      },
+      {
+        "operation": "inventory_invalid",
+        "http": 400,
+        "duration_ms": 1889.71
+      },
+      {
+        "operation": "inventory_delete",
+        "http": 200,
+        "duration_ms": 1910.55
+      },
+      {
+        "operation": "inventory_deleted_reload",
+        "http": 200,
+        "duration_ms": 571.22
+      },
+      {
+        "operation": "meal_create",
+        "http": 201,
+        "duration_ms": 2118.2
+      },
+      {
+        "operation": "meal_create_retry",
+        "http": 200,
+        "duration_ms": 1874.03
+      },
+      {
+        "operation": "meal_detail",
+        "http": 200,
+        "duration_ms": 476.95
+      },
+      {
+        "operation": "meal_modify",
+        "http": 201,
+        "duration_ms": 2048.52
+      },
+      {
+        "operation": "meal_stale_revision",
+        "http": 409,
+        "duration_ms": 1906.53
+      },
+      {
+        "operation": "feedback_save",
+        "http": 200,
+        "duration_ms": 1532.8
+      },
+      {
+        "operation": "feedback_modify",
+        "http": 200,
+        "duration_ms": 1517.85
+      },
+      {
+        "operation": "meal_delete_preview",
+        "http": 200,
+        "duration_ms": 3946.59
+      },
+      {
+        "operation": "meal_delete_unconfirmed",
+        "http": 400,
+        "duration_ms": 1241.15
+      },
+      {
+        "operation": "meal_delete",
+        "http": 200,
+        "duration_ms": 4208.74
+      },
+      {
+        "operation": "meal_deleted_reload",
+        "http": 403,
+        "duration_ms": 383.38
+      },
+      {
+        "operation": "meal_deleted_replay",
+        "http": 201,
+        "duration_ms": 2770.07
+      },
+      {
+        "operation": "member_delete_preview",
+        "http": 200,
+        "duration_ms": 6087.53
+      },
+      {
+        "operation": "member_delete",
+        "http": 200,
+        "duration_ms": 7413.19
+      }
+    ],
+    "checks": [
+      "production ACL: 11 scoped DELETE grants, 22 RLS policies, 8 column grants, restore validator, non-bypass role"
+    ]
+  },
+  "after": {
+    "scope": "production server HTTP with live Supabase; synthetic new records only",
+    "samples": [
+      {
+        "operation": "member_create",
+        "http": 201,
+        "duration_ms": 1883.39
+      },
+      {
+        "operation": "member_modify",
+        "http": 200,
+        "duration_ms": 1915.4
+      },
+      {
+        "operation": "member_reload",
+        "http": 200,
+        "duration_ms": 385.69
+      },
+      {
+        "operation": "member_invalid",
+        "http": 400,
+        "duration_ms": 1739.07
+      },
+      {
+        "operation": "foreign_household_denied",
+        "http": 403,
+        "duration_ms": 1337.51
+      },
+      {
+        "operation": "inventory_create",
+        "http": 200,
+        "duration_ms": 2249.74
+      },
+      {
+        "operation": "inventory_create_retry",
+        "http": 200,
+        "duration_ms": 1804.29
+      },
+      {
+        "operation": "inventory_modify",
+        "http": 200,
+        "duration_ms": 1986.55
+      },
+      {
+        "operation": "inventory_modify_retry",
+        "http": 200,
+        "duration_ms": 1886.48
+      },
+      {
+        "operation": "inventory_reload",
+        "http": 200,
+        "duration_ms": 583.65
+      },
+      {
+        "operation": "inventory_invalid",
+        "http": 400,
+        "duration_ms": 1323.28
+      },
+      {
+        "operation": "inventory_delete",
+        "http": 200,
+        "duration_ms": 1890.22
+      },
+      {
+        "operation": "inventory_deleted_reload",
+        "http": 200,
+        "duration_ms": 602.48
+      },
+      {
+        "operation": "meal_create",
+        "http": 201,
+        "duration_ms": 2117.17
+      },
+      {
+        "operation": "meal_create_retry",
+        "http": 200,
+        "duration_ms": 1893.02
+      },
+      {
+        "operation": "meal_detail",
+        "http": 200,
+        "duration_ms": 480.09
+      },
+      {
+        "operation": "meal_modify",
+        "http": 201,
+        "duration_ms": 2283.35
+      },
+      {
+        "operation": "meal_stale_revision",
+        "http": 409,
+        "duration_ms": 1999.94
+      },
+      {
+        "operation": "feedback_save",
+        "http": 200,
+        "duration_ms": 1603.58
+      },
+      {
+        "operation": "feedback_modify",
+        "http": 200,
+        "duration_ms": 1626.36
+      },
+      {
+        "operation": "meal_delete_preview",
+        "http": 200,
+        "duration_ms": 3037.33
+      },
+      {
+        "operation": "meal_delete_unconfirmed",
+        "http": 400,
+        "duration_ms": 1332.82
+      },
+      {
+        "operation": "meal_delete",
+        "http": 200,
+        "duration_ms": 4292.98
+      },
+      {
+        "operation": "meal_deleted_reload",
+        "http": 403,
+        "duration_ms": 390.46
+      },
+      {
+        "operation": "meal_deleted_replay",
+        "http": 409,
+        "duration_ms": 1801.63
+      },
+      {
+        "operation": "outside_save",
+        "http": 200,
+        "duration_ms": 2196.58
+      },
+      {
+        "operation": "outside_retry",
+        "http": 200,
+        "duration_ms": 1799.14
+      },
+      {
+        "operation": "meal_delete_preview",
+        "http": 200,
+        "duration_ms": 3045.24
+      },
+      {
+        "operation": "meal_delete",
+        "http": 200,
+        "duration_ms": 4261.21
+      },
+      {
+        "operation": "catalog_outside_save",
+        "http": 201,
+        "duration_ms": 3257.73
+      },
+      {
+        "operation": "catalog_outside_retry",
+        "http": 200,
+        "duration_ms": 2009.08
+      },
+      {
+        "operation": "meal_delete_preview",
+        "http": 200,
+        "duration_ms": 3207.96
+      },
+      {
+        "operation": "meal_delete",
+        "http": 200,
+        "duration_ms": 4446.8
+      },
+      {
+        "operation": "catalog_outside_deleted_replay",
+        "http": 409,
+        "duration_ms": 1601.83
+      },
+      {
+        "operation": "member_delete_preview",
+        "http": 200,
+        "duration_ms": 6159.99
+      },
+      {
+        "operation": "member_delete",
+        "http": 200,
+        "duration_ms": 6915.11
+      },
+      {
+        "operation": "member_deleted_reload",
+        "http": 200,
+        "duration_ms": 386.71
+      }
+    ],
+    "checks": [
+      "production ACL: 11 scoped DELETE grants, 22 RLS policies, 8 column grants, restore validator, non-bypass role",
+      "live API CRUD, idempotency, stale revision, explicit confirmation, replay denial, feedback, both external paths passed",
+      "test members/meals removed, new inventory balance zero with immutable audit retained; existing members and inventory quantities/units unchanged"
+    ]
+  },
+  "note": "Single run per deployment; sample counts differ because the earlier run stopped at the reproduced replay defect. Initial cleanup attempted to remove test inventory journals; the audit trigger rejected it and rolled back. Final cleanup retains zero-balance audit records. Expected 400/403/409 are validation successes."
+}
