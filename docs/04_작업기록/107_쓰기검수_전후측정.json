@@ -1,0 +1,922 @@
+{
+  "scope": "Schema-only production clone; PostgreSQL 17.12 on loopback; Flask test client; synthetic data; no production HTTP/UI timings",
+  "baseline": {
+    "scope": "disposable PostgreSQL, synthetic data only",
+    "samples": [
+      {
+        "operation": "POST /api/auth/login",
+        "http": 200,
+        "duration_ms": 83.73
+      },
+      {
+        "operation": "POST /api/auth/login",
+        "http": 200,
+        "duration_ms": 80.68
+      },
+      {
+        "operation": "POST /api/households/:id/members",
+        "http": 201,
+        "duration_ms": 16.51
+      },
+      {
+        "operation": "PATCH /api/households/:id/members/:id",
+        "http": 200,
+        "duration_ms": 10.36
+      },
+      {
+        "operation": "PATCH /api/households/:id/members/:id",
+        "http": 403,
+        "duration_ms": 4.36
+      },
+      {
+        "operation": "PATCH /api/households/:id/members/:id",
+        "http": 400,
+        "duration_ms": 9.53
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 14.18
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 7.25
+      },
+      {
+        "operation": "PATCH /api/data/inventory/items/:id",
+        "http": 200,
+        "duration_ms": 11.99
+      },
+      {
+        "operation": "PATCH /api/data/inventory/items/:id",
+        "http": 200,
+        "duration_ms": 7.37
+      },
+      {
+        "operation": "PATCH /api/data/inventory/items/:id",
+        "http": 400,
+        "duration_ms": 4.33
+      },
+      {
+        "operation": "PATCH /api/data/inventory/items/:id",
+        "http": 403,
+        "duration_ms": 5.55
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 5.5
+      },
+      {
+        "operation": "DELETE /api/data/inventory/items/:id",
+        "http": 200,
+        "duration_ms": 10.88
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 5.51
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.37
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 200,
+        "duration_ms": 8.61
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 409,
+        "duration_ms": 8.28
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 200,
+        "duration_ms": 7.35
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.07
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 409,
+        "duration_ms": 8.41
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 403,
+        "duration_ms": 4.67
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 13.34
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 200,
+        "duration_ms": 5.56
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 11.63
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 503,
+        "duration_ms": 5.73
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.6
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 9.96
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 200,
+        "duration_ms": 5.73
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 5.71
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 200,
+        "duration_ms": 5.33
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 9.27
+      },
+      {
+        "operation": "GET /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 4.6
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 404,
+        "duration_ms": 4.45
+      },
+      {
+        "operation": "POST /api/external-meals",
+        "http": 409,
+        "duration_ms": 8.79
+      },
+      {
+        "operation": "POST /api/households/:id/members",
+        "http": 201,
+        "duration_ms": 8.16
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.61
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 12.65
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 503,
+        "duration_ms": 6.01
+      },
+      {
+        "operation": "POST /api/auth/login",
+        "http": 200,
+        "duration_ms": 80.64
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 14.17
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 13.28
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 503,
+        "duration_ms": 5.73
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.75
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 13.85
+      },
+      {
+        "operation": "POST /api/recommendations",
+        "http": 201,
+        "duration_ms": 21.43
+      },
+      {
+        "operation": "POST /api/cooking-sessions",
+        "http": 201,
+        "duration_ms": 31.01
+      },
+      {
+        "operation": "POST /api/data/inventory/events",
+        "http": 201,
+        "duration_ms": 12.82
+      },
+      {
+        "operation": "POST /api/data/inventory/events",
+        "http": 201,
+        "duration_ms": 7.3
+      },
+      {
+        "operation": "POST /api/data/inventory/events/:id/confirm",
+        "http": 200,
+        "duration_ms": 12.17
+      },
+      {
+        "operation": "POST /api/data/inventory/events/:id/confirm",
+        "http": 200,
+        "duration_ms": 7.3
+      },
+      {
+        "operation": "POST /api/cooking-sessions/:id/complete",
+        "http": 201,
+        "duration_ms": 17.26
+      },
+      {
+        "operation": "POST /api/cooking-sessions/:id/complete",
+        "http": 201,
+        "duration_ms": 9.12
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 6.08
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 10.93
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 503,
+        "duration_ms": 6.15
+      },
+      {
+        "operation": "POST /api/external-meals/catalog/records",
+        "http": 201,
+        "duration_ms": 13.16
+      },
+      {
+        "operation": "POST /api/external-meals/catalog/records",
+        "http": 200,
+        "duration_ms": 11.82
+      },
+      {
+        "operation": "POST /api/external-meals/catalog/records",
+        "http": 409,
+        "duration_ms": 10.47
+      },
+      {
+        "operation": "POST /api/external-meals/catalog/records",
+        "http": 403,
+        "duration_ms": 9.99
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 503,
+        "duration_ms": 7.48
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 13.78
+      },
+      {
+        "operation": "PUT /api/account/feature-consents/voice_reminders",
+        "http": 200,
+        "duration_ms": 8.68
+      },
+      {
+        "operation": "PUT /api/account/feature-consents/voice_reminders",
+        "http": 200,
+        "duration_ms": 7.81
+      },
+      {
+        "operation": "PUT /api/account/feature-consents/report_ai",
+        "http": 200,
+        "duration_ms": 7.8
+      },
+      {
+        "operation": "PUT /api/account/feature-consents/report_ai",
+        "http": 200,
+        "duration_ms": 7.82
+      },
+      {
+        "operation": "PUT /api/account/dialogue-consent",
+        "http": 200,
+        "duration_ms": 7.51
+      },
+      {
+        "operation": "PUT /api/account/dialogue-consent",
+        "http": 200,
+        "duration_ms": 7.28
+      },
+      {
+        "operation": "PUT /api/data/inventory/items/:id/storage-class",
+        "http": 200,
+        "duration_ms": 8.0
+      },
+      {
+        "operation": "PUT /api/data/inventory/items/:id/storage-class",
+        "http": 200,
+        "duration_ms": 7.95
+      },
+      {
+        "operation": "PUT /api/data/inventory/items/:id/storage-class",
+        "http": 200,
+        "duration_ms": 7.76
+      },
+      {
+        "operation": "PUT /api/data/inventory/items/:id/storage-class",
+        "http": 403,
+        "duration_ms": 5.3
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 5.55
+      }
+    ]
+  },
+  "after": {
+    "scope": "disposable PostgreSQL, synthetic data only",
+    "samples": [
+      {
+        "operation": "POST /api/auth/login",
+        "http": 200,
+        "duration_ms": 80.87
+      },
+      {
+        "operation": "POST /api/auth/login",
+        "http": 200,
+        "duration_ms": 80.98
+      },
+      {
+        "operation": "POST /api/households/:id/members",
+        "http": 201,
+        "duration_ms": 17.76
+      },
+      {
+        "operation": "PATCH /api/households/:id/members/:id",
+        "http": 200,
+        "duration_ms": 10.98
+      },
+      {
+        "operation": "PATCH /api/households/:id/members/:id",
+        "http": 403,
+        "duration_ms": 4.7
+      },
+      {
+        "operation": "PATCH /api/households/:id/members/:id",
+        "http": 400,
+        "duration_ms": 8.61
+      },
+      {
+        "operation": "PUT /api/households/:id/settings",
+        "http": 200,
+        "duration_ms": 7.81
+      },
+      {
+        "operation": "GET /api/households/:id",
+        "http": 200,
+        "duration_ms": 5.56
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 13.04
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 7.24
+      },
+      {
+        "operation": "PATCH /api/data/inventory/items/:id",
+        "http": 200,
+        "duration_ms": 12.2
+      },
+      {
+        "operation": "PATCH /api/data/inventory/items/:id",
+        "http": 200,
+        "duration_ms": 7.85
+      },
+      {
+        "operation": "PATCH /api/data/inventory/items/:id",
+        "http": 400,
+        "duration_ms": 4.55
+      },
+      {
+        "operation": "PATCH /api/data/inventory/items/:id",
+        "http": 403,
+        "duration_ms": 5.65
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 5.86
+      },
+      {
+        "operation": "DELETE /api/data/inventory/items/:id",
+        "http": 200,
+        "duration_ms": 10.97
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 5.66
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.69
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 200,
+        "duration_ms": 9.2
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 409,
+        "duration_ms": 8.58
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 200,
+        "duration_ms": 7.54
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.48
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 409,
+        "duration_ms": 9.01
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 403,
+        "duration_ms": 5.19
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 14.18
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 200,
+        "duration_ms": 5.96
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 11.97
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 200,
+        "duration_ms": 8.48
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 400,
+        "duration_ms": 4.95
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 403,
+        "duration_ms": 4.47
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 200,
+        "duration_ms": 14.06
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 403,
+        "duration_ms": 5.44
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 409,
+        "duration_ms": 7.32
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.33
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 10.82
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 200,
+        "duration_ms": 6.25
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 6.17
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 200,
+        "duration_ms": 5.79
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 9.64
+      },
+      {
+        "operation": "GET /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 5.05
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 404,
+        "duration_ms": 4.83
+      },
+      {
+        "operation": "POST /api/external-meals",
+        "http": 200,
+        "duration_ms": 11.87
+      },
+      {
+        "operation": "POST /api/external-meals",
+        "http": 200,
+        "duration_ms": 7.64
+      },
+      {
+        "operation": "GET /api/external-meals/:id",
+        "http": 200,
+        "duration_ms": 4.91
+      },
+      {
+        "operation": "POST /api/external-meals",
+        "http": 409,
+        "duration_ms": 6.18
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 200,
+        "duration_ms": 7.82
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 200,
+        "duration_ms": 13.5
+      },
+      {
+        "operation": "POST /api/external-meals",
+        "http": 409,
+        "duration_ms": 6.13
+      },
+      {
+        "operation": "POST /api/households/:id/members",
+        "http": 201,
+        "duration_ms": 8.26
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.15
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 13.04
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 200,
+        "duration_ms": 14.33
+      },
+      {
+        "operation": "PATCH /api/households/:id/members/:id",
+        "http": 200,
+        "duration_ms": 9.51
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 409,
+        "duration_ms": 11.62
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 200,
+        "duration_ms": 14.4
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 200,
+        "duration_ms": 21.55
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 403,
+        "duration_ms": 5.62
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 6.39
+      },
+      {
+        "operation": "GET /api/members",
+        "http": 200,
+        "duration_ms": 5.1
+      },
+      {
+        "operation": "POST /api/auth/login",
+        "http": 200,
+        "duration_ms": 82.15
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 14.51
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 13.42
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 200,
+        "duration_ms": 20.68
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 403,
+        "duration_ms": 92.07
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 200,
+        "duration_ms": 96.09
+      },
+      {
+        "operation": "GET /api/members",
+        "http": 401,
+        "duration_ms": 4.92
+      },
+      {
+        "operation": "GET /api/members",
+        "http": 200,
+        "duration_ms": 5.1
+      },
+      {
+        "operation": "POST /api/meal-records",
+        "http": 201,
+        "duration_ms": 12.44
+      },
+      {
+        "operation": "GET /api/meal-records/:id",
+        "http": 200,
+        "duration_ms": 5.61
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 12.53
+      },
+      {
+        "operation": "POST /api/recommendations",
+        "http": 201,
+        "duration_ms": 20.47
+      },
+      {
+        "operation": "POST /api/cooking-sessions",
+        "http": 201,
+        "duration_ms": 31.46
+      },
+      {
+        "operation": "POST /api/data/inventory/events",
+        "http": 201,
+        "duration_ms": 12.62
+      },
+      {
+        "operation": "POST /api/data/inventory/events",
+        "http": 201,
+        "duration_ms": 6.75
+      },
+      {
+        "operation": "POST /api/data/inventory/events/:id/confirm",
+        "http": 200,
+        "duration_ms": 11.68
+      },
+      {
+        "operation": "POST /api/data/inventory/events/:id/confirm",
+        "http": 200,
+        "duration_ms": 6.75
+      },
+      {
+        "operation": "POST /api/cooking-sessions/:id/complete",
+        "http": 201,
+        "duration_ms": 16.23
+      },
+      {
+        "operation": "POST /api/cooking-sessions/:id/complete",
+        "http": 201,
+        "duration_ms": 8.75
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 5.8
+      },
+      {
+        "operation": "POST /api/meal-records/:id/feedback",
+        "http": 200,
+        "duration_ms": 11.32
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 200,
+        "duration_ms": 8.34
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 200,
+        "duration_ms": 14.84
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 5.68
+      },
+      {
+        "operation": "GET /api/inventory/restoration-offers",
+        "http": 200,
+        "duration_ms": 5.91
+      },
+      {
+        "operation": "POST /api/inventory/restoration-offers/:id",
+        "http": 400,
+        "duration_ms": 4.29
+      },
+      {
+        "operation": "POST /api/inventory/restoration-offers/:id",
+        "http": 200,
+        "duration_ms": 14.25
+      },
+      {
+        "operation": "POST /api/inventory/restoration-offers/:id",
+        "http": 409,
+        "duration_ms": 5.54
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 5.74
+      },
+      {
+        "operation": "POST /api/external-meals/catalog/records",
+        "http": 201,
+        "duration_ms": 12.31
+      },
+      {
+        "operation": "POST /api/external-meals/catalog/records",
+        "http": 200,
+        "duration_ms": 11.3
+      },
+      {
+        "operation": "POST /api/external-meals/catalog/records",
+        "http": 409,
+        "duration_ms": 10.85
+      },
+      {
+        "operation": "POST /api/external-meals/catalog/records",
+        "http": 403,
+        "duration_ms": 9.75
+      },
+      {
+        "operation": "POST /api/private-data/deletion-preview",
+        "http": 200,
+        "duration_ms": 9.32
+      },
+      {
+        "operation": "POST /api/private-data/delete",
+        "http": 200,
+        "duration_ms": 15.66
+      },
+      {
+        "operation": "POST /api/external-meals/catalog/records",
+        "http": 409,
+        "duration_ms": 5.17
+      },
+      {
+        "operation": "POST /api/data/inventory/stock-in",
+        "http": 200,
+        "duration_ms": 12.36
+      },
+      {
+        "operation": "PUT /api/account/feature-consents/voice_reminders",
+        "http": 200,
+        "duration_ms": 7.68
+      },
+      {
+        "operation": "PUT /api/account/feature-consents/voice_reminders",
+        "http": 200,
+        "duration_ms": 7.15
+      },
+      {
+        "operation": "PUT /api/account/feature-consents/report_ai",
+        "http": 200,
+        "duration_ms": 7.16
+      },
+      {
+        "operation": "PUT /api/account/feature-consents/report_ai",
+        "http": 200,
+        "duration_ms": 7.47
+      },
+      {
+        "operation": "PUT /api/account/dialogue-consent",
+        "http": 200,
+        "duration_ms": 6.9
+      },
+      {
+        "operation": "PUT /api/account/dialogue-consent",
+        "http": 200,
+        "duration_ms": 6.81
+      },
+      {
+        "operation": "PUT /api/data/inventory/items/:id/storage-class",
+        "http": 200,
+        "duration_ms": 8.34
+      },
+      {
+        "operation": "PUT /api/data/inventory/items/:id/storage-class",
+        "http": 200,
+        "duration_ms": 7.86
+      },
+      {
+        "operation": "PUT /api/data/inventory/items/:id/storage-class",
+        "http": 200,
+        "duration_ms": 7.96
+      },
+      {
+        "operation": "PUT /api/data/inventory/items/:id/storage-class",
+        "http": 403,
+        "duration_ms": 5.57
+      },
+      {
+        "operation": "GET /api/data/inventory",
+        "http": 200,
+        "duration_ms": 5.73
+      }
+    ]
+  },
+  "baseline_tests": {
+    "passed": 6,
+    "failed": 8
+  },
+  "after_tests": {
+    "passed": 14,
+    "failed": 0
+  },
+  "note": "One run per state; failures stop individual tests early; counts differ; not an SLA or 90-percent improvement claim."
+}

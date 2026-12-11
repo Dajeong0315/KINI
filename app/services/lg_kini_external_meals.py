@@ -198,7 +198,7 @@ class ScopedMealStore:
                         (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                         VALUES (?,?,?,?,?,?::jsonb,?,?,CURRENT_TIMESTAMP)''',
                         (household_id,row['member_id'],str(meal_date),meal_slot,row['status'],
-                         json.dumps(row['items'],ensure_ascii=False,allow_nan=False),request_key,digest))
+                         items_json(row['items']),request_key,digest))
                 result = self.lookup(household_id,request_key)
             return result
         except OperationalError:
