@@ -64,6 +64,6 @@ def test_all_scenario_assets_are_served_and_no_external_services_are_embedded(cl
         assert client.get(f"/static/{name}").status_code == 200
     for forbidden in ("api.openai.com", "supabase.co", "cdn.", "TAVILY_API_KEY"):
         assert forbidden not in html
-    assert "우리 가족의 영양사" in html
+    assert '<span class="tagline">AI 영양관리 파트너</span>' in html
     assert "scenario_demo.js" not in html
     assert "시금치 두부 달걀국" not in html
