@@ -3896,7 +3896,10 @@
     if (s.household.period_reports_enabled && reportMember !== 'all') {
       const actions = node('div', undefined, 'button-row');
       root.append(note(featureConsent('report_ai')?'저장된 이용 동의에 따라 AI 해설을 함께 제공해요.':'AI 해설 동의 전에는 외부 전달 없이 기본 보고서를 제공해요.'),
-        button('보고서 AI 동의 관리',()=>go('profile')));
+        button('보고서 AI 동의 관리', () => {
+          go('profile');
+          openFeatureConsentSettings();
+        }));
       for (const [kind,label] of [['weekly','지난주 보고서'],['monthly','지난달 보고서']])
         actions.append(button(label, () => run(async () => {
           const value = await api.periodReport(kind, reportMember,{aiConsent:featureConsent('report_ai')});
@@ -4452,29 +4455,54 @@
       openDialog('삭제 범위 확인',content);
     });
   }
+  const featureConsentNotices = {
+    voice_reminders: ['음성 식사 알림', '식사 기록 안내와 응답을 위해 마이크 음성을 서버의 로컬 음성 인식으로 처리해요. OpenAI로 원음·전사를 보내거나 저장하지 않아요. 안내 뒤 10초 동안만 발화 시작을 기다리고, 조리·다른 대화 중에는 안내하지 않아요.'],
+    report_ai: ['보고서 AI 해설', '영양 집계·메뉴·알레르기 및 기피 음식 정보를 OpenAI에 보내 보고서 해설을 만들어요. 이름·ID·질환명·원본 음성은 전송 항목에서 제외해요.'],
+  };
+
+  function appendFeatureConsentChoices(root, scopes, { inDialog = false } = {}) {
+    for (const scope of scopes) {
+      const [label, notice] = featureConsentNotices[scope];
+      const value = s.household.feature_consents?.[scope];
+      const choice = checkbox(`${label} 이용에 동의합니다`);
+      const consented = featureConsent(scope);
+      choice.input.checked = consented;
+      choice.input.disabled = busy || active() || s.session.role === 'viewer';
+      choice.input.onchange = () => run(async () => {
+        const granted = choice.input.checked;
+        familyMessage = '';
+        try {
+          await api.setFeatureConsent(scope, granted);
+        } finally {
+          choice.input.checked = featureConsent(scope);
+        }
+        if (scope === 'voice_reminders' && !granted) {
+          await reminderVoice?.stop();
+          reminderVoice = null;
+          reminderVoiceOwner = null;
+        }
+        familyMessage = granted ? '이용 동의를 1년간 저장했습니다. 매번 다시 묻지 않습니다.' : '이용 동의를 철회했습니다.';
+        if (inDialog) closeDialog();
+      });
+      root.append(choice.wrap, note(notice), note('최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.'));
+      if (value?.renewal_required) root.append(note('동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'));
+      else if (consented) root.append(note(`다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}`));
+    }
+  }
+
+  function openFeatureConsentSettings() {
+    const content = document.createDocumentFragment();
+    appendFeatureConsentChoices(content, Object.keys(featureConsentNotices), { inDialog: true });
+    openDialog('선택 기능 동의 관리', content);
+  }
+
   function profile(root) {
     const add = button("+ 구성원 추가", openMemberForm, "primary");
     add.disabled = busy || active() || s.session.role === "viewer";
     heading(root, "가족 관리", `${s.household.name}의 구성원과 식사 조건을 확인하세요.`, add);
-      const serviceChoices=panel(root,'선택 기능 이용 동의');
-      const choiceNotices={
-        voice_reminders:['음성 식사 알림','식사 기록 안내와 응답을 위해 마이크 음성을 서버의 로컬 음성 인식으로 처리해요. OpenAI로 원음·전사를 보내거나 저장하지 않아요. 안내 뒤 10초 동안만 발화 시작을 기다리고, 조리·다른 대화 중에는 안내하지 않아요.'],
-        report_ai:['보고서 AI 해설','영양 집계·메뉴·알레르기 및 기피 음식 정보를 OpenAI에 보내 보고서 해설을 만들어요. 이름·ID·질환명·원본 음성은 전송 항목에서 제외해요.'],
-      };
-      for(const [scope,[label,notice]] of Object.entries(choiceNotices)){
-        const choice=checkbox(`${label} 이용에 동의합니다`),value=s.household.feature_consents?.[scope];
-        choice.input.checked=featureConsent(scope);
-        choice.input.disabled=busy || active() || s.session.role==='viewer';
-        choice.input.onchange=()=>run(async()=>{
-          await api.setFeatureConsent(scope,choice.input.checked);
-          if(scope==='voice_reminders' && !choice.input.checked){await reminderVoice?.stop();reminderVoice=null;reminderVoiceOwner=null;}
-          familyMessage=choice.input.checked?'이용 동의를 1년간 저장했습니다. 매번 다시 묻지 않습니다.':'이용 동의를 철회했습니다.';
-        });
-        serviceChoices.append(choice.wrap,note(notice),note('최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.'));
-        if(value?.renewal_required)serviceChoices.append(note('동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'));
-        else if(featureConsent(scope))serviceChoices.append(note(`다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR',{timeZone:'Asia/Seoul'})}`));
-      }
-      root.append(serviceChoices);
+    const scopes = Object.keys(featureConsentNotices);
+    const pendingConsents = scopes.filter(scope => !featureConsent(scope));
+    if (pendingConsents.length) appendFeatureConsentChoices(panel(root, '선택 기능 이용 동의'), pendingConsents);
     if (window.KINI_EXTERNAL_DIALOGUE) {
       const privacy = panel(root, "AI 문맥 해석 동의");
       privacy.append(note("음성 인식 결과의 텍스트만 OpenAI에 보내 조리 조건을 해석합니다. 원본 음성과 가족 프로필은 보내지 않으며, 직접 말한 문장에 개인정보가 들어가면 그 텍스트는 전송될 수 있어요."));
@@ -4513,6 +4541,11 @@
       grid.append(card);
     }
     if (!s.household.members.length) root.append(connectionState("empty", "등록된 가족 구성원이 없어요."));
+    if (pendingConsents.length < scopes.length) {
+      const consentSettings = button('선택 기능 동의 관리', openFeatureConsentSettings);
+      consentSettings.setAttribute('aria-haspopup', 'dialog');
+      root.append(consentSettings);
+    }
     const options = node("details", undefined, "options");
     options.id = "profile-options";
     options.append(node("summary", "가구 계정 및 데이터 출처"));

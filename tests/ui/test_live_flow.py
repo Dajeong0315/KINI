@@ -688,6 +688,77 @@ def test_header_groups_meal_reminders_without_requiring_microphone(live, browser
     expect(popup.get_by_role('button', name='이 기기 음성 알림 끄기', exact=True)).to_be_visible()
 
 
+@pytest.mark.parametrize('device,width', [('mobile', 390), ('fridge', 1280)])
+def test_family_profile_hides_saved_consents_and_preserves_management(live, browser_page, device, width):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': width, 'height': 850})
+    account = '10000000-0000-4000-8000-000000000001'
+    member = '10000000-0000-4000-8000-000000000002'
+    active = {'granted': True, 'expires_at': '2099-01-01T00:00:00Z'}
+    consents = {'voice_reminders': active, 'report_ai': {'granted': False, 'renewal_required': True}}
+    session = {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800}
+    profile = {'id': account, 'name': '합성 가구', 'members': [{'id': member, 'name': '엄마'}],
+               'period_reports_enabled': True, 'feature_consents': consents}
+    responses = {'auth/login': session, f'households/{account}': profile,
+                 'meal-records': {'household_id': account, 'records': []},
+                 'reports/nutrition': {'household_id': account, 'members': [], 'nutrition_totals': {}}}
+    fail_withdrawal = True
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path.startswith('account/feature-consents/'):
+            scope = path.rsplit('/', 1)[1]
+            granted = route.request.post_data_json['granted']
+            assert route.request.method == 'PUT'
+            assert scope in consents
+            if not granted and fail_withdrawal:
+                route.fulfill(status=503, json={'error': '동의를 저장하지 못했어요.'})
+                return
+            consents[scope] = active if granted else {'granted': False}
+            route.fulfill(json={'consent': consents[scope]})
+        else:
+            route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(f'{base}/{device}#profile')
+    sign_in(page)
+    family = page.locator('[data-view="profile"]')
+    pending = family.get_by_role('heading', name='선택 기능 이용 동의', exact=True)
+    voice_label = '음성 식사 알림 이용에 동의합니다'
+    report_label = '보고서 AI 해설 이용에 동의합니다'
+    expect(pending).to_be_visible()
+    expect(family.get_by_role('checkbox', name=voice_label)).to_have_count(0)
+    expect(family.get_by_text('동의 기간이 끝났거나 내용이 변경됐어요.', exact=False)).to_be_visible()
+
+    family.get_by_role('checkbox', name=report_label).click()
+    expect(pending).to_have_count(0)
+    expect(family.get_by_role('heading', name='엄마', exact=True)).to_be_visible()
+    family.get_by_role('button', name='선택 기능 동의 관리', exact=True).click()
+    dialog = page.get_by_role('dialog', name='선택 기능 동의 관리', exact=True)
+    voice = dialog.get_by_role('checkbox', name=voice_label)
+    expect(voice).to_be_checked()
+    expect(dialog.get_by_role('checkbox', name=report_label)).to_be_checked()
+    expect(dialog.get_by_text('다음 재확인', exact=False)).to_have_count(2)
+
+    voice.click()
+    expect(dialog.get_by_role('alert')).to_have_text('동의를 저장하지 못했어요.')
+    expect(voice).to_be_checked()
+    fail_withdrawal = False
+    voice.click()
+    expect(dialog).to_be_hidden()
+    expect(pending).to_be_visible()
+    expect(family.get_by_role('checkbox', name=voice_label)).not_to_be_checked()
+    expect(family.get_by_role('checkbox', name=report_label)).to_have_count(0)
+
+    page.get_by_role('button', name='영양 관리', exact=True).click()
+    page.get_by_role('group', name='영양 현황 대상').get_by_role('button', name='엄마').click()
+    page.get_by_role('button', name='보고서 AI 동의 관리', exact=True).click()
+    expect(dialog.get_by_role('checkbox', name=report_label)).to_be_checked()
+
+
 def test_family_profile_defers_inventory_and_data_status_until_requested(live, browser_page):
     from playwright.sync_api import expect
 
@@ -868,10 +939,10 @@ def test_family_report_rounds_displayed_portions_and_nutrition(live, browser_pag
         'auth/login': {'access_token': 'synthetic-token', 'household_id': account,
                        'role': 'owner', 'expires_at': 4102444800},
         f'households/{account}': {'id': account, 'members': [{'id': member, 'name': '엄마'}]},
-        'meal-records': {'household_id': account, 'records': [entry], 'offset': 0, 'has_more': False},
         'reports/nutrition': {
             'household_id': account, 'start_date': '2026-12-03', 'end_date': '2026-12-09',
             'period': 'week', 'meal_record_count': 1, 'nutrition_totals': nutrition,
+            'history': {'household_id': account, 'records': [entry], 'offset': 0, 'has_more': False},
             'members': [{'member_id': member, 'member_name': '엄마', 'meal_record_count': 1,
                          'nutrition_totals': nutrition, 'nutrition_balance': {'energy_kcal': 'below'}}],
         },
