@@ -94,6 +94,8 @@ def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_p
     with closing(open_db()) as db:
         lot = db.execute('''SELECT * FROM inventory_items WHERE household_id=1
             AND quantity_g>0 ORDER BY id LIMIT 1''').fetchone()
+        with db:
+            db.execute("UPDATE inventory_items SET storage_location='refrigerator' WHERE id=?", (lot['id'],))
         name = db.execute('SELECT name FROM ingredients WHERE id=?', (lot['ingredient_id'],)).fetchone()['name']
         event = inventory_events.ingest(db, token, dict(client_event_id=str(uuid4()), source='manual', action='stock_out', detected_label=name))
         inventory_events.confirm(db, token, event['event_id'], dict(ingredient_id=lot['ingredient_id'], inventory_item_id=lot['id'], quantity_g=lot['quantity_g']))
@@ -122,6 +124,59 @@ def test_purchase_suggestions_refresh_depleted_stock_and_failure(live, browser_p
     expect(page.get_by_text('구매 제안 조회 실패. 다시 시도해 주세요.', exact=True)).to_be_visible()
     expect(check).to_be_enabled()
     expect(panel).not_to_contain_text('다 떨어진 재료가 없어요')
+
+
+@pytest.mark.parametrize(('device', 'width'), [('mobile', 390), ('fridge', 1440)])
+def test_purchase_suggestions_pages_use_the_same_results(live, browser_page, device, width):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': width, 'height': 900})
+    page.goto(f'{base}/{device}')
+    sign_in(page)
+    names = [f'시연 재료 {i:02d}' for i in range(1, 18)]
+    results = [{'name': name, 'use_count': 1, 'last_used_at': '2026-12-10T12:00:00+09:00'}
+               for name in names]
+    requests = []
+
+    def respond(route):
+        requests.append(route.request.method)
+        items = results[:5] if len(requests) == 3 else results
+        route.fulfill(json={'items': items, 'start_date': '2026-11-12', 'end_date': '2026-12-11',
+                            'notice': '구매 제안 검수용 데이터'})
+
+    page.route('**/api/purchase-suggestions', respond)
+    panel = page.locator('.purchase-suggestions')
+    check = panel.get_by_role('button', name='구매 제안 확인', exact=True)
+    headings = panel.locator('.purchase-suggestion-item h3')
+    pager = panel.get_by_role('navigation', name='구매 제안 페이지')
+    previous = pager.get_by_role('button', name='이전 구매 제안')
+    next_page = pager.get_by_role('button', name='다음 구매 제안')
+
+    check.click()
+    expect(headings).to_have_text(names[:5])
+    expect(previous).to_be_disabled()
+    expect(pager).to_contain_text('1 / 4')
+    for start in (5, 10, 15):
+        next_page.click()
+        expect(headings).to_have_text(names[start:start + 5])
+    expect(pager).to_contain_text('4 / 4')
+    expect(next_page).to_be_disabled()
+    previous.click()
+    expect(headings).to_have_text(names[10:15])
+    assert requests == ['GET']
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+    check.click()
+    expect(headings).to_have_text(names[:5])
+    expect(pager).to_contain_text('1 / 4')
+    expect(previous).to_be_disabled()
+    check.click()
+    expect(panel).to_contain_text('5개 재료')
+    expect(headings).to_have_text(names[:5])
+    expect(pager).to_have_count(0)
+    assert requests == ['GET', 'GET', 'GET']
 
 
 def request_recommend(page):

@@ -152,7 +152,12 @@ def purchase_event(db, lots, *, at='2030-01-30T12:00:00+09:00', kind='stock_out'
 
 
 @pytest.fixture
-def purchase_today(monkeypatch):
+def purchase_catalog(db):
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated' WHERE id='ingredient:bean'")
+
+
+@pytest.fixture
+def purchase_today(monkeypatch, purchase_catalog):
     from app.services import purchase_suggestions
     monkeypatch.setattr(purchase_suggestions, 'kst_today', lambda: date(2030, 1, 30))
 
@@ -160,7 +165,7 @@ def purchase_today(monkeypatch):
 def test_purchase_lg_counts_events_once_per_ingredient_and_ranks(db, purchase_today):
     from app.services.purchase_suggestions import lg_suggestions
     bean1, bean2 = purchase_lot(db), purchase_lot(db)
-    db.execute("INSERT INTO public.ingredients VALUES ('ingredient:egg','달걀','protein','{}','{}','ambient')")
+    db.execute("INSERT INTO public.ingredients VALUES ('ingredient:egg','달걀','protein','{}','{}','refrigerated')")
     db.execute("UPDATE public.ingredients SET image_url='/static/images/ingredients/egg.webp' WHERE id='ingredient:egg'")
     egg = purchase_lot(db, 'ingredient:egg')
     purchase_event(db, [bean1, bean2])  # Two lots, one use; no ingredient_id in the journal.
@@ -173,6 +178,16 @@ def test_purchase_lg_counts_events_once_per_ingredient_and_ranks(db, purchase_to
     assert all(item['current_quantity_g'] == 0 and item['suggested_purchase_quantity_g'] is None for item in result['items'])
     assert result['start_date'] == '2030-01-01' and result['end_date'] == '2030-01-30'
     assert '외부 구매 연결' in result['notice']
+
+
+def test_purchase_lg_suggests_only_cold_storage_ingredients(db, purchase_today):
+    from app.services.purchase_suggestions import lg_suggestions
+    purchase_event(db, [purchase_lot(db)])
+    for name, storage_type in [('쌀', 'ambient'), ('미분류 재료', 'unknown'), ('냉동 새우', 'frozen')]:
+        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)', (name, name, '', '{}', '{}', storage_type))
+        purchase_event(db, [purchase_lot(db, name)], kind='cooking')
+    result = lg_suggestions(Repository(db, ACCOUNT))
+    assert {item['name'] for item in result['items']} == {'콩', '냉동 새우'}
 
 
 def test_purchase_lg_excludes_pending_adjustments_and_kst_window_boundaries(db, purchase_today):
@@ -223,7 +238,7 @@ def test_purchase_lg_tiebreaks_recent_use_and_limits_twenty(db, purchase_today):
     from app.services.purchase_suggestions import lg_suggestions
     for index in range(22):
         key = f'ingredient:purchase-{index:02}'
-        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)', (key, key, '', '{}', '{}', 'ambient'))
+        db.execute('INSERT INTO public.ingredients VALUES (?,?,?,?,?,?)', (key, key, '', '{}', '{}', 'refrigerated'))
         lot = purchase_lot(db, key)
         purchase_event(db, [lot], at=f'2030-01-{index + 1:02}T12:00:00+09:00')
     result = lg_suggestions(Repository(db, ACCOUNT))['items']
@@ -232,7 +247,7 @@ def test_purchase_lg_tiebreaks_recent_use_and_limits_twenty(db, purchase_today):
     assert result[-1]['ingredient_id'] == 'ingredient:purchase-02'
 
 
-def test_purchase_lg_confirmation_retry_does_not_duplicate_usage(http, db):
+def test_purchase_lg_confirmation_retry_does_not_duplicate_usage(http, db, purchase_catalog):
     client, headers = http
     lot = purchase_lot(db, quantity=10)
     draft = dict(source='manual', action='stock_out', client_event_id=str(uuid4()),

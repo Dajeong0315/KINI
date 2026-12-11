@@ -41,7 +41,7 @@
 .card > .readout, .card > .scenario-controls { width: 100%; }
 .card h2, .card h3 { margin-bottom: 1px; }
 .home-summary .card > button:last-child { margin-top: auto; }
-.purchase-suggestions > button { align-self: stretch; }
+.purchase-suggestions > :is(button, .recommendation-pager) { align-self: stretch; }
 .home-recommendation-link {
   display: grid;
   grid-template-columns: clamp(54px, 18vw, 84px) minmax(0, 1fr) auto;

@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import datetime, time, timedelta, timezone
 from math import isfinite
+from .inventory_recipes import COLD_STORAGE_TYPES
 from .meal_reporting import KST, kst_today
 
 
@@ -14,11 +15,14 @@ def suggestions(db, household_id):
             MAX(e.applied_at) AS last_used_at
         FROM inventory_events e JOIN inventory_event_changes c ON c.event_id=e.id
         JOIN ingredients i ON i.id=c.ingredient_id
+        JOIN inventory_items lot ON lot.id=c.inventory_item_id
+            AND lot.household_id=e.household_id AND lot.ingredient_id=c.ingredient_id
         LEFT JOIN (SELECT ingredient_id,SUM(quantity_g) AS total,
             SUM(CASE WHEN quantity_g IS NULL THEN 1 ELSE 0 END) AS unknown_count
             FROM inventory_items WHERE household_id=? GROUP BY ingredient_id) stock
             ON stock.ingredient_id=c.ingredient_id
         WHERE e.household_id=? AND e.action='stock_out' AND e.status='applied'
+            AND lot.storage_location IN ('refrigerator','freezer')
             AND c.quantity_g>0 AND i.active=TRUE AND COALESCE(stock.total,0)=0
             AND COALESCE(stock.unknown_count,0)=0 AND {period}
         GROUP BY c.ingredient_id,i.name
@@ -39,7 +43,7 @@ def suggestions(db, household_id):
 
 
 def response(items, start, today):
-    return {'policy_version': 'purchase-zero-stock-30d-v1', 'window_days': 30,
+    return {'policy_version': 'purchase-cold-stock-30d-v2', 'window_days': 30,
             'start_date': start.date().isoformat(), 'end_date': today.isoformat(),
             'items': items, 'automatic_ordering': False,
             'notice': '사용 기록에는 조리뿐 아니라 냉장고에서 꺼낸 기록도 포함해요. 실제 먹은 횟수와 다를 수 있어요. '
@@ -95,7 +99,7 @@ def lg_suggestions(repo):
             counts[ingredient_id] += 1
             last[ingredient_id] = max(last.get(ingredient_id, at), at)
     catalog = repo.ingredients(ids=sorted(counts))
-    ordered = sorted((key for key in counts if key in catalog),
+    ordered = sorted((key for key in counts if catalog.get(key, {}).get('storage_type') in COLD_STORAGE_TYPES),
                      key=lambda key: (-counts[key], -last[key].timestamp(), key))[:20]
     items = [{'ingredient_id': key, 'name': catalog[key]['name'], 'use_count': counts[key],
               'thumbnail_url': ingredient_thumbnail_url(catalog[key].get('image_url')),
