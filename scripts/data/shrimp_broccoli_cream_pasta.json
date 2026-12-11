@@ -1,0 +1,27 @@
+{
+  "id": "kini:shrimp-broccoli-cream-pasta-v1",
+  "external_id": "kini-reviewed-portion/shrimp-broccoli-cream-pasta-v1",
+  "name": "새우 브로콜리 크림파스타",
+  "servings": 2,
+  "minutes": 25,
+  "source_url": "https://www.10000recipe.com/recipe/6913880",
+  "source_title": "레스토랑에서 먹을법한 새우 크림파스타!!",
+  "basis": "공개 조리법의 우유·생크림 소스를 참고하고 치즈는 제외한 KINI 시연 조정 구성. 원문의 범위·조각·적당량을 원문 g값으로 주장하지 않는다. 아래 g값은 2인분 시연 구성량이며 영양은 DB 재료 대표값으로 계산한 추정값이다.",
+  "ingredients": [
+    {"id":"ingredient:pasta","name":"파스타면","grams":160,"role":"main"},
+    {"id":"ingredient:shrimp","name":"새우","grams":160,"role":"main"},
+    {"id":"ingredient:broccoli","name":"브로콜리","grams":120,"role":"main"},
+    {"id":"ingredient:milk","name":"우유","grams":200,"role":"auxiliary"},
+    {"id":"ingredient:heavy-cream","name":"생크림","grams":80,"role":"auxiliary"},
+    {"id":"ingredient:onion","name":"양파","grams":60,"role":"auxiliary"},
+    {"id":"ingredient:olive-oil","name":"올리브유","grams":10,"role":"auxiliary"},
+    {"id":"ingredient:salt","name":"소금","grams":2,"role":"auxiliary"}
+  ],
+  "steps": [
+    "재료와 제품의 알레르기 표시를 확인하고 양파와 브로콜리를 먹기 좋게 썬다.",
+    "일반 파스타면은 제품에 표시된 시간에 맞춰 삶는다. 브로콜리는 기호에 따라 별도로 살짝 데친다.",
+    "팬에 올리브유를 두르고 양파와 새우를 익힌 다음 브로콜리를 함께 볶는다.",
+    "우유와 생크림을 넣고 약한 불에서 섞어 소스를 만든다. 새우가 충분히 익었는지 확인한다.",
+    "삶은 면과 소스를 섞고 소금으로 간한다. 가족별로 면을 바꾸는 경우 공통 소스를 나누고 각자의 면을 따로 섞는다."
+  ]
+}
