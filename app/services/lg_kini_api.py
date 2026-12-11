@@ -393,8 +393,9 @@ def household_settings_update(repo, account, household_id):
         settings = obj(row['settings'])
         if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
             settings.pop('household_setup',None)
-            settings['household_meals']=[{'meal_type':key,'enabled':value['enabled'],'meal_time':value['time']}
-                                         for key,value in setup['meal_times'].items()]
+            settings['household_meals']=[{'meal_type':key,'enabled':setup['meal_times'][key]['enabled'],
+                                         'meal_time':setup['meal_times'][key]['time']}
+                                        for key in ('breakfast','lunch','dinner')]
         else:
             settings['household_setup'] = setup
         compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1'

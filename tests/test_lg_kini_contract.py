@@ -648,7 +648,9 @@ def test_summary_cards_keep_portions_and_fetch_complete_detail_separately(http):
     assert client.get('/api/data/catalog/recipes?view=summary').status_code == 401
 
 
-def test_household_settings_save_and_restore_without_replacing_other_settings(http, db):
+@pytest.mark.parametrize('compact', [False, True])
+def test_household_settings_save_and_restore_without_replacing_other_settings(http, db, monkeypatch, compact):
+    if compact: monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v1')
     client, headers = http
     path = f'/api/households/{ACCOUNT}'
     existing = {'inventory_storage_classes': {'synthetic-lot': 'long_term'}}
@@ -673,8 +675,13 @@ def test_household_settings_save_and_restore_without_replacing_other_settings(ht
     restored = client.get(path, headers=headers).json
     assert restored['name'] == '햇살네 집' and restored['meal_times'] == meals
     row = db.execute('SELECT household_name,settings FROM kini_private.accounts WHERE id=?', (ACCOUNT,)).fetchone()
-    assert row['household_name'] == 'Synthetic household'
-    assert json.loads(row['settings']) == {**existing, 'household_setup': updated.json}
+    if compact:
+        assert row['household_name'] == '햇살네 집'
+        assert json.loads(row['settings']) == {**existing, 'household_meals':[
+            {'meal_type':key,'enabled':value['enabled'],'meal_time':value['time']} for key,value in meals.items()]}
+    else:
+        assert row['household_name'] == 'Synthetic household'
+        assert json.loads(row['settings']) == {**existing, 'household_setup': updated.json}
 
 
 @pytest.mark.parametrize('explicit_source', [True, False])
@@ -1172,7 +1179,9 @@ def test_legacy_postgres_connections_do_not_set_lg_scope():
     assert raw.execute.call_args_list == [call('SELECT 1', ()), call('SELECT 2', ())]
 
 
-def test_meal_intake_uses_database_nutrition_not_browser_totals(http,db):
+@pytest.mark.parametrize('compact', [False, True])
+def test_meal_intake_uses_database_nutrition_not_browser_totals(http,db,monkeypatch,compact):
+    if compact: monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v1')
     client,headers=http; recipe=Repository(db,ACCOUNT).recipes()[0]
     body={'member_id':PERSON,'meal_date':'2026-11-23','meal_slot':'dinner','status':'confirmed','request_key':str(uuid4()),
         'items':[{'name':'Synthetic','quantity':2,'quantity_type':'servings','recipe_ref':reference(recipe),
@@ -1180,7 +1189,13 @@ def test_meal_intake_uses_database_nutrition_not_browser_totals(http,db):
     response=client.post('/api/meal-records',json=body,headers=headers)
     assert response.status_code==201
     items=json.loads(db.execute('SELECT items FROM kini_private.meals').fetchone()[0])
-    assert items[0]['additional_nutrition']['fiber_g']['amount']==10
+    if compact:
+        assert items[0]['nutrition']['fiber_g']['amount']==10
+        assert 'additional_nutrition' not in items[0] and 'recipe_ref' not in items[0]
+        assert items[0]['recipe_id']==recipe['id']
+        assert items[0]['ingredients'][0]['allocated_quantity']==items[0]['ingredients'][0]['consumed_quantity']
+    else:
+        assert items[0]['additional_nutrition']['fiber_g']['amount']==10
     assert items[0]['nutrition']['protein_g']['amount']==40
     replay=client.post('/api/meal-records',json=body,headers=headers)
     assert replay.json['replayed'] is True
@@ -1433,7 +1448,11 @@ def test_only_confirmed_cooking_records_can_be_rated(http, db, monkeypatch, loca
     assert saved['revision'] == 3
 
 
-def test_profile_draft_and_report_recalculate_nutrition_goals(http, db):
+@pytest.mark.parametrize('compact', [False, True])
+def test_profile_draft_and_report_recalculate_nutrition_goals(http, db, monkeypatch, compact):
+    if compact:
+        monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v1')
+        db.execute('ALTER TABLE kini_private.members ADD COLUMN diet_goal TEXT')
     client, headers = http
     household = f'/api/households/{ACCOUNT}'
     path = f'{household}/nutrition-targets/preview'
@@ -1458,7 +1477,16 @@ def test_profile_draft_and_report_recalculate_nutrition_goals(http, db):
     assert report['targets'] == updated.json['targets']
     assert report['target_ranges'] == updated.json['target_ranges']
     stored = db.execute('SELECT nutrition_targets FROM kini_private.members WHERE id=?', (PERSON,)).fetchone()[0]
-    assert json.loads(stored) == {'fiber_g': {'amount': 25, 'source_type': 'configured'}}
+    assert json.loads(stored) == ({'dietary_fiber_g': {'amount':25,'source':'configured','unit':'g'}} if compact
+                                  else {'fiber_g': {'amount': 25, 'source_type': 'configured'}})
+    if compact:
+        goal=client.patch(member_path,json={'nutrition_goals':['vegetable_intake'],'likes':['두부'],'reference_sex':'female'},headers=headers)
+        assert goal.status_code==200
+        row=db.execute('SELECT profile,preferences,diet_goal FROM kini_private.members WHERE id=?',(PERSON,)).fetchone()
+        assert row['diet_goal']=='vegetable_intake'
+        assert json.loads(row['profile'])['sex']=='female' and 'reference_sex' not in json.loads(row['profile'])
+        assert json.loads(row['preferences'])['food_preferences']['likes']==['두부']
+        assert 'food' not in json.loads(row['preferences'])
 
 
 def test_report_uses_one_third_per_logged_meal_in_both_periods(http, db, monkeypatch):

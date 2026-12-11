@@ -1,5 +1,9 @@
 # 공통 환경 설정
 
+## ENV-COMPACT-FOLLOWUP-1211 · 사진·저장 형식 후속 확인
+
+상위 OPS-COMPACT-FOLLOWUP-1211·ENV-FRIDGE-PHOTO-01. 대상 운영 B 서버, 관리 앱/DB 담당, 실제 확인2026-12-11. H2의 잘못된 사진 연결은 승인 후 NULL로 정리했고 사진 API200·빈 목록을 확인했다. 실제 촬영 전 상태이며 키/환경 변경은 없다. compact 가구 식사 시간 목록은 후보 코드에서 아침·점심·저녁 순서로 고정한다. 현재 운영과 추가 후보 배포 상태·복구는 [배포 기준](../../deploy/README.md#ops-compact-followup-1211--사진-연결-후속-정리)을 따른다. 시연 최종 점검은 이번 범위에 포함하지 않는다.
+
 ## ENV-AI-SHARED-WEIGHTS-1210 · 모델 파일 공유 후보
 
 상위 KPI-AI-SHARED-WEIGHTS-1210, NFR-002·003·007. 관리: 통합 전다정·서버 김재웅, 코드/합성 확인2026-12-10. `KINI_OLLAMA_SHARED_WEIGHTS=0`이 기본이며 기존 요청을 그대로 보낸다. `1`은 모든 로컬 생성/검사/정책 준비의 options에 `use_mmap:true`를 더한다. 0/1 이외 값은 시작 시 거절한다. 모델·정책·입력/출력·context·temperature·시간 제한·동의·예산·실패 시 차단은 바꾸지 않는다. LangChain 구조화 호출은 생성자에서 지원하지 않는 옵션을 넣지 않고 실제 invoke의 전체 options로 전달한다.
