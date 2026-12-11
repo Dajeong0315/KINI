@@ -1011,6 +1011,7 @@ def test_family_report_rounds_displayed_portions_and_nutrition(live, browser_pag
 
     base, _ = live
     page = browser_page
+    page.set_viewport_size({'width': 390 if device == 'mobile' else 1280, 'height': 900})
     page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
     account = '10000000-0000-4000-8000-000000000001'
     member = '10000000-0000-4000-8000-000000000002'
@@ -1028,12 +1029,24 @@ def test_family_report_rounds_displayed_portions_and_nutrition(live, browser_pag
             'period': 'week', 'meal_record_count': 1, 'nutrition_totals': nutrition,
             'history': {'household_id': account, 'records': [entry], 'offset': 0, 'has_more': False},
             'members': [{'member_id': member, 'member_name': '엄마', 'meal_record_count': 1,
-                         'nutrition_totals': nutrition, 'nutrition_balance': {'energy_kcal': 'below'}}],
+                         'nutrition_totals': nutrition, 'nutrition_balance': {'energy_kcal': 'below'},
+                         'meal_comparison': {'meal_count': 1, 'nutrition_totals': nutrition,
+                                             'targets': {'energy_kcal': 500, 'sodium_mg': 600},
+                                             'target_ranges': {'fat_g': {'min': 0.1, 'max': 0.2}}}}],
         },
     }
 
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path == 'reports/nutrition' and 'period=today' in route.request.url:
+            weekly = responses[path]
+            empty = dict(weekly, period='today', start_date=weekly['end_date'],
+                         meal_record_count=0, nutrition_totals={},
+                         history=dict(weekly['history'], records=[]))
+            empty['members'] = [dict(weekly['members'][0], meal_record_count=0,
+                                     meal_comparison={'meal_count': 0, 'targets': {}, 'nutrition_totals': {}})]
+            route.fulfill(json=empty)
+            return
         route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
 
     page.route('**/api/**', synthetic_api)
@@ -1044,11 +1057,27 @@ def test_family_report_rounds_displayed_portions_and_nutrition(live, browser_pag
     amounts = ['93.3 kcal', '2.1 g', '23.3 g', '0.3 g', '0 mg']
     for amount in amounts:
         expect(balance.get_by_text(amount, exact=True)).to_be_visible()
+    member_heading = balance.get_by_role('button', name='엄마', exact=True)
+    expect(member_heading).to_have_accessible_description('1끼 기록')
 
     page.get_by_role('button', name='수삼당근정과').click()
     detail = page.get_by_role('dialog')
     expect(detail.get_by_text('엄마 · 0.7인분', exact=True)).to_be_visible()
     expect(detail.locator('.nutrient-grid dd')).to_have_text(amounts)
+    page.keyboard.press('Escape')
+    member_heading.click()
+    overview = page.locator('.nutrition-overview')
+    expect(overview.locator('.energy-report').get_by_text('93.3 kcal', exact=True)).to_be_visible()
+    expect(overview.locator('.energy-report').get_by_text('19%', exact=True)).to_be_visible()
+    expect(overview.locator('.nutrition-metric')).to_have_count(5)
+    expect(overview.get_by_text('범위 초과', exact=True)).to_be_visible()
+    expect(overview.get_by_text('비교 기준 없음', exact=True)).to_be_visible()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+    page.get_by_role('group', name='영양 조회 기간').get_by_role('button', name='오늘').click()
+    expect(overview.get_by_text('저장된 식사 없음', exact=True)).to_be_visible()
+    expect(overview.locator('.nutrition-track')).to_have_count(0)
+    expect(overview.locator('.nutrition-metric')).to_have_count(0)
 
 
 def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, browser_page):
@@ -2513,7 +2542,6 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
     logout.click()
     page.get_by_role('heading', name='로컬 가구 로그인', exact=True).wait_for()
     page.reload()
-            assert page.get_by_role('heading', name='우리 가족 영양 밸런스', exact=True).is_visible()
     page.get_by_role('heading', name='로컬 가구 로그인', exact=True).wait_for()
 
 
@@ -2553,6 +2581,8 @@ def test_tablet_screens_fit_and_pending_actions_are_explicit(live, browser_page,
     for screen in ['home', 'inventory', 'profile', 'report', 'recommend']:
         page.locator(f'button[data-view-link={screen}]').click()
         page.locator('body[aria-busy=false]').wait_for()
+        if screen == 'report':
+            expect(page.get_by_role('heading', name='우리 가족 영양 밸런스', exact=True)).to_be_visible()
         assert page.locator('[data-root-view]:visible').count() == 1
         assert page.locator('button[aria-current=page]').get_attribute('data-view-link') == screen
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
