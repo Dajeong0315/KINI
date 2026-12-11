@@ -1,0 +1,95 @@
+{
+  "date_kst": "2026-12-11",
+  "before_code": "6e4a7be",
+  "after_code": "21f8daa",
+  "scope": "Actual logged-in Chrome UI with synthetic new records; no API injection or direct SQL writes for these actions",
+  "ui_tool_observations": [
+    {
+      "operation": "member_create_no_goal",
+      "duration_ms": 2442,
+      "end": "unique new card visible"
+    },
+    {
+      "operation": "member_update",
+      "duration_ms": 2886,
+      "end": "renamed card visible"
+    },
+    {
+      "operation": "inventory_update",
+      "duration_ms": 2482,
+      "end": "edit dialog closed; 19g verified later"
+    },
+    {
+      "operation": "inventory_delete",
+      "duration_ms": 2510,
+      "end": "delete dialog closed; card absence verified later"
+    },
+    {
+      "operation": "member_create_with_goal_after_fix",
+      "duration_ms": 2453,
+      "end": "unique new card visible"
+    },
+    {
+      "operation": "member_goal_update_after_fix",
+      "duration_ms": 2906,
+      "end": "edit dialog closed; goal and portion verified"
+    },
+    {
+      "operation": "external_delete_after_fix",
+      "duration_ms": 5497,
+      "end": "delete dialog closed; complete report absence verified later"
+    },
+    {
+      "operation": "member_delete_first",
+      "duration_ms": 7915,
+      "end": "delete dialog closed and test card hidden"
+    },
+    {
+      "operation": "member_delete_second",
+      "duration_ms": 7935,
+      "end": "delete dialog closed; absence verified after reload"
+    }
+  ],
+  "chrome_network_request_to_finished_before_fix": [
+    {
+      "operation": "external_save",
+      "http": 201,
+      "duration_ms": 2420
+    },
+    {
+      "operation": "inventory_create",
+      "http": 200,
+      "duration_ms": 3290
+    },
+    {
+      "operation": "inventory_update",
+      "http": 200,
+      "duration_ms": 2094
+    },
+    {
+      "operation": "inventory_delete",
+      "http": 200,
+      "duration_ms": 2129
+    }
+  ],
+  "issues": [
+    {
+      "id": "ISSUE-WRITE107-05",
+      "before": "goal wizard save400 twice",
+      "after": "goal wizard save201 and reload/goal modification passed"
+    },
+    {
+      "id": "ISSUE-WRITE107-06",
+      "before": "no external meal deletion button",
+      "after": "scoped preview/cancel/explicit delete passed"
+    }
+  ],
+  "cleanup": {
+    "test_member_cards_after_reload": 0,
+    "test_external_cards_after_complete_report_reload": 0,
+    "original_member_count": 4,
+    "positive_inventory_count_before_and_after": 12,
+    "test_inventory_audit": "retained with soft deletion"
+  },
+  "limitations": "n1 (member deletion n2); UI timing includes tool wait overhead and ends at the stated milestone, not always full background refresh. Network timings are a different interval. No actual account deletion, paid AI/media, or real-device cooking tested."
+}
