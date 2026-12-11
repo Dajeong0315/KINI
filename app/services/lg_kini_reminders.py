@@ -53,6 +53,10 @@ class ReminderStore:
 
     def meal_times(self, household, member):
         self._scope(household)
+        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+            row=self._query('SELECT settings FROM kini_private.accounts WHERE id=?',(self.repo.account_id,)).fetchone()
+            if not row: raise ReminderStoreError('settings_unavailable')
+            return self._compact_times(obj(row['settings']))
         row = self._query('''SELECT a.settings->'household_setup'->'meal_times' AS household_times,
                                   to_jsonb(m)->'reminder_settings' AS member_times
             FROM kini_private.members AS m
@@ -61,6 +65,12 @@ class ReminderStore:
         if not row:
             raise ReminderStoreError('member_unavailable')
         return self._meal_times(row)
+
+    @staticmethod
+    def _compact_times(settings):
+        return {x['meal_type']: {'enabled': x['enabled'], 'time': x.get('meal_time')}
+                for x in settings.get('household_meals', []) if isinstance(x, dict)
+                and x.get('meal_type') in {'breakfast', 'lunch', 'dinner'}}
 
     @staticmethod
     def _meal_times(row):
@@ -179,7 +189,7 @@ class EvaluationStore(ReminderStore):
         rows = self._query('''SELECT m.id AS owner_id, slot.meal_slot, meal.status AS meal_status,
               a.settings->'household_setup'->'meal_times' AS household_times,
               to_jsonb(m)->'reminder_settings' AS member_times,
-              a.settings->?::text AS deletion_state, l.dedupe_key, l.member_id, l.details
+              a.settings AS account_settings, a.settings->?::text AS deletion_state, l.dedupe_key, l.member_id, l.details
             FROM kini_private.members AS m
             JOIN kini_private.accounts AS a ON a.id=m.account_id
             CROSS JOIN (VALUES ('breakfast'), ('lunch'), ('dinner')) AS slot(meal_slot)
@@ -197,7 +207,10 @@ class EvaluationStore(ReminderStore):
 
     def meal_times(self, household, member):
         self._scope(household)
-        return self._meal_times(self.member_rows[entity_id(member)])
+        row = self.member_rows[entity_id(member)]
+        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+            return self._compact_times(obj(row['account_settings']))
+        return self._meal_times(row)
 
     def meal_status(self, key):
         from .private_deletion import digest

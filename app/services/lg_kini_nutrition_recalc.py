@@ -3,6 +3,7 @@
 Only the existing original-recommendation fallback is allowed. Other pending
 sources stay pending until a reviewed source/basis mapping is available.
 """
+from .meal_storage import items_json
 import json
 
 from .lg_kini_cooking import lock_account
@@ -28,7 +29,7 @@ def recalculate(repo, start, end, *, apply=False):
                 result = repo.db.execute('''UPDATE kini_private.meals
                     SET items=?::jsonb,revision=revision+1,updated_at=CURRENT_TIMESTAMP
                     WHERE account_id=? AND id=? AND revision=? AND status='confirmed' ''',
-                    (json.dumps(items), repo.account_id, row['id'], row['revision']))
+                    (items_json(items), repo.account_id, row['id'], row['revision']))
                 if result.rowcount != 1:
                     raise ValueError('식사 기록이 변경되어 재계산을 중단했습니다.')
     return {'candidate_records':changed, 'applied':apply, 'source_policy':'original_recommendation_only',

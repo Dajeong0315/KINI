@@ -94,7 +94,7 @@ def test_shared_meal_skip_save_edit_and_reconnect(tmp_path, monkeypatch, browser
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         # A newly completed meal prompts once after successful persistence.
         page.locator('#dialog-close').click()
-        page.locator('[data-view-link=home]:visible').first.click()
+        page.locator('[data-view-link=recommend]:visible').first.click()
         with open_db() as db:
             name = db.execute('SELECT name FROM members WHERE id=3').fetchone()[0]
         page.get_by_role('button', name=name, exact=True).click()

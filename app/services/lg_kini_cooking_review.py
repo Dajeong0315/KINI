@@ -3,6 +3,7 @@
 Uses the existing extensible ingredients JSON, leaving recipe_ref byte-for-byte
 compatible with the recommendation FK trigger. No schema/permission changes.
 """
+from .meal_storage import items_json
 from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime
@@ -393,7 +394,11 @@ def eat_review(repo, identifier, data):
             item = meal_snapshot(str(uuid5(UUID(key), mid)), draft['menu_name'], portion['servings'], 'servings',
                                  portion['nutrition'], recipe_ref=draft['recipe_ref'],
                                  basis={'source': source or review['policy_version'], 'cooking_session_id': draft['id']})
-            item.update(cooking_session_id=draft['id'], ingredients=portion['ingredients'],
+            item.update(cooking_session_id=draft['id'], ingredients=[{
+                            **line,'unit':'g','allocated_quantity':number(line.get('quantity_g')),
+                            'consumed_quantity':number(line.get('quantity_g'))*(1-review['leftover_ratio'])
+                              if number(line.get('quantity_g')) is not None else None}
+                            for line in portion['ingredients']],
                         estimate={'policy_version': review['policy_version'], 'weight': portion['weight'],
                                   'ratio': portion['ratio'], 'leftover_ratio': review['leftover_ratio'],
                                   'label': review['estimation_label'], 'missing_segments': review['missing_segments'],
@@ -401,7 +406,7 @@ def eat_review(repo, identifier, data):
             row = repo.db.execute('''INSERT INTO kini_private.meals
                 (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                 VALUES (?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
-                (repo.account_id, mid, day, slot, json.dumps([item]), key, signature)).fetchone()
+                (repo.account_id, mid, day, slot, items_json([item]), key, signature)).fetchone()
             result.append(entity_id(row['id']))
         if not result:
             raise ValueError('기록할 식사량이 없습니다.')

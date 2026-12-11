@@ -10,6 +10,7 @@ import math
 import os
 from typing import Annotated
 from uuid import UUID, uuid4
+from .private_ids import private_id
 
 from pydantic import BeforeValidator
 
@@ -48,7 +49,7 @@ def recipe_name_pattern(term):
 
 
 def uid(value):
-    return str(UUID(str(value)))
+    return private_id(value)
 
 
 def obj(value, kind=dict):
@@ -88,20 +89,28 @@ def profile(row):
     result = {'id':entity_id(raw['id']), 'household_id':entity_id(raw['account_id']),
         'name':raw['name'], 'age':raw['age'], 'allergy_status':raw['allergy_status'],
         'allergies':obj(raw.get('allergies'), list),
-        'preferences':obj(preferences.get('food'), list),
+        'preferences':obj(preferences.get('food'), list) or [
+            {'kind':kind,'value':value}
+            for kind,key in (('like','likes'),('dislike','dislikes'))
+            for value in obj(preferences.get('food_preferences')).get(key, [])],
         'constraints':obj(preferences.get('health_constraints'), list), 'targets':{}, 'target_sources':{}}
     usual = physical.get('habitual_servings')
     result['habitual_servings'] = 1.0 if usual is None else number(usual)
     result['dislikes']=[p['value'] for p in result['preferences'] if isinstance(p,dict) and p.get('kind')=='dislike' and isinstance(p.get('value'),str)]
     for key in ('height_cm','weight_kg','activity_level','reference_sex'):
-        result[key] = physical.get(key)
+        result[key] = physical.get('sex', physical.get('reference_sex')) if key=='reference_sex' else physical.get(key)
+    result['health_status'] = raw.get('health_status', 'unknown')
+    result['health_conditions'] = obj(raw.get('health_conditions'), list)
+    result['diet_goal'] = raw.get('diet_goal')
+    if raw.get('diet_goal') and not any(p.get('kind')=='nutrition_goal' for p in result['preferences']):
+        result['preferences'].append({'kind':'nutrition_goal','value':raw['diet_goal']})
     for raw_key, fact in targets.items():
         key = 'fiber_g' if raw_key == 'dietary_fiber_g' else raw_key
         if key not in WEEK_NUTRIENTS: continue
         value = number(fact.get('amount')) if isinstance(fact, dict) else number(fact)
         if value is not None:
             result['targets'][key] = value
-            result['target_sources'][key] = fact.get('source_type','configured') if isinstance(fact,dict) else 'configured'
+            result['target_sources'][key] = fact.get('source',fact.get('source_type','configured')) if isinstance(fact,dict) else 'configured'
     return result
 
 
@@ -443,6 +452,17 @@ class Repository:
         for key,kind in (('conditions',dict),('candidates',list),('participant_ids',list)):
             result[key] = obj(result[key],kind)
         result['id'] = uid(result['id'])
+        minimal=[c for c in result['candidates'] if set(obj(c.get('recipe_ref')))=={'id'}]
+        if minimal:
+            from .lg_kini_recommendations import reference
+            current={r['id']:r for r in self.recipes(ids=sorted({c['recipe_ref']['id'] for c in minimal}))}
+            for candidate in minimal:
+                row=current.get(candidate['recipe_ref']['id'])
+                if not row:continue
+                ref=reference(row)
+                candidate.update(recipe_ref=ref,source=ref,catalog_release_id=row['release_id'],
+                                 ingredients=row['ingredients'],steps=row['steps'],
+                                 nutrition_per_serving=row['nutrition'])
         return result
 
     def save_recommendation(self, conditions, result, *, request_key=None):
@@ -480,6 +500,13 @@ def weekly_memory(repo, people, *, today=None):
         'recipe_counts':{},'recent_recipe_counts':{},'ingredient_counts':{},'learned':[]}
     previous,last,monday = week_bounds(today)
     meals = repo.meals('0001-01-01',str(today),[p['id'] for p in people])
+    compact_recipe_ids={item['recipe_id'] for meal in meals for item in meal['items']
+                        if isinstance(item,dict) and isinstance(item.get('recipe_id'),str)
+                        and not obj(item.get('recipe_ref')).get('id')}
+    current_refs={}
+    if compact_recipe_ids:
+        from .lg_kini_recommendations import reference
+        current_refs={r['id']:reference(r) for r in repo.recipes(ids=sorted(compact_recipe_ids))}
     preference_state = {'explicit':[], 'ratings':{}, 'meals':defaultdict(lambda:defaultdict(set))}
     current_ratings = {}
     names_by_recipe = defaultdict(set)
@@ -493,7 +520,8 @@ def weekly_memory(repo, people, *, today=None):
         if start <= day <= end and meal['meal_slot'] in REGULAR_MEALS: days[meal['member_id']][day].append(meal)
         for item in items:
             if not isinstance(item,dict) or not valid_number(item.get('quantity')) or item['quantity'] <= 0: continue
-            ref = obj(item.get('recipe_ref')); rid = ref.get('id')
+            ref = obj(item.get('recipe_ref')) or current_refs.get(item.get('recipe_id'),{})
+            rid = ref.get('id')
             if not isinstance(rid,str): continue
             # Recipe identity is release-bound, not name based.
             key = recipe_key(ref)

@@ -751,7 +751,11 @@ def test_header_groups_meal_reminders_without_requiring_microphone(live, browser
     groups = popup.locator('.meal-reminder-family')
     expect(groups.locator('summary strong')).to_have_text(['엄마', '아빠'])
     expect(groups.locator('summary .badge')).to_have_text(['2건', '1건'])
-    next(route for route in manual_requests if route.request.method == 'POST').fulfill(json=reminders)
+    next(route for route in manual_requests if route.request.method == 'POST').fulfill(
+        status=503, json={'status': 'api_error', 'message': '식사 알림 갱신 실패'})
+    expect(popup.get_by_text('식사 알림 갱신 실패', exact=True)).to_be_visible()
+    expect(groups.locator('summary strong')).to_have_text(['엄마', '아빠'])
+    expect(popup.get_by_role('button', name='알림 다시 확인', exact=True)).to_be_visible()
     defer_reminders = False
     breakfast = groups.first.locator('.meal-reminder-row').filter(has_text='아침')
     breakfast.get_by_role('button', name='먹지 않음', exact=True).click()
@@ -1182,6 +1186,18 @@ def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, bro
     assert browsing_requests == []
     assert page.locator('.recipe-option').count() == 0
     assert page.request.get(base + '/api/data/catalog/recipes?member_id=3').status == 400
+    # Estimated recipe nutrition must never claim to be a published MFDS value.
+    def estimated_recipe(route):
+        response = route.fetch()
+        payload = response.json()
+        payload['item'].update(source='10000recipe', nutrition_status='estimated')
+        route.fulfill(response=response, json=payload)
+    page.route('**/api/data/catalog/recipes/R1', estimated_recipe)
+    page.get_by_role('button', name='공유받은 레시피 보기', exact=True).click()
+    dialog.get_by_text('재료·분량 기반 추정 영양 · 1인분 기준', exact=True).wait_for()
+    assert dialog.get_by_text('식약처 제공 · 1인분 기준', exact=True).count() == 0
+    assert dialog.get_by_text('레시피 영양은 재료와 분량을 바탕으로 추정한 참고값입니다.', exact=True).is_visible()
+
 
 
 def install_test_voice_capture(page):
@@ -2190,7 +2206,7 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
         f'households/{account}': {'id': account, 'name': '합성 가구', 'members': []},
         'data/inventory': {'items': []},
         'meal-records': history,
-        'reports/nutrition': summary,
+        'reports/nutrition': {**summary, **({'history': history} if mode == 'lg_kini_v2' else {})},
     }
 
     def synthetic_api(route):

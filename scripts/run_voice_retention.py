@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -29,7 +30,7 @@ def accounts_from(path):
         if not line or line.startswith('#'):
             continue
         try:
-            value = str(UUID(line))
+            value = line if re.fullmatch(r'H[0-9]{6}', line) else str(UUID(line))
         except ValueError:
             raise JobError('accounts_file_invalid') from None
         if value != line or value in values:

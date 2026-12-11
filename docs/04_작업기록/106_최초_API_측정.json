@@ -1,0 +1,957 @@
+{
+  "release": "compact-private-20261210-a994caa",
+  "started_utc": "2026-12-11T06:37:28Z",
+  "scope": "actual HTTPS backend loopback HTTP; authenticated GET only plus login/local synthetic speech",
+  "samples_per_read": 10,
+  "checks": [
+    {
+      "feature": "login",
+      "expected_http": 200,
+      "http": [
+        200
+      ],
+      "latency": {
+        "n": 1,
+        "min_ms": 463.1,
+        "median_ms": 463.1,
+        "mean_ms": 463.1,
+        "p95_ms": 463.1,
+        "max_ms": 463.1
+      },
+      "status": "PASS"
+    },
+    {
+      "feature": "liveness",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 3,
+        "min_ms": 0.9,
+        "median_ms": 1.0,
+        "mean_ms": 1.2,
+        "p95_ms": 1.6,
+        "max_ms": 1.6
+      },
+      "status": "PASS",
+      "decoded_bytes": 57,
+      "error_code": null,
+      "outcome": "alive"
+    },
+    {
+      "feature": "readiness",
+      "expected_http": 200,
+      "http": [
+        200
+      ],
+      "latency": {
+        "n": 1,
+        "min_ms": 7249.9,
+        "median_ms": 7249.9,
+        "mean_ms": 7249.9,
+        "p95_ms": 7249.9,
+        "max_ms": 7249.9
+      },
+      "status": "PASS",
+      "decoded_bytes": 142,
+      "error_code": null,
+      "outcome": "ready"
+    },
+    {
+      "feature": "restore_session",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 5,
+        "min_ms": 284.7,
+        "median_ms": 287.1,
+        "mean_ms": 305.8,
+        "p95_ms": 382.4,
+        "max_ms": 382.4
+      },
+      "status": "PASS",
+      "decoded_bytes": 241,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "household",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 1303.1,
+        "median_ms": 1312.7,
+        "mean_ms": 1444.2,
+        "p95_ms": 1761.6,
+        "max_ms": 1761.6
+      },
+      "status": "PASS",
+      "decoded_bytes": 5063,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "members",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 379.1,
+        "median_ms": 382.2,
+        "mean_ms": 383.7,
+        "p95_ms": 396.4,
+        "max_ms": 396.4
+      },
+      "status": "PASS",
+      "decoded_bytes": 3759,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "inventory",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 473.7,
+        "median_ms": 570.2,
+        "mean_ms": 570.9,
+        "p95_ms": 650.0,
+        "max_ms": 650.0
+      },
+      "status": "PASS",
+      "decoded_bytes": 10311,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "inventory_menus",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 878.9,
+        "median_ms": 886.8,
+        "mean_ms": 1012.5,
+        "p95_ms": 1650.4,
+        "max_ms": 1650.4
+      },
+      "status": "PASS",
+      "decoded_bytes": 17484,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "purchase_suggestions",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 473.5,
+        "median_ms": 477.3,
+        "mean_ms": 479.7,
+        "p95_ms": 512.0,
+        "max_ms": 512.0
+      },
+      "status": "PASS",
+      "decoded_bytes": 662,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "recipe_catalog",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 593.5,
+        "median_ms": 598.7,
+        "mean_ms": 868.8,
+        "p95_ms": 3302.8,
+        "max_ms": 3302.8
+      },
+      "status": "PASS",
+      "decoded_bytes": 7323,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "recipe_search",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 753.0,
+        "median_ms": 758.4,
+        "mean_ms": 1005.9,
+        "p95_ms": 3238.8,
+        "max_ms": 3238.8
+      },
+      "status": "PASS",
+      "decoded_bytes": 7194,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "recipe_detail",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 474.6,
+        "median_ms": 478.0,
+        "mean_ms": 504.4,
+        "p95_ms": 572.1,
+        "max_ms": 572.1
+      },
+      "status": "PASS",
+      "decoded_bytes": 4780,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "recipe_instructions",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 473.6,
+        "median_ms": 476.2,
+        "mean_ms": 485.6,
+        "p95_ms": 572.0,
+        "max_ms": 572.0
+      },
+      "status": "PASS",
+      "decoded_bytes": 3415,
+      "error_code": null,
+      "outcome": "linked",
+      "no_store": true
+    },
+    {
+      "feature": "ingredient_search",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 382.8,
+        "median_ms": 385.7,
+        "mean_ms": 432.4,
+        "p95_ms": 861.1,
+        "max_ms": 861.1
+      },
+      "status": "PASS",
+      "decoded_bytes": 7821,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "ingredient_nutrition",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 378.7,
+        "median_ms": 380.7,
+        "mean_ms": 380.7,
+        "p95_ms": 382.9,
+        "max_ms": 382.9
+      },
+      "status": "PASS",
+      "decoded_bytes": 481,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "meal_history",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 672.7,
+        "median_ms": 678.6,
+        "mean_ms": 730.9,
+        "p95_ms": 911.1,
+        "max_ms": 911.1
+      },
+      "status": "PASS",
+      "decoded_bytes": 28493,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "meal_detail",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 1407.3,
+        "median_ms": 1421.2,
+        "mean_ms": 1613.2,
+        "p95_ms": 1922.6,
+        "max_ms": 1922.6
+      },
+      "status": "PASS",
+      "decoded_bytes": 1277,
+      "error_code": null,
+      "outcome": "confirmed",
+      "no_store": true
+    },
+    {
+      "feature": "meal_feedback_read",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 1392.8,
+        "median_ms": 1405.9,
+        "mean_ms": 1502.6,
+        "p95_ms": 1905.6,
+        "max_ms": 1905.6
+      },
+      "status": "PASS",
+      "decoded_bytes": 18,
+      "error_code": null,
+      "outcome": null,
+      "no_store": true
+    },
+    {
+      "feature": "nutrition_week",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        503,
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.4,
+        "median_ms": 64.6,
+        "mean_ms": 279.7,
+        "p95_ms": 669.2,
+        "max_ms": 669.2
+      },
+      "status": "FAIL",
+      "decoded_bytes": 313,
+      "error_code": "dependency_unavailable",
+      "outcome": "api_error"
+    },
+    {
+      "feature": "nutrition_month",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.3,
+        "median_ms": 0.4,
+        "mean_ms": 0.5,
+        "p95_ms": 1.1,
+        "max_ms": 1.1
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "daily_needs",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.3,
+        "median_ms": 0.3,
+        "mean_ms": 0.4,
+        "p95_ms": 0.6,
+        "max_ms": 0.6
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "report_screen_bundle",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.3,
+        "median_ms": 0.4,
+        "mean_ms": 0.4,
+        "p95_ms": 0.5,
+        "max_ms": 0.5
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "weekly_report",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.4,
+        "median_ms": 0.4,
+        "mean_ms": 0.5,
+        "p95_ms": 1.1,
+        "max_ms": 1.1
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "monthly_report",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.4,
+        "median_ms": 0.5,
+        "mean_ms": 0.5,
+        "p95_ms": 0.6,
+        "max_ms": 0.6
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "reminders",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.4,
+        "median_ms": 0.4,
+        "mean_ms": 0.5,
+        "p95_ms": 1.3,
+        "max_ms": 1.3
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "fridge_photos",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.4,
+        "median_ms": 0.4,
+        "mean_ms": 0.4,
+        "p95_ms": 0.6,
+        "max_ms": 0.6
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "data_status",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.4,
+        "median_ms": 0.4,
+        "mean_ms": 0.4,
+        "p95_ms": 0.6,
+        "max_ms": 0.6
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "data_releases",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.3,
+        "median_ms": 0.4,
+        "mean_ms": 0.4,
+        "p95_ms": 0.6,
+        "max_ms": 0.6
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "data_quality",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 0.4,
+        "median_ms": 0.4,
+        "mean_ms": 0.4,
+        "p95_ms": 0.5,
+        "max_ms": 0.5
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "conversation_history",
+      "expected_http": 200,
+      "http": [
+        "ConnectionError",
+        "ConnectionError",
+        "ConnectionError"
+      ],
+      "latency": {
+        "n": 3,
+        "min_ms": 0.4,
+        "median_ms": 0.4,
+        "mean_ms": 0.5,
+        "p95_ms": 0.7,
+        "max_ms": 0.7
+      },
+      "status": "FAIL",
+      "decoded_bytes": null,
+      "error_code": null,
+      "outcome": null
+    },
+    {
+      "feature": "existing_recommendation",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 668.3,
+        "median_ms": 671.6,
+        "mean_ms": 1516.1,
+        "p95_ms": 9114.9,
+        "max_ms": 9114.9
+      },
+      "status": "PASS",
+      "decoded_bytes": 52942,
+      "error_code": null,
+      "outcome": "recommendations_available",
+      "no_store": true
+    },
+    {
+      "feature": "local_tts_synthetic",
+      "http": [
+        503
+      ],
+      "latency": {
+        "n": 1,
+        "min_ms": 4.5,
+        "median_ms": 4.5,
+        "mean_ms": 4.5,
+        "p95_ms": 4.5,
+        "max_ms": 4.5
+      },
+      "status": "FAIL"
+    },
+    {
+      "feature": "existing_cooking",
+      "expected_http": 200,
+      "http": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "latency": {
+        "n": 10,
+        "min_ms": 1692.6,
+        "median_ms": 1843.7,
+        "mean_ms": 1850.4,
+        "p95_ms": 2098.3,
+        "max_ms": 2098.3
+      },
+      "status": "PASS",
+      "decoded_bytes": 2400,
+      "error_code": null,
+      "outcome": "completed",
+      "no_store": true
+    },
+    {
+      "feature": "invalid_token",
+      "http": [
+        401
+      ],
+      "latency": {
+        "n": 1,
+        "min_ms": 2.4,
+        "median_ms": 2.4,
+        "mean_ms": 2.4,
+        "p95_ms": 2.4,
+        "max_ms": 2.4
+      },
+      "status": "PASS"
+    },
+    {
+      "feature": "cross_household",
+      "http": [
+        403
+      ],
+      "latency": {
+        "n": 1,
+        "min_ms": 285.1,
+        "median_ms": 285.1,
+        "mean_ms": 285.1,
+        "p95_ms": 285.1,
+        "max_ms": 285.1
+      },
+      "status": "PASS"
+    }
+  ],
+  "flags": {
+    "KINI_DB_CONTRACT": "lg_kini_v2",
+    "KINI_PRIVATE_STORAGE_VERSION": "compact_v1",
+    "KINI_PERSISTENT_READS": "1",
+    "KINI_PERSISTENT_SPEECH": "1",
+    "KINI_RECOMMENDATION_PIPELINE": "langchain",
+    "KINI_RECOMMENDATION_DIALOGUE_PROVIDER": "openai",
+    "KINI_PERIOD_REPORTS_ENABLED": "1",
+    "KINI_PERIOD_REPORT_AI_ENABLED": "1",
+    "KINI_MEAL_REMINDERS_ENABLED": "1",
+    "KINI_REMINDER_VOICE_ENABLED": "1",
+    "KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED": "unset"
+  },
+  "source_hashes": {
+    "app/static/app.js": "bb7de7d8cad18bdf445d35ae97a80c6d50ce31bbd49100db67ca2080d01eac3e",
+    "app/static/api_client.js": "c6780fa8e05a982f5ba86347e90b7b79fcedeeed2f284ed6b4edabe4af9b0b78",
+    "app/services/lg_kini_api.py": "9feb4d952600602402e27834b25c068d7927b17321f4acc06b06aa26238bdadd",
+    "app/services/lg_kini_repository.py": "9a14fd45d1f11a3001ffc6ff6fc1d3f925042b03b7e73e0b6cf0e1a225500d03",
+    "app/services/lg_kini_reporting.py": "ae133c48afb349b759de9ee874fa3d0b753f603b09c82dfba72757489605cea6",
+    "app/services/read_request_worker.py": "7d4b43d6e72fc7ab933205cfb002d2ee7ef4b5dd75e5996490a44782115dff22",
+    "app/services/private_ids.py": "59c8aea2fbc1bae98373d134817eb954afdb0552c2e2182dec98540edc6e48bb",
+    "app/services/meal_storage.py": "d3ab9e0e3fa794cd282162e2b4baeb83f380d5f62384176790ffa27cec2383fe"
+  },
+  "completed_utc": "2026-12-11T06:40:11Z",
+  "resources": [
+    "NRestarts=0",
+    "MemoryCurrent=829444096",
+    "TasksCurrent=14",
+    "ActiveState=active"
+  ],
+  "artifact_id": "EVIDENCE106-최초_API_측정"
+}

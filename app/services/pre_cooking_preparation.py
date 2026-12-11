@@ -6,7 +6,7 @@ import unicodedata
 
 from pydantic import Field
 from .ai.private_ranking import StrictModel
-from .lg_kini_repository import nutrients, obj, WEEK_NUTRIENTS
+from .lg_kini_repository import nutrients, obj, number, WEEK_NUTRIENTS
 
 
 def label_key(text):
@@ -88,7 +88,8 @@ def needed(recipe, catalog):
 
 
 def food_options(repo, row):
-    if complete_nutrition(row): return []
+    reviewed = reviewed_food_options(repo, row)
+    if complete_nutrition(row): return reviewed
     # Reuse the active-release/rights checks and per-food nutrient reader.
     from .lg_kini_external_nutrition import food_options as lookup
     try: rows = lookup(repo.db, row['name'],ingredient=True,ingredient_category=row.get('category'))
@@ -98,7 +99,33 @@ def food_options(repo, row):
         raise ValueError('식품 영양 DB를 조회할 수 없습니다. 다시 확인해 주세요.') from None
     rows=[r for r in rows if r['basis_unit'] == 'g' and
             all(r['nutrition'].get(n) is not None for n in WEEK_NUTRIENTS[:5])]
-    return rows+raw_food_options(repo,row)
+    return reviewed+rows+raw_food_options(repo,row)
+
+
+def reviewed_food_options(repo, row):
+    """Offer a curated product/form reference; never select it automatically."""
+    from .lg_kini_external_nutrition import FOOD_SOURCES
+    result=[]
+    for ref in obj(row.get('details')).get('nutrition_references', []):
+        if not isinstance(ref,dict) or ref.get('scope')!='selected_product_or_form': continue
+        food=repo.db.execute('''SELECT f.name,f.category,f.basis_amount,f.basis_unit,f.energy_kcal,
+            f.carbohydrate_g,f.protein_g,f.fat_g,f.sodium_mg,f.sugar_g,f.nutrition FROM public.foods f
+            JOIN sources.active_data_releases a ON a.release_id=f.release_id
+            JOIN sources.releases r ON r.id=a.release_id AND r.source_code=a.source_code
+            JOIN sources.registry s ON s.code=a.source_code
+            WHERE f.release_id=? AND f.external_id=? AND a.source_code=ANY(?)
+              AND r.status='published' AND s.rights_status='approved' ''',
+            (ref.get('release_id'),ref.get('external_id'),list(FOOD_SOURCES))).fetchone()
+        if not food: continue
+        food=dict(food);facts={key:number(food.get(key)) for key in WEEK_NUTRIENTS}
+        facts['fiber_g']=number(obj(food.get('nutrition')).get('dietary_fiber_g'))
+        if food['basis_unit']!='g' or not number(food['basis_amount']) or any(v is None for v in facts.values()):continue
+        result.append({'food_id':ref['external_id'],'release_id':ref['release_id'],'name':food['name'],
+            'source':'reviewed_product_reference','category':food['category'],
+            'basis_amount':number(food['basis_amount']),'basis_unit':'g','nutrition':facts,
+            'identity_confirmation_required':True,'ingredient_reference_id':row['id'],
+            'identity_relation':'selected_product_or_form','source_url':ref.get('source_url')})
+    return result
 
 
 def raw_food_options(repo,row):

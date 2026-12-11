@@ -61,14 +61,14 @@ def validate(db, session, *, inspection=None):
         guideline=dict(guideline_row) if guideline_row else None
         if any(not assess_inventory(x,guideline=guideline)['usable'] for x in inventory): raise ValueError('재료의 상태 또는 소비기한 확인이 필요합니다.')
         weighted_rows.append((quality, entry['quantity_g'] / portions))
-    nutrients = per_serving_nutrition(weighted_rows)
+    nutrients = per_serving_nutrition(weighted_rows, include_fiber=True)
     for person in people:
         for constraint in person['constraints']:
             if constraint['kind']=='meal_sodium_max_mg':
                 limit=float(constraint['value'])
                 if not math.isfinite(limit) or limit<=0: raise ValueError('식사 나트륨 제한 값을 확인해 주세요.')
                 if nutrients['sodium_mg']>limit: raise ValueError('참여자의 식사 나트륨 제한을 초과합니다.')
-    return {n:round(v,2) for n,v in nutrients.items()}
+    return {n:round(v,2) if v is not None else None for n,v in nutrients.items()}
 
 
 def create(db, obj):
@@ -217,7 +217,7 @@ def complete(db, session_id, obj, *, inventory_token=None):
     cur=db.execute('INSERT INTO meal_records(session_id,recipe_id,eaten_at) VALUES (?,?,?)',(session['meal_session_id'],session['recipe_id'],obj.eaten_at))
     for item in obj.items:
         rec=db.execute('INSERT INTO meal_record_items(record_id,member_id,servings) VALUES (?,?,?)',(cur.lastrowid,item.member_id,item.servings))
-        db.executemany('INSERT INTO nutrition_intakes VALUES (?,?,?)',[(rec.lastrowid,n,round(v*item.servings,2)) for n,v in session['nutrition_per_serving'].items()])
+        db.executemany('INSERT INTO nutrition_intakes VALUES (?,?,?)',[(rec.lastrowid,n,round(v*item.servings,2)) for n,v in session['nutrition_per_serving'].items() if v is not None])
         if item.servings == 0: continue
         for ingredient in session['ingredients']:
             name=db.execute('SELECT name FROM ingredients WHERE id=?',(ingredient['ingredient_id'],)).fetchone()[0]

@@ -20,7 +20,7 @@ def test_member_delete_requires_preview_and_explicit_final_confirmation(width):
         page=browser.new_page(viewport={'width':width,'height':900})
         page.on('pageerror',lambda e:errors.append(str(e)))
         def bridge(route):
-            path=route.request.url.removeprefix('http://127.0.0.1')
+            path=route.request.url.removeprefix('http://127.0.0.1').split('?',1)[0]
             if path.startswith('/mobile'):
                 route.fulfill(status=200,content_type='text/html',body=html);return
             if path.startswith('/static/'):
