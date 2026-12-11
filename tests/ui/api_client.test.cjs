@@ -362,6 +362,7 @@ test('purchase, daily needs and inventory questions use the household token and 
   const {api,calls}=client(path => identity(path) || response({items:[],members:[],basis:'recorded_intake_only'}));
   await api.login('synthetic','synthetic-password',1);
   await api.purchaseSuggestions();
+  assert.equal(api.state.purchasesStatus,"ready");
   await api.nutritionNeeds(3);
   await api.chat('재고 목록');
   for (const call of calls.filter(call => /purchase-suggestions|nutrition\/needs|inventory\/questions/.test(call.path)))
@@ -370,6 +371,7 @@ test('purchase, daily needs and inventory questions use the household token and 
   assert.ok(api.state.purchases && api.state.dailyNeeds);
   api.clearSession();
   assert.equal(api.state.purchases,null);
+  assert.equal(api.state.purchasesStatus,"idle");
   assert.equal(api.state.dailyNeeds,null);
 });
 
@@ -380,18 +382,26 @@ test('purchase refresh clears stale results on failure and rejects replies after
     : new Promise(resolve => {release=resolve;})));
   await api.login('synthetic','synthetic-password',1);
   const first=api.purchaseSuggestions();
+  assert.equal(api.state.purchasesStatus,"loading");
   release(response({items:[{name:'콩'}]}));
   await first;
   assert.equal(api.state.purchases.items.length,1);
   fail=true;
   await assert.rejects(api.purchaseSuggestions(), /구매 제안을 불러오지 못했어요/);
   assert.equal(api.state.purchases,null);
+  assert.equal(api.state.purchasesStatus,"error");
   fail=false;
+  const invalidated=api.purchaseSuggestions();
+  api.invalidate();
+  release(response({items:[{name:'콩'}]}));
+  await assert.rejects(invalidated,/구매 제안 조회가 변경/);
+  assert.equal(api.state.purchasesStatus,"idle");
   const late=api.purchaseSuggestions();
   api.clearSession();
   release(response({items:[{name:'콩'}]}));
   await assert.rejects(late,/가구 또는 세션이 변경/);
   assert.equal(api.state.purchases,null);
+  assert.equal(api.state.purchasesStatus,"idle");
 });
 
 test('a delayed daily-needs response cannot populate a different session', async () => {

@@ -409,6 +409,7 @@
       busy = false;
       controls.forEach((n, i) => (n.disabled = disabled[i] || n.dataset.requestLocked === 'true'));
       document.body.setAttribute("aria-busy", "false");
+      if (s.session && current === "home" && s.purchasesStatus === "idle") refreshHomePurchases();
       render();
     }
   }
@@ -426,7 +427,8 @@
 
   function go(name, { historyEntry = true } = {}) {
     const next = resolveView(name);
-    if (current !== next) {
+    const changed = current !== next;
+    if (changed) {
       if (current === "recommend")
         Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "" });
       if (current === "cook") stopCookingVoice();
@@ -442,6 +444,7 @@
       errorStatus = 0;
       if (historyEntry) history.pushState(null, "", screenUrl($("#app-shell").dataset.device, current));
     }
+    if (next === "home" && s.session && !busy && initialDataSession === s.session) loadHomeData(changed);
     render();
     $("#main-content").focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
@@ -451,7 +454,6 @@
       return;
     }
     if (next === "inventory" && s.inventoryStatus !== "loading") loadViewData(() => api.inventory());
-    if (next === "home") loadHomeData();
     if (next === "report") refreshNutritionReport();
   }
   function loginView(root) {
@@ -629,7 +631,15 @@
       return pending;
     });
   }
-  function loadHomeData() {
+  function refreshHomePurchases() {
+    const session = s.session;
+    if (!session || s.purchasesStatus === "loading") return;
+    purchaseSuggestionPage = 0;
+    return api.purchaseSuggestions().catch(() => {}).finally(() => {
+      if (!busy && (!s.session || (s.session === session && current === "home"))) render();
+    });
+  }
+  function loadHomeData(refreshPurchases = true) {
     const session = s.session;
     const update = () => {
       if (!busy && (!s.session || (s.session === session && (current === "home" || current === "inventory"))))
@@ -637,6 +647,7 @@
     };
     if (s.inventoryStatus === "idle") api.inventory().catch(() => {}).finally(update);
     if (s.recentMeals.status !== "loading") api.loadRecentMeals().catch(() => {}).finally(update);
+    if (refreshPurchases || s.purchasesStatus === "idle") refreshHomePurchases();
   }
   function recentMeals(root) {
     const card = panel(root, "최근 식사 기록");
@@ -891,12 +902,17 @@
 
     const purchases = panel(grid, "KINI 맞춤 구매 제안");
     purchases.classList.add("purchase-suggestions");
-    purchases.append(note("최근 30일간 자주 쓰고 지금은 다 떨어진 냉장·냉동 재료예요."),
-      button("구매 제안 확인", () => run(() => {
-        purchaseSuggestionPage = 0;
-        return api.purchaseSuggestions();
-      })));
-    if (s.purchases) {
+    purchases.append(note("최근 30일간 자주 쓰고 지금은 다 떨어진 냉장·냉동 재료예요."));
+    if (s.purchasesStatus === "error") {
+      const retry = button("구매 제안 다시 불러오기", () => {
+        refreshHomePurchases();
+        render();
+      });
+      retry.disabled = busy;
+      purchases.append(connectionState("error", "구매 제안을 불러오지 못했어요."), retry);
+    } else if (!s.purchases) {
+      purchases.append(connectionState("loading", "구매 제안을 불러오고 있어요."));
+    } else {
       const suggestions = s.purchases.items;
       if (!suggestions.length) {
         purchases.append(connectionState("empty", "냉장·냉동 재료 중 최근 30일에 사용했고 다 떨어진 재료가 없어요."));
