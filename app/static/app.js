@@ -195,6 +195,7 @@
     errorMessage = "",
     errorStatus = 0,
     current = "home",
+    purchaseSuggestionPage = 0,
     recommendationPage = 0,
     pagedRecommendation = null,
     lastAnswer = "",
@@ -891,24 +892,52 @@
     const purchases = panel(grid, "KINI 맞춤 구매 제안");
     purchases.classList.add("purchase-suggestions");
     purchases.append(note("최근 30일간 자주 쓰고 지금은 다 떨어진 냉장·냉동 재료예요."),
-      button("구매 제안 확인", () => run(() => api.purchaseSuggestions())));
+      button("구매 제안 확인", () => run(() => {
+        purchaseSuggestionPage = 0;
+        return api.purchaseSuggestions();
+      })));
     if (s.purchases) {
-      if (!s.purchases.items.length) {
+      const suggestions = s.purchases.items;
+      if (!suggestions.length) {
         purchases.append(connectionState("empty", "냉장·냉동 재료 중 최근 30일에 사용했고 다 떨어진 재료가 없어요."));
       } else {
         const summary = node('div', undefined, 'purchase-suggestion-summary');
-        summary.append(node('strong', `${s.purchases.items.length}개 재료`), note('사용 횟수순'));
+        summary.append(node('strong', `${suggestions.length}개 재료`), note('사용 횟수순'));
         const items = node('ul', undefined, 'purchase-suggestion-list');
-        for (const item of s.purchases.items) {
+        const pageSize = 5;
+        const pages = Math.ceil(suggestions.length / pageSize);
+        const pager = node('nav', undefined, 'recommendation-pager');
+        pager.setAttribute('aria-label', '구매 제안 페이지');
+        const previous = button('←', () => showPage(purchaseSuggestionPage - 1));
+        const next = button('→', () => showPage(purchaseSuggestionPage + 1));
+        previous.setAttribute('aria-label', '이전 구매 제안');
+        next.setAttribute('aria-label', '다음 구매 제안');
+        const pageNumber = note('');
+        pageNumber.setAttribute('aria-live', 'polite');
+        pager.append(previous, pageNumber, next);
+
+        function suggestionRow(item) {
           const suggestion = node('li', undefined, 'purchase-suggestion-item');
           const details = node('div', undefined, 'purchase-suggestion-details');
           const heading = node('div', undefined, 'purchase-suggestion-heading');
           heading.append(node('h3', formatIngredientName(item.name)), badge(`최근 30일 사용 ${item.use_count}회`));
           details.append(heading, note(`최근 사용 ${item.last_used_at.slice(5, 10).replace('-', '.')}`));
           suggestion.append(ingredientThumbnail(item.thumbnail_url, 48), details);
-          items.append(suggestion);
+          return suggestion;
         }
+
+        function showPage(index) {
+          purchaseSuggestionPage = Math.max(0, Math.min(index, pages - 1));
+          const start = purchaseSuggestionPage * pageSize;
+          items.replaceChildren(...suggestions.slice(start, start + pageSize).map(suggestionRow));
+          pageNumber.textContent = `${purchaseSuggestionPage + 1} / ${pages}`;
+          previous.disabled = busy || purchaseSuggestionPage === 0;
+          next.disabled = busy || purchaseSuggestionPage === pages - 1;
+        }
+
+        showPage(purchaseSuggestionPage);
         purchases.append(summary, items);
+        if (pages > 1) purchases.append(pager);
       }
       const criteria = node('details', undefined, 'purchase-suggestion-criteria');
       criteria.append(node('summary', '집계 기준 및 이용 안내'),
@@ -4723,6 +4752,7 @@
     updateBottomVoice("");
     lastAnswer = inventoryMessage = familyMessage = "";
     pagedRecommendation = null;
+    purchaseSuggestionPage = 0;
     recommendationPage = 0;
     reportMember = "all";
     reportPeriod = "week";
