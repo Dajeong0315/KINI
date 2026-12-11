@@ -271,6 +271,10 @@ details[open] > summary { margin-bottom: 8px; }
   background: var(--paper);
   transform: rotate(45deg);
 }
+.app-shell[data-device="fridge"] :is(.nav-voice, .voice-nav-reply) { display: grid; }
+.app-shell[data-device="fridge"] .nav-voice { margin-block: 4px; transform: none; }
+.app-shell[data-device="fridge"] .voice-nav-reply { inset-block: calc(100% + 14px) auto; }
+.app-shell[data-device="fridge"] .voice-nav-reply::after { inset-block: -6px auto; transform: rotate(225deg); }
 .voice-reply-preview .header-actions { display: none; }
 .content { width: min(100%, 1320px); padding: clamp(24px, 3.4vw, 43px); margin-inline: auto; min-width: 0; }
 .ui-icon { position: relative; display: inline-block; width: 20px; height: 20px; flex: 0 0 20px; }
@@ -327,6 +331,10 @@ details[open] > summary { margin-bottom: 8px; }
   }
   .nav-item { justify-content: center; min-height: 54px; gap: 3px; flex-direction: column; padding: 5px 2px; font-size: .77rem; }
   .content { padding: 23px 15px 30px; }
+  .app-shell[data-device="fridge"] .sidebar {
+    position: relative;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 54px repeat(2, minmax(0, 1fr));
+  }
 }
 .app-shell[data-device="mobile"] .content {
   padding-bottom: calc(30px + var(--bottom-nav-height));
@@ -361,7 +369,9 @@ details[open] > summary { margin-bottom: 8px; }
     padding: 4px;
     border-radius: 36px;
   }
-  .app-shell[data-device="fridge"] :is(.nav-voice, .voice-nav-reply) { display: grid; }
+  .app-shell[data-device="fridge"] .nav-voice { margin-block: 0; transform: translateY(-7px); }
+  .app-shell[data-device="fridge"] .voice-nav-reply { inset-block: auto calc(100% + 17px); }
+  .app-shell[data-device="fridge"] .voice-nav-reply::after { inset-block: auto -6px; transform: rotate(45deg); }
   .app-shell[data-device="fridge"] .nav-item {
     flex-direction: column;
     justify-content: center;

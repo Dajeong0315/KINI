@@ -2,7 +2,7 @@
 
 from flask import g, jsonify
 
-from .lg_kini_api import Conditions
+from .lg_kini_api import RecommendationListInput
 from .lg_kini_preview_api import ScopeError, api, assert_account, payload, session_required
 from .lg_kini_preview_inventory import inventory_rows
 from .lg_kini_recommendations import ALLERGY_STATUS_UNKNOWN_REASON, recommend
@@ -37,7 +37,8 @@ class PreviewRepository(Repository):
 @api.post("/api/recommendations")
 @session_required
 def recommendations():
-    conditions = payload(Conditions).model_dump(mode="json")
+    form = payload(RecommendationListInput)
+    conditions = form.model_dump(mode="json", exclude={"result_limit"})
     assert_account(conditions["household_id"])
     if conditions["excluded_recipe_ids"]:
         raise ScopeError("공개 레시피 ID를 사용해 주세요.")
@@ -45,7 +46,7 @@ def recommendations():
     repo = PreviewRepository(PostgresConnection(g.db), g.account["id"])
     try:
         result = recommend(repo, conditions, only_recipe_id=conditions["inventory_recipe_external_id"],
-                           include_allergy_review=True)
+                           include_allergy_review=True, result_limit=form.result_limit)
     except PermissionError as error:
         raise ScopeError("이 가구의 식사 대상을 선택해 주세요.", 403) from error
 

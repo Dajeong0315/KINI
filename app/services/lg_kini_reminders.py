@@ -10,9 +10,10 @@ import os
 
 from modules.meal_record.meal_reminders import (
     MealKey, ReminderState, ReminderStoreError, KST, evaluate_household,
-    list_active,
+    list_active, to_kst,
 )
-from .lg_kini_repository import obj, uid
+from .lg_kini_ids import entity_id
+from .lg_kini_repository import obj
 
 
 def configuration():
@@ -34,7 +35,7 @@ class ReminderStore:
         self.repo, self.db, self.draft = repo, repo.db, draft_policy
 
     def _scope(self, household):
-        if uid(household) != self.repo.account_id:
+        if entity_id(household) != self.repo.account_id:
             raise PermissionError('다른 가구입니다.')
 
     def _query(self, sql, args):
@@ -47,38 +48,48 @@ class ReminderStore:
 
     def members(self, household):
         self._scope(household)
-        return [uid(r['id']) for r in self._query(
+        return [entity_id(r['id']) for r in self._query(
             'SELECT id FROM kini_private.members WHERE account_id=?', (self.repo.account_id,))]
 
     def meal_times(self, household, member):
         self._scope(household)
-        row = self._query('SELECT reminder_settings FROM kini_private.members WHERE account_id=? AND id=?',
-                          (self.repo.account_id, uid(member))).fetchone()
+        row = self._query('''SELECT a.settings->'household_setup'->'meal_times' AS household_times,
+                                  to_jsonb(m)->'reminder_settings' AS member_times
+            FROM kini_private.members AS m
+            JOIN kini_private.accounts AS a ON a.id=m.account_id
+            WHERE m.account_id=? AND m.id=?''', (self.repo.account_id, entity_id(member))).fetchone()
         if not row:
             raise ReminderStoreError('member_unavailable')
-        value = row['reminder_settings']
+        return self._meal_times(row)
+
+    @staticmethod
+    def _meal_times(row):
         try:
-            value = json.loads(value) if isinstance(value, str) else value
+            household_times, member_times = [json.loads(value) if isinstance(value, str) else value
+                                             for value in (row['household_times'], row['member_times'])]
         except (ValueError, TypeError):
             raise ReminderStoreError('settings_unavailable') from None
-        if not isinstance(value, dict):
+        if any(value is not None and not isinstance(value, dict) for value in (household_times, member_times)):
             raise ReminderStoreError('settings_unavailable')
-        return value
+        return {**(household_times or {}), **(member_times or {})}
 
     def meal_status(self, key):
         self._scope(key.household_id)
         if not self._query('SELECT id FROM kini_private.members WHERE account_id=? AND id=?',
-                           (self.repo.account_id, uid(key.member_id))).fetchone():
+                           (self.repo.account_id, entity_id(key.member_id))).fetchone():
             raise ReminderStoreError('member_unavailable')
         row = self._query('''SELECT status FROM kini_private.meals
             WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?''',
-            (self.repo.account_id, uid(key.member_id), str(key.meal_date), key.meal_slot)).fetchone()
+            (self.repo.account_id, entity_id(key.member_id), str(key.meal_date), key.meal_slot)).fetchone()
         status = row['status'] if row else None
         if status is None:
             from .private_deletion import settings,digest,STATE
             deleted=obj(settings(self.repo).get(STATE))
-            if digest([uid(key.member_id),str(key.meal_date),key.meal_slot]) in deleted.get('slots',[]):
+            if digest([entity_id(key.member_id),str(key.meal_date),key.meal_slot]) in deleted.get('slots',[]):
                 return 'deleted'
+        return self._meal_status(status)
+
+    def _meal_status(self, status):
         if status == 'draft':
             if self.draft == 'hold':
                 return 'draft'
@@ -95,7 +106,7 @@ class ReminderStore:
 
     def _decode_state(self, row):
         value = obj(row['details'])
-        key = MealKey(self.repo.account_id, uid(row['member_id']),
+        key = MealKey(self.repo.account_id, entity_id(row['member_id']),
                       date.fromisoformat(value['meal_date']), value['meal_slot'])
         return ReminderState(key, value['status'], value['attempt'], value['revision'],
             datetime.fromisoformat(value['updated_at']),
@@ -107,6 +118,9 @@ class ReminderStore:
         row = self._query('''SELECT member_id,details FROM kini_private.operation_logs
             WHERE account_id=? AND category='reminder' AND event_name='meal_record_reminder' AND dedupe_key=?''',
             (self.repo.account_id, key.dedupe_key)).fetchone()
+        return self._reminder_for_key(row, key)
+
+    def _reminder_for_key(self, row, key):
         value = self._state(row) if row else None
         if value and value.key != key:
             raise ReminderStoreError('reminder_key_invalid')
@@ -138,7 +152,7 @@ class ReminderStore:
             (id,account_id,member_id,category,event_name,dedupe_key,status,details)
             VALUES (?,?,?,'reminder','meal_record_reminder',?,?,?::jsonb)
             ON CONFLICT DO NOTHING''',
-            (str(uuid4()), self.repo.account_id, uid(state.key.member_id), state.key.dedupe_key,
+            (str(uuid4()), self.repo.account_id, entity_id(state.key.member_id), state.key.dedupe_key,
              *self._values(state))).rowcount == 1
 
     def replace_reminder(self, state, expected_revision):
@@ -147,15 +161,69 @@ class ReminderStore:
             WHERE account_id=? AND member_id=? AND category='reminder'
               AND event_name='meal_record_reminder' AND dedupe_key=?
               AND (details->>'revision')::integer=?''',
-            (*self._values(state), self.repo.account_id, uid(state.key.member_id),
+            (*self._values(state), self.repo.account_id, entity_id(state.key.member_id),
              state.key.dedupe_key, expected_revision)).rowcount == 1
+
+
+class EvaluationStore(ReminderStore):
+    """Load the current day's inputs together, with the existing conditional writes."""
+    def __init__(self, repo, *, draft_policy, meal_date):
+        super().__init__(repo, draft_policy=draft_policy)
+        self.meal_date = meal_date
+        self.member_rows, self.slot_rows = {}, {}
+
+    def members(self, household):
+        from .private_deletion import STATE
+
+        self._scope(household)
+        rows = self._query('''SELECT m.id AS owner_id, slot.meal_slot, meal.status AS meal_status,
+              a.settings->'household_setup'->'meal_times' AS household_times,
+              to_jsonb(m)->'reminder_settings' AS member_times,
+              a.settings->?::text AS deletion_state, l.dedupe_key, l.member_id, l.details
+            FROM kini_private.members AS m
+            JOIN kini_private.accounts AS a ON a.id=m.account_id
+            CROSS JOIN (VALUES ('breakfast'), ('lunch'), ('dinner')) AS slot(meal_slot)
+            LEFT JOIN kini_private.meals AS meal ON meal.account_id=m.account_id AND meal.member_id=m.id
+              AND meal.meal_date=? AND meal.meal_slot=slot.meal_slot
+            LEFT JOIN kini_private.operation_logs AS l ON l.account_id=m.account_id
+              AND l.category='reminder' AND l.event_name='meal_record_reminder'
+              AND l.dedupe_key=concat('meal_reminder:', m.account_id, ':', m.id, ':', ?::text, ':', slot.meal_slot)
+            WHERE m.account_id=?''', (STATE, str(self.meal_date), str(self.meal_date), self.repo.account_id))
+        for row in rows:
+            member_id = entity_id(row['owner_id'])
+            self.member_rows.setdefault(member_id, row)
+            self.slot_rows.setdefault((member_id, row['meal_slot']), row)
+        return self.member_rows
+
+    def meal_times(self, household, member):
+        self._scope(household)
+        return self._meal_times(self.member_rows[entity_id(member)])
+
+    def meal_status(self, key):
+        from .private_deletion import digest
+
+        row = self._slot_row(key)
+        status = row['meal_status']
+        if status is None and digest([key.member_id, str(key.meal_date), key.meal_slot]) in obj(row['deletion_state']).get('slots', []):
+            return 'deleted'
+        return self._meal_status(status)
+
+    def get_reminder(self, key):
+        row = self._slot_row(key)
+        return self._reminder_for_key(row if row['dedupe_key'] is not None else None, key)
+
+    def _slot_row(self, key):
+        self._scope(key.household_id)
+        if key.meal_date != self.meal_date:
+            raise ReminderStoreError('meal_date_unavailable')
+        return self.slot_rows[(key.member_id, key.meal_slot)]
 
 
 def evaluate(repo, config, *, now):
     # Voice delivery is deliberately withheld until a device delivery contract
     # can recheck local listening/paused state immediately before playback.
-    return evaluate_household(ReminderStore(repo, draft_policy=config['draft']),
-                              repo.account_id, now=now, cooking_state='unknown')
+    store = EvaluationStore(repo, draft_policy=config['draft'], meal_date=to_kst(now).date())
+    return evaluate_household(store, repo.account_id, now=now, cooking_state='unknown')
 
 
 class ListingStore(ReminderStore):
@@ -181,11 +249,7 @@ class ListingStore(ReminderStore):
         member, status = self._listing[key]
         if not member:
             raise ReminderStoreError('member_unavailable')
-        if status == 'draft':
-            return 'draft' if self.draft == 'hold' else self.draft
-        if status not in (None, 'confirmed', 'skipped'):
-            raise ReminderStoreError('meal_status_unavailable')
-        return {'confirmed':'recorded', 'skipped':'skipped', None:'unrecorded'}[status]
+        return self._meal_status(status)
 
 
 def active(repo, config, *, now):

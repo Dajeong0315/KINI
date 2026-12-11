@@ -347,7 +347,7 @@ def test_set_user_note_validation_and_scope():
 @pytest.mark.parametrize("acc,fr,expect", [
     ("", FRIDGE, "SUPABASE_ACCOUNT_ID(비어 있음)"),
     (ACC, "", "SUPABASE_FRIDGE_ID(비어 있음)"),
-    ("not-a-uuid", FRIDGE, "SUPABASE_ACCOUNT_ID(uuid 형식 아님)"),
+    ("invalid/account", FRIDGE, "SUPABASE_ACCOUNT_ID(ID 형식 아님)"),
     (ACC, "f5dc893a12ca4e46ab318104f66066d5", "SUPABASE_FRIDGE_ID(uuid 형식 아님)"),
 ])
 def test_missing_or_bad_ids_block_all_db_work(acc, fr, expect):

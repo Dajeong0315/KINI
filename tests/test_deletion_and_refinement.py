@@ -12,6 +12,7 @@ def conditions(**changes):
 
 
 @pytest.mark.parametrize('text,expected',[('5분만 더 줄여줘',25),('시간을 십 분 늘려주세요',40),
+                                         ('조리시간을 한 시간 더 늘려줘',90),
                                          ('원래 시간으로 돌려줘',45)])
 def test_relative_and_original_times_are_proposals_without_model(text,expected):
     result=refine(conditions(),text,source_conditions=conditions(cook_time_limit_minutes=45))

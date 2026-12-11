@@ -1,7 +1,8 @@
 """Read-only report source using the authenticated runtime connection."""
 from datetime import date
 
-from .lg_kini_repository import obj, uid
+from .lg_kini_ids import entity_id
+from .lg_kini_repository import obj
 from .lg_kini_cooking_review import legacy_recipe_estimate, preload_legacy_estimates
 
 
@@ -10,27 +11,27 @@ class ReportSource:
         self.repo = repo
 
     def _scope(self, account):
-        if uid(account) != self.repo.account_id:
+        if entity_id(account) != self.repo.account_id:
             raise PermissionError('다른 가구입니다.')
 
     def members(self, account, member_id=None):
         self._scope(account)
         clause = ' AND id=?' if member_id else ''
         rows = list(self.repo.db.execute('SELECT * FROM kini_private.members WHERE account_id=?' + clause + ' ORDER BY id',
-                                    (self.repo.account_id, uid(member_id)) if member_id else (self.repo.account_id,)))
+                                    (self.repo.account_id, entity_id(member_id)) if member_id else (self.repo.account_id,)))
         if member_id and not rows:
             raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
-        return [{**dict(r), 'id': uid(r['id']),
+        return [{**dict(r), 'id': entity_id(r['id']),
                  **{key: obj(r[key], list if key == 'allergies' else dict)
                     for key in ('profile','preferences','nutrition_targets','allergies')}} for r in rows
-                if member_id is None or uid(r['id']) == uid(member_id)]
+                if member_id is None or entity_id(r['id']) == entity_id(member_id)]
 
     def meals(self, account, start, end, member_ids):
         self._scope(account)
         # Reuse the same historical nutrition completion as the nutrition view.
         rows = list(self.repo.meals(str(start), str(end), member_ids))
         preload_legacy_estimates(self.repo, rows)
-        meals = [{**row, 'member_id': uid(row['member_id']),
+        meals = [{**row, 'member_id': entity_id(row['member_id']),
                  'meal_date': date.fromisoformat(str(row['meal_date'])),
                  'feedback': obj(row['feedback']),
                  'items': [legacy_recipe_estimate(self.repo, i) for i in obj(row['items'], list)]}

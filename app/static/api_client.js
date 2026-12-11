@@ -232,7 +232,9 @@
       const ticket = ++sessionEpoch;
       let session;
       try {
-        session = await request("/api/auth/session", undefined, false);
+        const path = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
+          ? '/api/auth/session?include_household=1' : '/api/auth/session';
+        session = await request(path, undefined, false);
       } catch (error) {
         if (error.status === 401) return false;
         throw error;
@@ -250,7 +252,8 @@
       token = v.access_token;
       let household;
       try {
-        household = await request(`/api/households/${v.household_id}`, undefined, true);
+        household = v.household?.id === v.household_id && Array.isArray(v.household.members)
+          ? v.household : await request(`/api/households/${v.household_id}`, undefined, true);
       } catch (error) {
         if (ticket === sessionEpoch) clearSession();
         throw error;
@@ -785,7 +788,7 @@
           ? {speechText:`조리 시간은 ${c.cook_time_limit_minutes}분 이내예요. 이 조건으로 다시 추천할까요?`} : {});
     }
 
-    async function recommend(c, more = false, { recipeExternalId } = {}) {
+    async function recommend(c, more = false, { recipeExternalId, resultLimit } = {}) {
       clearPreCooking();
       unlocked();
       const prior =
@@ -802,6 +805,7 @@
             excluded_recipe_ids: seen.filter(Number.isInteger),
             excluded_catalog_recipe_ids: seen.filter(v => typeof v === "string" && v.startsWith("catalog:")).map(v => v.slice(8)),
             ...(recipeExternalId ? { inventory_recipe_external_id: recipeExternalId } : {}),
+            ...(resultLimit === undefined ? {} : { result_limit: resultLimit }),
           },
           true,
         );
@@ -1473,9 +1477,9 @@
           meal_slot:reminder.meal_slot,attempt:reminder.attempt,claim_id:reminder.claim_id});
         return request(`/api/meal-reminders/voice/transcribe?${params}`,recording,true,undefined,{signal});
       },
-      async mealReminders() {
+      async mealReminders({ evaluate = true } = {}) {
         const epoch = sessionEpoch;
-        const value = await request('/api/meal-reminders', {}, true);
+        const value = await request('/api/meal-reminders', evaluate ? {} : undefined, true);
         if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
         return value;
       },

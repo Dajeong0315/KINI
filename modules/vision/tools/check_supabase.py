@@ -46,8 +46,10 @@ SQL_FUNCTIONS = ("select p.proname as name, pg_get_function_identity_arguments(p
                  "where n.nspname = 'kini_private' and p.proname = any(%s) order by 1")
 SQL_FRIDGE = "select name from kini_private.fridges where account_id = %s and id = %s"
 SQL_FRIDGE_ANY = "select count(*) as n from kini_private.fridges where id = %s"
-FUNCTIONS = {"apply_inventory_event": ("p_account uuid, p_request uuid, p_hash text, p_type text, p_source text, "
-                                      "p_cooking uuid, p_items jsonb", "uuid")}
+FUNCTIONS = {"apply_inventory_event": {
+    (f"p_account {account_type}, p_request uuid, p_hash text, p_type text, p_source text, p_cooking uuid, p_items jsonb", "uuid")
+    for account_type in ("text", "uuid")
+}}
 NIL = uuid.UUID(int=0)              # 냉장고 ID 가 잘못됐을 때 조회 가능 여부만 확인하는 값
 
 ROWS = []
@@ -120,7 +122,7 @@ def read_checks(conn) -> bool:
         ok_all = False
         row("가구·냉장고 ID (.env)", False, ", ".join(problems))
     else:
-        acc, fridge = uuid.UUID(config.SUPABASE_ACCOUNT_ID), uuid.UUID(config.SUPABASE_FRIDGE_ID)
+        acc, fridge = config.SUPABASE_ACCOUNT_ID, uuid.UUID(config.SUPABASE_FRIDGE_ID)
         try:
             found = _query(conn, SQL_FRIDGE, (acc, fridge))
             if found:
@@ -145,12 +147,13 @@ def read_checks(conn) -> bool:
             row(f"{name} 조회", False, str(classify(e)))
     # 3) 함수 존재 (호출하지 않음)
     try:
-        have = {r["name"]: (r["args"], r["result"]) for r in _query(conn, SQL_FUNCTIONS, (list(FUNCTIONS),))}
-        for fn, sig in FUNCTIONS.items():
-            good = have.get(fn) == sig
-            ok_all &= good
-            row(f"함수 kini_private.{fn}", good,
-                f"({have[fn][0]}) → {have[fn][1]}" if fn in have else "없음 — LG_KINI 재고 원장 구조 확인")
+        have = _query(conn, SQL_FUNCTIONS, (list(FUNCTIONS),))
+        for fn, signatures in FUNCTIONS.items():
+            present = {(r["args"], r["result"]) for r in have if r["name"] == fn}
+            signature = next(iter(sorted(present & signatures)), None)
+            ok_all &= signature is not None
+            row(f"함수 kini_private.{fn}", signature is not None,
+                f"({signature[0]}) → {signature[1]}" if signature else "없음 — LG_KINI 재고 원장 구조 확인")
     except Exception as e:  # noqa: BLE001
         ok_all = False
         row("함수 확인 (pg_proc)", False, str(classify(e)))

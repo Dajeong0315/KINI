@@ -111,6 +111,11 @@
 
 :root[data-device="mobile"] .recipe-option > button { align-self: stretch; }
 :root[data-device="mobile"] .recipe-option .data-note { font-size: .79rem; }
+@supports (grid-template-rows: subgrid) {
+  :root[data-device="mobile"] .recommendation-card-heading { grid-row: 2 / 4; }
+  :root[data-device="mobile"] .recipe-option > .public-recipe-photo { grid-row: 1; }
+  :root[data-device="mobile"] .recipe-option > .outline:last-child { justify-self: stretch; }
+}
 
 :root[data-device="mobile"] .report-picker {
   gap: 6px;

@@ -105,6 +105,9 @@ def test_refinement_preserves_scope_resets_more_and_asks_when_vague():
     ('시간은 20분 이내로 해주세요',20),('이십 분으로 바꿔줘',20),
     ('조리 시간은 삼십 분으로 해줘',30),('사십 분',40),('백이십 분 이내로 해줘',120),
     ('제한 시간은 이백사십 분으로 해줘',240),
+    ('조리시간을 1시간으로 늘려줘',60), ('시간을 5분으로 줄여줘',5),
+    ('조리 제한 시간을 한 시간 반으로 바꿔줘',90), ('1시간 10분 안에',70),
+    ('20분 말고 두 시간으로 해줘',120),
 ])
 def test_explicit_time_phrases_never_wait_for_the_model(monkeypatch,text,minutes):
     from app.services import recommendation_refinement as module
@@ -224,6 +227,8 @@ def test_explicit_ingredient_removal_still_preserves_other_conditions(monkeypatc
     '20분으로 하되 매운 메뉴는 빼줘','식이섬유 많은 메뉴는 싫어',
     '조리시간은 1.5분으로 해줘','조리시간은 1,5분으로 해줘','0분으로 해줘',
     '241분으로 해줘','1020분으로 해줘','삼삼분으로 해줘',
+    '1.5시간으로 해줘','4시간 1분으로 해줘','한 시간 이상으로 해줘',
+    '1시간으로 늘려줘 그리고 매운 메뉴는 빼줘',
     '브로콜리 안 먹고 싶어','브로콜리는 먹고 싶지 않아','브로콜리 말고 먹고 싶어',
     '그거 먹고 싶어','아무거나 먹고 싶어','브로콜리 먹고 싶어 하지만 두부는 빼줘',
     '브로콜리안 먹고 싶어','식이섬유도 높이고 싶지 않아',

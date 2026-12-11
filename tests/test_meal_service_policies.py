@@ -34,6 +34,60 @@ def test_reminder_listing_batches_member_and_meal_status_without_changing_write_
     assert service.ReminderStore.meal_status is not service.ListingStore.meal_status
 
 
+@pytest.mark.parametrize('member_times,expected_lunch', [(None, '12:30'), ('{"lunch":"13:00"}', '13:00')])
+def test_lg_reminder_times_use_household_settings_with_optional_member_overrides(member_times, expected_lunch):
+    from modules.meal_record.meal_reminders import resolve_meal_times
+
+    calls = []
+
+    def execute(sql, params):
+        calls.append((sql, params))
+        return SimpleNamespace(fetchone=lambda: {
+            'household_times': {'breakfast': {'enabled': False, 'time': None}, 'lunch': '12:30'},
+            'member_times': member_times,
+        })
+
+    repo = SimpleNamespace(account_id='test-household', db=SimpleNamespace(execute=execute))
+    store = service.ReminderStore(repo, draft_policy='hold')
+    times = resolve_meal_times(store.meal_times('test-household', 'test-member'))
+    assert times['breakfast'] is None
+    assert times['lunch'].strftime('%H:%M') == expected_lunch
+    assert times['dinner'].strftime('%H:%M') == '18:00'
+    assert calls[0][1] == ('test-household', 'test-member')
+    assert "a.settings->'household_setup'->'meal_times'" in calls[0][0]
+    assert "to_jsonb(m)->'reminder_settings'" in calls[0][0]
+
+
+def test_household_evaluation_reads_today_once_and_keeps_conditional_writes():
+    from app.services.private_deletion import digest
+
+    account, member = 'A-01001', 'M-02001'
+    now = datetime(2026, 12, 11, 19, tzinfo=KST)
+    day = str(now.date())
+    notified = MealKey(account, member, now.date(), 'breakfast')
+    rows = [dict(owner_id=member, meal_slot=slot, meal_status=status,
+                 household_times={}, member_times=None, dedupe_key=None, details=None, member_id=None,
+                 deletion_state={'slots': [digest([member, day, 'dinner'])]})
+            for slot, status in [('breakfast', 'confirmed'), ('lunch', 'draft'), ('dinner', None)]]
+    rows[0].update(member_id=member, dedupe_key=notified.dedupe_key, details={
+        'meal_date': day, 'meal_slot': 'breakfast', 'status': 'notified', 'attempt': 1, 'revision': 1,
+        'updated_at': now.isoformat(), 'next_due_at': None, 'last_action': None, 'resolution': None,
+    })
+    calls = []
+
+    def execute(sql, args):
+        calls.append((sql, args))
+        return rows if sql.startswith('SELECT') else SimpleNamespace(rowcount=1)
+
+    repo = SimpleNamespace(account_id=account, db=SimpleNamespace(execute=execute))
+    result = service.evaluate(repo, {'draft': 'hold'}, now=now)
+    assert [(decision.outcome, decision.reason) for decision in result.decisions] == [
+        ('close', 'recorded'), ('hold', 'draft_in_progress'), ('none', 'record_deleted'),
+    ]
+    assert len(calls) == 2 and calls[0][1][1:] == (day, day, account)
+    assert calls[1][1][-4:] == (account, member, notified.dedupe_key, 1)
+
+
 def test_rollout_requires_opt_in_and_defaults_match_user_decision(monkeypatch):
     for key in ('KINI_MEAL_REMINDERS_ENABLED','KINI_REMINDER_DRAFT_POLICY',
                 'KINI_REMINDER_AFTER_HOURS','KINI_REMINDER_PRESENTATION'):

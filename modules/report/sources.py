@@ -11,7 +11,7 @@ from datetime import date
 import json
 import os
 from typing import Callable
-import uuid
+from app.services.lg_kini_ids import entity_id
 
 DSN_ENV = 'KINI_PRIVATE_DATABASE_URL'
 _MEMBER_COLUMNS = ('id', 'name', 'age', 'profile', 'allergy_status', 'allergies', 'preferences', 'nutrition_targets')
@@ -22,11 +22,11 @@ class ReportSourceError(RuntimeError):
     """조회 실패. message는 그대로 사용자에게 보여 줄 한국어 문구다(접속 정보·SQL 원문 없음)."""
 
 
-def _uuid(value, name: str) -> str:
+def _identifier(value, name: str) -> str:
     try:
-        return str(uuid.UUID(str(value)))
-    except (ValueError, TypeError, AttributeError):
-        raise ValueError(f'{name}는 UUID 형식이어야 해요.') from None
+        return entity_id(value)
+    except ValueError:
+        raise ValueError(f'{name}의 ID 형식을 확인해 주세요.') from None
 
 
 def _error_message(error) -> str:
@@ -61,25 +61,26 @@ class KiniPrivateReportSource:
             'SELECT id::text, household_name FROM {schema}.accounts ORDER BY created_at, id', ())]
 
     def members(self, account_id, member_id=None) -> list[dict]:
-        params = [_uuid(account_id, '--account')]
+        params = [_identifier(account_id, '--account')]
         clause = ''
         if member_id:
-            clause, params = ' AND id=%s', [*params, _uuid(member_id, '--member')]
+            clause, params = ' AND id=%s', [*params, _identifier(member_id, '--member')]
         rows = self._query(f'SELECT id::text, name, age, profile, allergy_status, allergies, preferences, '
                            f'nutrition_targets FROM {{schema}}.members WHERE account_id=%s{clause} '
                            f'ORDER BY created_at, id', tuple(params))
         return [dict(zip(_MEMBER_COLUMNS, r)) for r in rows]
 
     def meals(self, account_id, start: date, end: date, member_ids) -> list[dict]:
-        ids = [_uuid(m, 'member_id') for m in member_ids]
+        ids = [_identifier(m, 'member_id') for m in member_ids]
         if not ids:
             return []
-        rows = self._query('''SELECT id::text, member_id::text, meal_date, meal_slot, status, items, feedback,
+        marks = ','.join('%s' for _ in ids)
+        rows = self._query(f'''SELECT id::text, member_id::text, meal_date, meal_slot, status, items, feedback,
                                      revision, updated_at
-                              FROM {schema}.meals
-                              WHERE account_id=%s AND meal_date BETWEEN %s AND %s AND member_id = ANY(%s::uuid[])
+                              FROM {{schema}}.meals
+                              WHERE account_id=%s AND meal_date BETWEEN %s AND %s AND member_id IN ({marks})
                               ORDER BY meal_date, meal_slot, updated_at''',
-                           (_uuid(account_id, '--account'), start, end, ids))
+                           (_identifier(account_id, '--account'), start, end, *ids))
         return [dict(zip(_MEAL_COLUMNS, r)) for r in rows]
 
 
@@ -125,7 +126,7 @@ class JsonReportSource:
             raise ReportSourceError(f'자료 파일을 읽지 못했어요({type(error).__name__}).') from None
 
     def _account(self, account_id) -> dict:
-        account = self._accounts.get(_uuid(account_id, '--account'))
+        account = self._accounts.get(_identifier(account_id, '--account'))
         if account is None:
             raise ReportSourceError('해당 가구 계정을 찾을 수 없어요.')
         return account
@@ -136,7 +137,7 @@ class JsonReportSource:
     def members(self, account_id, member_id=None) -> list[dict]:
         members = [dict(m, id=str(m['id'])) for m in self._account(account_id).get('members', [])]
         if member_id:
-            wanted = _uuid(member_id, '--member')
+            wanted = _identifier(member_id, '--member')
             members = [m for m in members if m['id'] == wanted]
         return members
 
