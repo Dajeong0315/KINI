@@ -614,3 +614,8 @@ sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
 상위 OPS-CUTOVER-1214. 2026-12-14 PR #236/main e5999e6을 Supabase와 B 서버에 적용했다. 실제 프로세스 compact_v2·ready200과 운영 HTTP42건·가구 권한4건을 확인했다. 세부 근거와 한계는 [109번](../docs/03_실행가이드/109_로컬_DB_운영전환.md#kpi-cutover-live-1214--실제-운영-반영과-화면-검수)을 따른다.
 
 systemd의 `EnvironmentFile` 값이 `Environment=`보다 우선하므로 단순 `Environment=KINI_PRIVATE_STORAGE_VERSION=compact_v2`만 추가하면 기존 파일의 compact_v1이 남을 수 있다. 실제로 이를 검출하고 쓰기를 중지한 상태에서 수정했다. `/etc/kini-b/compact-v2.env`에는 저장 모드 한 줄만 두고 마지막 drop-in `zz-compact-v2.conf`에 `EnvironmentFile=/etc/kini-b/compact-v2.env`를 추가한다. 기존 보호 runtime.env는 변경하지 않는다. daemon-reload·재시작 후 실제 MainPID의 환경을 프로세스 내부에서 확인하며 비밀값을 출력하지 않는다. 새 코드는 기존 v2 DB와 호환되는 릴리스끼리만 되돌린다. 새 기록이 생긴 뒤 초기 DB 복구본 전체를 복원하지 않는다.
+
+
+### OPS-CUTOVER-FINAL-1214 · 호환 릴리스 재배포
+
+상위 OPS-CUTOVER-LIVE-1214. PR #237의 main `5cbac1f` 후속 코드를 compact_v2 상태에서 재배포했다. 새 배포 아카이브의 지문, 이전 current 커밋, 실제 MainPID의 릴리스 경로, 유효 모드, ready 응답과 보호 설정 지문을 검사했다. DB는 변경하지 않았다. 이후 기록 문서만 병합한 main도 같은 방식으로 배포한다. 기능 검증 범위와 장치 한계는 [109번](../docs/03_실행가이드/109_로컬_DB_운영전환.md)·[69번](../docs/03_실행가이드/69_시연_및_검수.md), 실제 성능은 [111번 최종 결과](../docs/04_작업기록/111_로컬DB전환_성능검증_2026-12-14.md#kpi-cutover-perf-final-1214--실제-운영-재배포-후-결과)를 따른다. 실패 시 DB를 과거 값으로 덮어쓰지 않고 호환되는 v2 코드로 되돌린다.

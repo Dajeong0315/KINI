@@ -58,3 +58,10 @@ Current local accounts.settings contains household_meals only. Removed empty mem
 ## Current codebooks and member structure
 
 Canonical choices: app/config/codebooks/accounts.json and members.json; see their README for defaults, selection rules and migration boundaries. Latest local members has 15 columns, structured health conditions, one diet_goal, and taste preferences. Unknown health confirmation stays unknown; unsupported goals stay null with original inputs archived. Column tab reads the same codebooks via the read-only server. Run python tools/db-explorer/test_members_codebook_local.py (also test_accounts_local.py for accounts preservation). Earlier 12/13-column notes and old shared-settings examples above are historical.
+
+
+## 2026-12-14 최종 운영 조회본
+
+상위 KPI-CUTOVER-FINAL-1214. 현재 Desktop main의 포트 8880 기본 사본은 운영 서비스의 26개 관계만 담은 `output/db-explorer/snapshot.accounts-local.sqlite3`다. 계정 비밀번호는 마스킹했으며, 배포할 수 없는 조회용 사본으로 표시한다. 공개 카탈로그 14,255건·식사 310건·추천 98건, PK·FK, 조회 전용 동작과 원본 전환을 검사했다. `source_records`는 앱 조회 범위에 식품 FK 부모 146건을 보충한 것이고, `evidence`는 앱 조회 범위이므로 관리자 전체 원본이 아니다.
+
+`?source=original`의 `snapshot.sqlite3`는 이전 불변 원본이며 현재 운영값으로 해석하지 않는다. 원래 원본의 SHA256은 `2c38257992a0cf25ea5a4b8ebe5ab7e9d8bbda9fb618121a6ebf08d4e29af155`, 최종 마스킹본은 `de9101ee35ad60141ce22cac9b6a1c712758e4a0874c77405355364415181af5`다. 이전 apply 스크립트를 이 조회본에 재실행하지 않는다. 실제 운영 전환 근거는 [109번](../../docs/03_실행가이드/109_로컬_DB_운영전환.md)을 따른다.
