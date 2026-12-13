@@ -607,3 +607,10 @@ sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
 ## OPS-CUTOVER-1214 · 로컬 DB 정리본 통합
 
 상위 TBL-CUTOVER-1214·NFR-007. 대상 B 서버/LG_KINI, 관리 앱·DB 통합 담당, 작성 2026-12-14. [109번 전환 절차](../docs/03_실행가이드/109_로컬_DB_운영전환.md)의 최신 운영 사본 비교·격리 PostgreSQL·DDL/DML 리허설을 통과한 후보만 main으로 병합한다. 운영 쓰기를 중지하고 관리자 전용 복구본을 만든 뒤 구조·데이터·가드를 원자적으로 전환한다. 같은 main 릴리스에서 `KINI_PRIVATE_STORAGE_VERSION=compact_v2`를 적용하며 계정 인증·동의와 Vision 원장은 보존한다. 구조 변경 후 코드만 과거 버전으로 되돌리지 않는다. 운영 실행/Chrome/음성 결과는 아직 [확인 필요].
+
+
+### OPS-CUTOVER-LIVE-1214 · 적용 결과와 환경 우선순위
+
+상위 OPS-CUTOVER-1214. 2026-12-14 PR #236/main e5999e6을 Supabase와 B 서버에 적용했다. 실제 프로세스 compact_v2·ready200과 운영 HTTP42건·가구 권한4건을 확인했다. 세부 근거와 한계는 [109번](../docs/03_실행가이드/109_로컬_DB_운영전환.md#kpi-cutover-live-1214--실제-운영-반영과-화면-검수)을 따른다.
+
+systemd의 `EnvironmentFile` 값이 `Environment=`보다 우선하므로 단순 `Environment=KINI_PRIVATE_STORAGE_VERSION=compact_v2`만 추가하면 기존 파일의 compact_v1이 남을 수 있다. 실제로 이를 검출하고 쓰기를 중지한 상태에서 수정했다. `/etc/kini-b/compact-v2.env`에는 저장 모드 한 줄만 두고 마지막 drop-in `zz-compact-v2.conf`에 `EnvironmentFile=/etc/kini-b/compact-v2.env`를 추가한다. 기존 보호 runtime.env는 변경하지 않는다. daemon-reload·재시작 후 실제 MainPID의 환경을 프로세스 내부에서 확인하며 비밀값을 출력하지 않는다. 새 코드는 기존 v2 DB와 호환되는 릴리스끼리만 되돌린다. 새 기록이 생긴 뒤 초기 DB 복구본 전체를 복원하지 않는다.

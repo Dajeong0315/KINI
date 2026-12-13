@@ -3853,6 +3853,7 @@
       const selected=selectedMembers();
       estimate.hidden=!food;
       amounts.hidden=!selected.length;
+      if (selected.length && !food) amounts.open = true;
       rows.replaceChildren();
       for(const person of selected) {
         const line=node('div',undefined,'external-meal-amount');
@@ -3867,7 +3868,8 @@
             line.append(button('절반',()=>choose(Math.max(1,Math.round(suggested/2)))),button('기본',()=>choose(suggested)));
           }
         }
-        const servingInput=field(`${person.name} · 먹은 인분 (선택)`,{type:'number',min:0.01,max:100,step:0.01,value:servingCounts.get(person.id) ?? ''});
+        const servingInput=field(`${person.name} · 먹은 인분 (${food ? '선택' : '필수'})`,{type:'number',min:0.01,max:100,step:0.01,value:servingCounts.get(person.id) ?? ''});
+        servingInput.input.required = !food;
         servingInput.input.oninput=()=>{
           const value=servingInput.input.valueAsNumber;
           if(Number.isFinite(value)&&value>0&&value<=100) servingCounts.set(person.id,value);
@@ -3888,7 +3890,6 @@
       portions.clear();
       if(!preserveServings) servingCounts.clear();
       candidates.wrap.hidden = true;
-      amounts.open = false;
       status.textContent = "";
       find.disabled = !menu.input.value.trim();
       showAmounts();
