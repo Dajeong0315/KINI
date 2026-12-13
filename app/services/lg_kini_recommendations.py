@@ -101,7 +101,7 @@ def recommendation_recipes(repo, req, stock_ids, only_recipe_id):
         return repo.recipes(ids=ids if allowed is None else [value for value in ids if value in allowed],release=release)
     return repo.recipes(ids=allowed, term=req.get('desired_menu') or '', max_minutes=req.get('cook_time_limit_minutes'),
                         limit=MANRE_CANDIDATE_LIMIT, stock_ids=stock_ids,
-                        release=release)
+                        release=release,required_names=req.get('required_ingredients',()),cuisine=req.get('cuisine'))
 
 
 def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
@@ -230,6 +230,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         else:
             nutrition={k:(v/basis['amount'] if v is not None else None) for k,v in nutrition.items()}
         nutrition['fiber_g']=nutrition.get('fiber_g') if nutrition.get('fiber_g') is not None else fiber_from_ingredients(recipe,ingredients)
+        if req.get('cuisine') == 'western' and not any(word in recipe['name'] for word in ('파스타','스파게티','그라탱','리조또','피자','스테이크','샐러드','수프')):
+            reasons.append('요청한 음식 유형 확인 필요')
         required=missing_required(req.get('required_ingredients',[]),names)
         if required: reasons.append('필수 재료 확인 불가: '+', '.join(required))
         featured=featured_ingredient_evidence(recipe['name'],recipe.get('role_ingredients',recipe['ingredients']),req.get('featured_ingredients',[]))

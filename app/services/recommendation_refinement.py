@@ -35,6 +35,8 @@ class RefinementIntent(BaseModel):
     featured_ingredients: list[str] | None = Field(default=None, max_length=20)
     excluded_ingredients: list[str] | None = Field(default=None, max_length=20)
     nutrition_focus: list[FOCUS] | None = Field(default=None, max_length=4)
+    cuisine: Literal['western'] | None = None
+    desired_menu: Annotated[str, Field(min_length=1,max_length=100)] | None = None
     unhandled_clauses: list[Annotated[str, Field(min_length=1,max_length=160)]] = Field(default_factory=list,max_length=8)
 
 
@@ -48,7 +50,7 @@ QUESTIONS = {
 
 
 EDITABLE = ('cook_time_limit_minutes','purchase_allowed','required_ingredients',
-    'featured_ingredients','excluded_ingredients','nutrition_focus')
+    'featured_ingredients','excluded_ingredients','nutrition_focus','cuisine','desired_menu')
 
 DIALOGUE_POLICY = """Understand the latest Korean cooking recommendation utterance using original/current and previous user+assistant turns. Resolve typos, omitted subjects and pronouns. JSON only.
 action: change=edit conditions, confirm=accept ready proposal and recommend NOW, cancel=discard edits, hold=wait without execution, end=stop conversation, explain=answer about current conditions, clarify=missing detail.
@@ -59,6 +61,7 @@ Time edits: time_change=set/shorten/lengthen/original, time_minutes=stated amoun
 Normalize clear phonetic number misspellings in time requests; propose the understood number for review. No numeric expression at all means clarify/time.
 Food removal means remove from required/featured AND add to excluded. Merely no longer requiring a food is different from excluding it.
 Only changed fields, lists replace preserving unmentioned entries. Main food: required+featured. Resolve ingredient references to exact Korean names already in current conditions or dialogue; never translate them into English. Stock only/no shopping: purchase_allowed=false. Nutrition codes: higher_protein,higher_fiber,lower_sodium,lower_carbohydrate.
+Cuisine: western means an explicit 양식 request; preserve every safety/ingredient condition. Other cuisines or unsupported taste require clarification. desired_menu is an explicitly named dish, never infer one from illness or preferences.
 clarification: none,needs,ingredient,time,nutrition,unsupported. Allergies/profiles/participants cannot change. Do not infer nutrition targets from illness, age or body measurements. Unsupported taste/cuisine or other uneditable constraints require clarification; never silently drop a requested clause. List every unsupported or unresolved part in unhandled_clauses; use [] only when the entire utterance is understood. A mixed supported+unsupported request must preserve current conditions and clarify the unresolved clause rather than apply a partial edit. Interpret utterances, but do not perform requests outside these editable fields."""
 
 
@@ -198,6 +201,8 @@ def fast_intent(text, base):
     if re.fullmatch(r'(?:재료는)?(?:사지말고|구매하지말고)?(?:집에있는|보유한|있는)재료만(?:으로)?'
             r'(?:추천해줘요?|추천해주세요|해줘요?|해주세요)?',compact):
         return {'clarification':'none','purchase_allowed':False}
+    if re.fullmatch(r'(?:오늘은|이번에는|이번엔)?양식(?:위주로|으로|메뉴로)?(?:다시)?추천(?:해줘요?|해주세요)', compact):
+        return {'clarification':'none','cuisine':'western'}
     if compact in {'별로야','다별로야','메뉴가마음에안들어','메뉴가맘에안들어','마음에안들어','맘에안들어'}:
         return {'clarification':'needs'}
     if re.fullmatch(r'(?:식이섬유|단백질|나트륨|탄수화물)(?:을|를|은|는)?'

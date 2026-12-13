@@ -48,8 +48,8 @@ def test_end_summary_edit_save_and_meal_completion_are_separate(width, height):
               window.savedCapture=structuredClone(state.cookingDialogue.capture);saves++;
               state.cooking.cooking_review={estimation_label:'프로필 기준 추정 섭취량',
                 leftover_declared:savedCapture.leftover_declared,leftover_ratio:savedCapture.leftover_ratio,
-                portions:[{name:'첫째',servings:2/3,weight:1.23456,nutrition:{energy_kcal:null}}]};state.cookingDialogue=null;},
-            async finishCookingMeal(){meals++;state.cooking.status='completed';}, clearSession(){} };
+                portions:[{member_id:'one',name:'첫째',servings:2/3,weight:1.23456,nutrition:{energy_kcal:null}}]};state.cookingDialogue=null;},
+            async finishCookingMeal(portions){window.savedIntakes=structuredClone(portions);meals++;state.cooking.status='completed';}, clearSession(){} };
           window.createCookingVoice=config=>{
             window.changeCarrotByVoice=()=>config.transport({action:'utterance',signal:new AbortController().signal});
             return {async start(){
@@ -117,7 +117,10 @@ def test_end_summary_edit_save_and_meal_completion_are_separate(width, height):
         assert snapshot['changes'][0]['member_id']=='one'
         assert snapshot['changes'][0]['quantity'] is None and snapshot['changes'][0]['unit'] is None
         assert [row['ingredient_id'] for row in snapshot['changes']]==['salt','carrot']
+        if width!=1280:
+            page.get_by_role('spinbutton',name='첫째 실제 섭취량 (인분)').fill('0.5')
         page.get_by_role('button',name='식사 완료',exact=True).click()
         expect(page.get_by_text('식사 기록 완료',exact=True)).to_be_visible()
         assert page.evaluate('meals')==1
+        assert page.evaluate('savedIntakes')==[{'member_id':'one','servings':2/3 if width==1280 else .5}]
         browser.close()

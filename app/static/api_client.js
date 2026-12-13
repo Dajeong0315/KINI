@@ -444,6 +444,8 @@
         required_ingredients: [...(c.required_ingredients || [])],
         featured_ingredients: [...(c.featured_ingredients || [])],
         nutrition_focus: [...(c.nutrition_focus || [])],
+        ...(c.cuisine ? {cuisine:c.cuisine} : {}),
+        ...(c.desired_menu ? {desired_menu:c.desired_menu} : {}),
       };
     }
 
@@ -782,6 +784,7 @@
       const c = next.pending_conditions;
       const focus = {higher_protein:'단백질 늘리기',higher_fiber:'식이섬유 늘리기',lower_sodium:'나트륨 줄이기',lower_carbohydrate:'탄수화물 줄이기'};
       const details = [c.cook_time_limit_minutes ? `${c.cook_time_limit_minutes}분 이내` : '시간 제한 없음',
+        c.cuisine === 'western' ? '양식 위주' : '',
         c.purchase_allowed ? '부족한 재료 구매 허용' : '보유 재료 사용',
         c.required_ingredients?.length ? `${c.required_ingredients.join(', ')} 필수 포함` : '',
         c.featured_ingredients?.length ? `${c.featured_ingredients.join(', ')} 중심 요리` : '',
@@ -1276,7 +1279,7 @@
         throw error;
       } finally { saving = false; }
     }
-    async function finishCookingMeal() {
+    async function finishCookingMeal(portions) {
       const id = state.cooking?.id;
       if (!id || !state.cooking.cooking_review) throw new APIError('조리 요약을 먼저 저장해 주세요.');
       if (saving) throw new APIError('저장 결과를 기다려 주세요.', 409);
@@ -1294,7 +1297,8 @@
             return {status:'saved',record_ids:current.cooking_review.meal_record_ids};
           }
         }
-        cookingMealSubmission ||= {id, body:{request_id:eventKey(), confirmed:true,eaten_at:new Date().toISOString()}};
+        cookingMealSubmission ||= {id, body:{request_id:eventKey(), confirmed:true,eaten_at:new Date().toISOString(),
+          ...(portions ? {portions} : {})}};
         const result = await request(`/api/cooking-sessions/${id}/eat`, cookingMealSubmission.body, true);
         state.cooking.status = 'completed';
         state.cooking.meal_record_id = result.record_ids[0];

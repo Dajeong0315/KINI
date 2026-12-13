@@ -351,7 +351,7 @@ def save_review(repo, identifier, data):
 
 
 def eat_review(repo, identifier, data):
-    if set(data) != {'request_id', 'confirmed', 'eaten_at'} or data['confirmed'] is not True:
+    if set(data)-{'request_id','confirmed','eaten_at','portions'} or not {'request_id','confirmed','eaten_at'} <= set(data) or data['confirmed'] is not True:
         raise ValueError('식사 완료를 확인해 주세요.')
     key = uid(data['request_id'])
     at = datetime.fromisoformat(data['eaten_at'].replace('Z', '+00:00'))
@@ -377,6 +377,25 @@ def eat_review(repo, identifier, data):
             return {'status': 'saved', 'record_ids': [entity_id(r['id']) for r in rows], 'replayed': True}
         if draft['status'] != 'active':
             raise ValueError('진행 상태를 확인해 주세요.')
+        amounts=None
+        if 'portions' in data:
+            rows=data['portions']
+            if not isinstance(rows,list) or not rows or len(rows)>8:
+                raise ValueError('가족별 실제 섭취량을 확인해 주세요.')
+            amounts={}
+            for row in rows:
+                if not isinstance(row,dict) or set(row)!={'member_id','servings'}:
+                    raise ValueError('가족별 실제 섭취량을 확인해 주세요.')
+                mid=entity_id(row['member_id']); amount=number(row['servings'])
+                if mid in amounts or amount is None or not 0<=amount<=10:
+                    raise ValueError('가족별 실제 섭취량을 확인해 주세요.')
+                amounts[mid]=amount
+            if set(amounts)!={p['member_id'] for p in review['portions']}:
+                raise ValueError('함께 먹은 가족의 섭취량을 각각 확인해 주세요.')
+            for p in review['portions']:
+                allocated=p['servings']/(1-review['leftover_ratio']) if review['leftover_ratio']<1 else draft['planned_servings']*p['ratio']
+                if amounts[p['member_id']]>allocated or (amounts[p['member_id']]>0 and p['servings']<=0):
+                    raise ValueError('조리한 배분량 안에서 실제 섭취량을 확인해 주세요.')
         recommendation = repo.recommendation(draft['request_id'])
         slot = recommendation['conditions']['meal_type']
         if slot not in {'breakfast', 'lunch', 'dinner'}:
@@ -385,18 +404,21 @@ def eat_review(repo, identifier, data):
         for portion in review['portions']:
             mid = portion['member_id']
             repo.members([mid])
-            if portion['servings'] <= 0:
+            actual=amounts[mid] if amounts is not None else portion['servings']
+            if actual <= 0:
                 continue
             if repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
                                (repo.account_id, mid, day, slot)).fetchone():
                 raise ValueError('이미 기록한 끼니입니다. 기존 기록을 수정해 주세요.')
             source = portion.get('nutrition_source')
-            item = meal_snapshot(str(uuid5(UUID(key), mid)), draft['menu_name'], portion['servings'], 'servings',
-                                 portion['nutrition'], recipe_ref=draft['recipe_ref'],
+            scale=actual/portion['servings']
+            nutrition={k:v*scale if v is not None else None for k,v in portion['nutrition'].items()}
+            item = meal_snapshot(str(uuid5(UUID(key), mid)), draft['menu_name'], actual, 'servings',
+                                 nutrition, recipe_ref=draft['recipe_ref'],
                                  basis={'source': source or review['policy_version'], 'cooking_session_id': draft['id']})
             item.update(cooking_session_id=draft['id'], ingredients=[{
                             **line,'unit':'g','allocated_quantity':number(line.get('quantity_g')),
-                            'consumed_quantity':number(line.get('quantity_g'))*(1-review['leftover_ratio'])
+                            'consumed_quantity':number(line.get('quantity_g'))*(1-review['leftover_ratio'])*scale
                               if number(line.get('quantity_g')) is not None else None}
                             for line in portion['ingredients']],
                         estimate={'policy_version': review['policy_version'], 'weight': portion['weight'],

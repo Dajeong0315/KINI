@@ -12,6 +12,7 @@ class RecommendationRequest(BaseModel):
     cook_time_limit_minutes: Optional[int] = Field(default=None,gt=0)
     purchase_allowed: bool = False
     desired_menu: Optional[str] = None
+    cuisine: Literal['western'] | None = None
     excluded_ingredients: List[str] = Field(default_factory=list)
     required_ingredients: list[IngredientName] = Field(default_factory=list, max_length=20)
     featured_ingredients: list[IngredientName] = Field(default_factory=list, max_length=20)

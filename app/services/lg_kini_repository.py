@@ -264,7 +264,7 @@ class Repository:
         return {'release_id':str(row['release_id']), 'version':row['cache_version'], 'source':source}
 
     def recipes(self, *, ids=None, term='', max_minutes=None, limit=None, offset=0,
-                stock_ids=(), require_stock=False, release=None, summary=False):
+                stock_ids=(), require_stock=False, release=None, summary=False, required_names=(), cuisine=None):
         release = self.release() if release is None else release
         if not release or (ids is not None and not ids) or (require_stock and not stock_ids):
             return []
@@ -276,6 +276,17 @@ class Repository:
         if term:
             conditions.append("lower(name) LIKE lower(?) ESCAPE '!'")
             parameters.append(recipe_name_pattern(term))
+        # Retrieve matching ingredients before the bounded shortlist. Presence
+        # and safety are still checked with whole culinary identities afterwards.
+        for label in required_names:
+            conditions.append("ingredients::text LIKE ? ESCAPE '!'" if getattr(self.db,'is_postgres',False)
+                              else "ingredients LIKE ? ESCAPE '!'")
+            parameters.append(recipe_name_pattern(label))
+        if cuisine is not None:
+            if cuisine != 'western': raise ValueError('지원하는 음식 유형을 확인해 주세요.')
+            terms=('파스타','스파게티','그라탱','리조또','피자','스테이크','샐러드','수프')
+            conditions.append('('+' OR '.join('name LIKE ?' for _ in terms)+')')
+            parameters.extend('%'+word+'%' for word in terms)
         if max_minutes is not None:
             conditions.append('estimated_cook_time_minutes BETWEEN 1 AND ?')
             parameters.append(max_minutes)

@@ -343,6 +343,7 @@
   }
 
   function renderSavedReview(cooking, review, api) {
+    const intakes = [];
     const portions = card('가족별 추정 섭취량');
     portions.append(el('p', review.estimation_label + ' · ' + (review.leftover_declared
       ? '남긴 음식 ' + displayNumber.format(review.leftover_ratio * 100) + '%' : '전량 배분 가정'), 'cooking-review-muted'));
@@ -351,6 +352,13 @@
       const row = el('li');
       row.append(el('strong', portion.name), el('span',
         displayNumber.format(portion.servings) + '인분 · 평소 식사량 비율 ' + displayNumber.format(portion.weight)));
+      if (cooking.status !== 'completed') {
+        const allocated = review.leftover_ratio < 1 ? portion.servings / (1-review.leftover_ratio) : 0;
+        const input=numberField(portion.name+' 실제 섭취량 (인분)',portion.servings,allocated,'intake-'+portion.member_id);
+        input.min='0'; input.required=true;
+        row.append(field('실제 먹은 인분',input));
+        intakes.push({member_id:portion.member_id,input});
+      }
       if (Object.values(portion.nutrition).some(value => value == null))
         row.append(el('small', '일부 영양정보는 반영 대기예요.'));
       list.append(row);
@@ -363,7 +371,10 @@
     host.append(portions);
     if (cooking.status !== 'completed') {
       const actions = el('div', null, 'cooking-review-actions');
-      actions.append(button('식사 완료', () => act(async () => { stop(); await api.finishCookingMeal(); }), 'primary'),
+      actions.append(button('식사 완료', () => {
+        if(intakes.some(row=>!row.input.reportValidity())) return;
+        act(async () => { stop(); await api.finishCookingMeal(intakes.map(row=>({member_id:row.member_id,servings:row.input.valueAsNumber}))); });
+      }, 'primary'),
         button(voice ? '음성 입력 중지' : '음성으로 식사 완료 알리기', () => voice ? (stop(), draw()) : startVoice()));
       host.append(actions);
     }
