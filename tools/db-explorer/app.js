@@ -108,7 +108,7 @@ async function start(){
  try{
   catalog=await read('/api/catalog');const s=catalog.snapshot,stats=s.summary;
   if(s.project_ref!=='rgmtyjsmojsfqzdzawvu')throw Error('LG_KINI 스냅샷이 아닙니다.');
-  document.querySelector('.read-only').textContent=s.local_revision?'로컬 변경본 · Supabase 미적용':'Supabase 수집 원본 · 조회 전용';
+  document.querySelector('.read-only').textContent=s.viewer_non_deployable_masked_copy?'현재 운영 조회본 · 마스킹 · 출처 일부':s.local_revision?'로컬 변경본 · Supabase 미적용':'Supabase 수집 원본 · 조회 전용';
   $('switch-source').textContent=originalMode?'로컬 변경본 보기':'Supabase 수집 원본';
   const checked=new Intl.DateTimeFormat('ko-KR',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Seoul'}).format(new Date(s.checked_at));
   $('summary').innerHTML=`<span><strong>${number(stats.schemas)}</strong>스키마</span><span><strong>${number(stats.relations)}</strong>테이블·뷰</span><span><strong>${number(stats.columns)}</strong>컬럼</span><span><strong>${number(stats.rows)}</strong>테이블·뷰 행 합계</span><span class="time">${esc(checked)} KST 기준</span>`;
