@@ -1,0 +1,131 @@
+{
+  "id": "CODEBOOK-ACCOUNTS-01",
+  "version": 1,
+  "status": "local_review",
+  "parent_ids": [
+    "REQ-18"
+  ],
+  "table": "kini_private.accounts",
+  "fields": {
+    "settings.household_meals": {
+      "description": "가족 공통 식사 일정",
+      "type": "array",
+      "unique_by": "meal_type",
+      "required_meal_types": [
+        "breakfast",
+        "lunch",
+        "dinner"
+      ],
+      "default": [
+        {
+          "meal_type": "breakfast",
+          "enabled": true,
+          "meal_time": "08:00"
+        },
+        {
+          "meal_type": "lunch",
+          "enabled": true,
+          "meal_time": "12:00"
+        },
+        {
+          "meal_type": "dinner",
+          "enabled": true,
+          "meal_time": "18:00"
+        }
+      ]
+    },
+    "settings.household_meals[].meal_type": {
+      "description": "끼니",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "breakfast",
+          "label": "아침"
+        },
+        {
+          "code": "lunch",
+          "label": "점심"
+        },
+        {
+          "code": "dinner",
+          "label": "저녁"
+        }
+      ],
+      "required": true
+    },
+    "settings.household_meals[].enabled": {
+      "description": "해당 끼니를 평소에 먹는지 여부. 전역 알림 스위치와 다름.",
+      "selection": "single",
+      "default": true,
+      "options": [
+        {
+          "code": true,
+          "label": "먹어요"
+        },
+        {
+          "code": false,
+          "label": "안 먹어요"
+        }
+      ],
+      "required": true
+    },
+    "settings.household_meals[].meal_time": {
+      "description": "식사 기준 시각",
+      "type": "string",
+      "format": "HH:mm",
+      "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+      "timezone": "Asia/Seoul",
+      "required": true
+    },
+    "active": {
+      "description": "계정 활성 여부",
+      "selection": "single",
+      "default": true,
+      "options": [
+        {
+          "code": true,
+          "label": "활성"
+        },
+        {
+          "code": false,
+          "label": "비활성"
+        }
+      ]
+    }
+  },
+  "notification_policy": {
+    "grace_minutes": 60,
+    "runtime_implemented": false,
+    "require_all_absent": [
+      "cooking_started",
+      "cooking_completed",
+      "meal_recorded"
+    ],
+    "suppress_if": [
+      "eating_out",
+      "skipped",
+      "notifications_off"
+    ],
+    "actions": [
+      {
+        "code": "ate",
+        "label": "먹었어요"
+      },
+      {
+        "code": "ate_out",
+        "label": "외식했어요"
+      },
+      {
+        "code": "skip_today",
+        "label": "오늘은 안 먹어요"
+      },
+      {
+        "code": "record_later",
+        "label": "나중에 기록할게요"
+      }
+    ],
+    "adaptive_timing": "future_not_implemented",
+    "premeal_prompt": "optional_not_implemented"
+  }
+}
