@@ -36,8 +36,7 @@ def deletion_preview(repo,account):
     if set(data)-{'kind','target_id','member_id'}: raise ValueError()
     def run():
         with repo.db:
-            from .lg_kini_cooking import lock_account
-            lock_account(repo)
+            service.lock_deletion_account(repo,account)
             return jsonify(service.preview(repo,account,data['kind'],data['target_id'],data.get('member_id'),signer()))
     return guarded(run)
 
