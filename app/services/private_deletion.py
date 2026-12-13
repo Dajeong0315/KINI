@@ -14,6 +14,8 @@ from itsdangerous import BadSignature, SignatureExpired
 from .lg_kini_ids import entity_id
 from .lg_kini_repository import obj, uid
 from .lg_kini_cooking import lock_account
+from .cooking_storage import compact_storage, decode_row, update_ingredients, UNMEASURED
+from .private_ids import private_id
 
 STATE = 'private_deletion_v1'
 TABLES = ('members','meals','recommendations','cooking_sessions','inventory_items',
@@ -136,6 +138,7 @@ def require_capability(repo, kind):
             # Column grants are deliberately tested individually, not promoted.
             columns=(('participant_ids','conditions','candidates','selected_candidate_id','status','completed_at')
                      if table=='recommendations' else ('recommendation_id','ingredients','revision','status','completed_at','updated_at'))
+            if table == 'cooking_sessions' and compact_storage(): columns=(*columns,'review')
             for col in columns:
                 checks.append(('SELECT has_column_privilege(current_user,?,?,?) AS allowed',
                                ('kini_private.'+table,col,'UPDATE')))
@@ -272,12 +275,28 @@ def remove_personal_meal(repo,row,*,offer):
                                (repo.account_id,row['id'],row['member_id']))
         if result.rowcount!=1: raise DeletionError('deletion_permission_required',503)
         value=settings(repo);state=obj(value.get(STATE))
-        state['requests']=list(dict.fromkeys([*state.get('requests',[]),uid(row['id'])]))
+        state['requests']=list(dict.fromkeys([*state.get('requests',[]),private_id(row['id'])]))
         value[STATE]=state;save_settings(repo,value)
         remaining=repo.db.execute('SELECT 1 FROM kini_private.external_meal_members WHERE account_id=? AND meal_id=?',
                                   (repo.account_id,row['id'])).fetchone()
         if not remaining: erase(repo,'external_meals','account_id=? AND id=?',(repo.account_id,row['id']))
         return
+    external_requests=[]
+    if compact_storage() and exists(repo,'external_meal_members'):
+        links=repo.db.execute("SELECT meal_id FROM kini_private.external_meal_members WHERE account_id=? AND member_id=? AND intake->>'meal_record_id'=?",
+                              (repo.account_id,row['member_id'],row['id'])).fetchall()
+        for link in links:
+            audits=repo.db.execute("SELECT correlation_id FROM kini_private.operation_logs WHERE account_id=? AND event_name='external_meal_saved' AND details->>'record_id'=?",
+                                   (repo.account_id,link['meal_id'])).fetchall()
+            external_requests.extend(str(a['correlation_id']) for a in audits)
+            erase(repo,'external_meal_members',"account_id=? AND meal_id=? AND member_id=?",
+                  (repo.account_id,link['meal_id'],row['member_id']))
+            remaining=repo.db.execute('SELECT 1 FROM kini_private.external_meal_members WHERE account_id=? AND meal_id=?',
+                                      (repo.account_id,link['meal_id'])).fetchone()
+            if not remaining:
+                erase(repo,'external_meals','account_id=? AND id=?',(repo.account_id,link['meal_id']))
+                erase(repo,'operation_logs',"account_id=? AND event_name='external_meal_saved' AND details->>'record_id'=?",
+                      (repo.account_id,link['meal_id']))
     result=repo.db.execute('DELETE FROM kini_private.meals WHERE account_id=? AND id=?',
                            (repo.account_id,row['id']))
     if result.rowcount!=1: raise DeletionError('deletion_permission_required',503)
@@ -286,7 +305,7 @@ def remove_personal_meal(repo,row,*,offer):
     audits=repo.db.execute("SELECT details FROM kini_private.operation_logs WHERE account_id=? AND category='nutrition_recalc' AND details->>'record_id'=?",
                            (repo.account_id,entity_id(row['id']))).fetchall()
     earlier=[str(v) for a in audits if (v:=obj(a['details']).get('previous_request_key'))]
-    state['requests']=list(dict.fromkeys([*state.get('requests',[]),str(row['save_request_key']),*earlier]))
+    state['requests']=list(dict.fromkeys([*state.get('requests',[]),str(row['save_request_key']),*earlier,*external_requests]))
     state['slots']=list(dict.fromkeys([*state.get('slots',[]),digest([entity_id(row['member_id']),str(row['meal_date']),row['meal_slot']])]))
     ids=cooking_ids(row);state['cooking']=list(dict.fromkeys([*state.get('cooking',[]),*sorted(ids)]))
     if offer:
@@ -342,14 +361,14 @@ def remove_member_external(repo,identifier,rows):
     if not getattr(repo.db,'is_postgres',False):
         for row in rows: remove_personal_meal(repo,{'id':row['meal_id'],'member_id':identifier,'external':True},offer=False)
         return
-    ids=[uid(row['meal_id']) for row in rows]
-    removed=repo.db.execute('DELETE FROM kini_private.external_meal_members WHERE account_id=? AND member_id=? AND meal_id=ANY(?::uuid[])',
+    ids=[private_id(row['meal_id']) for row in rows]
+    removed=repo.db.execute('DELETE FROM kini_private.external_meal_members WHERE account_id=? AND member_id=? AND meal_id::text=ANY(?::text[])',
                             (repo.account_id,identifier,ids))
     if removed.rowcount!=len(ids): raise DeletionError('deletion_permission_required',503)
     value=settings(repo);state=obj(value.get(STATE))
     state['requests']=list(dict.fromkeys([*state.get('requests',[]),*ids]))
     value[STATE]=state;save_settings(repo,value)
-    erase(repo,'external_meals','''account_id=? AND id=ANY(?::uuid[]) AND NOT EXISTS
+    erase(repo,'external_meals','''account_id=? AND id::text=ANY(?::text[]) AND NOT EXISTS
         (SELECT 1 FROM kini_private.external_meal_members em WHERE em.account_id=kini_private.external_meals.account_id
          AND em.meal_id=kini_private.external_meals.id)''',(repo.account_id,ids))
 
@@ -372,27 +391,32 @@ def remove_member(repo,identifier):
         if exists(repo,'conversation_sessions'):
             erase(repo,'conversation_sessions','account_id=? AND source_recommendation_id=?',(repo.account_id,rec['id']))
         drafts=([d for d in snapshot['cooking'] if str(d['recommendation_id'])==str(rec['id'])] if snapshot is not None else
-                repo.db.execute('SELECT id,ingredients,status FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=?',
+                repo.db.execute('SELECT id,ingredients,status'+(',review' if compact_storage() else '')+' FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=?',
                                 (repo.account_id,rec['id'])).fetchall())
         for draft in drafts:
             # Detach from an invalidated recommendation; keep shared journal references.
-            lines=scrub_member(obj(draft['ingredients'],list),identifier)
+            lines=scrub_member(decode_row(draft)['ingredients'],identifier)
+            if compact_storage():
+                # Keep shared unknown material lines while dropping invalidated private plans/reviews.
+                unknown=[entry for line in lines for entry in obj(line.get(UNMEASURED),list)]
+                lines.extend(unknown)
             for line in lines:
                 for key in list(line):
                     if key.startswith('_'): line.pop(key)
-            updated=repo.db.execute('''UPDATE kini_private.cooking_sessions SET recommendation_id=NULL,ingredients=?::jsonb,
-                revision=revision+1,status=CASE WHEN status IN ('active','paused') THEN 'cancelled' ELSE status END,
-                completed_at=COALESCE(completed_at,CURRENT_TIMESTAMP),updated_at=CURRENT_TIMESTAMP
-                WHERE account_id=? AND id=?''',(json.dumps(lines),repo.account_id,draft['id']))
+            updated=update_ingredients(repo,draft['id'],lines,detached=True)
             if updated.rowcount!=1: raise DeletionError('deletion_permission_required',503)
         remaining=[str(p) for p in obj(rec['participant_ids'],list) if str(p)!=identifier]
         if remaining:
             old=obj(rec['conditions'])
-            conditions={k:v for k,v in old.items() if k in {
-                'household_id','meal_type','cook_time_limit_minutes','purchase_allowed',
-                'required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus'}}
+            if compact_storage():
+                from .recommendation_storage import conditions_for_storage
+                conditions=conditions_for_storage(old)
+            else:
+                conditions={k:v for k,v in old.items() if k in {
+                    'household_id','meal_type','cook_time_limit_minutes','purchase_allowed',
+                    'required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus'}}
+                conditions['participant_ids']=remaining
             # Per-family ranking results and explanations are no longer valid.
-            conditions['participant_ids']=remaining
             updated=repo.db.execute('''UPDATE kini_private.recommendations SET participant_ids=?::jsonb,conditions=?::jsonb,
                 candidates='[]'::jsonb,selected_candidate_id=NULL,status='failed',completed_at=CURRENT_TIMESTAMP
                 WHERE account_id=? AND id=?''',(json.dumps(remaining),json.dumps(conditions),repo.account_id,rec['id']))

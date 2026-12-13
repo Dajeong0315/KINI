@@ -602,3 +602,8 @@ sudo python3 /etc/kini-network/tailscale-nat-bypass.py rollback
 
 
 **OPS-SPEED108-COMPLETE · 2026-12-13:** PR234/main ec374e1 운영 코드 배포 완료. 기존 파스타 기능 보존, Linux213·소스2820·후보27·전환30·보호 파일/실효 환경 불변·active/NRestarts0 확인. 후보 후 다른 main7e044bb 배포를 감지해 첫 전환을 중단하고, 새 운영본과 런타임을 대조한 뒤 r2의 복구 기준을 main7e044bb으로 갱신했다. 복구 위치는 `/var/backups/kini-b/main-20261213-ec374e1-r2/rollback.py`이며 코드만 되돌린다. 실제 합성 신규 데이터 CRUD 전후 각3회 결과·시간·한계와 비식별 원자료는 [108번 완료 기록](../docs/04_작업기록/108_저장_수정_삭제_성능개선_2026-12-12.md#ops-speed108-complete--main운영-반영--2026-12-13)에 보존한다. 운영 DB/권한/요금제 변경은 없다.
+
+
+## OPS-CUTOVER-1214 · 로컬 DB 정리본 통합
+
+상위 TBL-CUTOVER-1214·NFR-007. 대상 B 서버/LG_KINI, 관리 앱·DB 통합 담당, 작성 2026-12-14. [109번 전환 절차](../docs/03_실행가이드/109_로컬_DB_운영전환.md)의 최신 운영 사본 비교·격리 PostgreSQL·DDL/DML 리허설을 통과한 후보만 main으로 병합한다. 운영 쓰기를 중지하고 관리자 전용 복구본을 만든 뒤 구조·데이터·가드를 원자적으로 전환한다. 같은 main 릴리스에서 `KINI_PRIVATE_STORAGE_VERSION=compact_v2`를 적용하며 계정 인증·동의와 Vision 원장은 보존한다. 구조 변경 후 코드만 과거 버전으로 되돌리지 않는다. 운영 실행/Chrome/음성 결과는 아직 [확인 필요].

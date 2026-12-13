@@ -24,6 +24,7 @@ from .lg_kini_ids import entity_id
 from .lg_kini_repository import Repository, EntityID, uid, obj, number, recipe_source, CONTRACT, MANRE_CANDIDATE_LIMIT
 from .lg_kini_repository import profile as stored_profile
 from .recommendation_models import RecommendationRequest, FamilyMealRequest, DiscoveryRequest, DiscoveryPreviewRequest
+from .recommendation_conditions import compact_conditions
 from .recommendation_repository import open_db
 from .meal_reporting import kst_today
 from .local_identity import AuthenticationError
@@ -46,7 +47,8 @@ def meal_service_no_cache(response):
 
 
 COOKIE='kini_household_session'
-UUIDString=Annotated[str,BeforeValidator(uid)]
+from .private_ids import uuid_id
+UUIDString=Annotated[str,BeforeValidator(uuid_id)]
 OpaqueId=Annotated[str,Field(pattern=r'^[A-Za-z0-9_:.-]{1,160}$')]
 from .cooking_dialogue import DraftQuantity,DialogueState,DialogueRequest
 from .substitutions import Pair
@@ -75,6 +77,12 @@ class CookingDialogueInput(DialogueRequest):
 
 class Conditions(RecommendationRequest):
     model_config=ConfigDict(extra='forbid')
+
+    @model_validator(mode='before')
+    @classmethod
+    def normalize_compact_conditions(cls, value):
+        return compact_conditions(value)
+
     household_id: EntityID
     participant_ids: list[EntityID]=Field(min_length=1,max_length=8)
     excluded_catalog_recipe_ids: list[str]=Field(default_factory=list,max_length=200)
@@ -196,6 +204,12 @@ def scoped(fn):
                 data=request.get_json(silent=True) if request.is_json else {}
                 hid=(data or {}).get('household_id',request.args.get('household_id')) if isinstance(data or {},dict) else None
                 if hid is not None and entity_id(hid)!=repo.account_id: raise PermissionError('다른 가구에 접근할 수 없습니다.')
+                if kwargs.get('session_id') is not None and request.path.startswith('/api/cooking-sessions/'):
+                    from .historical_references import archived_cooking, permits_replay
+                    archived = archived_cooking(repo, kwargs['session_id'])
+                    if archived and request.method != 'GET' and not permits_replay(archived, fn.__name__, data):
+                        return jsonify(error='현재 제공하지 않는 레시피의 과거 조리 기록입니다. 새 추천으로 시작해 주세요.',
+                                       code='historical_recipe_unavailable', requires_new_recommendation=True),409
                 return fn(repo,account,*args,**kwargs)
         except AuthenticationError:
             return jsonify(error='다시 로그인해 주세요.'),401
@@ -392,14 +406,14 @@ def household_settings_update(repo, account, household_id):
         if row is None:
             raise PermissionError()
         settings = obj(row['settings'])
-        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'}:
             settings.pop('household_setup',None)
             settings['household_meals']=[{'meal_type':key,'enabled':setup['meal_times'][key]['enabled'],
                                          'meal_time':setup['meal_times'][key]['time']}
                                         for key in ('breakfast','lunch','dinner')]
         else:
             settings['household_setup'] = setup
-        compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1'
+        compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'}
         repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP'+
                         (',household_name=?' if compact else '')+' WHERE id=?',
                         (json.dumps(settings, ensure_ascii=False), *((setup['name'],) if compact else ()), repo.account_id))
@@ -456,7 +470,7 @@ def publish_recommendation(repo,conditions, *, request_key=None, result_limit=No
     return repo.save_recommendation(conditions,result,request_key=request_key)
 
 
-@api.get('/api/recommendations/<uuid:request_id>')
+@api.get('/api/recommendations/<request_id>')
 @scoped
 def recommendation_get(repo,account,request_id):
     row=repo.recommendation(request_id)
@@ -840,7 +854,7 @@ def profile_save(repo,account,household_id,member_id=None):
         (repo.account_id,identifier)).fetchone() if identifier is not None else None
     if member_id and not old: raise PermissionError()
     profile=obj(old['profile']) if old else {}; preferences=obj(old['preferences']) if old else {}
-    if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1' and 'food' not in preferences:
+    if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'} and 'food' not in preferences:
         preferences['food']=[{'kind':kind,'value':value} for kind,key in (('like','likes'),('dislike','dislikes'))
                              for value in obj(preferences.get('food_preferences')).get(key,[])]
     if usual is not ...:
@@ -874,7 +888,7 @@ def profile_save(repo,account,household_id,member_id=None):
         if any(not valid_number(v) or v>1000000 for v in targets.values()): raise ValueError()
         nutrition={k:(nutrition[k] if isinstance(nutrition.get(k),dict) and nutrition[k].get('amount')==v else
             {'amount':float(v),'source_type':'configured'}) for k,v in targets.items()}
-    compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1'
+    compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'}
     diet_goal = dict(old).get('diet_goal') if old else None
     if compact:
         if goals is not None:
@@ -967,7 +981,7 @@ def meal_save(repo,account):
                 number(line.get('quantity_g'))*scale
                 if number(line.get('quantity_g')) is not None and scale is not None else None}
                 for line in recipe['ingredients']]
-            if os.getenv('KINI_PRIVATE_STORAGE_VERSION')=='compact_v1':
+            if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'}:
                 snapshot['quantity']=servings
         clean.append(snapshot)
     items=clean
@@ -1106,7 +1120,7 @@ def cooking_create(repo,account):
         return jsonify(error=str(error), code='cooking_weight_confirmation_required'),400
 
 
-@api.post('/api/recommendations/<uuid:request_id>/pre-cooking-substitutions')
+@api.post('/api/recommendations/<request_id>/pre-cooking-substitutions')
 @scoped
 def pre_cooking_candidates(repo, account, request_id):
     from .pre_cooking_substitutions import candidates
@@ -1120,7 +1134,7 @@ def pre_cooking_candidates(repo, account, request_id):
         search=current_app.config.get('B_PUBLIC_FOOD_SEARCH'), preparation_token=data.get('preparation_token'),food_choices=data.get('food_choices')))
 
 
-@api.post('/api/recommendations/<uuid:request_id>/pre-cooking-substitutions/preview')
+@api.post('/api/recommendations/<request_id>/pre-cooking-substitutions/preview')
 @scoped
 def pre_cooking_preview(repo, account, request_id):
     from .pre_cooking_substitutions import preview
@@ -1132,7 +1146,7 @@ def pre_cooking_preview(repo, account, request_id):
         preparation_token=data.get('preparation_token'), alternative_preparation_token=data.get('alternative_preparation_token'), dependencies=meal_planning_dependencies,food_choices=data.get('food_choices'),stage=data.get('stage','generate')))
 
 
-@api.post('/api/recommendations/<uuid:request_id>/preparation')
+@api.post('/api/recommendations/<request_id>/preparation')
 @scoped
 def pre_cooking_preparation(repo, account, request_id):
     from .pre_cooking_preparation import endpoint
@@ -1148,7 +1162,11 @@ def pre_cooking_preparation(repo, account, request_id):
 @scoped
 def cooking_get(repo,account,session_id):
     from .lg_kini_cooking import session
-    return cooking_response(session(repo,session_id))
+    result=session(repo,session_id)
+    from .historical_references import archived_cooking
+    if archived_cooking(repo,session_id):
+        result.update(catalog_reference_status='archived_unavailable', requires_new_recommendation=True)
+    return cooking_response(result)
 
 
 @api.post('/api/cooking-sessions/<uuid:session_id>/ingredients')
@@ -1353,9 +1371,8 @@ def apply_substitution(repo,account,session_id):
         if data['snapshot']!=result['snapshot']: return jsonify(error='조리안 또는 대체 조건이 바뀌었습니다. 다시 조회해 주세요.'),409
         choice=next((c for c in result['candidates'] if c['ingredient_id']==data['target_ingredient_id']),None)
         if choice is None: raise ValueError('검토된 대체안이 아닙니다.')
-        repo.db.execute('''UPDATE kini_private.cooking_sessions SET ingredients=?::jsonb,revision=revision+1,
-            updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',
-            (json.dumps(choice['_ingredients']),repo.account_id,uid(session_id)))
+        from .cooking_storage import update_ingredients
+        update_ingredients(repo, uid(session_id), choice['_ingredients'])
     return cooking_response(session(repo,session_id))
 
 

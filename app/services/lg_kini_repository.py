@@ -3,6 +3,7 @@
 Account, member and meal IDs are opaque text. Other private resources such as
 inventory lots and cooking sessions use UUIDs. Private reads are account scoped.
 """
+from .recipe_cuisine import cuisine_terms
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 import json
@@ -10,7 +11,7 @@ import math
 import os
 from typing import Annotated
 from uuid import UUID, uuid4
-from .private_ids import private_id
+from .private_ids import private_id, new_private_id, recommendation_id, uuid_id
 
 from pydantic import BeforeValidator
 
@@ -283,8 +284,7 @@ class Repository:
                               else "ingredients LIKE ? ESCAPE '!'")
             parameters.append(recipe_name_pattern(label))
         if cuisine is not None:
-            if cuisine != 'western': raise ValueError('지원하는 음식 유형을 확인해 주세요.')
-            terms=('파스타','스파게티','그라탱','리조또','피자','스테이크','샐러드','수프')
+            terms=cuisine_terms(cuisine)
             conditions.append('('+' OR '.join('name LIKE ?' for _ in terms)+')')
             parameters.extend('%'+word+'%' for word in terms)
         if max_minutes is not None:
@@ -457,12 +457,19 @@ class Repository:
 
     def recommendation(self, request_id):
         row = self.db.execute('SELECT * FROM kini_private.recommendations WHERE account_id=? AND id=?',
-            (self.account_id,uid(request_id))).fetchone()
+            (self.account_id,recommendation_id(request_id))).fetchone()
         if not row: raise PermissionError('추천에 접근할 수 없습니다.')
         result = dict(row)
         for key,kind in (('conditions',dict),('candidates',list),('participant_ids',list)):
             result[key] = obj(result[key],kind)
-        result['id'] = uid(result['id'])
+        result['id'] = recommendation_id(result['id'])
+        from .recommendation_storage import conditions_for_runtime, hydrate_candidates, read_outcome
+        if 'menu' in result['conditions']:
+            result['warnings'] = obj(result.get('warnings'),list)
+            result['conditions'] = conditions_for_runtime(result['conditions'], self.account_id, result['participant_ids'])
+            result['candidates'] = hydrate_candidates(self, result['candidates'], result['warnings'], result['conditions'])
+            result['conditions']['_outcome'] = read_outcome(self, result)
+            return result
         minimal=[c for c in result['candidates'] if set(obj(c.get('recipe_ref')))=={'id'}]
         if minimal:
             from .lg_kini_recommendations import reference
@@ -471,32 +478,56 @@ class Repository:
                 row=current.get(candidate['recipe_ref']['id'])
                 if not row:continue
                 ref=reference(row)
-                candidate.update(recipe_ref=ref,source=ref,catalog_release_id=row['release_id'],
-                                 ingredients=row['ingredients'],steps=row['steps'],
-                                 nutrition_per_serving=row['nutrition'])
+                candidate.update(recipe_ref=ref,source=ref,catalog_release_id=row['release_id'])
+                for key,value in (('ingredients',row['ingredients']),('steps',row['steps']),('nutrition_per_serving',row['nutrition'])):
+                    if key not in candidate: candidate[key]=value
         return result
 
     def save_recommendation(self, conditions, result, *, request_key=None):
-        """Called only by an explicit HTTP write, never during schema inspection."""
-        identifier = str(uuid4())
+        """An explicit scoped write; compact_v2 never puts execution logs in conditions."""
+        from .recommendation_storage import enabled, conditions_for_storage, candidates_for_storage, OUTCOME_KEYS
+        compact = enabled()
+        identifier = None if compact else str(uuid4())
         recommended=result.get('recommendations',[])
         candidates = [{**c,'id':c.get('id') or str(uuid4()),'rank':rank}
             for rank,c in enumerate([*recommended,*result.get('allergy_review_candidates',[])],1)]
-        conditions = {**conditions, '_outcome':{k:result[k] for k in
-            ('status','rules_version','ranking_source','warnings','ai_status','message','requires_confirmation','ai_error_code','processing_stage') if k in result}}
+        runtime_conditions = conditions
+        warnings=list(result.get('warnings', []))
+        if compact:
+            candidates_stored,warnings = candidates_for_storage(candidates,warnings)
+            conditions = conditions_for_storage(conditions,self.ingredients(include_images=False))
+            status = {'recommendations_available':'completed', 'no_safe_recommendation':'no_safe_recommendation',
+                      'api_error':'api_error'}.get(result.get('status'),'failed')
+            if result.get('ai_error_code')=='provider_timeout': status='provider_timeout'
+        else:
+            candidates_stored = candidates
+            conditions = {**conditions, '_outcome':{k:result[k] for k in OUTCOME_KEYS if k in result}}
+            status = 'completed' if result.get('status') in {'recommendations_available','no_safe_recommendation'} and candidates else 'failed'
         with self.db:
             from .private_deletion import assert_not_deleted
             self.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(self.account_id,)).fetchone()
             assert_not_deleted(self)
-            self.members(conditions['participant_ids'])
-            self.db.execute('''INSERT INTO kini_private.recommendations
-                (id,account_id,request_key,participant_ids,conditions,candidates,status,completed_at)
-                VALUES (?,?,?,?::jsonb,?::jsonb,?::jsonb,?,CURRENT_TIMESTAMP)''',
-                (identifier,self.account_id,uid(request_key) if request_key else str(uuid4()),json.dumps(conditions['participant_ids']),
-                 json.dumps(conditions,ensure_ascii=False),json.dumps(candidates,ensure_ascii=False),
-                 'completed' if result.get('status') in {'recommendations_available','no_safe_recommendation'} and candidates else 'failed'))
+            self.members(runtime_conditions['participant_ids'])
+            if compact: identifier = new_private_id(self.db,'RC')
+            columns = ',warnings' if compact else ''
+            marks = ',?::jsonb' if compact else ''
+            values = (identifier,self.account_id,uuid_id(request_key) if request_key else str(uuid4()),
+                      json.dumps(runtime_conditions['participant_ids']),json.dumps(conditions,ensure_ascii=False),
+                      json.dumps(candidates_stored,ensure_ascii=False),status)
+            self.db.execute('INSERT INTO kini_private.recommendations '
+                '(id,account_id,request_key,participant_ids,conditions,candidates,status,completed_at'+columns+') '
+                'VALUES (?,?,?,?::jsonb,?::jsonb,?::jsonb,?,CURRENT_TIMESTAMP'+marks+')',
+                (*values,*((json.dumps(warnings,ensure_ascii=False),) if compact else ())))
+            if compact:
+                details = {'recommendation_id':identifier,**{k:result[k] for k in OUTCOME_KEYS if k in result and k!='warnings'}}
+                self.db.execute("""INSERT INTO kini_private.operation_logs
+                    (id,account_id,category,event_name,dedupe_key,status,details)
+                    VALUES (?,?,'ai','recommendation_execution',?,?,?::jsonb)""",
+                    (str(uuid4()),self.account_id,'recommendation_execution:'+identifier,
+                     'success' if status in {'completed','no_safe_recommendation'} else 'failed',json.dumps(details,ensure_ascii=False)))
         return {**result,'request_id':identifier,'recommendations':candidates[:len(recommended)],
-            'allergy_review_candidates':candidates[len(recommended):]}
+                'allergy_review_candidates':candidates[len(recommended):]}
+
 
 
 def weekly_memory(repo, people, *, today=None):
