@@ -11,6 +11,25 @@ from urllib.parse import parse_qs,urlsplit
 HERE=Path(__file__).resolve().parent
 OUT=HERE.parents[1]/'output/db-explorer'
 
+def catalog_snapshot(snapshot, tables):
+    """Adapt collection metadata for the viewer without rewriting either DB."""
+    result = dict(snapshot)
+    schema_names = sorted({table['schema'] for table in tables})
+    if not result.get('schemas'):
+        result['schemas'] = [{'name': name} for name in schema_names]
+    if result.get('summary') is None:
+        result['summary'] = {
+            'schemas': len(schema_names), 'relations': len(tables),
+            'columns': sum(table['columns'] for table in tables),
+            'rows': sum(table['count'] for table in tables),
+        }
+    if isinstance(result.get('notes'), str):
+        result['notes'] = [result['notes']]
+    elif result.get('notes') is None:
+        result['notes'] = []
+    return result
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self,content,kind,status=200):
         if isinstance(content,(dict,list)):
@@ -49,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
                     tables=[]
                     for row in db.execute('SELECT * FROM relations ORDER BY schema_name,table_name'):
                         m=json.loads(row['metadata']);tables.append({'id':row['id'],'schema':row['schema_name'],'name':row['table_name'],'count':row['row_count'],'status':row['status'],'masked':bool(row['masked']),'kind':m['kind'],'columns':len(m['columns'] or []),'comment':m['comment']})
-                    return self.send({'snapshot':snapshot,'tables':tables},'')
+                    return self.send({'snapshot':catalog_snapshot(snapshot, tables),'tables':tables},'')
                 if parsed.path=='/api/table':
                     rid=int(params.get('id',['0'])[0]);page=int(params.get('page',['1'])[0]);size=int(params.get('size',['25'])[0]);query=params.get('q',[''])[0]
                     if rid<=0 or page<=0 or size not in {25,50,100} or len(query)>500:raise ValueError()

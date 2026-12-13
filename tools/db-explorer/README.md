@@ -65,3 +65,10 @@ Canonical choices: app/config/codebooks/accounts.json and members.json; see thei
 상위 KPI-CUTOVER-FINAL-1214. 현재 Desktop main의 포트 8880 기본 사본은 운영 서비스의 26개 관계만 담은 `output/db-explorer/snapshot.accounts-local.sqlite3`다. 계정 비밀번호는 마스킹했으며, 배포할 수 없는 조회용 사본으로 표시한다. 공개 카탈로그 14,255건·식사 310건·추천 98건, PK·FK, 조회 전용 동작과 원본 전환을 검사했다. `source_records`는 앱 조회 범위에 식품 FK 부모 146건을 보충한 것이고, `evidence`는 앱 조회 범위이므로 관리자 전체 원본이 아니다.
 
 `?source=original`의 `snapshot.sqlite3`는 이전 불변 원본이며 현재 운영값으로 해석하지 않는다. 원래 원본의 SHA256은 `2c38257992a0cf25ea5a4b8ebe5ab7e9d8bbda9fb618121a6ebf08d4e29af155`, 최종 마스킹본은 `de9101ee35ad60141ce22cac9b6a1c712758e4a0874c77405355364415181af5`다. 이전 apply 스크립트를 이 조회본에 재실행하지 않는다. 실제 운영 전환 근거는 [109번](../../docs/03_실행가이드/109_로컬_DB_운영전환.md)을 따른다.
+
+
+### 조회 응답 메타데이터 호환
+
+상위 FIX-VIEWER-METADATA-1214. `/api/catalog`는 요약이 없는 최종 사본의 스키마·관계·컬럼·행 합계를 현재 관계 목록에서 계산하고, 빈 스키마 목록과 문자열 `notes`를 화면이 읽는 형식으로 반환한다. 기존 원본의 `summary`·스키마 목록·설명 배열은 보존한다. 응답만 변환하며 SQLite 파일을 다시 쓰지 않는다. 최종 사본의 배너는 '현재 운영 조회본 · 마스킹 · 출처 일부'이며 `local_revision`을 추가하지 않는다.
+
+회귀 검증은 `python -m pytest -q tests/test_db_explorer_metadata_contract.py`로 실행한다. 합성 DB를 사용하는 HTTP 검사와 실제 Chrome 렌더러 검사를 포함하며, 운영 DB나 실제 조회 사본을 수정하지 않는다. 실제 조회기를 재시작한 뒤 요약·스키마·설명·테이블을 열어 확인한다. JSON API 성공만으로 화면 검수를 완료했다고 판정하지 않는다.
