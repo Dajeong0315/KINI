@@ -1634,3 +1634,51 @@ test('a rejected deletion preserves existing records and account deletion clears
   assert.equal(api.state.session,null);assert.equal(api.state.household.members.length,0);
   assert.equal(api.state.household.id,null);
 });
+
+
+test("compact menu and ingredient rules reach validation without invented defaults", async () => {
+  const {api,calls}=await signedInClient(() => response(success));
+  await api.recommend({menu:{name:null,cuisine:'japanese'},ingredient_rules:[
+    {ingredient_id:null,name:'콩',role:'main',priority:null}]});
+  const request=calls.find(call=>call.path==='/api/recommendations').body;
+  assert.equal(request.menu.cuisine,'japanese');
+  assert.equal(request.purchase_allowed,false);
+  assert.equal(request.ingredient_rules[0].role,'main');
+  assert.equal('required_ingredients' in request,false);
+  assert.equal('featured_ingredients' in request,false);
+  assert.equal('excluded_ingredients' in request,false);
+});
+
+for (const [cuisine,label] of [['western','양식'],['chinese','중식'],['japanese','일식']]) {
+  test(`cuisine ${cuisine} is preserved in requests and spoken confirmation`, async () => {
+    const draft={meal_type:'dinner',cuisine,purchase_allowed:false};
+    const {api,calls}=await signedInClient(path => {
+      if (path.startsWith('/api/recommendations/transcribe?')) return response({source_request_id:1,transcript:`${label}으로 추천해줘`});
+      if (path==='/api/recommendations/speech') return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+      if (path==='/api/recommendations/refine') return response({source_request_id:1,status:'conditions_proposed',conditions:draft,changed_fields:['cuisine']});
+      return response({...success,request_id:1});
+    });
+    await api.recommend(draft);
+    assert.equal(calls.find(call=>call.path==='/api/recommendations').body.cuisine,cuisine);
+    const result=await api.recommendByVoice(undefined,draft,{recording:new Blob(['synthetic audio'],{type:'audio/webm'}),signal:new AbortController().signal});
+    assert.match(result.answer,new RegExp(label));
+    assert.equal(calls.filter(call=>call.path==='/api/recommendations').length,1);
+  });
+}
+
+
+test('compact RC identities can enter the voice flow without widening session identifiers', async () => {
+  const {api}=client(path => identity(path) || response({...success,request_id:'RC000001'}),
+    {KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  await api.selectMembers([3]);
+  await api.recommend({});
+  let received;
+  const result=await api.recommendByVoice(async context=>{
+    received=context.requestId;
+    return {answer:'변경안을 먼저 확인해 주세요.',state:{},audio:{listen:true}};
+  },{}, {recording:new Blob(['synthetic audio']),signal:new AbortController().signal});
+  assert.equal(received,'RC000001');
+  assert.equal(result.audio.listen,true);
+  assert.equal(api.state.result.request_id,'RC000001');
+});

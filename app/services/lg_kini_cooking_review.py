@@ -4,6 +4,7 @@ Uses the existing extensible ingredients JSON, leaving recipe_ref byte-for-byte
 compatible with the recommendation FK trigger. No schema/permission changes.
 """
 from .meal_storage import items_json
+from .cooking_storage import compact_storage, decode_row, update_ingredients
 from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime
@@ -74,7 +75,7 @@ def preload_legacy_estimates(repo, rows):
     for offset in range(0, len(ids), 200):
         batch = ids[offset:offset + 200]
         placeholders = ','.join('?' for _ in batch)
-        found = repo.db.execute(f'''SELECT c.id,c.recipe_ref,c.ingredients,c.planned_servings,r.candidates
+        found = repo.db.execute(f'''SELECT c.id,c.recipe_ref,c.ingredients,c.planned_servings{',c.review' if compact_storage() else ''},r.candidates
             FROM kini_private.cooking_sessions c JOIN kini_private.recommendations r
               ON r.id=c.recommendation_id AND r.account_id=c.account_id
             WHERE c.account_id=? AND c.id IN ({placeholders}) AND c.status='completed' ''',
@@ -96,7 +97,7 @@ def legacy_recipe_estimate(repo, item):
         return item
     session_id = uid(item['cooking_session_id'])
     cached = getattr(repo, '_legacy_estimate_rows', {})
-    row = cached[session_id] if session_id in cached else repo.db.execute('''SELECT c.recipe_ref,c.ingredients,c.planned_servings,r.candidates
+    row = cached[session_id] if session_id in cached else repo.db.execute(f'''SELECT c.recipe_ref,c.ingredients,c.planned_servings{',c.review' if compact_storage() else ''},r.candidates
         FROM kini_private.cooking_sessions c JOIN kini_private.recommendations r
           ON r.id=c.recommendation_id AND r.account_id=c.account_id
         WHERE c.account_id=? AND c.id=? AND c.status='completed' ''',
@@ -104,7 +105,7 @@ def legacy_recipe_estimate(repo, item):
     if not row or obj(row['recipe_ref']) != item.get('recipe_ref'):
         return item
     from .pre_cooking_substitutions import stored_plan
-    draft = {'ingredients': obj(row['ingredients'], list)}
+    draft = decode_row(row)
     if stored_plan(draft):
         return item
     review = stored_review(draft)
@@ -345,8 +346,7 @@ def save_review(repo, identifier, data):
         if not lines:
             raise ValueError('조리 재료가 없습니다.')
         lines[0][KEY] = review
-        repo.db.execute('''UPDATE kini_private.cooking_sessions SET ingredients=?::jsonb,revision=revision+1,
-            updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''', (json.dumps(lines), repo.account_id, draft['id']))
+        update_ingredients(repo,draft['id'],lines)
     return {'status': 'cooking_saved', 'review': review, 'replayed': False}
 
 
@@ -435,6 +435,5 @@ def eat_review(repo, identifier, data):
         review['meal_request_key'], review['meal_record_ids'] = key, result
         lines = deepcopy(draft['ingredients'])
         lines[0][KEY] = review
-        repo.db.execute("UPDATE kini_private.cooking_sessions SET ingredients=?::jsonb,status='completed',revision=revision+1,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?",
-                        (json.dumps(lines), repo.account_id, draft['id']))
+        update_ingredients(repo,draft['id'],lines,completed=True)
     return {'status': 'saved', 'record_ids': result, 'replayed': False}

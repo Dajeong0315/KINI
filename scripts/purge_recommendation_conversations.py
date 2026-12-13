@@ -37,8 +37,12 @@ if __name__=='__main__':
     parser.add_argument('--apply',action='store_true')
     args=parser.parse_args()
     try:
-        if os.getenv('KINI_DB_CONTRACT')!='lg_kini_v2': raise ValueError()
-        with closing(open_db()) as db: result=purge(db,args.account_id,apply=args.apply)
+        from scripts.check_voice_retention import check_connection, check_environment
+        check_environment()
+        with closing(open_db()) as db:
+            # Only a dedicated least-privileged LOGIN may run this operator CLI.
+            check_connection(db._connection)
+            result=purge(db,args.account_id,apply=args.apply)
         print(json.dumps(result))
     except Exception:
         print(json.dumps({'status':'failed','code':'retention_not_completed'}))

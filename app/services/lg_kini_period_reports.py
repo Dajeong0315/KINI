@@ -9,6 +9,7 @@ from .lg_kini_cooking_review import legacy_recipe_estimate, preload_legacy_estim
 class ReportSource:
     def __init__(self, repo):
         self.repo = repo
+        self.external_available = None
 
     def _scope(self, account):
         if entity_id(account) != self.repo.account_id:
@@ -17,8 +18,19 @@ class ReportSource:
     def members(self, account, member_id=None):
         self._scope(account)
         clause = ' AND id=?' if member_id else ''
-        rows = list(self.repo.db.execute('SELECT * FROM kini_private.members WHERE account_id=?' + clause + ' ORDER BY id',
-                                    (self.repo.account_id, entity_id(member_id)) if member_id else (self.repo.account_id,)))
+        query = 'SELECT * FROM kini_private.members WHERE account_id=?' + clause + ' ORDER BY id'
+        args = (self.repo.account_id, entity_id(member_id)) if member_id else (self.repo.account_id,)
+        if hasattr(self.repo.db, 'read_batch'):
+            # These reads are independent and remain scoped to this report request.
+            members, availability = self.repo.db.read_batch([
+                (query, args),
+                ("SELECT to_regclass('kini_private.external_meals') IS NOT NULL "
+                 "AND to_regclass('kini_private.external_meal_members') IS NOT NULL AS available", ()),
+            ])
+            rows = list(members)
+            self.external_available = availability.fetchone()['available']
+        else:
+            rows = list(self.repo.db.execute(query, args))
         if member_id and not rows:
             raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
         return [{**dict(r), 'id': entity_id(r['id']),
@@ -37,7 +49,7 @@ class ReportSource:
                  'items': [legacy_recipe_estimate(self.repo, i) for i in obj(row['items'], list)]}
                 for row in rows]
         from .lg_kini_catalog_meals import external_records
-        for record in external_records(self.repo.db,self.repo.account_id,start,end):
+        for record in external_records(self.repo.db,self.repo.account_id,start,end, available=self.external_available):
             for item in record['items']:
                 if item['member_id'] not in member_ids:
                     continue

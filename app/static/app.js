@@ -210,7 +210,10 @@
   const conditions = {
     meal_type: "dinner",
     cook_time_limit_minutes: 30,
-    purchase_allowed: true,
+    purchase_allowed: false,
+    cuisine: null,
+    desired_menu: null,
+    ingredient_preferences: [],
     excluded_ingredients: [],
     required_ingredients: [],
     featured_ingredients: [],
@@ -1464,6 +1467,9 @@
           if (Array.isArray(next?.featured_ingredients) && next.featured_ingredients.every(value => typeof value === "string"))
             conditions.featured_ingredients = [...next.featured_ingredients];
           if (Array.isArray(next?.nutrition_focus)) conditions.nutrition_focus = [...next.nutrition_focus];
+          if (next && Object.hasOwn(next, 'cuisine')) conditions.cuisine = next.cuisine;
+          if (next && Object.hasOwn(next, 'desired_menu')) conditions.desired_menu = next.desired_menu;
+          if (Array.isArray(next?.ingredient_preferences)) conditions.ingredient_preferences = [...next.ingredient_preferences];
           if (recommendationConversation.draft && recommendationConversation.changeSummary)
             finishRecommendationChange(recommendationConversation.changeSummary);
           render();
@@ -1658,6 +1664,8 @@
     const focusLabels = {higher_protein:"단백질 늘리기",higher_fiber:"식이섬유 늘리기",lower_sodium:"나트륨 줄이기",lower_carbohydrate:"탄수화물 줄이기"};
     const phrases = {
       cook_time_limit_minutes: draft.cook_time_limit_minutes == null ? "조리 시간 제한 없이" : `조리 시간을 ${draft.cook_time_limit_minutes}분으로`,
+      cuisine: draft.cuisine ? `${{western:'양식',chinese:'중식',japanese:'일식'}[draft.cuisine]} 위주로` : '음식 유형 제한 없이',
+      desired_menu: draft.desired_menu ? `${draft.desired_menu} 메뉴로` : '메뉴 지정 없이',
       purchase_allowed: draft.purchase_allowed ? "부족한 재료는 살 수 있게" : "집에 있는 재료만 쓰도록",
       required_ingredients: draft.required_ingredients?.length ? `${draft.required_ingredients.join(", ")} 필수 포함으로` : "필수 재료 지정 없이",
       featured_ingredients: draft.featured_ingredients?.length ? `${draft.featured_ingredients.join(", ")} 중심 메뉴로` : "주재료 지정 없이",
@@ -1756,7 +1764,7 @@
       const reply = await api.refineRecommendation(utterance, conversation.turns,{pendingConditions:conversation.draft,
         priorAnswers:conversation.answers||[],awaitingClarification:conversation.awaitingClarification,applyConfirmation:true});
       if (reply.recommendation) {
-        for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus'])
+        for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus','cuisine','desired_menu','ingredient_preferences'])
           conditions[key]=reply.conditions[key];
         finishRecommendationChange(conversation.changeSummary);
         return;
@@ -1788,11 +1796,11 @@
         stopMenuVoice();
         if (s.recommendationConversation) return run(async()=>{
           const reply=await api.confirmRecommendationConversation();
-          for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus'])
+          for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus','cuisine','desired_menu','ingredient_preferences'])
             conditions[key]=reply.conditions[key];
           finishRecommendationChange(changeSummary);
         });
-        for (const key of ["cook_time_limit_minutes", "purchase_allowed", "required_ingredients", "excluded_ingredients", "nutrition_focus"])
+        for (const key of ["cook_time_limit_minutes", "purchase_allowed", "required_ingredients", "excluded_ingredients", "nutrition_focus", "cuisine", "desired_menu", "ingredient_preferences"])
           conditions[key] = draft[key];
         conditions.featured_ingredients = [...(draft.featured_ingredients || [])];
         conversation.turns = [];
@@ -3803,10 +3811,12 @@
     const estimate = note("");
     estimate.setAttribute("aria-live", "polite");
     const amounts = node("details");
+    amounts.open = true;
     const rows = node("div", undefined, "external-meal-amounts");
-    amounts.append(node("summary", "양 수정"), rows);
+    amounts.append(node("summary", "개인별 섭취량"), rows);
     root.append(find, status, candidates.wrap, estimate, amounts);
     const portions = new Map();
+    const servingCounts = new Map();
     let options = [], food = null, suggested = null, pending = null;
     const foodRef = item => ({ food_id: item.food_id, release_id: item.release_id });
     const amountFor = id => portions.get(id) || { amount: suggested, source: "estimated" };
@@ -3840,44 +3850,43 @@
     }
 
     function showAmounts() {
-      const selected = selectedMembers();
-      estimate.hidden = !food;
-      amounts.hidden = !food || !selected.length;
+      const selected=selectedMembers();
+      estimate.hidden=!food;
+      amounts.hidden=!selected.length;
       rows.replaceChildren();
-      if (!food) return;
-      for (const person of selected) {
-        const current = amountFor(person.id);
-        const input = field(`${person.name} · 먹은 양 (${unit()})`, {
-          type: "number", min: 1, max: 5000, step: 1, value: current.amount ?? "",
-        });
-        input.input.inputMode = "numeric";
-        input.input.oninput = () => {
-          portions.set(person.id, { amount: input.input.valueAsNumber, source: "user_entered" });
-          showEstimate();
-        };
-        const line = node("div", undefined, "external-meal-amount");
-        line.append(input.wrap);
-        if (suggested) {
-          const choose = amount => {
-            portions.set(person.id, { amount, source: "estimated" });
-            input.input.value = amount;
-            showEstimate();
-          };
-          line.append(button("절반", () => choose(Math.max(1, Math.round(suggested / 2)))),
-            button("기본", () => choose(suggested)));
+      for(const person of selected) {
+        const line=node('div',undefined,'external-meal-amount');
+        if(food) {
+          const current=amountFor(person.id);
+          const input=field(`${person.name} · 먹은 양 (${unit()})`,{type:'number',min:1,max:5000,step:1,value:current.amount ?? ''});
+          input.input.inputMode='numeric';
+          input.input.oninput=()=>{portions.set(person.id,{amount:input.input.valueAsNumber,source:'user_entered'});showEstimate();};
+          line.append(input.wrap);
+          if(suggested) {
+            const choose=amount=>{portions.set(person.id,{amount,source:'estimated'});input.input.value=amount;showEstimate();};
+            line.append(button('절반',()=>choose(Math.max(1,Math.round(suggested/2)))),button('기본',()=>choose(suggested)));
+          }
         }
+        const servingInput=field(`${person.name} · 먹은 인분 (선택)`,{type:'number',min:0.01,max:100,step:0.01,value:servingCounts.get(person.id) ?? ''});
+        servingInput.input.oninput=()=>{
+          const value=servingInput.input.valueAsNumber;
+          if(Number.isFinite(value)&&value>0&&value<=100) servingCounts.set(person.id,value);
+          else servingCounts.delete(person.id);
+        };
+        line.append(servingInput.wrap,note(food ? '인분을 모르면 비워 두세요. 영양값은 입력한 중량으로 계산해요.' : '중량 영양 기준을 선택하지 않았다면 실제 먹은 인분을 입력해 주세요. 영양값은 미확정으로 남아요.'));
         rows.append(line);
       }
       showEstimate();
     }
 
-    function reset() {
+    function reset({preserveServings=false}={}) {
       pending?.abort();
       pending = null;
       options = [];
       food = null;
       suggested = null;
       portions.clear();
+      if(!preserveServings) servingCounts.clear();
       candidates.wrap.hidden = true;
       amounts.open = false;
       status.textContent = "";
@@ -3888,7 +3897,7 @@
     async function lookup(ref) {
       const name = menu.input.value.trim();
       if (!name || pending) return;
-      reset();
+      reset({preserveServings:true});
       const request = new AbortController();
       pending = request;
       find.disabled = true;
@@ -3946,9 +3955,10 @@
       root, lookup, reset,
       loading: () => !!pending,
       payload() {
-        if (!food) return {};
+        const servings=selectedMembers().filter(p=>servingCounts.has(p.id)).map(p=>({member_id:p.id,quantity:servingCounts.get(p.id)}));
+        if (!food) return {servings};
         const portions = savedPortions();
-        return portions.length ? { food_ref: foodRef(food), portions } : {};
+        return portions.length ? { food_ref: foodRef(food), portions, servings } : {servings};
       },
     };
   }

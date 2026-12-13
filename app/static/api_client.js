@@ -58,7 +58,7 @@
     let inventoryEpoch = 0, purchasesEpoch = 0;
     let conversationHistoryEpoch = 0, conversationListOffset = 0;
     const validPrivateId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
-      ? typeof value === 'string' && /^(?:(?:H|M|ME|SR|MS)[0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)
+      ? typeof value === 'string' && /^(?:(?:H|M|ME|SR|MS|RC|EM)[0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)
       : Number.isSafeInteger(value) && value > 0;
     function eventKey() {
       const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
@@ -436,7 +436,7 @@
       return result;
     }
     function recommendationConditions(c) {
-      return {
+      const body = {
         ...mealRequest(c),
         cook_time_limit_minutes: c.cook_time_limit_minutes,
         purchase_allowed: !!c.purchase_allowed,
@@ -447,6 +447,16 @@
         ...(c.cuisine ? {cuisine:c.cuisine} : {}),
         ...(c.desired_menu ? {desired_menu:c.desired_menu} : {}),
       };
+      if (c.menu !== undefined) body.menu = {...c.menu};
+      if (c.ingredient_rules !== undefined) {
+        body.ingredient_rules = c.ingredient_rules;
+        for (const key of ['required_ingredients','featured_ingredients','excluded_ingredients']) {
+          if (c[key] === undefined) delete body[key];
+        }
+      }
+      if (c.ingredient_preferences !== undefined) body.ingredient_preferences = c.ingredient_preferences;
+      if (c.target_recipe_id !== undefined) body.target_recipe_id = c.target_recipe_id;
+      return body;
     }
 
     function storeRecommendation(result) {
@@ -784,7 +794,7 @@
       const c = next.pending_conditions;
       const focus = {higher_protein:'단백질 늘리기',higher_fiber:'식이섬유 늘리기',lower_sodium:'나트륨 줄이기',lower_carbohydrate:'탄수화물 줄이기'};
       const details = [c.cook_time_limit_minutes ? `${c.cook_time_limit_minutes}분 이내` : '시간 제한 없음',
-        c.cuisine === 'western' ? '양식 위주' : '',
+        c.cuisine ? `${{western:'양식',chinese:'중식',japanese:'일식'}[c.cuisine]} 위주` : '',
         c.purchase_allowed ? '부족한 재료 구매 허용' : '보유 재료 사용',
         c.required_ingredients?.length ? `${c.required_ingredients.join(', ')} 필수 포함` : '',
         c.featured_ingredients?.length ? `${c.featured_ingredients.join(', ')} 중심 요리` : '',

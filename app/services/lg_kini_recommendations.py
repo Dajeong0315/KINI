@@ -1,4 +1,6 @@
 """Candidate retrieval for the revised DB, followed by the existing privacy chain."""
+from .recipe_cuisine import matches_cuisine
+from .recommendation_conditions import ingredient_preference_score
 from collections import defaultdict
 from datetime import date
 import math
@@ -230,7 +232,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         else:
             nutrition={k:(v/basis['amount'] if v is not None else None) for k,v in nutrition.items()}
         nutrition['fiber_g']=nutrition.get('fiber_g') if nutrition.get('fiber_g') is not None else fiber_from_ingredients(recipe,ingredients)
-        if req.get('cuisine') == 'western' and not any(word in recipe['name'] for word in ('파스타','스파게티','그라탱','리조또','피자','스테이크','샐러드','수프')):
+        if not matches_cuisine(recipe['name'], req.get('cuisine')):
             reasons.append('요청한 음식 유형 확인 필요')
         required=missing_required(req.get('required_ingredients',[]),names)
         if required: reasons.append('필수 재료 확인 불가: '+', '.join(required))
@@ -277,6 +279,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
             if isinstance(p,dict) and p.get('kind')=='like' and isinstance(p.get('value'),str))
         facts=candidate_memory(memory,nutrition,names,recipe_id=recipe_key(reference(recipe)),people=people)
         facts.update(disliked_matches=dislikes,liked_matches=likes,inventory_matches=inventory['matched'],
+            ingredient_preference_score=ingredient_preference_score(names,req.get('ingredient_preferences',[])),
             storage_age_days=inventory['storage_age_days'],history_known=bool(memory['recent_recipe_counts']),
             menu_role={'밥':'main','일품':'main','반찬':'side','국&찌개':'soup'}.get(recipe['category'],'other'))
         warnings=[]
@@ -310,6 +313,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         'sodium_management':'lower_sodium','carbohydrate_control':'lower_carbohydrate'}
     focus.extend(v for k,v in goal_focus.items() if k in goals and v not in focus)
     candidates.sort(key=lambda c:(c['ranking_facts']['disliked_matches'],
+        -c['ranking_facts']['ingredient_preference_score'],
         -focus_score(c['nutrition_per_serving'],focus) if focus else 0,
         -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['learned_preference_score'],
         -c['ranking_facts']['storage_age_days'],0 if c['ranking_facts'].get('recurring_weekly') else c['ranking_facts']['recent_meals_7d'],
@@ -322,7 +326,9 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
         'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.2-weekly-preferences',
         'allergy_review_candidates':review,
-        'warnings':sorted({w for c in [*shortlist,*review] for w in c['warnings']}),
+        'warnings':sorted({w for c in [*shortlist,*review] for w in c['warnings']}
+            | ({'요청한 음식 유형과 나머지 조건을 만족하는 메뉴가 없어요. 조건을 완화할지 확인해 주세요.'}
+               if req.get('cuisine') and not candidates else set())),
         'requires_confirmation':any(c['requires_confirmation'] for c in [*shortlist,*review]),
         'data_quality':'confirmation_required','ranking_source':'pending_langchain'}
     if not candidates and req.get('featured_ingredients'):
@@ -345,9 +351,10 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
             message='새 DB의 AI 실행 모드를 확인해 주세요. 기존 메뉴는 유지됩니다.')
         return result
     from .ai.recommendation_chain import _rank_with_langchain
-    # The catalog selector is consumed locally above, just as in the legacy
+    # Catalog selectors and ingredient preferences are consumed locally above.
+    # Ingredient names/IDs in preferences never cross the AI boundary. As in the legacy
     # inventory route. Never send it to the privacy gate or external ranker.
-    ranking_request={k:v for k,v in req.items() if k!='inventory_recipe_external_id'}
+    ranking_request={k:v for k,v in req.items() if k not in {'inventory_recipe_external_id','ingredient_preferences'}}
     ranked=_rank_with_langchain(ranking_request,result)
     ranked['allergy_review_candidates']=review
     return expand_recommendations(ranked,candidates,result_limit)

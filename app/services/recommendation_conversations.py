@@ -3,6 +3,7 @@
 The DB owns conditions and revisions. No lock spans inference. A durable
 confirmation is claimed once; an interrupted execution is never auto-replayed.
 """
+from .recipe_cuisine import CUISINE_LABELS
 from copy import deepcopy
 import hashlib
 import json
@@ -10,7 +11,10 @@ import os
 import re
 from uuid import uuid4
 
-from .lg_kini_repository import uid, obj
+from .lg_kini_repository import obj
+from .private_ids import uuid_id as uid, recommendation_id
+from .recommendation_storage import (enabled as compact_storage, conditions_for_runtime,
+    conditions_for_storage, changed_for_storage, changed_for_runtime)
 from .recommendation_refinement import refine
 
 NOTICE = 'voice-text-30d-v1'
@@ -100,7 +104,7 @@ class Conversations:
     def start(self, data):
         if set(data) != {'session_id', 'request_id', 'storage_notice_version'} or data['storage_notice_version'] != NOTICE:
             raise ValueError('저장 안내를 확인해 주세요.')
-        sid, rid = uid(data['session_id']), uid(data['request_id'])
+        sid, rid = uid(data['session_id']), recommendation_id(data['request_id'])
         with self.db:
             self.repo.recommendation(rid)
             self.db.execute('INSERT INTO kini_private.conversation_sessions '
@@ -119,9 +123,16 @@ class Conversations:
         answer = next((m['content'] for m in messages if m['role'] == 'assistant'), '')
         status = ('conditions_proposed' if turn['decision_status'] == 'proposed' and
             turn['interpretation_status'] == 'success' else 'clarification_required')
+        after = obj(turn['conditions_after'])
+        changed = obj(turn['changed_fields'],list)
+        if 'menu' in after:
+            source = self.source_conditions(self.session(turn['session_id']))
+            before = self.model.model_validate(conditions_for_runtime(turn['conditions_before'], self.account, source['participant_ids'])).model_dump(mode='json')
+            after = self.model.model_validate(conditions_for_runtime(after, self.account, source['participant_ids'])).model_dump(mode='json')
+            changed = changed_for_runtime(before,after)
         result = {'session_id':str(turn['session_id']), 'turn_id':str(turn['id']),
             'revision':turn['revision'], 'action':turn['action'], 'status':status,
-            'conditions':obj(turn['conditions_after']), 'changed_fields':obj(turn['changed_fields'],list),
+            'conditions':after, 'changed_fields':changed,
             'execution_status':turn['execution_status'], 'answer':answer, 'question':answer,
             'message':answer, 'reason_code':turn['reason_code'],
             'confirmation_offered':turn['reason_code']!='held'}
@@ -171,9 +182,11 @@ class Conversations:
             last = self.latest(session)
             if last and last['action'] == 'confirm':
                 raise ConversationError('confirmation_already_claimed')
-            base = self.model.model_validate(obj(last['conditions_after']) if last else
-                self.source_conditions(session)).model_dump(mode='json')
             original = self.source_conditions(session)
+            previous = obj(last['conditions_after']) if last else original
+            if 'menu' in previous:
+                previous = conditions_for_runtime(previous,self.account,original['participant_ids'])
+            base = self.model.model_validate(previous).model_dump(mode='json')
             prior = self.db.execute("SELECT content FROM kini_private.conversation_messages "
                 "WHERE account_id=? AND session_id=? AND role='user' AND expires_at>CURRENT_TIMESTAMP "
                 'ORDER BY sequence_no DESC LIMIT 4', (self.account,sid)).fetchall()
@@ -217,6 +230,7 @@ class Conversations:
                             'lower_sodium':'나트륨 줄이기','lower_carbohydrate':'탄수화물 줄이기'}
                         detail=[f"{after['cook_time_limit_minutes']}분 이내" if after['cook_time_limit_minutes'] else '시간 제한 없음',
                             '부족한 재료 구매 허용' if after['purchase_allowed'] else '보유 재료 사용']
+                        if after.get('cuisine'): detail.append(CUISINE_LABELS[after['cuisine']]+' 위주')
                         for key,label in [('required_ingredients','필수 포함'),('featured_ingredients','중심 요리'),('excluded_ingredients','제외')]:
                             if after[key]: detail.append(', '.join(after[key])+' '+label)
                         detail.extend(focus[k] for k in after['nutrition_focus'])
@@ -250,14 +264,22 @@ class Conversations:
                 raise ConversationError('stale_revision')
             self.latest(current)  # Recheck expiry after inference.
             revision=data['base_revision']+1
+            stored_base,stored_after,stored_changed = base,after,changed
+            extracted = audit.get('extracted_changes',{})
+            if compact_storage():
+                ingredients = self.repo.ingredients(include_images=False)
+                stored_base = conditions_for_storage(base,ingredients)
+                stored_after = conditions_for_storage(after,ingredients)
+                stored_changed = changed_for_storage(changed)
+                extracted = {key:stored_after[key] for key in changed_for_storage(extracted)}
             self.db.execute('INSERT INTO kini_private.conversation_turns '
                 '(id,account_id,session_id,base_revision,revision,action,parser_type,parser_version,'
                 'extracted_changes,changed_fields,conditions_before,conditions_after,interpretation_status,'
                 'decision_status,reason_code,confirmed_turn_id,execution_status,payload_hash) '
                 'VALUES (?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?,?,?,?,?,?)',
                 (data['turn_id'],self.account,sid,data['base_revision'],revision,action,
-                 audit.get('parser_type'),audit.get('parser_version'),json.dumps(audit.get('extracted_changes',{})),
-                 json.dumps(changed),json.dumps(base),json.dumps(after),interpretation,decision,reason,
+                 audit.get('parser_type'),audit.get('parser_version'),json.dumps(extracted,ensure_ascii=False),
+                 json.dumps(stored_changed),json.dumps(stored_base,ensure_ascii=False),json.dumps(stored_after,ensure_ascii=False),interpretation,decision,reason,
                  data['confirmed_turn_id'],execution,digest))
             for offset,role,mode,content in ((1,'user',data['input_mode'],data['text']), (2,'assistant','system',answer)):
                 self.db.execute('INSERT INTO kini_private.conversation_messages '
@@ -280,7 +302,7 @@ class Conversations:
                 with self.db:
                     self.db.execute("UPDATE kini_private.conversation_turns SET execution_status='succeeded',result_recommendation_id=? "
                         'WHERE account_id=? AND session_id=? AND id=?',
-                        (uid(result['request_id']),self.account,sid,data['turn_id']))
+                        (recommendation_id(result['request_id']),self.account,sid,data['turn_id']))
         with self.db:
             return self.response(self.read_turn(sid,data['turn_id']))
 

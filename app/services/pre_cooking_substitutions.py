@@ -5,6 +5,7 @@ hash of private context; profiles, restrictions and user text never cross wire.
 AI grams/instructions are explicit proposals. Food identity, composition and
 nutrition must be grounded locally before a proposal can start cooking.
 """
+from .cooking_storage import insert_cooking
 from copy import deepcopy
 import hashlib
 import json
@@ -789,14 +790,14 @@ def start(repo, data, *, cache=None):
                                'nutrition_catalog':plan['nutrition_catalog'], 'food_catalog_snapshots':plan.get('food_catalog_snapshots',{}),
                                'nutrition_comparison':plan.get('nutrition_comparison'), 'adaptation':plan.get('adaptation'),
                                'confirmation_hash': digest(token), 'variant_ref': proof['portion_method_evidence']['recipe_ref'], 'evidence':proof}
-        identifier = str(uuid4())
-        repo.db.execute('''INSERT INTO kini_private.cooking_sessions
-            (id,account_id,recommendation_id,recipe_ref,menu_name,planned_servings,ingredients)
-            VALUES (?,?,?,?::jsonb,?,?,?::jsonb)''',
-            (identifier, repo.account_id, recommendation['id'], json.dumps(reference(ctx['recipe'])),
-             plan['menu_name'], plan['planned_servings'], json.dumps(ingredients, ensure_ascii=False)))
-        # Evidence belongs to this cooking version, not immutable request conditions.
+        # A reviewed replacement may originate from a no-safe recommendation.
+        # Selection becomes completed only after every final-plan safety check.
         selected = next(c for c in recommendation['candidates'] if c['recipe_id'] == data['recipe_id'])
-        repo.db.execute('UPDATE kini_private.recommendations SET selected_candidate_id=? WHERE account_id=? AND id=?',
-                        (selected['id'], repo.account_id, recommendation['id']))
+        changed=repo.db.execute("UPDATE kini_private.recommendations SET selected_candidate_id=?,status='completed' WHERE account_id=? AND id=? AND status IN ('completed','no_safe_recommendation')",
+                                (selected['id'],repo.account_id,recommendation['id']))
+        if changed.rowcount!=1: raise ValueError('추천 상태가 바뀌었어요. 다시 확인해 주세요.')
+        identifier = str(uuid4())
+        insert_cooking(repo,identifier,recommendation['id'],reference(ctx['recipe']),
+                       plan['menu_name'],plan['planned_servings'],ingredients)
+        # Evidence belongs to this cooking version, not immutable request conditions.
     return session(repo, identifier)

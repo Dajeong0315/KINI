@@ -4,6 +4,7 @@ Imported by the opt-in adapter only. No live migration/seed/deployment commands.
 Every write is scoped to one account, serialized and replay checked.
 """
 from .meal_storage import items_json
+from .cooking_storage import compact_storage, decode_row, insert_cooking, update_ingredients
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
@@ -44,7 +45,7 @@ def session(repo,identifier):
     row=repo.db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND id=?',
         (repo.account_id,uid(identifier))).fetchone()
     if not row: raise PermissionError()
-    result=dict(row)
+    result=decode_row(row)
     result['id']=uid(result['id']); result['ingredients']=obj(result['ingredients'],list); result['recipe_ref']=obj(result['recipe_ref'])
     if set(result['recipe_ref'])=={'id'}:
         rows=repo.recipes(ids=[result['recipe_ref']['id']])
@@ -259,14 +260,13 @@ def create(repo,data):
         rows=repo.db.execute("SELECT id,recipe_ref FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=? AND status='active'",
             (repo.account_id,recommendation['id'])).fetchall()
         if rows:
-            if obj(rows[0]['recipe_ref'])!=ref: raise ValueError('진행 중인 조리를 확인해 주세요.')
+            existing_ref=obj(rows[0]['recipe_ref'])
+            if (existing_ref.get('id') != ref.get('id') if compact_storage() else existing_ref != ref):
+                raise ValueError('진행 중인 조리를 확인해 주세요.')
             identifier=rows[0]['id']
         else:
             identifier=str(uuid4())
-            repo.db.execute('''INSERT INTO kini_private.cooking_sessions
-                (id,account_id,recommendation_id,recipe_ref,menu_name,planned_servings,ingredients)
-                VALUES (?,?,?,?::jsonb,?,?,?::jsonb)''',
-                (identifier,repo.account_id,recommendation['id'],json.dumps(ref),candidate['name'],servings,json.dumps(ingredients)))
+            insert_cooking(repo,identifier,recommendation['id'],ref,candidate['name'],servings,ingredients)
             repo.db.execute('UPDATE kini_private.recommendations SET selected_candidate_id=? WHERE account_id=? AND id=?',
                 (candidate['id'],repo.account_id,recommendation['id']))
     return session(repo,identifier)
@@ -283,8 +283,7 @@ def change(repo,identifier,data):
         matches[0]['quantity_g']=float(data['quantity_g'])
         matches[0]['quantity']=float(data['quantity_g'])
         matches[0]['unit']='g'
-        repo.db.execute('''UPDATE kini_private.cooking_sessions SET ingredients=?::jsonb,revision=revision+1,
-            updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?''',(json.dumps(draft['ingredients']),repo.account_id,draft['id']))
+        update_ingredients(repo,draft['id'],draft['ingredients'])
     return session(repo,identifier)
 
 

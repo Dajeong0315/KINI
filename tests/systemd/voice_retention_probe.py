@@ -68,6 +68,8 @@ def main():
     (CURRENT / 'scripts').mkdir()
     (CURRENT / '.venv/bin/python').symlink_to(sys.executable)
     (CURRENT / 'scripts/run_voice_retention.py').write_text(WORKLOAD)
+    # Lifecycle probe only: synthetic preflight never contacts a DB or copies credentials.
+    (CURRENT / 'scripts/check_voice_retention.py').write_text('raise SystemExit(0)\n')
     Path('/etc/kini-b').mkdir()
     env = Path('/etc/kini-b/voice-retention.env')
     env.write_text('SYNTHETIC_MODE=hang\n')
