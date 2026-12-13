@@ -577,7 +577,7 @@ def conversation_turn_status(repo,account,session_id,turn_id):
 @api.post('/api/recommendations/transcribe')
 @scoped
 def transcribe(repo,account):
-    source=repo.recommendation(request.args['request_id'])
+    source=repo.recommendation_identity(request.args['request_id'])
     if set(request.args)!={'request_id'} or len(request.args.getlist('request_id'))!=1: raise ValueError()
     if request.mimetype not in {'audio/webm','audio/mp4','audio/ogg','audio/wav','audio/x-wav','audio/mpeg'}: raise ValueError()
     data=request.stream.read(2*1024*1024+1)
@@ -598,7 +598,7 @@ def speech(repo,account):
     from .local_tts import synthesize_speech_bytes
     data=payload()
     if set(data)!={'request_id','text'} or not isinstance(data['text'],str) or not 0<len(data['text'])<=500: raise ValueError()
-    source=repo.recommendation(data['request_id'])
+    source=repo.recommendation_identity(data['request_id'])
     audio=(current_app.config.get('B_TTS_SYNTHESIZER') or synthesize_speech_bytes)(data['text'])
     return jsonify(source_request_id=source['id'],audio_base64=base64.b64encode(audio).decode('ascii'),mime_type='audio/wav')
 

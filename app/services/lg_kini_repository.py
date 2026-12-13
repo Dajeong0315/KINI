@@ -455,6 +455,18 @@ class Repository:
             result.append(row)
         return result
 
+    def recommendation_identity(self, request_id):
+        """Authorize voice auxiliaries without loading culinary decision data.
+
+        Missing and foreign IDs deliberately share the existing access-denied
+        result. Actual recommendation/refinement/cooking still hydrate normally.
+        """
+        row = self.db.execute('SELECT id FROM kini_private.recommendations WHERE account_id=? AND id=?',
+            (self.account_id, recommendation_id(request_id))).fetchone()
+        if not row:
+            raise PermissionError('추천에 접근할 수 없습니다.')
+        return {'id': recommendation_id(row['id'])}
+
     def recommendation(self, request_id):
         row = self.db.execute('SELECT * FROM kini_private.recommendations WHERE account_id=? AND id=?',
             (self.account_id,recommendation_id(request_id))).fetchone()
