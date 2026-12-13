@@ -51,9 +51,12 @@ def sign_photo(path):
             parsed.path or parsed.query or parsed.fragment or not key):
         raise PhotoUnavailable()
     try:
+        headers = {'apikey': key}
+        if not key.startswith('sb_secret_'):
+            headers['Authorization'] = f'Bearer {key}'
         response = requests.post(
             f'{base}/storage/v1/object/sign/fridge-photos/{path}',
-            headers={'apikey': key, 'Authorization': f'Bearer {key}'},
+            headers=headers,
             json={'expiresIn': TTL}, timeout=(3, 5), allow_redirects=False)
         if response.status_code != 200:
             raise PhotoUnavailable()

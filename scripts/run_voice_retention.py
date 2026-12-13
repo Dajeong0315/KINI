@@ -122,6 +122,8 @@ def main(argv=None):
         check_environment()
         accounts = accounts_from(args.accounts_file)
         with job_lock(args.lock_file):
+            emit({'event': 'run_started', 'mode': 'apply' if args.apply else 'dry_run',
+                  'accounts_expected': len(accounts)})
             return run(accounts, apply=args.apply, emit=emit)
     except JobError as error:
         emit({'event': 'run_failed', 'code': str(error)})

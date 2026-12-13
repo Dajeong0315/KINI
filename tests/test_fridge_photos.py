@@ -67,3 +67,25 @@ def test_deployed_runtime_forwards_photo_get_and_disables_caching(monkeypatch):
     assert calls[-1][1][1] == '/api/fridges/latest-photos'
     assert calls[-1][1][4] == 'Bearer synthetic'
     assert client.post('/api/fridges/latest-photos', json={}).status_code == 404
+
+
+def test_new_secret_key_is_not_sent_as_a_user_jwt(storage, monkeypatch):
+    key = 'sb_secret_test_only_not_a_real_key'
+    monkeypatch.setenv('SUPABASE_SECRET_KEY', key)
+    def post(url, **kwargs):
+        assert kwargs['headers'] == {'apikey': key}
+        assert kwargs['allow_redirects'] is False
+        return type('Response', (), {'status_code': 200, 'json': lambda self: {
+            'signedURL': '/object/sign/fridge-photos/fridge/capture.jpg?token=synthetic'}})()
+    monkeypatch.setattr(photos.requests, 'post', post)
+    assert photos.sign_photo('fridge/capture.jpg').startswith('https://synthetic.supabase.co/')
+
+
+def test_legacy_key_keeps_its_existing_authorization_header(storage, monkeypatch):
+    def post(url, **kwargs):
+        assert kwargs['headers'] == {'apikey': 'synthetic-server-key',
+                                    'Authorization': 'Bearer synthetic-server-key'}
+        return type('Response', (), {'status_code': 200, 'json': lambda self: {
+            'signedURL': '/object/sign/fridge-photos/fridge/capture.jpg?token=synthetic'}})()
+    monkeypatch.setattr(photos.requests, 'post', post)
+    photos.sign_photo('fridge/capture.jpg')
