@@ -511,7 +511,7 @@ DEMO_SCENARIO = [
 #                 로 확정 이벤트(source='vision', 단위 '개')를 넣고, DB 트리거가 lot 잔량을 바꿈. 거절(n)은 DB 에 쓰지 않음
 #    값은 .env 에만 (코드·로그·git 에 남기지 않음). 하나라도 비어 있으면 연동하지 않고 로그만 남김.
 #      DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD   Session pooler 접속 정보 (DB_PASSWORD 는 사람이 직접 입력)
-#      SUPABASE_ACCOUNT_ID / SUPABASE_FRIDGE_ID             가구 문자열 ID / 냉장고 UUID (kini_private.fridges)
+#      SUPABASE_ACCOUNT_ID / SUPABASE_FRIDGE_ID             가구 문자열 ID / 냉장고 F ID(기존 UUID 호환)
 # ---------------------------------------------------------------------------
 DB_HOST = os.getenv("DB_HOST", "").strip()
 try:
@@ -525,8 +525,10 @@ DB_CONNECT_TIMEOUT = 5                         # 초 (접속)
 DB_STATEMENT_TIMEOUT_MS = 5000                 # 밀리초 (SQL 1개). 네트워크가 느려도 화면은 멈추지 않음 (별도 스레드)
 SUPABASE_ACCOUNT_ID = os.getenv("SUPABASE_ACCOUNT_ID", "").strip()
 SUPABASE_FRIDGE_ID = os.getenv("SUPABASE_FRIDGE_ID", "").strip()
-# short_v1 uses FR as the stored/configured ID; retain the old UUID for hashes,
-# private photo paths and offline queue identity. Verify ownership before use.
+# Current F IDs do not require KINI_INVENTORY_IDS=short_v1 or wire views.
+# A reviewed original UUID can retain retry hashes/offline queue identity during
+# cutover. F photo paths use the canonical F ID independently of that namespace.
+# The separate, unapplied FR/II/IE contract still requires its immutable alias.
 SUPABASE_FRIDGE_WIRE_ID = os.getenv("SUPABASE_FRIDGE_WIRE_ID", "").strip()
 
 # 이 DB 쓰기 경로는 명시적으로 켜야만 동작 (KINI 기본 재고 경로는 kini_private g 단위 lot + 후보 확인 API).

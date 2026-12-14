@@ -340,7 +340,9 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 **ENV-ID-SHORT-1214** — 상위 TBL-ID-SHORT-1214. 대화의 KINI_CONVERSATION_IDS=short_v1와 조리 재료의 KINI_COOKING_LINE_IDS=short_v1는 검토된 저장 표현 및 호환 어댑터와 함께 전환한다. 사용자 요청 ID 단축과 재시도 UUID nonce·payload_hash의 역할을 구분한다. 준비 전 플래그만 켜거나 기존 권한 검사를 낮추지 않는다. 재고/냉장고의 최종 호환 설정은 검토 구현과 실제 운영 결과를 따른다.
 
 
-**ENV-VISION-ID-1214** — 상위 TBL-ID-SHORT-1214. KINI_INVENTORY_IDS=short_v1는 검토된 FR/II/IE 저장 계약과 wire 뷰2개를 함께 사용한다. 기본 legacy_uuid는 전환 전 계약이다. Vision의 SUPABASE_FRIDGE_ID는 소유 냉장고의 짧은 FR ID로 맞추고, SUPABASE_FRIDGE_WIRE_ID에는 그 행의 변경 불가한 기존 UUID를 설정한다. 후자는 DB가 잠시 끊겨도 기존 capture hash·사진 경로·오프라인 queue의 식별을 유지하는 데 필요하며, 실제 DB 읽기/쓰기 전에 소유 행의 두 값이 일치하는지 다시 검사한다. 누락/불일치에 임의 UUID 생성이나 다른 냉장고 fallback을 하지 않는다. 기존 UUID 설정은 전환 호환으로 지원한다. 실제 접속 비밀값은 예시·문서·Git에 넣지 않는다.
+**ENV-VISION-ID-1214** — 상위 TBL-ID-SHORT-1214. 아래는 미적용 FR/II/IE 계약의 준비 기록이며 현재 F/I/E 운영 설정으로 사용하지 않는다. KINI_INVENTORY_IDS=short_v1는 검토된 FR/II/IE 저장 계약과 wire 뷰2개를 함께 사용한다. Vision의 SUPABASE_FRIDGE_ID는 이 별도 계약의 FR ID, SUPABASE_FRIDGE_WIRE_ID는 변경 불가한 기존 UUID다. 실제 DB 읽기/쓰기 전에 소유 행의 두 값이 일치하는지 검사한다. 누락/불일치에 임의 UUID 생성이나 다른 냉장고 fallback을 하지 않는다. 실제 접속 비밀값은 예시·문서·Git에 넣지 않는다.
+
+**ENV-FRIDGE-F-1214** — 상위 API-FRIDGE-PHOTO-01·TBL-ID-SHORT-1214. 대상 앱 서버·별도 Vision PC, 관리 앱/배포·Vision 담당. 2026-12-14 읽기 확인에서 운영 냉장고는 F+6자리 text, 재고/원장은 I/E text이며 wire 뷰는 없다. 이 계약에 `KINI_INVENTORY_IDS=short_v1`를 켜지 않는다. Vision의 `SUPABASE_FRIDGE_ID`는 해당 가구에 속하는 실제 F ID를 사용한다. 기존 UUID DB도 호환하며 SQL에는 타입을 강제하지 않는 문자열을 전달한다. 보류된 촬영의 이전 hash/queue를 유지하려면 실제 이전 냉장고 대응을 검토한 뒤 `SUPABASE_FRIDGE_WIRE_ID`를 명시한다. 임의 UUID나 다른 냉장고 별칭을 생성하지 않으며 기존 대기열을 삭제·자동 변환하지 않는다. 새 F 사진은 F 객체 경로를 사용하고 재요청 namespace와 분리한다. 이전 사진 경로는 원본을 보존한 검증된 Storage 복사와 DB CAS 연결 검수 전까지 자동 허용하지 않는다. 실제 PC 설정·촬영·사진 복구·운영 코드 배포는 [확인 필요]; 준비 코드를 운영 검수 완료로 해석하지 않는다.
 
 
 **ENV-ID-PHASE1-1214** — 실제 1단계는 대화/조리만 short_v1, 재고는 legacy_uuid로 둔다. fridges 및 Vision 설정의 UUID는2단계까지 유지한다. 별도 Vision PC는 코드·현재동기화·오프라인 queue 상태를 확인한 뒤 맞추며, 연결 정보/비밀번호는 Git에 넣지 않는다. [deploy의 단계별 기준](../../deploy/README.md)을 따른다.

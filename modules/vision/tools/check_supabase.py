@@ -13,6 +13,7 @@ INSERT·UPDATE·함수 호출을 하지 않음 (함수는 pg_proc 에서 있는�
   5) config.ITEMS (+ 사용자 이름표 user_*) 전체의 재료 ID(public.ingredients) 매핑 성공·실패 목록
 """
 import json
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -75,7 +76,7 @@ def _query(conn, sql, params=None):
     from psycopg.rows import dict_row
     with conn.transaction():
         with conn.cursor(row_factory=dict_row) as cur:
-            if short_inventory():
+            if short_inventory() or re.fullmatch(r'F[0-9]{6}',str(config.SUPABASE_FRIDGE_ID)):
                 cur.execute("select set_config('kini.account_id',%s,true)",(str(config.SUPABASE_ACCOUNT_ID),))
             cur.execute(sql, params)
             return cur.fetchall()
@@ -129,7 +130,7 @@ def read_checks(conn) -> bool:
             if short_inventory():
                 acc, fridge = Repository(pg_client.Clients(reader=conn),log=lambda _:None)._ids()
             else:
-                acc, fridge = config.SUPABASE_ACCOUNT_ID, uuid.UUID(config.SUPABASE_FRIDGE_ID)
+                acc, fridge = config.SUPABASE_ACCOUNT_ID, str(config.SUPABASE_FRIDGE_ID)
             found = _query(conn, SQL_FRIDGE, (acc, fridge))
             if found:
                 row("가구·냉장고 ID → kini_private.fridges", True, f"냉장고 이름: {found[0]['name']}")
