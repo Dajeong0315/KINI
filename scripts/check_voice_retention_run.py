@@ -31,12 +31,14 @@ def evaluate(lines, *, not_before):
         return {'status': 'missing', 'code': 'no_retention_run_after_deadline'}
     expected = latest.get('accounts_expected')
     ok = (latest.get('event') == 'run_completed' and latest.get('status') == 'succeeded'
-          and latest.get('mode') == 'apply' and type(expected) is int and expected > 0
+          and latest.get('mode') == 'apply' and type(expected) is int and expected >= 0
+          and latest.get('discovery_source') == 'database_function'
+          and latest.get('discovery_completed') is True
           and type(latest.get('failures')) is int and latest['failures'] == 0
           and type(latest.get('accounts_attempted')) is int and latest['accounts_attempted'] == expected
           and type(latest.get('accounts_completed')) is int and latest['accounts_completed'] == expected)
-    # Counts prove completion of the supplied roster, not DB-wide roster coverage
-    # or physical deletion row counts. Never print the original journal/message.
+    # A proven empty discovery is a valid no-op. Missing/failed/static discovery
+    # never proves production coverage. These are not physical deletion counts.
     return {'status': 'succeeded' if ok else 'failed',
             'code': 'complete_apply_observed' if ok else 'latest_run_not_complete_apply'}
 
@@ -51,6 +53,7 @@ def main(argv=None):
             raise ValueError()
         # Query one service, bounded output and time; timestamps use UTC epoch.
         output = subprocess.run(['journalctl', '--unit=kini-voice-retention.service',
+            '--namespace=kini-voice-retention',
             '--since=@' + str(int(boundary.timestamp())), '--output=json', '--no-pager', '-n', '10000'],
             capture_output=True, text=True, check=True, timeout=10)
         result = evaluate(output.stdout.splitlines(), not_before=boundary)
