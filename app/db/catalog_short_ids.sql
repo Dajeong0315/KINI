@@ -138,6 +138,9 @@ DECLARE result jsonb; child record; mapped text; kind_name text; parts text[];
 BEGIN
  IF k=ANY(ARRAY['payload_json','source_payload','source_metadata','raw','raw_payload',
                'original_payload','original_ingredient','provenance','plan']) THEN RETURN v; END IF;
+ -- Every reviewed old_id contains this UUID pattern. jsonb text retains its
+ -- ASCII hex/hyphens, so a subtree without it cannot contain a mapped identity.
+ IF v::text !~* '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' THEN RETURN v; END IF;
  IF jsonb_typeof(v)='object' THEN
   result:='{}';
   FOR child IN SELECT key,value FROM jsonb_each(v) LOOP
@@ -183,6 +186,16 @@ CREATE TEMP TABLE catalog_short_ids_preimage ON COMMIT DROP AS
  UNION ALL SELECT 'public','recipe_ingredients',to_jsonb(t) FROM public.recipe_ingredients t
  UNION ALL SELECT 'public','ingredients',to_jsonb(t) FROM public.ingredients t
  UNION ALL SELECT 'public','ingredient_conversions',to_jsonb(t) FROM public.ingredient_conversions t;
+-- Compute canonical expected full rows once, before changing any source row.
+CREATE TEMP TABLE catalog_short_ids_expected ON COMMIT DROP AS
+ SELECT p.schema_name,p.table_name,pg_temp.catalog_rewrite_refs(p.body) ||
+  CASE WHEN p.table_name IN ('releases','evidence','recipes') THEN jsonb_build_object('id',coalesce(
+   (SELECT new_id FROM pg_temp.catalog_short_id_map WHERE old_id=p.body->>'id' AND kind=CASE p.table_name WHEN 'releases' THEN 'release' WHEN 'evidence' THEN 'evidence' ELSE 'recipe' END),p.body->>'id')) ELSE '{}' END AS body
+ FROM pg_temp.catalog_short_ids_preimage p;
+CREATE UNIQUE INDEX catalog_expected_json_pk ON pg_temp.catalog_short_ids_expected
+ (schema_name,table_name,(body->>'id')) WHERE (schema_name,table_name) IN
+ (('public','ingredients'),('public','recipes'),('sources','evidence'));
+ANALYZE pg_temp.catalog_short_ids_expected;
 CREATE TEMP TABLE catalog_short_ids_foreign_keys ON COMMIT DROP AS
  SELECT k.conrelid,n.nspname schema_name,c.relname table_name,k.conname,
         pg_get_constraintdef(k.oid) definition,k.convalidated
@@ -241,12 +254,21 @@ BEGIN
  END LOOP;
 END $release_columns$;
 UPDATE public.recipe_ingredients t SET recipe_id=m.new_id FROM pg_temp.catalog_short_id_map m WHERE m.kind='recipe' AND t.recipe_id=m.old_id;
-UPDATE public.ingredients SET details=pg_temp.catalog_rewrite_refs(details)
- WHERE details IS DISTINCT FROM pg_temp.catalog_rewrite_refs(details);
-UPDATE public.recipes SET cooking=pg_temp.catalog_rewrite_refs(cooking)
- WHERE cooking IS DISTINCT FROM pg_temp.catalog_rewrite_refs(cooking);
-UPDATE sources.evidence SET evidence=pg_temp.catalog_rewrite_refs(evidence)
- WHERE evidence IS DISTINCT FROM pg_temp.catalog_rewrite_refs(evidence);
+-- Reuse the same full-row expectations for JSON writes and final EXCEPT ALL.
+-- Coalesce only in comparison: SQL NULL and JSON null that need no identity
+-- rewrite retain their original storage representation without an UPDATE.
+UPDATE public.ingredients t SET details=e.body->'details'
+ FROM pg_temp.catalog_short_ids_expected e
+ WHERE e.schema_name='public' AND e.table_name='ingredients' AND t.id=(e.body->>'id')
+  AND coalesce(t.details,'null'::jsonb) IS DISTINCT FROM e.body->'details';
+UPDATE public.recipes t SET cooking=e.body->'cooking'
+ FROM pg_temp.catalog_short_ids_expected e
+ WHERE e.schema_name='public' AND e.table_name='recipes' AND t.id=(e.body->>'id')
+  AND coalesce(t.cooking,'null'::jsonb) IS DISTINCT FROM e.body->'cooking';
+UPDATE sources.evidence t SET evidence=e.body->'evidence'
+ FROM pg_temp.catalog_short_ids_expected e
+ WHERE e.schema_name='sources' AND e.table_name='evidence' AND t.id=(e.body->>'id')
+  AND coalesce(t.evidence,'null'::jsonb) IS DISTINCT FROM e.body->'evidence';
 ALTER TABLE sources.releases ADD CONSTRAINT releases_canonical_id_check CHECK (id ~ '^RL[0-9]{6}$');
 ALTER TABLE sources.evidence ADD CONSTRAINT evidence_canonical_id_check CHECK (id ~ '^EV[0-9]{6}$');
 ALTER TABLE public.recipes ADD CONSTRAINT recipes_canonical_id_check
@@ -358,11 +380,6 @@ BEGIN
  END LOOP;
 END $catalog_sequences$;
 
-CREATE TEMP TABLE catalog_short_ids_expected ON COMMIT DROP AS
- SELECT p.schema_name,p.table_name,pg_temp.catalog_rewrite_refs(p.body) ||
-  CASE WHEN p.table_name IN ('releases','evidence','recipes') THEN jsonb_build_object('id',coalesce(
-   (SELECT new_id FROM pg_temp.catalog_short_id_map WHERE old_id=p.body->>'id' AND kind=CASE p.table_name WHEN 'releases' THEN 'release' WHEN 'evidence' THEN 'evidence' ELSE 'recipe' END),p.body->>'id')) ELSE '{}' END AS body
- FROM pg_temp.catalog_short_ids_preimage p;
 DO $catalog_facts_proof$
 DECLARE r record; differences bigint;
 BEGIN
