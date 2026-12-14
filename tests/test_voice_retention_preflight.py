@@ -34,7 +34,7 @@ def event(message, *, hour=4, unit='kini-voice-retention.service'):
 def completed(**changes):
     return {'event': 'run_completed', 'status': 'succeeded', 'mode': 'apply',
             'accounts_expected': 2, 'accounts_attempted': 2, 'accounts_completed': 2,
-            'failures': 0, **changes}
+            'failures': 0, 'discovery_source': 'database_function', 'discovery_completed': True, **changes}
 
 
 def boundary():
@@ -79,6 +79,7 @@ def worker(rehearsal):
     root = Path(__file__).resolve().parents[1]
     with psycopg.connect(rehearsal[0], autocommit=True) as admin:
         admin.execute((root/'deploy/lg-kini-greenfield/provision_voice_retention_worker.sql').read_text(), prepare=False)
+        admin.execute((root/'app/db/voice_retention_scope.sql').read_text(), prepare=False)
     def connect():
         return psycopg.connect(make_conninfo(rehearsal[0], user='kini_voice_retention_worker'), row_factory=hybrid_row)
     return connect
