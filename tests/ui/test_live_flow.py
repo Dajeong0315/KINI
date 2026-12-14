@@ -59,7 +59,7 @@ def browser_page():
 
 
 def sign_in(page, name='browser-owner', password='synthetic-browser-password'):
-    page.get_by_label('로그인 이름').fill(name)
+    page.get_by_label('로그인 ID', exact=True).fill(name)
     page.get_by_label('비밀번호').fill(password)
     with page.expect_response(lambda r: r.url.endswith('/api/auth/login')) as login:
         page.get_by_role('button', name='로그인', exact=True).click()
@@ -247,7 +247,7 @@ def test_thinq_demo_menu_opens_kini_login_even_with_existing_session(live, brows
     expect(page).to_have_url(demo_url + '#home')
     page.get_by_role('link', name='메뉴', exact=True).click()
     page.get_by_role('link', name='제품 및 앱 활용', exact=True).click()
-    login_name = page.get_by_label('로그인 이름')
+    login_name = page.get_by_label('로그인 ID', exact=True)
     expect(login_name).to_be_visible()
     page.reload()
     expect(login_name).to_be_visible()

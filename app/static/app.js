@@ -467,7 +467,7 @@
     );
     const p = panel(root, "가구 계정"),
       form = node("form");
-    const name = field("로그인 이름"),
+    const name = field("로그인 ID"),
       password = field("비밀번호", { type: "password" });
     const household = field("가구 ID", {
       type: "number",
@@ -491,6 +491,7 @@
     form.append(name.wrap, password.wrap);
     if (!lgKini) form.append(household.wrap);
     form.append(submit);
+    if (window.KINI_DB_CONTRACT === "lg_kini_v2") form.append(button("회원가입", openHouseholdRegistration));
     form.onsubmit = (e) => {
       e.preventDefault();
       run(async () => {
@@ -514,6 +515,129 @@
       });
     };
     p.append(form);
+  }
+  function openHouseholdRegistration() {
+    const content = node("section", undefined, "family-setup signup-flow");
+    const progress = node("progress", undefined, "family-setup-progress");
+    progress.max = 3;
+    progress.setAttribute("aria-label", "회원가입 진행률");
+    const step = node("p", undefined, "family-setup-progress-text");
+    const inputs = node("form", undefined, "family-setup-form");
+    const house = field("우리 집 이름"), name = field("로그인 ID"),
+      password = field("비밀번호", { type: "password" }), repeat = field("비밀번호 확인", { type: "password" });
+    for (const { input } of [house, name, password, repeat]) input.required = true;
+    house.input.maxLength = name.input.maxLength = 100;
+    house.input.placeholder = "예: 우리 집";
+    name.input.autocomplete = "username";
+    for (const { input } of [password, repeat]) {
+      input.autocomplete = "new-password";
+      input.minLength = 12;
+      input.maxLength = 4096;
+      input.addEventListener("input", () => repeat.input.setCustomValidity(""));
+    }
+    password.input.placeholder = "12자 이상";
+    const next = button("다음", () => {}, "primary");
+    next.type = "submit";
+    const inputActions = node("div", undefined, "family-setup-actions");
+    inputActions.append(button("닫기", closeDialog), next);
+    inputs.append(house.wrap, name.wrap, password.wrap, repeat.wrap,
+      note("우리 집 이름과 로그인 ID는 계정에 저장돼요. 비밀번호는 해시로 보관해요."), inputActions);
+
+    const schedule = window.KiniFamilySetup.createMealSchedule();
+    const mealForm = node("form", undefined, "family-setup-form");
+    const mealTitle = node("h3", "우리 집은 보통 언제 식사하나요?", "family-setup-heading");
+    mealTitle.tabIndex = -1;
+    const mealNext = button("다음", () => {}, "primary");
+    mealNext.type = "submit";
+    const mealActions = node("div", undefined, "family-setup-actions");
+    mealActions.append(button("이전", showAccountDetails), mealNext);
+    mealForm.append(mealTitle, note("아침·점심·저녁에 집에서 식사하는지 선택하고 시간을 정해 주세요."),
+      ...schedule.fields(), mealActions);
+
+    const consentForm = node("form", undefined, "family-setup-form");
+    const consentTitle = node("h3", "선택 기능 이용 동의", "family-setup-heading");
+    consentTitle.tabIndex = -1;
+    consentForm.append(consentTitle, note("동의 없이도 가입할 수 있어요. 선택은 가족 관리에서 언제든 바꿀 수 있어요."));
+    const choices = [];
+    for (const [scope, [label, notice]] of Object.entries(featureConsentNotices)) {
+      const choice = checkbox(`${label} 이용에 동의합니다 (선택)`);
+      const section = node("div", undefined, "signup-feature-consent");
+      const description = note(notice);
+      description.id = `signup-consent-${scope}`;
+      choice.input.setAttribute("aria-describedby", description.id);
+      section.append(choice.wrap, description);
+      consentForm.append(section);
+      choices.push([scope, choice.input]);
+    }
+    const status = node("p", undefined, "inline-warning");
+    status.setAttribute("role", "alert");
+    status.hidden = true;
+    const submit = button("가구 계정 만들기", () => {}, "primary");
+    submit.type = "submit";
+    const consentActions = node("div", undefined, "family-setup-actions");
+    consentActions.append(button("이전", showMealSchedule), submit);
+    consentForm.append(note(featureConsentRenewalNotice), status, consentActions);
+
+    function showStep(index, label, form, focusTarget) {
+      step.textContent = `${label} · ${index} / ${progress.max}`;
+      progress.value = index;
+      content.replaceChildren(step, progress, form);
+      focusTarget.focus({ preventScroll: true });
+      content.closest("dialog")?.scrollTo(0, 0);
+    }
+    function showAccountDetails() {
+      showStep(1, "가구 계정 정보", inputs, house.input);
+    }
+    function showMealSchedule() {
+      showStep(2, "식사 시간", mealForm, mealTitle);
+    }
+    inputs.onsubmit = event => {
+      event.preventDefault();
+      for (const { input } of [house, name]) input.value = input.value.trim();
+      if (!inputs.reportValidity()) return;
+      if (repeat.input.value !== password.input.value) {
+        repeat.input.setCustomValidity("비밀번호가 일치하지 않아요.");
+        repeat.input.reportValidity();
+        return;
+      }
+      showMealSchedule();
+    };
+    mealForm.onsubmit = event => {
+      event.preventDefault();
+      status.hidden = true;
+      showStep(3, "선택 동의", consentForm, consentTitle);
+    };
+    consentForm.onsubmit = async event => {
+      event.preventDefault();
+      const featureConsents = Object.fromEntries(choices.map(([scope, input]) => [scope, input.checked]));
+      let registered = false;
+      await run(async () => {
+        status.hidden = true;
+        try {
+          await api.registerHousehold({
+            household_name: house.input.value, login_name: name.input.value,
+            password: password.input.value, feature_consents: featureConsents, meal_times: schedule.values(),
+          });
+        } catch (error) {
+          status.textContent = error.message;
+          status.hidden = false;
+          return;
+        }
+        password.input.value = repeat.input.value = "";
+        registered = true;
+        showDemoLogin = false;
+        closeDialog();
+        resetScreenContext();
+        current = "home";
+        await loadSignedInData();
+      });
+      if (registered && s.session) {
+        openDialog("가구 계정을 만들었어요", note("식사 시간을 저장했어요. 상단의 집 설정에서 바꿀 수 있어요."),
+          button("홈으로", closeDialog, "primary"));
+      }
+    };
+    openDialog("가구 계정 회원가입", content);
+    showAccountDetails();
   }
   async function loadSignedInData() {
     if (current === "profile") return;

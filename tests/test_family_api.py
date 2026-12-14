@@ -101,7 +101,7 @@ def test_duplicate_registration_is_case_insensitive_and_atomic(client):
     credentials, _, _ = _account(client)
     response = client.post('/api/auth/register', json={**credentials, 'login_name': ' SYNTHETIC-OWNER '})
     assert response.status_code == 409
-    assert response.json == {'error': '사용할 수 없는 로그인 이름입니다.'}
+    assert response.json == {'error': '사용할 수 없는 로그인 ID입니다.'}
     with closing(open_db()) as db:
         assert db.execute('SELECT COUNT(*) FROM local_accounts').fetchone()[0] == 1
         assert db.execute('SELECT COUNT(*) FROM households').fetchone()[0] == 0

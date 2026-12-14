@@ -237,6 +237,12 @@
       if (ticket !== sessionEpoch) throw new APIError("로그인 요청이 변경되었습니다.", 409);
       await acceptSession(v, nextOwner, ticket);
     }
+    async function registerHousehold(registration) {
+      const ticket = ++sessionEpoch;
+      const value = await request('/api/auth/register', registration, false);
+      if (ticket !== sessionEpoch) throw new APIError('회원가입 요청이 변경되었습니다.', 409);
+      await acceptSession(value, `${registration.login_name.trim().toLowerCase()}:undefined`, ticket);
+    }
     async function restoreSession() {
       const ticket = ++sessionEpoch;
       let session;
@@ -1519,6 +1525,7 @@
         }, true);
       },
       login,
+      registerHousehold,
       restoreSession,
       clearSession,
       logout,

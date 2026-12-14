@@ -21,7 +21,7 @@ def test_remaining_features_on_live_server(route, width):
         page.on('pageerror', lambda error: errors.append(type(error).__name__))
         page.on('request', lambda request: generations.append(1) if request.method == 'POST' and request.url.endswith('/api/recommendations') else None)
         page.goto(os.environ['KINI_LIVE_URL'] + route)
-        page.get_by_label('로그인 이름', exact=True).fill(credential['login_name'])
+        page.locator('input[autocomplete="username"]').fill(credential['login_name'])
         page.get_by_label('비밀번호', exact=True).fill(credential['password'])
         page.get_by_label('가구 ID', exact=True).fill(str(credential['household_id']))
         with page.expect_response(lambda response: '/api/purchase-suggestions' in response.url) as purchase:

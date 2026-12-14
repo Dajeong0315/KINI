@@ -210,35 +210,13 @@
     return times;
   }
 
-  function create({ firstRun = false, preview = false, household, onHome, onHouseholdSave, onCancel, onSave, nutritionPreview } = {}) {
-    const root = node("section", undefined, "family-setup");
-    const editingHousehold = Boolean(onHouseholdSave);
+  function createMealSchedule(savedTimes) {
     const meals = mealDefaults.map(([key, label, time]) => {
-      const saved = household?.meal_times?.[key];
+      const saved = savedTimes?.[key];
       return { key, label, time: saved?.time ?? time, enabled: saved?.enabled ?? true };
     });
-    const house = { name: household?.name ?? "" };
-    const people = [];
-    let member = newMember();
-    let memberIndex = 0;
-
-    function householdSettings() {
-      return {
-        name: house.name.trim(),
-        meal_times: Object.fromEntries(meals.map(({ key, enabled, time }) => [key, { enabled, time: time || null }])),
-      };
-    }
-
-    function goHome() {
-      onHome(householdSettings());
-    }
-
-    function formFields(key) {
-      const text = (label, name, properties) => field(label, member, name, properties).wrap;
-      if (key === "우리 집") return [field("우리 집 이름", house, "name", {
-        required: true, maxLength: 100, placeholder: "예: 햇살네 집", pattern: ".*\\S.*",
-      }).wrap];
-      if (key === "식사 시간") return meals.map(meal => {
+    function fields() {
+      return meals.map(meal => {
         const card = node("div", undefined, "family-setup-meal");
         const controls = node("div", undefined, "family-setup-meal-controls");
         const time = field(`${meal.label} 시간`, meal, "time", { type: "time", required: true, disabled: !meal.enabled });
@@ -251,6 +229,36 @@
         card.append(node("strong", meal.label), controls);
         return card;
       });
+    }
+    function values() {
+      return Object.fromEntries(meals.map(({ key, enabled, time }) => [key, { enabled, time: time || null }]));
+    }
+    return { fields, values };
+  }
+
+  function create({ firstRun = false, preview = false, household, onHome, onHouseholdSave, onCancel, onSave, nutritionPreview } = {}) {
+    const root = node("section", undefined, "family-setup");
+    const editingHousehold = Boolean(onHouseholdSave);
+    const schedule = createMealSchedule(household?.meal_times);
+    const house = { name: household?.name ?? "" };
+    const people = [];
+    let member = newMember();
+    let memberIndex = 0;
+
+    function householdSettings() {
+      return { name: house.name.trim(), meal_times: schedule.values() };
+    }
+
+    function goHome() {
+      onHome(householdSettings());
+    }
+
+    function formFields(key) {
+      const text = (label, name, properties) => field(label, member, name, properties).wrap;
+      if (key === "우리 집") return [field("우리 집 이름", house, "name", {
+        required: true, maxLength: 100, placeholder: "예: 햇살네 집", pattern: ".*\\S.*",
+      }).wrap];
+      if (key === "식사 시간") return schedule.fields();
       if (key === "기본 정보") {
         const demographics = node("div", undefined, "family-setup-pair");
         demographics.append(text("나이", "age", { type: "number", required: true, min: 0, max: 130, placeholder: "만 나이" }),
@@ -429,5 +437,5 @@
     return root;
   }
 
-  window.KiniFamilySetup = { create, mealSummary, activityField, activityLevels, activityHint };
+  window.KiniFamilySetup = { create, createMealSchedule, mealSummary, activityField, activityLevels, activityHint };
 })();

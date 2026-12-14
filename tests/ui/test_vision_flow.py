@@ -45,7 +45,7 @@ def test_real_capture_confirm_loss_retry_reject_reconnect(tmp_path, monkeypatch,
     page = browser_page
     base = f'http://127.0.0.1:{server.server_port}'
     def sign_in():
-        page.get_by_label('로그인 이름', exact=True).fill('synthetic-vision-ui')
+        page.get_by_label('로그인 ID', exact=True).fill('synthetic-vision-ui')
         page.get_by_label('비밀번호', exact=True).fill('synthetic-password')
         page.get_by_role('button', name='로그인', exact=True).click()
         page.locator('body[aria-busy=false]').wait_for()
