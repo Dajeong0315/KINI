@@ -621,6 +621,9 @@ def weekly_memory(repo, people, *, today=None):
             'complete_days_by_nutrient':counts,'directions':directions})
     # The current rating is direct evidence; do not wait for five events or
     # count a positive rating again as a recurring-consumption sample.
+    from .preference_analysis import cached_current_ratings
+    current_ratings = cached_current_ratings(repo, people, meals, current_refs,
+        current_ratings, preference_state['meals'], today=today)
     ratings = defaultdict(set)
     for (mid,key),(order,value) in current_ratings.items():
         ratings[key].add(value)
