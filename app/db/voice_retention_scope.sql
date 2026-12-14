@@ -9,9 +9,8 @@ END $voice_scope_owner$;
 CREATE FUNCTION kini_private.voice_retention_accounts()
 RETURNS SETOF text LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path=pg_catalog,kini_private
-AS $voice_scope$SELECT DISTINCT account_id::text
-FROM kini_private.conversation_sessions
-ORDER BY 1$voice_scope$;
+-- Keep the exact body independent of SQL Editor/Windows clipboard line endings.
+AS E'SELECT DISTINCT account_id::text\nFROM kini_private.conversation_sessions\nORDER BY 1';
 ALTER FUNCTION kini_private.voice_retention_accounts() OWNER TO postgres;
 REVOKE ALL ON FUNCTION kini_private.voice_retention_accounts()
 FROM PUBLIC,kini_app,anon,authenticated,service_role,kini_voice_retention_worker;

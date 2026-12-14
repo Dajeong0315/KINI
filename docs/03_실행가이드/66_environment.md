@@ -345,6 +345,9 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 **ENV-FRIDGE-F-1214** — 상위 API-FRIDGE-PHOTO-01·TBL-ID-SHORT-1214. 대상 앱 서버·별도 Vision PC, 관리 앱/배포·Vision 담당. 2026-12-14 읽기 확인에서 운영 냉장고는 F+6자리 text, 재고/원장은 I/E text이며 wire 뷰는 없다. 이 계약에 `KINI_INVENTORY_IDS=short_v1`를 켜지 않는다. Vision의 `SUPABASE_FRIDGE_ID`는 해당 가구에 속하는 실제 F ID를 사용한다. 기존 UUID DB도 호환하며 SQL에는 타입을 강제하지 않는 문자열을 전달한다. 보류된 촬영의 이전 hash/queue를 유지하려면 실제 이전 냉장고 대응을 검토한 뒤 `SUPABASE_FRIDGE_WIRE_ID`를 명시한다. 임의 UUID나 다른 냉장고 별칭을 생성하지 않으며 기존 대기열을 삭제·자동 변환하지 않는다. 새 F 사진은 F 객체 경로를 사용하고 재요청 namespace와 분리한다. 이전 사진 경로는 원본을 보존한 검증된 Storage 복사와 DB CAS 연결 검수 전까지 자동 허용하지 않는다. 실제 PC 설정·촬영·사진 복구·운영 코드 배포는 [확인 필요]; 준비 코드를 운영 검수 완료로 해석하지 않는다.
 
 
-**ENV-ID-PHASE1-1214** — 실제 1단계는 대화/조리만 short_v1, 재고는 legacy_uuid로 둔다. fridges 및 Vision 설정의 UUID는2단계까지 유지한다. 별도 Vision PC는 코드·현재동기화·오프라인 queue 상태를 확인한 뒤 맞추며, 연결 정보/비밀번호는 Git에 넣지 않는다. [deploy의 단계별 기준](../../deploy/README.md)을 따른다.
+**ENV-ID-PHASE1-1214** — 이전 1단계 계획의 역사 기록이다. 2026-12-14 실제 voice-only 전환은 대화만 short_v1, 조리·재고 모드는 legacy_uuid다. 냉장고·재고 원본은 이미 F/I/E text이며 모드 이름을 UUID 실데이터라고 해석하지 않는다. 별도 Vision PC는 코드·현재 동기화·오프라인 queue 상태를 확인한 뒤 맞추며, 연결 정보/비밀번호는 Git에 넣지 않는다. [deploy의 단계별 기준](../../deploy/README.md)을 따른다.
 
 **API-ENV-VOICE-DYNAMIC-01 · 2026-12-14:** 상위 API-VOICE-RET-DYNAMIC-01. 전용 worker는 정적 H1/H2 파일 대신 매 실행 검증된 `voice_retention_accounts()`로 대화 세션 가구를 찾는다. 새 환경 플래그나 관리자 연결을 추가하지 않는다. `KINI_VOICE_RETENTION_READY`는 동적 범위 gate·실제 TLS·OS dry-run까지 통과한 뒤 별도 운영 전환에서만 켠다. 준비와 실패 대응은 [110번](110_대화보관_삭제_운영적용.md), 배포는 [기준 문서](../../deploy/README.md)를 따른다. 코드 작성은 운영 활성화 증거가 아니다.
+
+
+**ENV-VOICE-LIVE-1214** — 상위 OPS-VOICE-LIVE-1214. 2026-12-14 실제 kini-b main590d에서 제한 runtime·보관 LOGIN을 검증하고 두 저장 플래그1 및 대화 short_v1을 활성화했다. 앱과 worker는 별도 root 보호 환경 파일을 사용하며 DSN/비밀번호는 공개하지 않는다. 현재 조리·재고 legacy_uuid 라벨과 실제 F/I/E text를 구분한다. 정적 가구 파일 대신 매 실행 동적 발견, 삭제03:00/확인03:30 Asia/Seoul/Persistent=false다. 실제 상태·실패 복구와 다음 정규 예약 확인은 [110번](110_대화보관_삭제_운영적용.md#ops-voice-live-1214--실제-활성화저장만료-삭제-완료)을 따른다.
