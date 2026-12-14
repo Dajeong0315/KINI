@@ -93,11 +93,18 @@ if __name__ == '__main__':
     parser.add_argument('--account-id')
     parser.add_argument('--login-name')
     parser.add_argument('--member-id', action='append', nargs=2, metavar=('ROLE', 'ID'))
+    parser.add_argument('--list-members', action='store_true')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     if os.getenv('KINI_DB_BACKEND') != 'postgres' or not os.getenv('KINI_DATABASE_URL'):
         raise SystemExit('명시적으로 설정한 PostgreSQL 연결이 필요합니다.')
     with psycopg.connect(os.environ['KINI_DATABASE_URL'], connect_timeout=8) as conn:
+        if args.list_members:
+            for account in conn.execute('SELECT id,household_name FROM kini_private.accounts ORDER BY id'):
+                print('ACCOUNT', account[0], account[1])
+                for member in conn.execute('SELECT id,name FROM kini_private.members WHERE account_id=%s ORDER BY id', (account[0],)):
+                    print('MEMBER', member[0], member[1])
+            raise SystemExit(0)
         account_id = args.account_id
         if not account_id and args.login_name:
             account = conn.execute('SELECT id FROM kini_private.accounts WHERE login_name=%s', (args.login_name,)).fetchone()
