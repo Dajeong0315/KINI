@@ -86,12 +86,14 @@ def test_invalid_confirmation_reference_cannot_invent_materials(bad):
         decode_ingredients(lines,{'confirmation':{'usage':[bad],'portions':[]}})
 
 
-def test_compact_change_review_eat_and_replays_use_the_same_business_data(http,db,monkeypatch):
+@pytest.mark.parametrize('short_mode', [False, True])
+def test_compact_change_review_eat_and_replays_use_the_same_business_data(http,db,monkeypatch,short_mode):
     from app.services import lg_kini_cooking_review as service
     client,headers=http
     cooking=seed_cooking(db,client,headers)
     db.execute("ALTER TABLE kini_private.cooking_sessions ADD COLUMN review TEXT DEFAULT '{}'")
     monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v2')
+    monkeypatch.setenv('KINI_COOKING_LINE_IDS','short_v1' if short_mode else '')
     deductions=[]
     monkeypatch.setattr(service,'deduct_known_usage',lambda *args:(deductions.append(args) or ([],[])))
     path='/api/cooking-sessions/'+cooking['id']
@@ -100,6 +102,9 @@ def test_compact_change_review_eat_and_replays_use_the_same_business_data(http,d
     stored=db.execute('SELECT ingredients,review FROM kini_private.cooking_sessions WHERE id=?',(cooking['id'],)).fetchone()
     assert json.loads(stored['ingredients'])[0]['grams']==90
     assert 'quantity_g' not in json.loads(stored['ingredients'])[0]
+    if short_mode:
+        assert json.loads(stored['ingredients'])[0]['id']=='L001'
+        assert json.loads(stored['review'])['line_keys']['L001']==changed.json['ingredients'][0]['id']
     assert 'review' not in changed.json
     draft=session(Repository(db,ACCOUNT),cooking['id'])
     body={'confirmed':True,'request_id':str(uuid4()),
@@ -179,3 +184,77 @@ def test_em_member_cleanup_uses_text_ids_and_preserves_other_participants(monkey
     assert calls[0][1]==('H000001','M000001',['EM000001'])
     assert 'NOT EXISTS' in erased[0][2]
     assert saved[0][deletion.STATE]['requests']==['EM000001']
+
+
+def test_short_line_ids_preserve_wire_and_frozen_hashes_across_reorder_and_delete(monkeypatch):
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v2')
+    monkeypatch.setenv('KINI_COOKING_LINE_IDS','short_v1')
+    wire1,wire2,wire3=map(str,[uuid4(),uuid4(),uuid4()])
+    plan={'approved':True,'ingredients_hash':'a'*64,'context':{'line_id':wire1}}
+    original=[{'id':wire1,'ingredient_id':'ingredient:bean','name':'콩','quantity_g':100,
+               'quantity':100,'unit':'g',PLAN:plan},
+              {'id':wire2,'ingredient_id':'ingredient:salt','name':'소금','quantity_g':None,
+               'quantity':1,'unit':'작은술'}]
+    legacy,old_review=encode_ingredients(original,session_id='cook',short_ids=False)
+    stored,review=encode_ingredients(decode_ingredients(legacy,old_review),session_id='cook',
+        previous_ingredients=legacy,previous_review=old_review)
+    assert [x['id'] for x in stored]==['L001','L002']
+    assert review['line_keys']=={'L001':wire1,'L002':wire2}
+    assert review['plan']==plan
+    assert decode_ingredients(stored,review)==decode_ingredients(legacy,old_review)
+    # Reordering retains each row identity; deleting L001 never assigns it to another row.
+    runtime=decode_ingredients(stored,review)
+    reordered,next_review=encode_ingredients(list(reversed(runtime)),session_id='cook',
+        previous_ingredients=stored,previous_review=review)
+    assert [x['id'] for x in reordered]==['L002','L001']
+    runtime=decode_ingredients(reordered,next_review)
+    runtime=[x for x in runtime if x['id']!=wire1]
+    runtime.append({'id':wire3,'ingredient_id':'ingredient:tofu','name':'두부','quantity_g':50})
+    final,final_review=encode_ingredients(runtime,session_id='cook',previous_ingredients=reordered,
+        previous_review=next_review)
+    assert [x['id'] for x in final]==['L002','L003']
+    assert final_review['line_keys']['L001']==wire1
+    assert final_review['line_keys']['L003']==wire3
+    assert decode_ingredients(final,final_review)[0]['id']==wire2
+    assert all('line_keys' not in x for x in decode_ingredients(final,final_review))
+
+
+def test_short_confirmation_line_refs_and_personal_quantities_roundtrip(monkeypatch):
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v2')
+    monkeypatch.setenv('KINI_COOKING_LINE_IDS','short_v1')
+    identifier=str(uuid4())
+    original=[{'id':identifier,'ingredient_id':'ingredient:bean','name':'콩','quantity_g':100,
+      CONFIRMATION:{'payload_hash':'b'*64,'request_key':str(uuid4()),
+       'usage':[{'ingredient_id':'ingredient:bean','name':'콩','quantity_g':120,'inventory_exact':False}],
+       'portions':[{'member_id':'M000001','ingredients':[{'ingredient_id':'ingredient:bean',
+          'name':'콩','quantity_g':80}]}]}}]
+    old,old_review=encode_ingredients(original,session_id='cook',short_ids=False)
+    new,review=encode_ingredients(decode_ingredients(old,old_review),session_id='cook',
+        previous_ingredients=old,previous_review=old_review)
+    assert new[0]['id']=='L001'
+    assert review['confirmation']['usage'][0]['line_id']=='L001'
+    assert review['confirmation']['portions'][0]['ingredients'][0]['line_id']=='L001'
+    assert review['confirmation']['payload_hash']=='b'*64
+    assert decode_ingredients(new,review)==decode_ingredients(old,old_review)
+
+
+def test_short_lines_use_session_scoped_mapping_and_reject_missing_alias(monkeypatch):
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v2')
+    monkeypatch.setenv('KINI_COOKING_LINE_IDS','short_v1')
+    line=[{'ingredient_id':'ingredient:bean','name':'콩','quantity_g':100}]
+    one,first=encode_ingredients(line,session_id='cook-one')
+    two,second=encode_ingredients(line,session_id='cook-two')
+    assert one[0]['id']==two[0]['id']=='L001'
+    assert first['line_keys']!=second['line_keys']
+    with pytest.raises(ValueError):
+        encode_ingredients(line,session_id='cook-one',previous_ingredients=one,previous_review={})
+
+
+def test_ambiguous_short_wire_aliases_fail_before_material_selection():
+    wire=str(uuid4())
+    lines=[{'id':'L001','ingredient_id':'ingredient:bean','name':'콩','grams':100,'input':None},
+           {'id':'L002','ingredient_id':'ingredient:salt','name':'소금','grams':1,'input':None}]
+    with pytest.raises(ValueError):
+        decode_ingredients(lines,{'line_keys':{'L001':wire,'L002':wire}})
+    with pytest.raises(ValueError):
+        decode_ingredients(lines,{'line_keys':{'L001':wire}})

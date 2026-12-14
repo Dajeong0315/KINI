@@ -7,6 +7,7 @@ from copy import deepcopy
 import json
 import math
 import os
+import re
 from uuid import NAMESPACE_URL, uuid5
 
 PLAN = '_pre_cooking_plan'
@@ -18,6 +19,10 @@ MATERIAL_KEYS = {'id', 'ingredient_id', 'name', 'grams', 'input'}
 
 def compact_storage():
     return os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v2'
+
+
+def short_line_storage():
+    return compact_storage() and os.getenv('KINI_COOKING_LINE_IDS') == 'short_v1'
 
 
 def _object(value, kind=dict):
@@ -41,6 +46,17 @@ def _line_id(session_id, marker):
     return str(uuid5(NAMESPACE_URL, 'kini:cooking:' + str(session_id) + ':' + marker))
 
 
+def _line_keys(state):
+    keys = state.get('line_keys', {})
+    if not isinstance(keys, dict) or any(
+            not re.fullmatch(r'L[0-9]{3,}', key) or int(key[1:]) < 1
+            or not isinstance(value, str) or not value for key, value in keys.items()):
+        raise ValueError('조리 재료 행의 저장 연결을 확인해 주세요.')
+    if len(set(keys.values())) != len(keys):
+        raise ValueError('조리 재료 행의 요청 연결이 중복되어 있습니다.')
+    return deepcopy(keys)
+
+
 def decode_ingredients(ingredients, review=None):
     """Expand line references once; never mutate stored rows or fill unknown grams."""
     materials = _object(ingredients, list)
@@ -48,6 +64,7 @@ def decode_ingredients(ingredients, review=None):
     if not any('grams' in line or 'input' in line for line in materials):
         return materials
     sources = _object(state.get('line_sources'))
+    wire_keys = _line_keys(state)
     by_id = {}
     ordinary, unmeasured = [], []
     unmeasured_ids = set(state.get('unmeasured_lines', []))
@@ -55,13 +72,15 @@ def decode_ingredients(ingredients, review=None):
         identifier = line.get('id')
         if not identifier or identifier in by_id:
             raise ValueError('조리 재료 행 연결을 확인해 주세요.')
+        if wire_keys and re.fullmatch(r'L[0-9]{3,}', identifier) and identifier not in wire_keys:
+            raise ValueError('조리 재료 행의 원래 요청 연결이 없습니다.')
         grams = _grams(line.get('grams'))
         source = _object(sources.get(identifier))
         review_only = source.pop('review_only', False)
         entered = line.get('input')
         if entered is not None and (not isinstance(entered, dict) or set(entered) != {'quantity', 'unit'}):
             raise ValueError('조리 입력 단위를 확인해 주세요.')
-        value = {**source, 'id': identifier, 'ingredient_id': line.get('ingredient_id'),
+        value = {**source, 'id': wire_keys.get(identifier, identifier), 'ingredient_id': line.get('ingredient_id'),
                  'name': line.get('name'), 'quantity_g': grams,
                  'quantity': entered['quantity'] if entered is not None else grams,
                  'unit': entered['unit'] if entered is not None else 'g'}
@@ -106,10 +125,23 @@ def decode_row(row):
     return result
 
 
-def encode_ingredients(ingredients, *, session_id=None):
+def encode_ingredients(ingredients, *, session_id=None, previous_ingredients=None,
+                       previous_review=None, short_ids=None):
     """Keep planned lines separate from additional confirmed-only materials."""
     business = _object(ingredients, list)
     state, materials, sources, unmeasured_ids = {}, [], {}, []
+    short_ids = short_line_storage() if short_ids is None else short_ids
+    previous = _object(previous_review)
+    line_keys = _line_keys(previous) if short_ids else {}
+    if short_ids:
+        for line in _object(previous_ingredients, list):
+            key = str(line.get('id') or '')
+            if re.fullmatch(r'L[0-9]{3,}', key) and key not in line_keys:
+                raise ValueError('조리 재료 행의 원래 요청 연결이 없습니다.')
+            if not re.fullmatch(r'L[0-9]{3,}', key) and key and key not in line_keys.values():
+                number = max((int(k[1:]) for k in line_keys), default=0) + 1
+                line_keys[f'L{number:03d}'] = key
+    wire_to_short = {value: key for key, value in line_keys.items()}
     planned = []
     for line in business:
         for old_key, new_key in ((PLAN, 'plan'), (CONFIRMATION, 'confirmation')):
@@ -123,7 +155,15 @@ def encode_ingredients(ingredients, *, session_id=None):
     by_food = {}
 
     def material(line, marker, *, unmeasured=False, review_only=False):
-        identifier = str(line.get('id') or _line_id(session_id, marker))
+        wire_id = str(line.get('id') or _line_id(session_id, marker))
+        identifier = wire_id
+        if short_ids:
+            identifier = wire_to_short.get(wire_id)
+            if identifier is None:
+                number = max((int(k[1:]) for k in line_keys), default=0) + 1
+                identifier = f'L{number:03d}'
+                line_keys[identifier] = wire_id
+                wire_to_short[wire_id] = identifier
         if identifier in by_id:
             raise ValueError('조리 재료 행 ID가 중복되어 있습니다.')
         grams = _grams(line.get('quantity_g', line.get('grams')))
@@ -155,7 +195,7 @@ def encode_ingredients(ingredients, *, session_id=None):
     def reference(line):
         if not isinstance(line, dict):
             raise ValueError('확정 조리 재료 형식을 확인해 주세요.')
-        found = by_id.get(line.get('id'))
+        found = by_id.get(wire_to_short.get(line.get('id'), line.get('id')))
         if found is None:
             found = next(iter(by_food.get((line.get('ingredient_id'), line.get('name')), [])), None)
         if found is None:
@@ -180,12 +220,17 @@ def encode_ingredients(ingredients, *, session_id=None):
         state['line_sources'] = sources
     if unmeasured_ids:
         state['unmeasured_lines'] = unmeasured_ids
+    if short_ids and line_keys:
+        # Removed lines keep only opaque wire keys, so their L number is never reused.
+        # Frozen plan/confirmation payloads are not rewritten or implicitly approved.
+        state['line_keys'] = line_keys
     return materials, state
 
 
-def storage_values(ingredients, *, session_id=None):
+def storage_values(ingredients, *, session_id=None, previous_ingredients=None, previous_review=None):
     if compact_storage():
-        materials, review = encode_ingredients(ingredients, session_id=session_id)
+        materials, review = encode_ingredients(ingredients, session_id=session_id,
+            previous_ingredients=previous_ingredients, previous_review=previous_review)
         return (json.dumps(materials, ensure_ascii=False, allow_nan=False),
                 json.dumps(review, ensure_ascii=False, allow_nan=False))
     return (json.dumps(ingredients, ensure_ascii=False, allow_nan=False),)
@@ -199,7 +244,16 @@ def recipe_ref_json(reference):
 def update_ingredients(repo, identifier, ingredients, *, completed=False, detached=False):
     """Use the caller's lock/transaction, persisting both columns atomically."""
     columns = ['ingredients=?::jsonb']
-    values = list(storage_values(ingredients, session_id=identifier))
+    previous = None
+    if short_line_storage():
+        previous = repo.db.execute('SELECT ingredients,review FROM kini_private.cooking_sessions '
+            'WHERE account_id=? AND id=?' + (' FOR UPDATE' if getattr(repo.db, 'is_postgres', False) else ''),
+            (repo.account_id, identifier)).fetchone()
+        if previous is None:
+            raise PermissionError('조리에 접근할 수 없습니다.')
+    values = list(storage_values(ingredients, session_id=identifier,
+        previous_ingredients=previous['ingredients'] if previous else None,
+        previous_review=previous['review'] if previous else None))
     if compact_storage():
         columns.append('review=?::jsonb')
     columns.extend(['revision=revision+1', 'updated_at=CURRENT_TIMESTAMP'])
