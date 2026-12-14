@@ -1,6 +1,6 @@
 """Read-only retention credential/ACL gate. Never prints DSNs or business rows.
 
-This checks technical prerequisites, not roster completeness, monitoring ownership,
+This checks technical prerequisites and dynamic discovery, not monitoring ownership,
 backup policy or approval to enable conversation storage.
 """
 import argparse
@@ -14,6 +14,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 TABLES = ('conversation_sessions', 'conversation_turns', 'conversation_messages')
 ROLE = 'kini_voice_retention'
+DISCOVERY_SIGNATURE = 'kini_private.voice_retention_accounts()'
+DISCOVERY_BODY = ('SELECT DISTINCT account_id::text\n'
+                  'FROM kini_private.conversation_sessions\nORDER BY 1')
+
+
+def inspect_discovery(db):
+    """Return only the exact reviewed OID; an overload/name match is insufficient."""
+    row = db.execute(
+        "SELECT p.oid,p.prosrc,p.prosecdef,p.proretset,p.pronargs,"
+        "p.prorettype='text'::regtype,l.lanname,p.provolatile,p.proconfig,"
+        "o.rolname,o.rolbypassrls,p.proleakproof,p.proisstrict,p.proparallel "
+        "FROM pg_proc p JOIN pg_roles o ON o.oid=p.proowner "
+        "JOIN pg_language l ON l.oid=p.prolang JOIN pg_namespace n ON n.oid=p.pronamespace "
+        "WHERE n.nspname='kini_private' AND p.proname='voice_retention_accounts' AND p.pronargs=0").fetchone()
+    if not row:
+        return None, False
+    row = tuple(row[i] for i in range(14))
+    oid = row[0]
+    definition_ok = (row[1].strip() == DISCOVERY_BODY and row[2:9] ==
+                     (True, True, 0, True, 'sql', 's', ['search_path=pg_catalog, kini_private'])
+                     and row[9:] == ('postgres', True, False, False, 'u'))
+    acl = db.execute(
+        "SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_proc p "
+        "CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a "
+        "LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE p.oid=%s", (oid,)).fetchall()
+    acl_ok = ({(a[0], a[1]) for a in acl} ==
+              {('postgres', 'EXECUTE'), (ROLE, 'EXECUTE')} and
+              all(not a[2] for a in acl if a[0] != 'postgres'))
+    return oid, definition_ok and acl_ok
 
 
 def normalized(expression):
@@ -45,8 +74,17 @@ def inspect(db, *, mode='retention'):
         checks['app_not_retention_member'] = not db.execute(
             "SELECT pg_has_role('kini_app',%s,'MEMBER')", (ROLE,)).fetchone()[0]
         if mode == 'retention':
+            discovery_oid, discovery_ok = inspect_discovery(db)
+            checks['dynamic_discovery_contract'] = discovery_ok
             checks['dedicated_member'] = db.execute(
                 "SELECT pg_has_role(current_user,%s,'MEMBER')", (ROLE,)).fetchone()[0]
+            checks['exclusive_retention_membership'] = db.execute(
+                "SELECT count(*)=1 AND bool_and(member=(SELECT oid FROM pg_roles WHERE rolname=current_user) "
+                "AND set_option AND NOT inherit_option AND NOT admin_option) FROM pg_auth_members "
+                "WHERE roleid=(SELECT oid FROM pg_roles WHERE rolname=%s)", (ROLE,)).fetchone()[0]
+            checks['worker_not_granted_to_other_roles'] = not db.execute(
+                "SELECT EXISTS(SELECT 1 FROM pg_auth_members WHERE roleid="
+                "(SELECT oid FROM pg_roles WHERE rolname=current_user))").fetchone()[0]
             checks['no_extra_memberships'] = not db.execute(
                 "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname NOT IN (current_user,%s) "
                 "AND pg_has_role(current_user,oid,'MEMBER'))", (ROLE,)).fetchone()[0]
@@ -75,8 +113,9 @@ def inspect(db, *, mode='retention'):
                 "CROSS JOIN (SELECT oid FROM pg_roles WHERE rolname IN (current_user,%s)) r "
                 "WHERE n.nspname IN ('kini_private','sources') "
                 "AND NOT (n.nspname='kini_private' AND p.proname IN "
-                "('guard_voice_record','voice_condition_keys_valid')) AND has_function_privilege(r.oid,p.oid,'EXECUTE'))",
-                (ROLE,)).fetchone()[0]
+                "('guard_voice_record','voice_condition_keys_valid')) "
+                "AND p.oid IS DISTINCT FROM %s::oid AND has_function_privilege(r.oid,p.oid,'EXECUTE'))",
+                (ROLE, discovery_oid if discovery_ok else None)).fetchone()[0]
         else:
             checks['app_member'] = db.execute("SELECT pg_has_role(current_user,'kini_app','MEMBER')").fetchone()[0]
             checks['login_not_retention_member'] = not db.execute(

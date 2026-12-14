@@ -41,6 +41,33 @@ def accounts_from(path):
     return values
 
 
+def discover_accounts():
+    """Validate the direct restricted login before entering the discovery role."""
+    import psycopg
+    sys.path.insert(0, str(ROOT))
+    from scripts.check_voice_retention import check_connection, DISCOVERY_SIGNATURE
+    with psycopg.connect(os.environ['KINI_DATABASE_URL'], connect_timeout=8,
+            options='-c default_transaction_read_only=on -c statement_timeout=10000') as db:
+        check_connection(db, mode='retention')
+        with db.transaction():
+            db.execute('SET TRANSACTION READ ONLY')
+            db.execute('SET LOCAL ROLE kini_voice_retention')
+            rows = db.execute('SELECT * FROM ' + DISCOVERY_SIGNATURE).fetchall()
+    values = [row[0] for row in rows]
+    # Empty is a successful run: there is no conversation-bearing household yet.
+    if (len(set(values)) != len(values) or any(not isinstance(v, str) or
+            not (re.fullmatch(r'H[0-9]{6}', v) or _canonical_uuid(v)) for v in values)):
+        raise JobError('discovery_result_invalid')
+    return values
+
+
+def _canonical_uuid(value):
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
 @contextmanager
 def job_lock(path):
     import fcntl  # Linux deployment only. This is an OS lock, not a DB lock.
@@ -63,12 +90,12 @@ def check_environment():
         raise JobError('environment_invalid')
     if not os.environ.get('KINI_DATABASE_URL'):
         raise JobError('environment_invalid')
-    # TLS, dedicated LOGIN role, its memberships and roster completeness must
-    # additionally pass the DBA/operator read-only gate before installation.
+    # Dynamic discovery validates TLS, dedicated LOGIN, exact function/ACL and
+    # memberships each run. Static review never proves production coverage.
 
 
-def run(accounts, *, apply, emit, clock=time.monotonic, child=subprocess.run):
-    started = clock()
+def run(accounts, *, apply, emit, clock=time.monotonic, child=subprocess.run, started=None):
+    started = clock() if started is None else started
     failed = completed = attempted = eligible = 0
     for index, account in enumerate(accounts, 1):
         remaining = RUN_SECONDS - (clock() - started)
@@ -111,7 +138,11 @@ def run(accounts, *, apply, emit, clock=time.monotonic, child=subprocess.run):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--accounts-file', required=True)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--discover-accounts', action='store_true',
+                        help='Production default: discover conversation accounts each run')
+    source.add_argument('--accounts-file', help='Legacy review only; cannot apply deletion')
+    parser.add_argument('--legacy-static-review', action='store_true')
     parser.add_argument('--lock-file', required=True)
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
@@ -120,11 +151,23 @@ def main(argv=None):
         print(json.dumps({'run_id': run_id, **event}), flush=True)
     try:
         check_environment()
-        accounts = accounts_from(args.accounts_file)
+        if args.accounts_file and (not args.legacy_static_review or args.apply):
+            raise JobError('static_roster_review_only')
+        if args.legacy_static_review and not args.accounts_file:
+            raise JobError('static_roster_review_only')
         with job_lock(args.lock_file):
+            started = time.monotonic()
+            accounts = accounts_from(args.accounts_file) if args.accounts_file else discover_accounts()
+            if time.monotonic() - started >= RUN_SECONDS:
+                raise JobError('run_timeout')
             emit({'event': 'run_started', 'mode': 'apply' if args.apply else 'dry_run',
-                  'accounts_expected': len(accounts)})
-            return run(accounts, apply=args.apply, emit=emit)
+                  'accounts_expected': len(accounts),
+                  'discovery_source': 'legacy_static_review' if args.accounts_file else 'database_function',
+                  'discovery_completed': not bool(args.accounts_file)})
+            def emit_scoped(event):
+                emit({'discovery_source': 'legacy_static_review' if args.accounts_file else 'database_function',
+                      'discovery_completed': not bool(args.accounts_file), **event})
+            return run(accounts, apply=args.apply, emit=emit_scoped, started=started)
     except JobError as error:
         emit({'event': 'run_failed', 'code': str(error)})
         return 75 if str(error) == 'already_running' else 1

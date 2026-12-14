@@ -114,7 +114,7 @@ class SchedulerTests(unittest.TestCase):
         child_job = Mock(); output = io.StringIO()
         with patch.object(scheduler, 'check_environment'), patch.object(scheduler, 'accounts_from', return_value=[str(uuid4())]), \
              patch.object(scheduler, 'job_lock', locked), patch.object(scheduler, 'run', child_job), redirect_stdout(output):
-            self.assertEqual(scheduler.main(['--accounts-file', 'synthetic', '--lock-file', 'synthetic']), 75)
+            self.assertEqual(scheduler.main(['--accounts-file', 'synthetic', '--legacy-static-review', '--lock-file', 'synthetic']), 75)
         child_job.assert_not_called(); self.assertIn('already_running', output.getvalue())
 
     @unittest.skipUnless(os.name == 'posix', 'real flock requires Linux/POSIX')

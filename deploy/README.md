@@ -653,3 +653,7 @@ DB의 짧은 저장 계약과 세 코드 플래그 KINI_CONVERSATION_IDS/KINI_CO
 - 실패 대응: 위 복구 폴더의 `deploy_main.py rollback`은 기본 dry-run이며 `--apply` 시 current가 이 릴리스일 때만 직전 호환 v2 코드로 복귀·앱 재시작·ready를 확인한다. DB·원장·환경을 되돌리지 않는다. 가입 함수는 직전 코드에도 영향을 주지 않으므로 코드 복귀 때 임의 삭제하지 않는다. 후속 current 변경 뒤 이 복구 명령을 재사용하지 않는다.
 
 운영 함수 `prosrc` SHA256은 `9a7a6069579fd4f83139fe2d14a929bd927600b7220a652a7decab6a30e5ed9c`이다. 운영 입력 SQL과 저장소 보완 SQL 본문은 공백·주석을 제외해 일치 확인했다. 배포 아카이브의 SQL 파일은 c0e12c3 원본이며 DB에 적용한 보완본과 구분한다. 보완 SQL·동시가입 회귀 검사를 후속 통합 채팅에 인계했으며 Git 반영은 별도 확인 대상이다. 상세 검사 결과·실패한 기존 테스트의 범위는 [69번](../docs/03_실행가이드/69_시연_및_검수.md#kpi-signup-redeploy-1214--main-가입운영-검수)을 따른다.
+
+## API-DEPLOY-VOICE-DYNAMIC-01 · 동적 보관 범위 (2026-12-14)
+
+상위: API-DEPLOY-VOICE-003, API-VOICE-RET-DYNAMIC-01. 기존 정적 UUID 목록 기반 제안은 [110번 동적 범위 절](../docs/03_실행가이드/110_대화보관_삭제_운영적용.md)의 절차로 대체한다. DBA가 `app/db/voice_retention_scope.sql`을 검토 트랜잭션에 포함하고 전용 worker에 전체 코드 archive(app/scripts/modules)를 고정 공급한 뒤 실제 TLS gate·동적 dry-run을 통과해야 한다. 서비스 예시는 `--discover-accounts`를 사용하며 일반 앱의 accounts 전역 권한을 늘리지 않는다. 함수의 정확한 정의·소유자 BYPASS·ACL/역할 경계가 달라지면 실패한다. journal namespace는 전용 `kini-voice-retention`이고 성공한 동적 조회의 0건만 정상 완료로 인정한다. 보관 SQL·예약·설정·서비스 교체는 이 문서 작성으로 운영 실행된 것이 아니다. 실패 시 새 저장을 켜지 않고 110번 복구 절차를 따른다. 운영 DB·실제 OS/TLS·정규 예약 결과는 [확인 필요]. 신규 정책 결정 없음.

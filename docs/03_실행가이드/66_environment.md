@@ -344,3 +344,5 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 
 **ENV-ID-PHASE1-1214** — 실제 1단계는 대화/조리만 short_v1, 재고는 legacy_uuid로 둔다. fridges 및 Vision 설정의 UUID는2단계까지 유지한다. 별도 Vision PC는 코드·현재동기화·오프라인 queue 상태를 확인한 뒤 맞추며, 연결 정보/비밀번호는 Git에 넣지 않는다. [deploy의 단계별 기준](../../deploy/README.md)을 따른다.
+
+**API-ENV-VOICE-DYNAMIC-01 · 2026-12-14:** 상위 API-VOICE-RET-DYNAMIC-01. 전용 worker는 정적 H1/H2 파일 대신 매 실행 검증된 `voice_retention_accounts()`로 대화 세션 가구를 찾는다. 새 환경 플래그나 관리자 연결을 추가하지 않는다. `KINI_VOICE_RETENTION_READY`는 동적 범위 gate·실제 TLS·OS dry-run까지 통과한 뒤 별도 운영 전환에서만 켠다. 준비와 실패 대응은 [110번](110_대화보관_삭제_운영적용.md), 배포는 [기준 문서](../../deploy/README.md)를 따른다. 코드 작성은 운영 활성화 증거가 아니다.
