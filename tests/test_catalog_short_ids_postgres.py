@@ -247,6 +247,58 @@ def test_no_uuid_fastpath_matches_full_recursive_oracle(owned_pg17):
     assert 'fastpath_equivalent:84' in out
 
 
+def _materialized_json_matrix_sql():
+    """Exercise real three-UPDATE and full-row proof fragments, including SQL NULL."""
+    def fragment(start, end):
+        return DDL[DDL.index(start):DDL.index(end, DDL.index(start))]
+    rewrite = fragment('CREATE FUNCTION pg_temp.catalog_rewrite_refs(', '-- Full row before/after proof')
+    expected = fragment('CREATE TEMP TABLE catalog_short_ids_expected', 'CREATE TEMP TABLE catalog_short_ids_foreign_keys')
+    writes = fragment('UPDATE public.ingredients t SET details=', 'ALTER TABLE sources.releases ADD CONSTRAINT')
+    proof = fragment('DO $catalog_facts_proof$', '-- Caller still must validate')
+    return f"""BEGIN;
+CREATE SCHEMA sources;
+CREATE TABLE public.ingredients(id text PRIMARY KEY,details jsonb,untouched numeric);
+CREATE TABLE public.recipes(id text PRIMARY KEY,cooking jsonb,untouched numeric);
+CREATE TABLE sources.evidence(id text PRIMARY KEY,evidence jsonb,untouched numeric);
+CREATE TEMP TABLE catalog_short_id_map(kind text,old_id text,new_id text);
+INSERT INTO catalog_short_id_map VALUES('release','{OLD_RELEASE}','RL000001'),('recipe','{OLD_RECIPE}','R000001'),('evidence','{OLD_EVIDENCE}','EV000001');
+{rewrite}
+INSERT INTO public.ingredients VALUES
+ ('ingredient:bean','{{"release_id":"{OLD_RELEASE}","fiber_g":null,"raw":{{"release_id":"{OLD_RELEASE}"}}}}',12.5),
+ ('ingredient:sql-null',NULL,1),('ingredient:json-null','null',2);
+INSERT INTO public.recipes VALUES('{OLD_RECIPE}','{{"recipe_ref":{{"id":"{OLD_RECIPE}"}},"quantity_g":5,"plan":{{"release_id":"{OLD_RELEASE}"}}}}',20);
+INSERT INTO sources.evidence VALUES('{OLD_EVIDENCE}','{{"food":{{"release_id":"{OLD_RELEASE}"}},"fiber_g":0.5}}',30);
+CREATE TEMP TABLE catalog_short_ids_preimage AS
+ SELECT 'public'::text schema_name,'ingredients'::text table_name,to_jsonb(t) body FROM public.ingredients t
+ UNION ALL SELECT 'public','recipes',to_jsonb(t) FROM public.recipes t
+ UNION ALL SELECT 'sources','evidence',to_jsonb(t) FROM sources.evidence t;
+-- The former write expressions form the column oracle before PK conversion.
+CREATE TEMP TABLE json_column_oracle AS
+ SELECT 'ingredients'::text t,id,pg_temp.catalog_rewrite_refs(details) v FROM public.ingredients
+ UNION ALL SELECT 'recipes',id,pg_temp.catalog_rewrite_refs(cooking) FROM public.recipes
+ UNION ALL SELECT 'evidence',id,pg_temp.catalog_rewrite_refs(evidence) FROM sources.evidence;
+{expected}
+UPDATE public.recipes SET id='R000001' WHERE id='{OLD_RECIPE}';
+UPDATE sources.evidence SET id='EV000001' WHERE id='{OLD_EVIDENCE}';
+{writes}
+{proof}
+DO $$ BEGIN
+ IF (SELECT count(*) FROM catalog_short_ids_expected)<>5
+ OR NOT (SELECT details IS NULL FROM public.ingredients WHERE id='ingredient:sql-null')
+ OR NOT (SELECT details IS NOT NULL AND details='null'::jsonb FROM public.ingredients WHERE id='ingredient:json-null')
+ OR EXISTS(SELECT 1 FROM json_column_oracle o JOIN public.ingredients i ON o.t='ingredients' AND o.id=i.id WHERE o.v IS DISTINCT FROM i.details)
+ OR (SELECT v FROM json_column_oracle WHERE t='recipes') IS DISTINCT FROM (SELECT cooking FROM public.recipes)
+ OR (SELECT v FROM json_column_oracle WHERE t='evidence') IS DISTINCT FROM (SELECT evidence FROM sources.evidence)
+ THEN RAISE EXCEPTION 'materialized_json_or_null_mismatch'; END IF;
+END $$;
+SELECT 'materialized_json_equivalent:5'; ROLLBACK;"""
+
+
+def test_materialized_expected_json_updates_match_original_and_preserve_null_storage(owned_pg17):
+    out, _ = owned_pg17(_materialized_json_matrix_sql())
+    assert 'materialized_json_equivalent:5' in out
+
+
 @pytest.mark.parametrize('change,error', [
     ('UPDATE catalog_short_ids_review SET approved=false;', 'catalog_short_ids_backup_or_private_contract_pending'),
     ('UPDATE catalog_short_ids_review SET approved=null;', 'catalog_short_ids_backup_or_private_contract_pending'),
