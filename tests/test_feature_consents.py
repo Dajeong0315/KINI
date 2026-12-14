@@ -2,7 +2,7 @@ from datetime import datetime,timezone,timedelta
 from copy import deepcopy
 
 import pytest
-from app.services.feature_consents import state,decision,VERSIONS
+from app.services.feature_consents import state,decision
 from app.services.verified_nutrition_recalc import consumed_amount
 from app.services.lg_kini_cooking_review import NUTRITION_POLICY
 
@@ -10,23 +10,23 @@ from app.services.lg_kini_cooking_review import NUTRITION_POLICY
 def test_one_time_grant_is_valid_until_calendar_anniversary_not_every_session():
     now=datetime(2024,2,29,12,tzinfo=timezone.utc)
     value=decision('voice_reminders',True,now=now)
-    account={'settings':{'feature_consents':{'voice_reminders':value}}}
+    profile={'feature_consents':{'voice_reminders':value}}
     assert value['expires_at']=='2025-02-28T12:00:00+00:00'
-    assert state(account,'voice_reminders',now=now+timedelta(days=200))['granted'] is True
-    expired=state(account,'voice_reminders',now=datetime(2025,2,28,12,tzinfo=timezone.utc))
+    assert state(profile,'voice_reminders',now=now+timedelta(days=200))['granted'] is True
+    expired=state(profile,'voice_reminders',now=datetime(2025,2,28,12,tzinfo=timezone.utc))
     assert expired['granted'] is False and expired['renewal_required'] is True
-    assert state(account,'report_ai',now=now)['granted'] is False
+    assert state(profile,'report_ai',now=now)['granted'] is False
 
 
 def test_withdrawal_and_policy_version_change_stop_use_without_renewing_silently():
     now=datetime(2026,12,10,tzinfo=timezone.utc)
     grant=decision('report_ai',True,now=now)
-    account={'settings':{'feature_consents':{'report_ai':grant}}}
-    assert state(account,'report_ai',now=now)['granted'] is True
-    changed=deepcopy(account);changed['settings']['feature_consents']['report_ai']['version']='older'
+    profile={'feature_consents':{'report_ai':grant}}
+    assert state(profile,'report_ai',now=now)['granted'] is True
+    changed=deepcopy(profile);changed['feature_consents']['report_ai']['version']='older'
     assert state(changed,'report_ai',now=now)['renewal_required'] is True
-    account['settings']['feature_consents']['report_ai']=decision('report_ai',False,now=now)
-    assert state(account,'report_ai',now=now)['granted'] is False
+    profile['feature_consents']['report_ai']=decision('report_ai',False,now=now)
+    assert state(profile,'report_ai',now=now)['granted'] is False
     for value in ('true',1,None):
         with pytest.raises(ValueError):decision('report_ai',value,now=now)
 

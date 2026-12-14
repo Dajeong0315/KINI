@@ -7,11 +7,11 @@ VERSIONS={'voice_reminders':'voice-reminders-v1','report_ai':'report-ai-v1'}
 def now_utc():return datetime.now(timezone.utc)
 
 
-def state(account,scope,*,now=None):
+def state(profile,scope,*,now=None):
     if scope not in VERSIONS:raise ValueError('동의 항목을 확인해 주세요.')
     from .lg_kini_repository import obj
     now=now or now_utc()
-    value=obj(obj(obj(account.get('settings')).get('feature_consents')).get(scope))
+    value=obj(obj(obj(profile).get('feature_consents')).get(scope))
     active=False
     try:
         granted=datetime.fromisoformat(value['granted_at'])
@@ -23,6 +23,11 @@ def state(account,scope,*,now=None):
     return {'granted':active,'version':VERSIONS[scope],
             'expires_at':value.get('expires_at'),
             'renewal_required':value.get('decision')=='granted' and not active}
+
+
+def states(profile):
+    now = now_utc()
+    return {scope: state(profile, scope, now=now) for scope in VERSIONS}
 
 
 def decision(scope,granted,*,now=None):

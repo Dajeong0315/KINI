@@ -382,10 +382,10 @@ def test_catalog_outside_meal_save_retry_delete_and_foreign_member(workflow):
 def test_consent_withdrawal_and_inventory_storage_choices_persist(workflow):
     h=workflow;lot,_=add_stock(h,30)
     for scope in ('voice_reminders','report_ai'):
-        path='/api/account/feature-consents/'+scope
+        path=f'/api/households/{h.owner.id}/members/{h.owner.member}'
         for granted in (True,False):
-            response=request(h,'PUT',path,{'granted':granted})
-            assert response.status_code==200 and response.json['consent']['granted']==granted,response.json
+            response=request(h,'PATCH',path,{'feature_consents':{scope:granted}})
+            assert response.status_code==200 and response.json['feature_consents'][scope]['granted']==granted,response.json
     for granted in (True,False):
         response=request(h,'PUT','/api/account/dialogue-consent',{'granted':granted})
         assert response.status_code==200,response.json

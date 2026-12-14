@@ -44,6 +44,53 @@ def test_fridge_photos_are_scoped_and_never_cache_links(http, db, monkeypatch):
     assert len(signed) == 1
 
 
+def test_member_feature_consents_are_saved_and_checked_for_that_member(http, db, monkeypatch):
+    from app.services.feature_consents import decision
+    client, headers = http
+    sibling, foreign = str(uuid4()), str(uuid4())
+    for member, account in ((sibling, ACCOUNT), (foreign, OTHER)):
+        db.execute('INSERT INTO kini_private.members(id,account_id,name,age) VALUES (?,?,?,?)',
+                   (member, account, '합성 구성원', 27))
+    db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?', (json.dumps({
+        'feature_consents': {'report_ai': decision('report_ai', True), 'voice_reminders': decision('voice_reminders', True)},
+    }), ACCOUNT))
+    repo = Repository(db, ACCOUNT)
+    assert not repo.member_feature_consent(PERSON, 'voice_reminders')
+    member_path = f'/api/households/{ACCOUNT}/members/{PERSON}'
+    assert client.patch(member_path, headers=headers, json={'feature_consents': {'report_ai': 'true'}}).status_code == 400
+    assert client.patch(f'/api/households/{ACCOUNT}/members/{foreign}', headers=headers,
+                        json={'feature_consents': {'report_ai': True}}).status_code == 403
+    saved = client.patch(member_path, headers=headers, json={'feature_consents': {'report_ai': True, 'voice_reminders': True}})
+    assert saved.status_code == 200 and saved.headers['Cache-Control'] == 'no-store'
+    assert all(value['granted'] for value in saved.json['feature_consents'].values())
+    assert repo.member_feature_consent(PERSON, 'report_ai') and not repo.member_feature_consent(sibling, 'report_ai')
+    assert client.patch(member_path, headers=headers, json={'feature_consents': {'voice_reminders': False}}).status_code == 200
+    household = client.get(f'/api/households/{ACCOUNT}', headers=headers).json
+    people = {person['id']: person for person in household['members']}
+    assert people[PERSON]['feature_consents']['report_ai']['granted']
+    assert not people[PERSON]['feature_consents']['voice_reminders']['granted']
+    assert not any(value['granted'] for value in people[sibling]['feature_consents'].values())
+    assert 'feature_consents' not in repo.members([PERSON])[0]
+    monkeypatch.setenv('KINI_PERIOD_REPORTS_ENABLED', '1')
+    report = client.post('/api/reports/period/weekly', headers=headers,
+                         json={'member_id': sibling, 'report_ai_consent': True})
+    assert report.status_code == 403 and report.json['code'] == 'report_consent_required'
+    from app.services import meal_reminder_voice_api
+    claims = []
+    monkeypatch.setattr(meal_reminder_voice_api, 'config', lambda: {})
+    monkeypatch.setattr(meal_reminder_voice_api.voice, 'claim', lambda repo, config, data: claims.append(data['member_id']))
+    voice_path = '/api/meal-reminders/voice/claim'
+    voice_body = {'member_id': PERSON, 'meal_date': '2026-12-14', 'meal_slot': 'lunch',
+                  'attempt': 1, 'device_ready': True}
+    voice = client.post(voice_path, headers=headers, json=voice_body)
+    assert voice.status_code == 403 and voice.json['code'] == 'voice_consent_required'
+    assert not claims
+    assert client.patch(member_path, headers=headers, json={'feature_consents': {'voice_reminders': True}}).status_code == 200
+    assert client.post(voice_path, headers=headers, json={**voice_body, 'member_id': sibling}).status_code == 403
+    assert client.post(voice_path, headers=headers, json=voice_body).status_code == 200
+    assert claims == [PERSON]
+
+
 class Database:
     """SQLite SQL syntax shim, not a replacement for live PostgreSQL checks."""
     def __init__(self):
