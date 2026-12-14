@@ -7,8 +7,8 @@
 패스워드는 출력하지 않음 (host:port 만).
 """
 import json
+import re
 import sys
-import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,9 +45,9 @@ def main() -> int:
         if short_inventory():
             acc, fr = Repository(pg_client.Clients(reader=conn), log=lambda _: None)._ids()
         else:
-            fr = uuid.UUID(fr)
+            fr = str(fr)
         with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-            if short_inventory():
+            if short_inventory() or re.fullmatch(r'F[0-9]{6}',str(fr)):
                 cur.execute("select set_config('kini.account_id',%s,true)",(acc,))
             cur.execute(SQL_RECENT, (acc, limit))
             events = cur.fetchall()

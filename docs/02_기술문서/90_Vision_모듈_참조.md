@@ -657,8 +657,8 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 
 - 상위: REQ-11, UC-02, TBL-LGK-FRIDGE-PHOTO-01. 작성: Codex, 사용자 요청에 따른 앱 연결.
 - `GET /api/fridges/latest-photos`: 기존 Bearer 인증으로 현재 가구의 `fridges.latest_photo`만 읽는다. 가구·냉장고·버킷·경로를 요청 인자로 받지 않는다. 타 가구 접근은 기존 인증·가구 격리 규칙으로 거절한다.
-- 응답: `{"photos":[{"fridge_id":"<UUID>","captured_at":"<시간대 포함 ISO 시각>","url":"<서명 URL>","expires_in":120}]}`. 촬영 기록이 없으면 `{"photos":[]}`. `Cache-Control: no-store`, `Pragma: no-cache`를 적용한다.
-- 앱 서버는 비공개 `fridge-photos` 버킷과 `<해당 냉장고 UUID>/<capture_id>.jpg` 형식을 검증한 후 Storage에 120초 서명을 요청한다. 서버의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`를 사용하며 키는 응답·프론트 설정에 넣지 않는다. 사용자 정의 다른 버킷은 이 앱 조회에서 지원하지 않는다.
+- 응답: `{"photos":[{"fridge_id":"<F+6자리 또는 기존 UUID>","captured_at":"<시간대 포함 ISO 시각>","url":"<서명 URL>","expires_in":120}]}`. 촬영 기록이 없으면 `{"photos":[]}`. `Cache-Control: no-store`, `Pragma: no-cache`를 적용한다.
+- 앱 서버는 비공개 `fridge-photos` 버킷과 `<해당 냉장고 ID>/<capture_id>.jpg` 형식을 검증한 후 Storage에 120초 서명을 요청한다. F ID라고 다른 UUID 경로를 임의 허용하지 않는다. 이전 객체는 별도 검증된 복사·연결 전환이 필요하다. 서버의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`를 사용하며 키는 응답·프론트 설정에 넣지 않는다. 사용자 정의 다른 버킷은 이 앱 조회에서 지원하지 않는다.
 - 설정·컬럼·Storage 장애는 `503`, `code=fridge_photo_unavailable`과 재시도 안내를 반환한다. Storage 연결/읽기 timeout은 각각 3/5초이며 자동 재시도·리다이렉트는 하지 않는다. 원문 장애·키·경로를 오류 메시지에 노출하지 않는다.
 - **SCR-FRIDGE-PHOTO-01** — 상위 API-FRIDGE-PHOTO-01. LG_KINI 식재료 화면의 ‘냉장고 보기’에서 각 냉장고 사진과 한국 시간 촬영 시각을 표시한다. 사진 없음·조회 실패·이미지 만료/삭제는 안내하며 새로고침으로 새 URL을 받는다. 창 닫힘·세션 변경 뒤 도착한 응답은 표시하지 않는다. 재고 변경·사진 저장·삭제 API는 추가하지 않는다.
 - 환경은 [66번](../03_실행가이드/66_environment.md), 검증 범위는 [69번](../03_실행가이드/69_시연_및_검수.md)을 따른다. 사람 결정: 추가 없음. 운영 적용 여부는 별도 배포 기록으로 확인한다.
@@ -666,8 +666,10 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 
 ## API-VISION-ID-1214 · 재고·냉장고 저장 ID 단축 경계
 
-상위 TBL-ID-SHORT-1214·ENV-VISION-ID-1214. 사용자 승인 후속 변경은 fridges.id=FR…, inventory_items.id=II…, inventory_events.id=IE…의 실제 PK 및 냉장고 FK를 짧은 text 값으로 발급하는 것이다. 수량·단위·FIFO·입출고/취소 정책·원장 건수·사진·계정 소유권은 바꾸지 않는다. current_stock은 계속 원본 inventory_items의 집계 뷰다.
+상위 TBL-ID-SHORT-1214·ENV-VISION-ID-1214. 다음 FR/II/IE 내용은 미적용 제안의 역사 기록이다. 2026-12-14 운영 읽기 확인에서 실제 값은 F/I/E이며 이 제안을 현재 운영에 재적용하지 않는다. 제안은 fridges.id=FR…, inventory_items.id=II…, inventory_events.id=IE…의 실제 PK 및 냉장고 FK를 짧은 text 값으로 발급하는 것이다. 수량·단위·FIFO·입출고/취소 정책·원장 건수·사진·계정 소유권은 바꾸지 않는다. current_stock은 계속 원본 inventory_items의 집계 뷰다.
 
 각 원본에 변경 불가 wire_id UUID를 보존해 기존 API/원장 items JSON/상관관계 키/조리 확인 snapshot을 연결한다. inventory_items_wire·inventory_events_wire는 새 원본 테이블이 아닌 동일 행의 호환 뷰이며 security_invoker·기존 계정 RLS/권한 범위를 유지한다. 앱/직접 Vision 연결은 명시 short_v1일 때 실행 SQL의 고정 qualified 테이블 식별자만 이 경계로 보낸다. 문자열·주석·JSON 값·요청 매개변수는 치환하지 않는다. 기존 이벤트 request_key/payload_hash와 capture UUID는 그대로 검증한다.
 
 FR canonical 값과 기존 wire UUID는 함께 검증한다. 사진 Storage의 기존 UUID 경로/latest_photo와 디스크 queue 식별 및 hash는 wire UUID를 사용해 기존 데이터 이동이나 재전송 중복을 피한다. 새 FR 설정에서 wire alias가 없거나 소유 행과 다르면 명시 실패한다. 기존 note 수정 권한을 이번 ID 전환의 편의로 확대하지 않는다. 구형 preview 계약을 새로운 운영 표와 섞는 경로는 차단하고 기존 preview 기능을 재설계하지 않는다. 준비·실행·성공/실패 확인의 실제 운영 결과는 109번·69번·deploy 기준 문서로 구분한다.
+
+**API-VISION-F-1214** — 상위 API-FRIDGE-PHOTO-01·ENV-FRIDGE-F-1214. 실제 F/I/E 계약에는 위 wire 뷰가 없다. F+6자리 냉장고 검증은 별도 경계에 한정하며 nonce·lot·event·조리 ID의 UUID 검증을 함께 넓히지 않는다. 직접 Vision SQL은 문자열 매개변수로 기존 UUID/현재 text 타입을 추론하고, F 연결은 transaction-local 가구 scope를 설정한다. F 사진 경로는 canonical F를 사용한다. 보류된 재요청의 기존 namespace를 명시적으로 유지하는 경우에도 사진 위치와 분리하고, 이전 대기열의 삭제·새 UUID 발급·무음 hash 교체는 하지 않는다. 실제 PC 설정과 기존 대응 근거는 운영자가 확인해야 하며 이 코드만으로 PC 업데이트 완료를 주장하지 않는다.

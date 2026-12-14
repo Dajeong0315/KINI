@@ -80,8 +80,8 @@ class Worker:
             self.log(f"DB: 냉장고 사진 갱신 실패 ({cid}) — Storage 연결 {type(e).__name__}")
             return
         captured = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(timespec="seconds")
-        fridge_wire_id = getattr(self.repo, 'wire_fridge_id', self.repo.fridge_id)
-        photo = {"bucket": bucket, "path": f"{fridge_wire_id}/{cid}.jpg", "capture_id": cid, "captured_at": captured}
+        photo_fridge_id = getattr(self.repo, 'photo_fridge_id', getattr(self.repo, 'wire_fridge_id', self.repo.fridge_id))
+        photo = {"bucket": bucket, "path": f"{photo_fridge_id}/{cid}.jpg", "capture_id": cid, "captured_at": captured}
         try:
             storage.upload(photo["path"], f.read_bytes(), {"content-type": "image/jpeg", "upsert": "true"})
         except Exception as e:  # noqa: BLE001

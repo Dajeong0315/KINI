@@ -657,3 +657,11 @@ DB의 짧은 저장 계약과 세 코드 플래그 KINI_CONVERSATION_IDS/KINI_CO
 ## API-DEPLOY-VOICE-DYNAMIC-01 · 동적 보관 범위 (2026-12-14)
 
 상위: API-DEPLOY-VOICE-003, API-VOICE-RET-DYNAMIC-01. 기존 정적 UUID 목록 기반 제안은 [110번 동적 범위 절](../docs/03_실행가이드/110_대화보관_삭제_운영적용.md)의 절차로 대체한다. DBA가 `app/db/voice_retention_scope.sql`을 검토 트랜잭션에 포함하고 전용 worker에 전체 코드 archive(app/scripts/modules)를 고정 공급한 뒤 실제 TLS gate·동적 dry-run을 통과해야 한다. 서비스 예시는 `--discover-accounts`를 사용하며 일반 앱의 accounts 전역 권한을 늘리지 않는다. 함수의 정확한 정의·소유자 BYPASS·ACL/역할 경계가 달라지면 실패한다. journal namespace는 전용 `kini-voice-retention`이고 성공한 동적 조회의 0건만 정상 완료로 인정한다. 보관 SQL·예약·설정·서비스 교체는 이 문서 작성으로 운영 실행된 것이 아니다. 실패 시 새 저장을 켜지 않고 110번 복구 절차를 따른다. 운영 DB·실제 OS/TLS·정규 예약 결과는 [확인 필요]. 신규 정책 결정 없음.
+
+## OPS-FRIDGE-F-1214 · 현재 F 냉장고 호환 준비
+
+상위 API-VISION-F-1214·KPI-FRIDGE-F-1214. 대상 기존 kini-b·별도 Vision PC, 관리 앱/배포·Vision 담당. 2026-12-14 실제 읽기 확인으로 운영 F/I/E 저장 형식을 기준으로 한다. 미적용 FR/II/IE DDL·wire 뷰를 적용하거나 예전 UUID DB로 복원하지 않는다.
+
+준비: 최신 운영 구조/객체/기존 대응을 고정하고 보호된 원본 메타데이터를 보존한다. 실행: 같은 비공개 버킷의 이전 사진을 F 경로로 복사·바이트 검증한 뒤, 그동안 새 촬영이 없음을 exact CAS로 확인하여 경로 한 필드만 연결한다. 복사본이 다르거나 소유·프로젝트·원본이 달라지면 중단한다. 현재 앱 역할에 UPDATE 권한이 없으면 권한을 넓히지 않고 별도 검토한 DBA CAS로 처리한다. Storage 원본은 삭제하지 않는다.
+
+성공: 최신 main 후보에서 양가구 읽기·기존 사진 서명/표시, 기존 행·재고/원장·모든 기존 sequence 보존을 확인한 뒤 코드 전환한다. 실패: CAS가 새 촬영을 덮어쓰지 않게 전체 롤백하고 원본 객체/새 복사본을 보존한다. DB F를 UUID로 복원하거나 예산 원장을 초기화하지 않는다. 운영 복사·CAS·배포 결과는 아직 [확인 필요]이며 합성73통과를 실제 기기 검수로 표시하지 않는다. 환경 기준은 [66번](../docs/03_실행가이드/66_environment.md), 검수는 [69번](../docs/03_실행가이드/69_시연_및_검수.md#kpi-fridge-f-1214--현재-f-냉장고-호환-검수)를 따른다.

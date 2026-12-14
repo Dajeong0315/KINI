@@ -44,7 +44,7 @@ def connection_problems() -> list[str]:
 
 
 def identity_problems(account_id=None, fridge_id=None, fridge_wire_id=None) -> list[str]:
-    """가구 문자열 ID 또는 냉장고 UUID 설정에서 문제가 있는 키 이름."""
+    """가구 ID와 현재 F ID 또는 기존 UUID 냉장고 설정을 검증한다."""
     account_id = config.SUPABASE_ACCOUNT_ID if account_id is None else account_id
     fridge_id = config.SUPABASE_FRIDGE_ID if fridge_id is None else fridge_id
     fridge_wire_id = getattr(config, 'SUPABASE_FRIDGE_WIRE_ID', '') if fridge_wire_id is None else fridge_wire_id
@@ -58,6 +58,9 @@ def identity_problems(account_id=None, fridge_id=None, fridge_wire_id=None) -> l
     elif short_inventory() and re.fullmatch(r'FR[0-9]{6}', str(fridge_id)):
         if not is_uuid(fridge_wire_id):
             out.append('SUPABASE_FRIDGE_WIRE_ID(uuid 별칭 필요)')
+    elif not short_inventory() and re.fullmatch(r'F[0-9]{6}', str(fridge_id)):
+        if fridge_wire_id and not is_uuid(fridge_wire_id):
+            out.append('SUPABASE_FRIDGE_WIRE_ID(uuid 별칭 형식 아님)')
     elif not is_uuid(fridge_id):
         out.append("SUPABASE_FRIDGE_ID(uuid 형식 아님)")
     return out

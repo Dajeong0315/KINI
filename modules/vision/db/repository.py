@@ -406,7 +406,23 @@ class Repository:
 
     # -- 내부 ----------------------------------------------------------------
     @property
+    def photo_fridge_id(self) -> str:
+        """New F photo locations are separate from immutable retry namespaces."""
+        if not short_inventory() and re.fullmatch(r'F[0-9]{6}', str(self.fridge_id)):
+            return str(self.fridge_id)
+        return self.wire_fridge_id
+
+    @property
     def wire_fridge_id(self) -> str:
+        if not short_inventory() and re.fullmatch(r'F[0-9]{6}', str(self.fridge_id)):
+            # An explicitly reviewed legacy namespace preserves existing queued
+            # hashes. New F captures use F when no legacy namespace is configured.
+            if self._fridge_wire_id:
+                try:
+                    return str(uuid.UUID(str(self._fridge_wire_id)))
+                except (ValueError, TypeError, AttributeError):
+                    raise DbError('config', '기존 냉장고 별칭의 형식을 확인해 주세요.') from None
+            return str(self.fridge_id)
         value = self._fridge_wire_id if short_inventory() and re.fullmatch(r'FR[0-9]{6}', str(self.fridge_id)) else self.fridge_id
         try:
             return str(uuid.UUID(str(value)))
@@ -418,7 +434,9 @@ class Repository:
         if problems:
             raise DbError("config", "가구·냉장고 ID 설정 오류 (.env): " + ", ".join(problems))
         if not short_inventory():
-            return str(self.account_id), uuid.UUID(str(self.fridge_id))
+            # Strings let PostgreSQL infer either the old uuid or current text
+            # column type; a Python UUID forces an incompatible uuid parameter.
+            return str(self.account_id), str(self.fridge_id)
         def resolve(cur):
             cur.execute(SQL_RESOLVE_FRIDGE, (str(self.account_id), str(self.fridge_id), str(self.fridge_id)))
             return cur.fetchone()
@@ -440,9 +458,9 @@ class Repository:
             with conn.transaction():
                 cur = conn.cursor(row_factory=dict_row) if dict_row else conn.cursor()
                 try:
-                    if short_inventory():
-                        # The compatibility views enforce the same tenant filter
-                        # even for an existing direct Vision writer connection.
+                    if short_inventory() or re.fullmatch(r'F[0-9]{6}', str(self.fridge_id)):
+                        # Both current F tables and optional compatibility views
+                        # keep the tenant scope local to this transaction.
                         cur.execute("select set_config('kini.account_id', %s, true)", (str(self.account_id),))
                     return fn(_GuardedCursor(cur, allowed))
                 finally:

@@ -38,6 +38,12 @@ def inventory_event_id(value):
     return text if re.fullmatch(r'E[0-9]{6}', text) else uuid_id(value)
 
 
+def fridge_id(value):
+    """Canonical F IDs and original UUID fridges share only this boundary."""
+    text = str(value)
+    return text if re.fullmatch(r'F[0-9]{6}', text) else uuid_id(value)
+
+
 def recommendation_id(value):
     text = str(value)
     return text if re.fullmatch(r'RC[0-9]{6}', text) else uuid_id(value)
