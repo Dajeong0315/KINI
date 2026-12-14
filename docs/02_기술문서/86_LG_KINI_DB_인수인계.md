@@ -210,3 +210,6 @@ MCP의 postgres는 kini_app SET ROLE이 거부되어 실제 제한 역할의 조
 최신 보호 metadata의 sources.releases/evidence INSERT 권한은 postgres에만 있고 service_role에는 SELECT만 있다. public.recipes의 실제 INSERT 역할은 postgres와 BYPASSRLS service_role이다. 따라서 allocator는 단순 table ACL로 전체 EXEC 권한을 늘리지 않는다. 호출 역할은 PostgreSQL의 보호된 role 설정/직접 로그인으로 식별하고, 요청 prefix별 기존 INSERT·schema USAGE 및 RLS bypass/owner 능력을 재검사한다. service_role의 R 발급은 유지하되 RL/EV는 거부하며, 다른 namespace의 카운터도 증가시키지 않는다. anon/authenticated가 INSERT table ACL만 있고 RLS 쓰기가 막힌 경우에는 allocator EXEC를 부여하지 않는다. app·retention의 allocator 권한과 모든 비소유자의 sequence USAGE도 추가하지 않는다. 알 수 없는 비우회 역할의 INSERT policy나 app의 실제 쓰기 능력이 발견되면 최신 DBA 검토가 필요하다는 오류로 중단한다.
 
 **DEC-LGK-CATALOG-WRITER-20261214 · 상위 TBL-LGK-CATALOG-WRITER-20261214.** [먼저 결정] 운영 전에는 최신 전체 역할/ACL/RLS와 외부 관리자 import 호출자를 재확인한다. `R`을 기존 `historical_references`·카탈로그 KEY SHARE·조리 validator의 정확한 namespace 검사에 포함하는 private 통합 검증이 필요하다. 이를 해결하기 전 catalog 초안만 단독 적용하지 않는다.
+
+
+**TBL-LGK-CATALOG-R-DEFAULT-20261214 · 상위 TBL-LGK-CATALOG-WRITER-20261214.** 후속 검토에서 레시피 `id` 기본값 누락을 보완했다. `public.recipes.id DEFAULT sources.next_catalog_id('R')`는 ID를 생략한 기존 유효 writer에게만 R을 발급하며, 명시한 원천 자연키는 유지한다. 이미 있던 releases RL/evidence EV/recipes UUID-token 금지 CHECK도 유지한다. native 권한 2개 검사에 실제 service_role의 누락 ID INSERT→R, 명시 UUID의 CHECK 거절, 기존 자연키 보존을 추가해 2개 통과했다. 기존 112개 검사는 반복하지 않았다. 운영 DB 적용은 여전히 미실시다.

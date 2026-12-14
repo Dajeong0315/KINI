@@ -225,6 +225,14 @@ END $$;
 SET LOCAL ROLE service_role;
 DO $$ BEGIN
  IF sources.next_catalog_id('R')<>'R000002' THEN RAISE EXCEPTION 'existing_recipe_writer_broken'; END IF;
+ INSERT INTO public.recipes(name,category) VALUES('default-generated','fixture');
+ IF NOT EXISTS(SELECT 1 FROM public.recipes WHERE id='R000003' AND name='default-generated')
+ OR NOT EXISTS(SELECT 1 FROM public.recipes WHERE id='10000recipe:12345') THEN
+  RAISE EXCEPTION 'recipe_default_or_natural_key_regression'; END IF;
+ BEGIN
+  INSERT INTO public.recipes(id,name,category) VALUES('50000000-0000-4000-8000-000000000001','invalid','fixture');
+  RAISE EXCEPTION 'explicit_uuid_reintroduced';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  BEGIN PERFORM sources.next_catalog_id('RL'); RAISE EXCEPTION 'release_namespace_escalated';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN PERFORM sources.next_catalog_id('EV'); RAISE EXCEPTION 'evidence_namespace_escalated';
