@@ -332,6 +332,7 @@ BEGIN
 END $catalog_allocator_acl$;
 ALTER TABLE sources.releases ALTER COLUMN id SET DEFAULT sources.next_catalog_id('RL');
 ALTER TABLE sources.evidence ALTER COLUMN id SET DEFAULT sources.next_catalog_id('EV');
+ALTER TABLE public.recipes ALTER COLUMN id SET DEFAULT sources.next_catalog_id('R');
 DO $catalog_sequences$
 DECLARE p text; maximum bigint; current_value bigint; was_called boolean;
 BEGIN
