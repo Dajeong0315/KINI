@@ -65,11 +65,25 @@ def seed(conn, account_id, members, *, apply):
                     ON CONFLICT DO NOTHING''', (session_key, account_id, member_id, stamp, stamp, stamp))
                 session_id = conn.execute('SELECT id FROM kini_private.conversation_sessions WHERE account_id=%s AND request_key=%s',
                                           (account_id, session_key)).fetchone()[0]
+                conditions = {
+                    'meal_type': 'dinner',
+                    'cook_time_limit_minutes': None,
+                    'menu': {'name': None, 'cuisine': None},
+                    'purchase_allowed': False,
+                    'nutrition_focus': [],
+                    'ingredient_rules': [],
+                    'excluded_catalog_recipe_ids': [],
+                    'target_recipe_id': None,
+                }
                 conn.execute('''INSERT INTO kini_private.conversation_turns
                     (request_key,account_id,session_id,base_revision,revision,action,conditions_before,
-                     conditions_after,interpretation_status,decision_status,payload_hash,created_at,expires_at)
-                    VALUES (%s,%s,%s,0,1,'refine','{}','{}','success','proposed',%s,%s,%s)
-                    ON CONFLICT DO NOTHING''', (turn_key, account_id, session_id, payload_hash(user_text), stamp, expires))
+                     conditions_after,extracted_changes,changed_fields,interpretation_status,decision_status,
+                     payload_hash,created_at,expires_at)
+                    VALUES (%s,%s,%s,0,1,'refine',%s::jsonb,%s::jsonb,'{}'::jsonb,'[]'::jsonb,
+                            'success','proposed',%s,%s,%s)
+                    ON CONFLICT DO NOTHING''', (turn_key, account_id, session_id,
+                                                json.dumps(conditions), json.dumps(conditions),
+                                                payload_hash(user_text), stamp, expires))
                 turn_id = conn.execute('SELECT id FROM kini_private.conversation_turns WHERE account_id=%s AND request_key=%s',
                                        (account_id, turn_key)).fetchone()[0]
                 for seq, role, text in ((1, 'user', user_text), (2, 'assistant', assistant_text)):
