@@ -357,7 +357,8 @@ def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
     expect(page.get_by_role('heading', name='식사 대상')).to_be_visible()
 
 
-def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_copy(live, browser_page):
+@pytest.mark.parametrize('detail_device', ['fridge', 'mobile'])
+def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_copy(live, browser_page, detail_device):
     from playwright.sync_api import expect
 
     base, _ = live
@@ -396,16 +397,23 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         'recommendations': result,
         f'recommendations/{request_id}': result,
         'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['1. 팥을 삶는다.', '2) 팥을 으깬다.']},
+        'cooking-sessions': {'id': 'synthetic-cooking', 'status': 'active', 'menu_name': menu[0], 'planned_servings': 3},
     }
 
     inspection_count = 0
     recommendation_requests = []
+    instruction_requests = []
+    cooking_requests = []
 
     def synthetic_api(route):
         nonlocal inspection_count
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
         if path == 'recommendations' and route.request.method == 'POST':
             recommendation_requests.append(route.request.post_data_json)
+        if path.endswith('/instructions'):
+            instruction_requests.append(path)
+        if path == 'cooking-sessions':
+            cooking_requests.append(route.request.post_data_json)
         if path == f'recommendations/{request_id}/preparation':
             payload = route.request.post_data_json
             action = payload['action']
@@ -426,7 +434,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
                 }})
             else:
                 count = payload['confirmation']['planned_servings']
-                route.fulfill(json={'status': 'preparation_confirmed', 'preparation_token': 'synthetic-confirmation',
+                route.fulfill(json={'status': 'preparation_confirmed', 'preparation_token': f'synthetic-confirmation-{count}',
                                     'planned_servings': count, 'nutrition_per_serving': {
                                         'energy_kcal': 142 if count == 3 else 136, 'protein_g': 3.6, 'sodium_mg': 5,
                                         'carbohydrate_g': 21.4, 'fat_g': 2.3, 'sugar_g': None, 'fiber_g': 0.7,
@@ -483,14 +491,16 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         previous.click()
     expect(grid.get_by_role('heading')).to_have_text(menu[:3])
     assert len(recommendation_requests) == 1 and recommendation_requests[0]['result_limit'] == 30
-    for device, width, rows in [('fridge', 1060, 1), ('fridge', 740, 2), ('fridge', 320, 3),
-                                ('fridge', 390, 3), ('mobile', 390, 2)]:
+    for device, width, rows in [('fridge', 1060, 1), ('fridge', 820, 1), ('fridge', 740, 1),
+                                ('fridge', 700, 1), ('fridge', 320, 3), ('fridge', 390, 3),
+                                ('mobile', 390, 2), ('mobile', 550, 2), ('mobile', 740, 1),
+                                ('mobile', 820, 1)]:
         page.set_viewport_size({'width': width, 'height': 844})
-        if device == 'mobile':
-            page.locator('[data-device-choice=mobile]').click()
+        if page.locator('#app-shell').get_attribute('data-device') != device:
+            page.locator(f'[data-device-choice={device}]').click()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         assert grid.locator('article').evaluate_all(
-            '(cards) => new Set(cards.map(card => card.offsetTop)).size') == rows
+            '(cards) => new Set(cards.map(card => card.offsetTop)).size') == rows, (device, width)
         overflowing = grid.locator('.nutrient-grid :is(dt, dd)').evaluate_all('''values => values.flatMap(value => {
           const range = document.createRange();
           range.selectNodeContents(value);
@@ -532,7 +542,10 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(detail.locator('.recipe-nutrition dt')).to_have_text(nutrition_labels)
     assert detail.evaluate('(dialog) => dialog.scrollWidth <= dialog.clientWidth')
     page.keyboard.press('Escape')
-    page.locator('[data-device-choice=fridge]').click()
+    if detail_device == 'fridge':
+        page.locator('[data-device-choice=fridge]').click()
+    else:
+        page.set_viewport_size({'width': 390, 'height': 844})
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
     nutrition = detail.locator('.recipe-nutrition')
     expect(nutrition.locator('dt')).to_have_text(nutrition_labels)
@@ -542,63 +555,98 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(photo).to_have_attribute('src', result['recommendations'][0]['image_url'])
     for text in (warning, serving_warning, '추가 확인 필요', '사용자 확인 필요'):
         expect(detail.get_by_text(text, exact=True)).to_have_count(0)
-    confirmed = detail.get_by_role('checkbox', name='실제 재료·분량 및 데이터 품질을 확인했습니다')
-    confirmed.check()
-    steps_button = detail.get_by_role('button', name='조리 순서 확인')
-    steps = page.get_by_role('dialog', name='조리 순서', exact=True)
-    steps_button.click()
+    start = detail.get_by_role('button', name='조리 시작', exact=True)
+    expect(start).to_have_count(0)
+    expect(detail.get_by_role('checkbox')).to_have_count(0)
+    disclosure = detail.locator('details.recipe-steps')
+    steps_summary = disclosure.locator('summary').filter(has_text='조리 순서 확인')
+    steps = detail.locator('.cooking-instructions')
+    assert disclosure.get_attribute('open') is None
+    expect(steps).to_be_hidden()
+    assert instruction_requests == []
+    steps_summary.click()
+    expect(disclosure).to_have_attribute('open', '')
     expect(steps.get_by_role('listitem')).to_have_text(['팥을 삶는다.', '팥을 으깬다.'])
-    steps.get_by_role('button', name='닫기').click()
+    steps_summary.click()
     expect(steps).to_be_hidden()
     expect(detail).to_be_visible()
-    expect(confirmed).to_be_checked()
-    expect(steps_button).to_be_focused()
-
-    steps_button.click()
+    expect(steps_summary).to_be_focused()
+    page.keyboard.press('Enter')
     expect(steps).to_be_visible()
-    page.keyboard.press('Escape')
+    assert instruction_requests == ['recipes/recipe:0/instructions']
+    page.keyboard.press('Space')
     expect(steps).to_be_hidden()
-    expect(detail).to_be_visible()
-    expect(steps_button).to_be_focused()
 
-    detail.get_by_role('button', name='재료·인분 확인하기').click()
+    prepare = detail.get_by_role('button', name='재료·인분 확인하기')
+    prepare.click()
+    expect(detail.get_by_role('heading', name='실제 사용할 재료와 인분 확인')).to_be_visible()
+    assert detail.evaluate('(dialog) => dialog.scrollWidth <= dialog.clientWidth')
+    expect(photo).to_be_hidden()
+    expect(nutrition).to_be_hidden()
+    expect(start).to_be_visible()
+    expect(start).to_be_disabled()
+    confirmed = detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다')
+    expect(detail.get_by_role('checkbox')).to_have_count(1)
+    back = detail.locator('.dialog-heading').get_by_role('button', name='뒤로 가기')
+    expect(back).to_be_focused()
     water = detail.get_by_role('spinbutton', name='물 전체 사용량(g)')
     expect(water).to_have_value('20')
     food_choice = detail.get_by_role('button', name='실제 식품 영양 항목 선택')
     expect(food_choice).to_be_hidden()
     water.fill('21')
     expect(food_choice).to_be_hidden()
+    back.click()
+    expect(prepare).to_be_focused()
+    expect(back).to_have_count(0)
+    expect(start).to_have_count(0)
+    expect(water).to_be_hidden()
+    prepare.click()
+    expect(water).to_have_value('21')
+    assert inspection_count == 1
     water.fill('20')
     expect(food_choice).to_be_hidden()
-    detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다').check()
+    assert water.bounding_box()['y'] < confirmed.bounding_box()['y'] < start.bounding_box()['y']
+    confirmed.check()
+    expect(start).to_be_enabled()
     with page.expect_request(lambda request: request.url.endswith('/preparation')
                              and request.post_data_json['action'] == 'confirm') as submitted:
         detail.get_by_role('button', name='이 재료와 분량으로 확인').click()
     body = submitted.value.post_data_json['confirmation']
     assert body['lines'] == [{'line_index': 0, 'ingredient_id': 'ingredient:water', 'quantity_g': 20}]
-    start = detail.get_by_role('button', name='조리 시작', exact=True)
+    expect(water).to_be_visible()
+    expect(start).to_be_enabled()
+    assert cooking_requests == []
+    confirmed.uncheck()
+    expect(start).to_be_disabled()
+    confirmed.check()
     expect(start).to_be_enabled()
     expect(nutrition.locator('dt')).to_have_text(nutrition_labels)
     expect(nutrition.locator('dd')).to_have_text(['136 kcal', '3.6 g', '21.4 g', '2.3 g', '5 mg', '미제공', '0.7 g'])
     expect(nutrition.get_by_text('전체 2인분 · 열량 272 kcal · 단백질 7.2 g · 탄수화물 42.8 g · 지방 4.6 g · '
                                  '나트륨 10 mg · 당류 미제공 · 식이섬유 1.4 g', exact=True)).to_be_visible()
 
-    detail.get_by_role('button', name='재료·인분 확인하기').click()
+    back.click()
+    expect(nutrition.get_by_text('확정한 조리안 · 1인분 영양', exact=True)).to_be_visible()
+    expect(start).to_have_count(0)
+    prepare.click()
     servings = detail.get_by_role('spinbutton', name='이번 재료량으로 조리할 인분')
     expect(servings).to_have_value('2')
     expect(water).to_have_value('20')
-    expect(start).to_be_disabled()
+    expect(start).to_be_enabled()
     servings.fill('3')
     water.fill('30')
-    detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다').check()
+    expect(nutrition).to_be_hidden()
+    expect(confirmed).not_to_be_checked()
+    expect(start).to_be_disabled()
+    confirmed.check()
     with page.expect_request(lambda request: request.url.endswith('/preparation')
                              and request.post_data_json['action'] == 'confirm') as submitted:
-        detail.get_by_role('button', name='이 재료와 분량으로 확인').click()
+        start.click()
     assert submitted.value.post_data_json['confirmation']['planned_servings'] == 3
-    expect(start).to_be_enabled()
-    expect(detail.get_by_text('142 kcal', exact=True)).to_be_visible()
-    expect(nutrition.get_by_text('전체 3인분 · 열량 426 kcal · 단백질 10.8 g · 탄수화물 64.2 g · 지방 6.9 g · '
-                                 '나트륨 15 mg · 당류 미제공 · 식이섬유 2.1 g', exact=True)).to_be_visible()
+    expect(page).to_have_url(f'{base}/{detail_device}#cook')
+    expect(detail).to_be_hidden()
+    assert len(cooking_requests) == 1
+    assert cooking_requests[0]['preparation_token'] == 'synthetic-confirmation-3'
 
 
 @pytest.mark.parametrize('short_ids',[False,True])
@@ -1634,7 +1682,7 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
     start = dialog.get_by_role('button', name='조리 시작', exact=True)
     assert start.is_disabled()
     assert page.evaluate('window.testCookingVoice.opened') == 0
-    dialog.get_by_role('checkbox', name='사용할 재료·분량과 알레르기 조건을 확인했습니다').check()
+    confirm.check()
     start.click()
 
     page.wait_for_url(f'{base}/{device}#cook')
@@ -1666,7 +1714,17 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
     cooking.get_by_text('듣는 중', exact=True).wait_for()
     assert page.evaluate('window.testCookingVoice.opened') == 1
     page.evaluate("""
+    toggle = dialog.locator('.recipe-steps > summary').filter(has_text='조리 순서 확인')
+    instructions = dialog.locator('.cooking-instructions')
       window.testCookingVoice.speaking = true;
+    confirm = dialog.get_by_role('checkbox', name='사용할 재료·분량과 알레르기 조건을 확인했습니다')
+    assert not instructions.is_visible()
+    toggle.click()
+    assert instructions.get_by_role('listitem').all_text_contents() == steps
+    assert instructions.bounding_box()['y'] + instructions.bounding_box()['height'] <= confirm.bounding_box()['y']
+    assert confirm.bounding_box()['y'] < start.bounding_box()['y']
+    toggle.click()
+    assert not instructions.is_visible()
       setTimeout(() => { window.testCookingVoice.speaking = false; }, 180);
     """)
     cooking.get_by_text(f'2단계. {steps[1]}', exact=True).wait_for()

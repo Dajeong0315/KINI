@@ -51,8 +51,9 @@ def test_deployed_nutrition_filters_recipes_and_session(route, width):
         page.locator('[data-view-link=recommend]:visible').first.click()
         page.get_by_role('button', name='조리법 보기').first.click()
         dialog = page.get_by_role('dialog')
-        dialog.get_by_role('heading', name='조리 순서', exact=True).wait_for()
-        assert dialog.locator('ol li').count() > 0
+        steps = dialog.locator('.recipe-steps > summary')
+        steps.click()
+        dialog.locator('.cooking-instructions li').first.wait_for()
         page.locator('#dialog-close').click()
         page.reload()
         page.locator('body[aria-busy=false]').wait_for()
