@@ -1838,3 +1838,13 @@ test('production completion accepts canonical E events and rejects lot IDs witho
   await api.complete(items,true,false,['E000001']);
   assert.deepEqual(calls.at(-1).body.inventory_event_ids,['E000001']);
 });
+
+
+test('canonical CS cooking identity preserves completion request and E event namespace',async()=>{
+ const {api,calls}=client(path=>identity(path)||response({record_id:'ME000001'}),{KINI_DB_CONTRACT:'lg_kini_v2'});
+ await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+ api.state.cooking={id:'CS000001',status:'active'};
+ await api.complete([{member_id:3,servings:1}],true,false,['E000001']);
+ assert.ok(calls.at(-1).path.includes('/cooking-sessions/CS000001/complete'));
+ assert.deepEqual(calls.at(-1).body.inventory_event_ids,['E000001']);
+});

@@ -495,7 +495,8 @@ def restoration_offers(repo):
 
 
 def respond_restoration(repo,cooking_id,data):
-    cid=uid(cooking_id)
+    from .lg_kini_cooking import canonical_cooking_reference
+    cid=canonical_cooking_reference(repo,cooking_id)
     if set(data)-{'action','items','confirmed'} or data.get('action') not in {'restore','dismiss'}:
         raise ValueError()
     if data.get('confirmed') is not True: raise ValueError('선택한 복구 내용을 확인해 주세요.')

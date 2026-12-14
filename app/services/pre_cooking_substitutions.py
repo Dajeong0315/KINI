@@ -797,7 +797,9 @@ def start(repo, data, *, cache=None):
                                 (selected['id'],repo.account_id,recommendation['id']))
         if changed.rowcount!=1: raise ValueError('추천 상태가 바뀌었어요. 다시 확인해 주세요.')
         identifier = str(uuid4())
-        insert_cooking(repo,identifier,recommendation['id'],reference(ctx['recipe']),
+        inserted=insert_cooking(repo,identifier,recommendation['id'],reference(ctx['recipe']),
                        plan['menu_name'],plan['planned_servings'],ingredients)
+        from .private_ids import canonical_private_storage
+        if canonical_private_storage(): identifier=str(inserted.fetchone()['id'])
         # Evidence belongs to this cooking version, not immutable request conditions.
     return session(repo, identifier)

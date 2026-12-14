@@ -10,7 +10,7 @@ CREATE FUNCTION kini_private.lock_cooking_catalog_reference(recipe_key text) RET
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $reference$
 BEGIN
  IF recipe_key IS NULL OR length(recipe_key)>160
-    OR recipe_key !~ '^(10000recipe|recipe|kini):.+' THEN RETURN false; END IF;
+    OR NOT (recipe_key ~ '^(10000recipe|recipe|kini):.+' OR recipe_key ~ '^R[0-9]{6}$') THEN RETURN false; END IF;
  PERFORM 1 FROM public.recipes WHERE id=recipe_key FOR KEY SHARE;
  RETURN FOUND;
 END $reference$;
@@ -82,13 +82,21 @@ DECLARE source text; anchor text := $anchor$  IF TG_OP='UPDATE' AND (NEW.ingredi
  reference_anchor text := $reference$   PERFORM 1 FROM public.recipes WHERE id=NEW.recipe_ref->>'id' FOR KEY SHARE;
    IF NOT FOUND THEN$reference$;
  reference_replacement text := $reference$   IF NOT kini_private.lock_cooking_catalog_reference(NEW.recipe_ref->>'id') THEN$reference$;
- reference_crlf text; lf_count integer; crlf_count integer;
+ catalog_anchor text := $catalog$IF NEW.recipe_ref->>'id' LIKE '10000recipe:%' OR NEW.recipe_ref->>'id' LIKE 'recipe:%' OR NEW.recipe_ref->>'id' LIKE 'kini:%' THEN$catalog$;
+ catalog_replacement text := $catalog$IF NEW.recipe_ref->>'id' LIKE '10000recipe:%' OR NEW.recipe_ref->>'id' LIKE 'recipe:%' OR NEW.recipe_ref->>'id' LIKE 'kini:%' OR NEW.recipe_ref->>'id' ~ '^R[0-9]{6}$' THEN$catalog$;
+ reference_crlf text; lf_count integer; crlf_count integer; old_catalog_count integer; new_catalog_count integer;
  replacement text := $replacement$  IF TG_OP='UPDATE' AND OLD.review ? 'line_keys' THEN
    PERFORM assert_json(NEW.review ? 'line_keys' AND (NEW.review->'line_keys') @> (OLD.review->'line_keys'),'cooking_line_keys_are_immutable');
   END IF;
   IF TG_OP='UPDATE' AND (NEW.ingredients,NEW.review) IS DISTINCT FROM (OLD.ingredients,OLD.review) THEN$replacement$;
 BEGIN
  source:=pg_get_functiondef('kini_private.validate_private_row()'::regprocedure);
+ old_catalog_count:=(length(source)-length(replace(source,catalog_anchor,'')))/length(catalog_anchor);
+ new_catalog_count:=(length(source)-length(replace(source,catalog_replacement,'')))/length(catalog_replacement);
+ IF old_catalog_count+new_catalog_count<>1 THEN RAISE EXCEPTION 'unexpected_cooking_catalog_namespace_definition'; END IF;
+ IF old_catalog_count=1 THEN
+  source:=replace(source,catalog_anchor,catalog_replacement);
+ END IF;
  IF strpos(source,'cooking_line_keys_are_immutable')>0 THEN RAISE EXCEPTION 'cooking_short_lines_already_installed'; END IF;
  IF (length(source)-length(replace(source,anchor,'')))/length(anchor)<>1 THEN RAISE EXCEPTION 'unexpected_cooking_guard_definition'; END IF;
  IF (length(source)-length(replace(source,privacy_anchor,'')))/length(privacy_anchor)<>1 THEN RAISE EXCEPTION 'unexpected_archived_cooking_privacy_definition'; END IF;

@@ -58,7 +58,7 @@
     let inventoryEpoch = 0, purchasesEpoch = 0;
     let conversationHistoryEpoch = 0, conversationListOffset = 0;
     const validPrivateId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
-      ? typeof value === 'string' && /^(?:(?:H|M|ME|SR|MS|RC|EM)[0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)
+      ? typeof value === 'string' && /^(?:(?:H|M|ME|SR|MS|RC|EM|CS|CM|CA|OL)[0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)
       : Number.isSafeInteger(value) && value > 0;
     const conversationUUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
     const validInventoryEventId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
