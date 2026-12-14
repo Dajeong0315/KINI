@@ -9,6 +9,7 @@ import math
 import os
 import re
 from uuid import NAMESPACE_URL, uuid5
+from .private_nonces import runtime_key, server_key
 
 PLAN = '_pre_cooking_plan'
 CONFIRMATION = '_confirmed_cooking_review'
@@ -52,6 +53,7 @@ def _line_keys(state):
             not re.fullmatch(r'L[0-9]{3,}', key) or int(key[1:]) < 1
             or not isinstance(value, str) or not value for key, value in keys.items()):
         raise ValueError('조리 재료 행의 저장 연결을 확인해 주세요.')
+    keys = {key: runtime_key(value) for key, value in keys.items()}
     if len(set(keys.values())) != len(keys):
         raise ValueError('조리 재료 행의 요청 연결이 중복되어 있습니다.')
     return deepcopy(keys)
@@ -101,6 +103,9 @@ def decode_ingredients(ingredients, review=None):
 
     confirmation = _object(state.get('confirmation'))
     if confirmation:
+        for key in ('request_key', 'meal_request_key'):
+            if key in confirmation:
+                confirmation[key] = runtime_key(confirmation[key])
         confirmation['usage'] = [expand(line) for line in confirmation.get('usage', [])]
         for portion in confirmation.get('portions', []):
             portion['ingredients'] = [expand(line) for line in portion.get('ingredients', [])]
@@ -223,7 +228,11 @@ def encode_ingredients(ingredients, *, session_id=None, previous_ingredients=Non
     if short_ids and line_keys:
         # Removed lines keep only opaque wire keys, so their L number is never reused.
         # Frozen plan/confirmation payloads are not rewritten or implicitly approved.
-        state['line_keys'] = line_keys
+        state['line_keys'] = {key: server_key(value) for key, value in line_keys.items()}
+    if confirmation:
+        for key in ('request_key', 'meal_request_key'):
+            if key in confirmation:
+                confirmation[key] = server_key(confirmation[key])
     return materials, state
 
 

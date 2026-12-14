@@ -15,7 +15,8 @@ from .lg_kini_ids import entity_id
 from .lg_kini_repository import obj, uid
 from .lg_kini_cooking import lock_account
 from .cooking_storage import compact_storage, decode_row, update_ingredients, UNMEASURED
-from .private_ids import private_id, inventory_event_id
+from .private_ids import private_id, inventory_event_id, canonical_private_storage
+from .private_nonces import runtime_key, server_key
 
 STATE = 'private_deletion_v1'
 TABLES = ('members','meals','recommendations','cooking_sessions','inventory_items',
@@ -44,12 +45,24 @@ def settings(repo):
 
 
 def save_settings(repo, value):
+    value = storage_settings(value)
     pending=getattr(repo,'_pending_deletion_settings',None)
     if pending is not None:
         pending.update(value=value,dirty=True)
         return
     repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
                     (json.dumps(value,ensure_ascii=False),repo.account_id))
+
+
+def storage_settings(value):
+    """Only deletion request tombstones encode; signed previews are never edited."""
+    value = obj(value)
+    if STATE in value:
+        state = obj(value[STATE])
+        state['requests'] = list(dict.fromkeys(server_key(runtime_key(key))
+                                               for key in state.get('requests', [])))
+        value[STATE] = state
+    return value
 
 
 @contextmanager
@@ -61,7 +74,7 @@ def buffered_settings(repo,value):
         yield
         if pending['dirty']:
             repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
-                            (json.dumps(pending['value'],ensure_ascii=False),repo.account_id))
+                            (json.dumps(storage_settings(pending['value']),ensure_ascii=False),repo.account_id))
     finally:
         del repo._pending_deletion_settings
 
@@ -82,7 +95,7 @@ def lock_deletion_account(repo,account):
 
 def assert_not_deleted(repo, request_key=None, cooking_id=None, *, account_settings=None):
     state=obj((settings(repo) if account_settings is None else account_settings).get(STATE))
-    if ((request_key and str(request_key) in state.get('requests',[])) or
+    if ((request_key and runtime_key(request_key) in [runtime_key(key) for key in state.get('requests',[])]) or
             (cooking_id and str(cooking_id) in state.get('cooking',[]))):
         raise DeletionError('deleted_record_cannot_be_replayed',409)
 
@@ -487,7 +500,7 @@ def restoration_offers(repo):
                         WHERE x->>'original_event_id'=? AND x->>'original_item_id'=?)''',
                     (repo.account_id,inventory_event_id(event['id']),line['id'])).fetchone()
                 if not restored:
-                    lines.append({'event_id':inventory_event_id(event['id']),'item_id':line['id'],
+                    lines.append({'event_id':inventory_event_id(event['id']),'item_id':runtime_key(line['id']),
                         'inventory_item_id':line['inventory_item_id'],'name':line.get('name','차감 재료'),
                         'unit':line['unit'],'quantity':float(-used)})
         offers.append({'cooking_session_id':cid,'items':lines})
@@ -526,7 +539,8 @@ def respond_restoration(repo,cooking_id,data):
                 changes.append({'id':str(uuid4()),'inventory_item_id':line['inventory_item_id'],'unit':line['unit'],
                     'before':float(before),'after':float(before+delta),'delta':float(delta),
                     'original_event_id':key[0],'original_item_id':key[1]})
-            repo.db.execute("SELECT kini_private.apply_inventory_event(?,?::uuid,?,'restore','manual',?::uuid,?::jsonb)",
+            cooking_type='text' if canonical_private_storage() else 'uuid'
+            repo.db.execute("SELECT kini_private.apply_inventory_event(?,?::uuid,?,'restore','manual',?::"+cooking_type+",?::jsonb)",
                             (repo.account_id,str(uuid4()),digest(changes),cid,json.dumps(changes)))
         elif data.get('items'): raise ValueError()
         offers[cid]={'status':'restored' if data['action']=='restore' else 'dismissed'}

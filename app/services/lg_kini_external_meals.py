@@ -1,5 +1,6 @@
 """Authenticated outside-meal review and explicit save, using meal_record domain logic."""
 from .meal_storage import items_json
+from .private_nonces import server_key
 import base64
 from dataclasses import replace
 from datetime import date, datetime
@@ -172,7 +173,7 @@ class ScopedMealStore:
             raise PermissionError()
         return [dict(r) for r in self.repo.db.execute(
             'SELECT id,member_id,payload_hash,status FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY member_id',
-            (household_id,request_key))] or None
+            (household_id,server_key(request_key)))] or None
 
     def save(self, household_id, meal_date, meal_slot, request_key, digest, rows, now):
         from psycopg import OperationalError, Error
@@ -198,7 +199,7 @@ class ScopedMealStore:
                         (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                         VALUES (?,?,?,?,?,?::jsonb,?,?,CURRENT_TIMESTAMP)''',
                         (household_id,row['member_id'],str(meal_date),meal_slot,row['status'],
-                         items_json(row['items']),request_key,digest))
+                         items_json(row['items']),server_key(request_key),digest))
                 result = self.lookup(household_id,request_key)
             return result
         except OperationalError:

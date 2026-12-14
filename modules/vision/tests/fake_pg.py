@@ -139,7 +139,7 @@ class FakeDB:
             return [{"id": x["id"]} for x in sorted(self.ingredients, key=lambda x: x["id"]) if x["name"] == p[0]][:2], 0
         if sql == R.SQL_FRIDGE_OWNED or sql == cs.SQL_FRIDGE:
             name = self.fridges.get((p[0], p[1]))
-            return ([{"name": name, "event_request_key_type": "uuid"}] if name else []), 0
+            return ([{"name": name, "event_request_key_type": getattr(self, "event_request_key_type", "uuid")}] if name else []), 0
         if sql == R.SQL_LOCK_ACCOUNT:
             return ([{"id": p[0]}] if p[0] in self.accounts else []), 0
         if sql == R.SQL_LOCK_LEDGER:
@@ -195,7 +195,7 @@ class FakeDB:
             raise pe.UndefinedColumn('column "latest_photo" does not exist')
         if sql == R.SQL_PHOTO_FOR_UPDATE:
             key = (p[0], p[1])
-            return ([{"latest_photo": copy.deepcopy(self.photos.get(key))}] if key in self.fridges else []), 0
+            return ([{"latest_photo": copy.deepcopy(self.photos.get(key)), "event_request_key_type":getattr(self, "event_request_key_type", "uuid")}] if key in self.fridges else []), 0
         if sql == R.SQL_SET_PHOTO:
             data, acc, fr = p
             if (acc, fr) not in self.fridges:
@@ -205,12 +205,12 @@ class FakeDB:
             self.photos[(acc, fr)] = photo
             return [{"id": fr}], 1
         if sql == R.SQL_EVENTS_FOR_CAPTURE:
-            acc, want = p
-            cid = json.loads(want)[0]["capture_id"]
+            acc, first, second = p
+            captures = {json.loads(value)[0]['capture_id'] for value in (first, second)}
             return [copy.deepcopy({k: e[k] for k in ("id", "event_type", "source", "status", "items",
                                                        "created_at", "applied_at")})
                     for e in self.events if e["account_id"] == acc and e["source"] == "vision"
-                    and any(i.get("capture_id") == cid for i in e["items"])], 0
+                    and any(i.get("capture_id") in captures for i in e["items"])], 0
         if sql == R.SQL_CURRENT_STOCK:
             return self._current(*p), 0
         if sql == R.SQL_STOCK_ITEMS:

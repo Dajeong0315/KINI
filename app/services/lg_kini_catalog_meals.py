@@ -5,6 +5,7 @@ from datetime import date
 import json
 import os
 from hashlib import sha256
+from .private_nonces import server_nonce
 from typing import Annotated, Literal
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -289,14 +290,14 @@ def save_linked_external(db,account,body,ids,portions,fingerprint):
                    (account,external_id,member,Jsonb({'meal_record_id':str(mid),'source':portion.source if portion else None})))
     details={'record_id':external_id,'payload_hash':fingerprint}
     db.execute("INSERT INTO kini_private.operation_logs(account_id,category,event_name,correlation_id,dedupe_key,status,details) VALUES (%s,'workflow','external_meal_saved',%s,%s,'success',%s)",
-               (account,body.request_id,'external-request:'+str(body.request_id),Jsonb(details)))
+               (account,server_nonce(body.request_id),'external-request:'+server_nonce(body.request_id),Jsonb(details)))
     return {'record_id':external_id},201
 
 
 def previous_meal(db, account, request_id):
     if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v2':
         row=db.execute("SELECT details FROM kini_private.operation_logs WHERE account_id=%s AND dedupe_key=%s AND event_name='external_meal_saved'",
-                       (account,'external-request:'+str(request_id))).fetchone()
+                       (account,'external-request:'+server_nonce(request_id))).fetchone()
         if row:
             from .lg_kini_repository import obj
             return obj(row['details'])

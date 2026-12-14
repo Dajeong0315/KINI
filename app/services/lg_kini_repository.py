@@ -12,6 +12,7 @@ import math
 import os
 from typing import Annotated
 from uuid import UUID, uuid4
+from .private_nonces import server_nonce, runtime_key
 from .private_ids import private_id, new_private_id, recommendation_id, uuid_id, inventory_item_id, new_resource_id, canonical_private_storage
 
 from pydantic import BeforeValidator
@@ -504,6 +505,7 @@ class Repository:
             (self.account_id,recommendation_id(request_id))).fetchone()
         if not row: raise PermissionError('추천에 접근할 수 없습니다.')
         result = dict(row)
+        if result.get('request_key') is not None: result['request_key']=runtime_key(result['request_key'])
         for key,kind in (('conditions',dict),('candidates',list),('participant_ids',list)):
             result[key] = obj(result[key],kind)
         result['id'] = recommendation_id(result['id'])
@@ -555,7 +557,7 @@ class Repository:
             if compact: identifier = new_private_id(self.db,'RC')
             columns = ',warnings' if compact else ''
             marks = ',?::jsonb' if compact else ''
-            values = (identifier,self.account_id,uuid_id(request_key) if request_key else str(uuid4()),
+            values = (identifier,self.account_id,server_nonce(uuid_id(request_key) if request_key else str(uuid4())),
                       json.dumps(runtime_conditions['participant_ids']),json.dumps(conditions,ensure_ascii=False),
                       json.dumps(candidates_stored,ensure_ascii=False),status)
             self.db.execute('INSERT INTO kini_private.recommendations '

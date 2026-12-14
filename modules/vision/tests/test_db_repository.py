@@ -606,3 +606,91 @@ def test_optional_wire_view_routes_event_metadata_too_without_new_flag(monkeypat
     routed=storage_sql(R.SQL_FRIDGE_OWNED)
     assert 'from kini_private.inventory_events_wire where false' in routed
     assert 'from kini_private.fridges where account_id = %s and id = %s' in routed
+
+
+@pytest.mark.parametrize('stored_compact', [False, True])
+def test_capture_lookup_matches_both_encodings_once_without_touching_raw(stored_compact):
+    import copy
+    from db.request_nonce import capture_forms
+    cid=str(uuid.uuid4());wire,compact=capture_forms(cid)
+    repo,db,_=make_repo()
+    event=repo.apply_change(change(cid=cid))
+    item=db.events[0]['items'][0]
+    item['capture_id']=compact if stored_compact else wire
+    item['raw']={'capture_id':cid,'request_key':str(uuid.uuid4())}
+    item['provenance']={'capture_id':compact}
+    before=copy.deepcopy(db.events)
+    rows=repo.get_events(wire)
+    assert rows==repo.get_events(compact) and len(rows)==1 and rows[0]['event_id']==event['event_id']
+    assert db.events==before
+    query=[c for c in db.calls if c[2]==R.SQL_EVENTS_FOR_CAPTURE][-1]
+    assert 'items @> %s::jsonb or items @> %s::jsonb' in query[2]
+    assert 'items::text' not in query[2]
+    # A natural capture key (including baseline suffix) is never guessed/converted.
+    natural='capture-20261214-120000-123:baseline'
+    repo.apply_change(change(cid=natural))
+    assert len(repo.get_events(natural))==1
+
+
+@pytest.mark.parametrize('column_type', ['uuid','text'])
+def test_photo_capture_wire_and_storage_preserve_object_path_and_input(column_type):
+    import copy
+    from db.request_nonce import capture_forms
+    repo,db,_=make_repo();db.event_request_key_type=column_type
+    cid=str(uuid.uuid4());wire,compact=capture_forms(cid)
+    photo={'bucket':'fridge-photos','path':FRIDGE+'/'+cid+'.jpg','capture_id':cid,'captured_at':'2026-12-14T00:00:00+00:00'}
+    original=copy.deepcopy(photo)
+    assert repo.set_latest_photo(photo)==(True,None)
+    assert photo==original
+    stored=db.photos[(ACC,FRIDGE)]
+    assert stored=={**photo,'capture_id':compact if column_type=='text' else wire}
+    assert repo.set_latest_photo(photo)==(False,original)
+    newer={**photo,'capture_id':'capture-20261214-120000-123:baseline','captured_at':'2026-12-14T00:01:00+00:00'}
+    assert repo.set_latest_photo(newer)==(True,original)
+    assert db.photos[(ACC,FRIDGE)]==newer
+
+
+def test_noncanonical_nonce_shape_does_not_alias_another_capture():
+    from db.request_nonce import capture_forms,capture_wire
+    malformed='N'+'A'*21+'B'
+    assert capture_forms(malformed)==(malformed,malformed) and capture_wire(malformed)==malformed
+
+
+
+def test_photo_lock_cursor_uses_psycopg_dict_row_contract(monkeypatch):
+    from psycopg.rows import dict_row
+    observed=[];original=FakeConn.cursor
+    def cursor(self,row_factory=None):
+        observed.append(row_factory)
+        return original(self,row_factory=row_factory)
+    monkeypatch.setattr(FakeConn,'cursor',cursor)
+    repo,db,_=make_repo()
+    photo={'bucket':'fridge-photos','path':FRIDGE+'/capture.jpg','capture_id':'capture-natural','captured_at':'2026-12-14T00:00:00+00:00'}
+    assert repo.set_latest_photo(photo)==(True,None)
+    assert observed==[dict_row]
+
+
+@pytest.mark.parametrize('value', [
+    '0123456789abcdef0123456789abcdef',
+    'urn:uuid:01234567-89ab-cdef-0123-456789abcdef',
+    '{01234567-89ab-cdef-0123-456789abcdef}',
+    '20261214-120000-123', 'capture-20261214-120000-123',
+    'capture-20261214-120000-123:baseline',
+])
+def test_capture_natural_shapes_never_follow_uuid_constructor_coercion(value):
+    from db.request_nonce import capture_wire,capture_forms,stored_capture
+    assert capture_wire(value)==value and capture_forms(value)==(value,value)
+    assert stored_capture(value,'uuid')==stored_capture(value,'text')==value
+    repo,db,_=make_repo();saved=repo.apply_change(change(cid=value))
+    assert len(repo.get_events(value))==1 and repo.get_events(value)[0]['event_id']==saved['event_id']
+
+
+@pytest.mark.parametrize('as_object', [False,True])
+def test_capture_explicit_uuid36_and_n23_share_exact_128bit_identity(as_object):
+    from db.request_nonce import capture_wire,capture_forms,stored_capture,prior_event_key
+    identifier=uuid.UUID('01234567-89ab-cdef-0123-456789abcdef')
+    value=identifier if as_object else str(identifier).upper()
+    compact=prior_event_key(identifier,'text')
+    assert capture_wire(value)==capture_wire(compact)==str(identifier)
+    assert capture_forms(value)==capture_forms(compact)==(str(identifier),compact)
+    assert stored_capture(value,'uuid')==str(identifier) and stored_capture(value,'text')==compact
