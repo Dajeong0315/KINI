@@ -1,4 +1,6 @@
 from copy import deepcopy
+import json
+import re
 from uuid import uuid4
 
 import pytest
@@ -82,6 +84,21 @@ def test_archived_recipe_donor_changes_only_its_exact_release_segment():
     for untouched in (f'recipe:{missing}:retired-123', f'food:{old}:123',
                       f'prefix-recipe:{old}:123', f'recipe:{old}:123/other'):
         assert m.structured({'dish_reference': untouched})['dish_reference'] == untouched
+
+
+def test_valid_identity_maps_cannot_change_a_subtree_without_a_uuid_token():
+    old = str(uuid4())
+    m = CatalogIdentityMap(releases={old: 'RL000001'}, recipes={f'recipe:{old}:1': 'R000001'})
+    for value in (None, True, 0, 'RL000001', {'release_id': 'RL000001'},
+                  {'nutrition': {'energy_kcal': 12.5, 'fiber_g': None}},
+                  {'재료': [{'id': '10000recipe:123', 'quantity_g': 5}]},
+                  {'candidate_key': 'catalog:10000recipe:123', 'plan': {'ratio': 0.5}}):
+        assert not re.search(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', json.dumps(value), re.I)
+        assert m.structured(value) == value
+    # JSON Unicode escaping does not obscure the ASCII identity that needs mapping.
+    value = {'출처릴리스': old, 'dish_reference': f'recipe:{old}:retired'}
+    assert old in json.dumps(value, ensure_ascii=True)
+    assert m.structured(value) != value
 
 
 @pytest.mark.parametrize('value', ['RL000001', str(uuid4())])
