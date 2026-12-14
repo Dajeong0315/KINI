@@ -56,7 +56,7 @@ def restoration_offers(repo,account):
     return guarded(lambda:jsonify(offers=service.restoration_offers(repo)))
 
 
-@api.post('/api/inventory/restoration-offers/<uuid:cooking_id>')
+@api.post('/api/inventory/restoration-offers/<cooking_id>')
 @scoped
 def restoration_respond(repo,account,cooking_id):
     return guarded(lambda:jsonify(service.respond_restoration(repo,cooking_id,payload())))

@@ -17,12 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .cooking_capture import Capture
 from .lg_kini_ids import entity_id
-from .private_ids import inventory_item_id, inventory_event_id
+from .private_ids import inventory_item_id, inventory_event_id, uuid_id
 from .lg_kini_repository import meal_nutrition, meal_snapshot, number, obj, uid
 from .meal_reporting import kst_today
 from .lg_kini_cooking import (
     adjusted_recipe_nutrition, cooking_ingredient_lines, dialogue_context, digest, ingredient_deltas,
-    ingredient_weights, lock_account, recipe_candidate, recipe_nutrition_basis, session,
+    ingredient_weights, lock_account, recipe_candidate, recipe_nutrition_basis, session, cooking_nonce,
 )
 
 KEY = '_confirmed_cooking_review'
@@ -315,15 +315,17 @@ def deduct_known_usage(repo, identifier, review, request_id):
                 remaining -= used
     if not changes:
         return [], pending
-    event = repo.db.execute("""SELECT kini_private.apply_inventory_event(
-        ?,?::uuid,?,'cooking','manual',?::uuid,?::jsonb) AS event_id""",
+    from .private_ids import canonical_private_storage
+    cooking_cast = 'text' if canonical_private_storage() else 'uuid'
+    event = repo.db.execute(f"""SELECT kini_private.apply_inventory_event(
+        ?,?::uuid,?,'cooking','manual',?::{cooking_cast},?::jsonb) AS event_id""",
         (repo.account_id, request_id, digest(changes), identifier, json.dumps(changes))).fetchone()
     return [inventory_event_id(event['event_id'])], pending
 
 
 def save_review(repo, identifier, data):
     value = ReviewInput.model_validate(data)
-    key = uid(value.request_id)
+    key = uuid_id(value.request_id)
     if value.confirmed is not True or value.capture.phase not in {'review', 'confirmed'}:
         raise ValueError('종료 요약을 먼저 확인해 주세요.')
     fingerprint = digest(value.model_dump(mode='json'))
@@ -354,7 +356,7 @@ def save_review(repo, identifier, data):
 def eat_review(repo, identifier, data):
     if set(data)-{'request_id','confirmed','eaten_at','portions'} or not {'request_id','confirmed','eaten_at'} <= set(data) or data['confirmed'] is not True:
         raise ValueError('식사 완료를 확인해 주세요.')
-    key = uid(data['request_id'])
+    key = uuid_id(data['request_id'])
     at = datetime.fromisoformat(data['eaten_at'].replace('Z', '+00:00'))
     if at.tzinfo is None:
         raise ValueError('식사 시간대가 필요합니다.')
@@ -365,6 +367,7 @@ def eat_review(repo, identifier, data):
         from .private_deletion import assert_not_deleted
         assert_not_deleted(repo,key,identifier)
         draft = session(repo, identifier)
+        assert_not_deleted(repo,key,cooking_nonce(draft))
         review = stored_review(draft)
         if review is None:
             raise ValueError('조리 종료 요약을 먼저 저장해 주세요.')

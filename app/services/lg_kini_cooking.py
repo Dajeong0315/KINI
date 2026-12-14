@@ -16,7 +16,8 @@ from zoneinfo import ZoneInfo
 
 from .lg_kini_repository import uid,obj,number,nutrients,WEEK_NUTRIENTS,meal_snapshot
 from .lg_kini_ids import entity_id
-from .private_ids import inventory_item_id, inventory_event_id
+from .private_ids import inventory_item_id, inventory_event_id, cooking_id, canonical_private_storage
+from .private_nonces import nonce_uuid, nonce_storage
 
 UNMEASURED_KEY = '_unmeasured_recipe_ingredients'
 
@@ -42,9 +43,28 @@ def lock_profiles(repo):
                     (repo.account_id,)).fetchall()
 
 
+def cooking_nonce(draft):
+    return nonce_uuid(draft.get('request_key') or draft['id'])
+
+
+def canonical_cooking_reference(repo, identifier):
+    value=cooking_id(identifier)
+    if canonical_private_storage() and not value.startswith('CS'):
+        row=repo.db.execute('SELECT id FROM kini_private.cooking_sessions WHERE account_id=? AND request_key=?',
+            (repo.account_id,nonce_storage(value))).fetchone()
+        if not row: raise PermissionError()
+        return str(row['id'])
+    return value
+
+
 def session(repo,identifier):
-    row=repo.db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND id=?',
-        (repo.account_id,uid(identifier))).fetchone()
+    identifier=cooking_id(identifier)
+    if canonical_private_storage() and not identifier.startswith('CS'):
+        row=repo.db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND request_key=?',
+            (repo.account_id,nonce_storage(identifier))).fetchone()
+    else:
+        row=repo.db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND id=?',
+            (repo.account_id,identifier)).fetchone()
     if not row: raise PermissionError()
     result=decode_row(row)
     result['id']=uid(result['id']); result['ingredients']=obj(result['ingredients'],list); result['recipe_ref']=obj(result['recipe_ref'])
@@ -54,14 +74,14 @@ def session(repo,identifier):
             from .lg_kini_recommendations import reference
             result['recipe_ref']=reference(rows[0])
     for index,line in enumerate(result['ingredients']):
-        if 'id' not in line:line['id']=str(uuid5(UUID(result['id']),'ingredient/'+str(index)))
+        if 'id' not in line:line['id']=str(uuid5(UUID(cooking_nonce(result)),'ingredient/'+str(index)))
     ingredients = result['ingredients']
     result['unmeasured_ingredients'] = obj(ingredients[0].get(UNMEASURED_KEY), list) if ingredients else []
     result['recipe_id']=result['recipe_ref']['id']; result['household_id']=repo.account_id
     result['planned_servings']=number(result['planned_servings'])
     result['request_id']=uid(result['recommendation_id']) if result['recommendation_id'] else None
     meals=repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
-        (repo.account_id,result['id'])).fetchall()
+        (repo.account_id,cooking_nonce(result))).fetchall()
     result['meal_record_id']=entity_id(meals[0]['id']) if meals else None
     from .pre_cooking_substitutions import effective_steps, stored_plan
     changed_steps = effective_steps(result)
@@ -267,7 +287,8 @@ def create(repo,data):
             identifier=rows[0]['id']
         else:
             identifier=str(uuid4())
-            insert_cooking(repo,identifier,recommendation['id'],ref,candidate['name'],servings,ingredients)
+            inserted=insert_cooking(repo,identifier,recommendation['id'],ref,candidate['name'],servings,ingredients)
+            if canonical_private_storage(): identifier=str(inserted.fetchone()['id'])
             repo.db.execute('UPDATE kini_private.recommendations SET selected_candidate_id=? WHERE account_id=? AND id=?',
                 (candidate['id'],repo.account_id,recommendation['id']))
     return session(repo,identifier)
@@ -322,7 +343,10 @@ def event_create(repo,data):
             if prior['payload_hash']!=fingerprint: raise ValueError('같은 이벤트 키의 내용이 다릅니다.')
             return {'event_id':inventory_event_id(prior['id']),'status':prior['status']}
         cooking_id=uid(data['cooking_session_id']) if data.get('cooking_session_id') else None
-        if cooking_id and session(repo,cooking_id)['status']!='active': raise ValueError('진행 중인 조리를 확인해 주세요.')
+        if cooking_id:
+            cooking=session(repo,cooking_id)
+            if cooking['status']!='active': raise ValueError('진행 중인 조리를 확인해 주세요.')
+            cooking_id=cooking['id']
         lot=repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND id=? AND ingredient_id=? FOR UPDATE',
             (repo.account_id,inventory_item_id(data['inventory_item_id']),data['ingredient_id'])).fetchone()
         if not lot: raise PermissionError()
@@ -504,7 +528,7 @@ def confirm_event(repo,identifier,data):
                 draft['ingredient_id']!=data['ingredient_id'] or
                 any(draft.get(k)!=data.get(k) for k in ('quantity_g','quantity')) or
                 ('quantity' in draft and draft['unit']!=data.get('unit')) or
-                (uid(data['cooking_session_id']) if data.get('cooking_session_id') else None)!=
+                (canonical_cooking_reference(repo,data['cooking_session_id']) if data.get('cooking_session_id') else None)!=
                 (uid(row['cooking_session_id']) if row['cooking_session_id'] else None)):
             raise ValueError('생성한 출고와 확정 내용이 다릅니다.')
         lot=repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND id=? AND ingredient_id=? FOR UPDATE',
@@ -535,8 +559,9 @@ def complete(repo,identifier,data):
         from .private_deletion import assert_not_deleted
         assert_not_deleted(repo,cooking_id=identifier)
         draft=session(repo,identifier)
+        assert_not_deleted(repo,cooking_id=cooking_nonce(draft))
         prior=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
-            (repo.account_id,draft['id'])).fetchall()
+            (repo.account_id,cooking_nonce(draft))).fetchall()
         if draft['status']=='completed':
             if not prior or any(p['payload_hash']!=signature for p in prior): raise ValueError('다른 내용으로 이미 저장한 조리입니다.')
             return {'record_id':entity_id(prior[0]['id']),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
@@ -573,7 +598,7 @@ def complete(repo,identifier,data):
         record_ids=[]
         for intake,mid in zip(items,mids,strict=True):
             snapshot=meal_snapshot(
-                str(uuid5(UUID(draft['id']),mid)),draft['menu_name'],intake['servings'],'servings',
+                str(uuid5(UUID(cooking_nonce(draft)),mid)),draft['menu_name'],intake['servings'],'servings',
                 {n:v*intake['servings'] if v is not None else None for n,v in draft['nutrition_per_serving'].items()},
                 recipe_ref=draft['recipe_ref'],basis={'source':draft['nutrition_source'],'servings':intake['servings']})
             snapshot.update(cooking_session_id=draft['id'],
@@ -590,7 +615,7 @@ def complete(repo,identifier,data):
             row = repo.db.execute('''INSERT INTO kini_private.meals
                 (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                 VALUES (?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
-                (repo.account_id,mid,day,slot,items_json([snapshot]),draft['id'],signature)).fetchone()
+                (repo.account_id,mid,day,slot,items_json([snapshot]),cooking_nonce(draft),signature)).fetchone()
             record_ids.append(entity_id(row['id']))
         repo.db.execute("UPDATE kini_private.cooking_sessions SET status='completed',revision=revision+1,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?",
             (repo.account_id,draft['id']))

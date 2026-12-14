@@ -1,5 +1,6 @@
 """Complete pending nutrients from reviewed exact references, with atomic history."""
 from .meal_storage import items_json
+from .private_ids import new_resource_id, canonical_private_storage
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
@@ -123,7 +124,7 @@ def recalculate(repo,start,end,*,references=(),apply=False):
             repo.db.execute("""INSERT INTO kini_private.operation_logs
                 (id,account_id,member_id,category,event_name,status,details)
                 VALUES (?,?,?,'nutrition_recalc','nutrition_completed','success',?::jsonb)""",
-                (audit_id,repo.account_id,row['member_id'],json.dumps(audit)))
+                (new_resource_id(repo.db,'OL') if canonical_private_storage() else audit_id,repo.account_id,row['member_id'],json.dumps(audit)))
     return {'candidate_records':changed,'applied':apply,'policy':'fill_pending_only_v1'}
 
 
@@ -152,6 +153,6 @@ def restore(repo,audit_id,*,apply=False):
             repo.db.execute("""INSERT INTO kini_private.operation_logs
                 (id,account_id,member_id,category,event_name,status,details)
                 VALUES (?,?,?,'nutrition_recalc','nutrition_restored','success',?::jsonb)""",
-                (restore_id,repo.account_id,row['member_id'],json.dumps({'source_audit_id':uid(audit_id),
+                (new_resource_id(repo.db,'OL') if canonical_private_storage() else restore_id,repo.account_id,row['member_id'],json.dumps({'source_audit_id':uid(audit_id),
                  'record_id':audit['record_id'],'restored_revision':current['revision']+1})))
     return {'eligible':True,'applied':apply}

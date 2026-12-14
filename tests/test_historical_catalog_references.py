@@ -7,12 +7,12 @@ from app.services.historical_references import archived_cooking, permits_replay
 from test_lg_kini_contract import db, http, ACCOUNT, OTHER
 
 
-@pytest.fixture
-def archived(db, monkeypatch):
+@pytest.fixture(params=['10000recipe:removed', 'R000001'])
+def archived(db, monkeypatch, request):
     monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', 'compact_v2')
     identifier = str(uuid4())
     db.execute("INSERT INTO kini_private.cooking_sessions(id,account_id,recipe_ref,menu_name,planned_servings,ingredients) VALUES(?,?,?,?,?,?)",
-               (identifier, ACCOUNT, json.dumps({'id':'10000recipe:removed'}), 'Historical menu', 2,
+               (identifier, ACCOUNT, json.dumps({'id':request.param}), 'Historical menu', 2,
                 json.dumps([{'ingredient_id':'ingredient:bean','name':'Historical material','quantity_g':10}])))
     return identifier
 
@@ -24,6 +24,24 @@ def test_archived_lookup_is_scoped_and_external_reviews_are_separate(db, archive
     db.execute('UPDATE kini_private.cooking_sessions SET recipe_ref=? WHERE id=?',
                (json.dumps({'id':'reviewed-external:verified'}),archived))
     assert archived_cooking(Repository(db,ACCOUNT),archived) is None
+
+
+@pytest.mark.parametrize('value', ['R1', 'R000001suffix', 'r000001', 'reviewed-external:verified'])
+def test_R_namespace_does_not_claim_unrelated_external_identifiers(db, archived, value, monkeypatch):
+    db.execute('UPDATE kini_private.cooking_sessions SET recipe_ref=? WHERE id=?',
+               (json.dumps({'id':value}), archived))
+    repo=Repository(db,ACCOUNT)
+    monkeypatch.setattr(repo,'recipes',lambda **kwargs: pytest.fail('Unrelated external namespace queried as catalog'))
+    assert archived_cooking(repo,archived) is None
+
+
+def test_current_R_recipe_must_exist_in_catalog(db, archived, monkeypatch):
+    db.execute('UPDATE kini_private.cooking_sessions SET recipe_ref=? WHERE id=?',
+               (json.dumps({'id':'R000001'}), archived))
+    repo=Repository(db,ACCOUNT);seen=[]
+    monkeypatch.setattr(repo,'recipes',lambda **kwargs: seen.append(kwargs['ids']) or [{'id':'R000001'}])
+    assert archived_cooking(repo,archived) is None
+    assert seen==[['R000001']]
 
 
 @pytest.mark.parametrize('endpoint', ['ingredients','complete','dialogue','substitutions',

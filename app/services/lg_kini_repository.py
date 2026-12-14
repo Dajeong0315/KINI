@@ -12,7 +12,7 @@ import math
 import os
 from typing import Annotated
 from uuid import UUID, uuid4
-from .private_ids import private_id, new_private_id, recommendation_id, uuid_id, inventory_item_id
+from .private_ids import private_id, new_private_id, recommendation_id, uuid_id, inventory_item_id, new_resource_id, canonical_private_storage
 
 from pydantic import BeforeValidator
 
@@ -502,7 +502,7 @@ class Repository:
         compact = enabled()
         identifier = None if compact else str(uuid4())
         recommended=result.get('recommendations',[])
-        candidates = [{**c,'id':c.get('id') or str(uuid4()),'rank':rank}
+        candidates = [{**c,'id':new_resource_id(self.db,'CA') if canonical_private_storage() else c.get('id') or str(uuid4()),'rank':rank}
             for rank,c in enumerate([*recommended,*result.get('allergy_review_candidates',[])],1)]
         runtime_conditions = conditions
         warnings=list(result.get('warnings', []))
@@ -536,7 +536,7 @@ class Repository:
                 self.db.execute("""INSERT INTO kini_private.operation_logs
                     (id,account_id,category,event_name,dedupe_key,status,details)
                     VALUES (?,?,'ai','recommendation_execution',?,?,?::jsonb)""",
-                    (str(uuid4()),self.account_id,'recommendation_execution:'+identifier,
+                    (new_resource_id(self.db,'OL'),self.account_id,'recommendation_execution:'+identifier,
                      'success' if status in {'completed','no_safe_recommendation'} else 'failed',json.dumps(details,ensure_ascii=False)))
         return {**result,'request_id':identifier,'recommendations':candidates[:len(recommended)],
                 'allergy_review_candidates':candidates[len(recommended):]}
