@@ -744,3 +744,17 @@ PR256은 main4b92745로 병합했으며 source2,925개를 별도 release로 검�
 
 
 **OPS-CATALOG-SPACE-1214-V2** — 상위 OPS-CATALOG-SPACE-1214. 한 표의 expected 전체행만 단일 TEMP heap에 넣고 해당 표 변환·양방향 EXCEPT ALL·작은 count/hash 증빙 기록 뒤 TRUNCATE로 재사용한다. 현재 transaction에서 만든 heap/TOAST filenode가9회 재사용되고 staging heap이0으로 돌아가는지 native로 확인했다. 매 표 직전 초기 원본 digest를 다시 확인해 미래 표의 부작용을 차단하고, 마지막9표 digest로 이미 검증한 표의 후속 변형도 차단한다. 본문·영양·권한·원문 보존을 해시 검사만으로 대체하지 않는다. PG17 native21개와 builder20개 통과, 새 대형 clone의 실제 적용·공간 측정은 진행 중이다. 앞선 첫 최적화의 partial235,938행은 rollback/commit·backup1,850청크를 통과했지만 관측 DB파일 약1.11GB, 공유WAL 포함 약1.75GB였으므로 이를 운영2GB 적합성 보장으로 사용하지 않는다. 원 v1·v2 packet/fixture/측정은 별도로 보존한다.
+
+## OPS-CATALOG-SPACE-1214-V3 · 큰 JSON 표의 분할 검증
+
+상위 OPS-CATALOG-SPACE-1214-V2·NFR-007. v2의 partial 235,938행 격리 검증은 rollback 206.467초·commit 219.178초, 전후 원행/권한/RLS·원천 원문·비관련 private 보존과 364회 실제 권한 조회 일치를 확인했다. 관측 DB·임시 파일 최대 약867MB와 생성 WAL 약507MB를 운영 현재 크기에 더하면 2GB의 충분한 여유를 입증하지 못했다. 이 수치를 운영 전환 성공 또는 실제 가용 공간으로 표시하지 않는다.
+
+v3는 큰 JSON 표 ingredients·recipes·evidence를 최대128행씩 처리한다. DDL 전후 원행 JSON SHA 일치, 고정 원ID·원행 SHA에 의한 누락/미래 chunk 변경 차단, chunk 전체행의 양방향 EXCEPT ALL, 마지막 전체 count/digest를 유지한다. 한 chunk의 expected 본문은16MB를 넘으면 거절하고 작은 TEMP 키/해시와 단일 본문 heap을 재사용한다. 나머지6표의 전체행 검증·10표 암호화 백업·registry/private·ACL/RLS 보존은 유지한다. PG17 native23개·builder20개 통과, 별도 대형 clone의 실제 공간 측정은 진행 중이다. 운영 재시도는 측정 근거·nonce 이후 fresh 관리자 지문·writer 정지 checkpoint를 확인한 뒤 준비한다.
+
+운영 원천 조회에서는 MFDS 1001의 published/approved 릴리스, 정확한 revision/import_reference·source_record payload SHA 일치와 원 recipe 부재를 확인했다. active pointer는 NULL이다. 정확한 원본1객체·6links 복원은 catalog 전환 뒤 별도 guard로 수행하며 원천 포인터는 변경하지 않는다. 사람이 결정해야 할 것: 현재 추가 정책 결정 없음.
+
+## OPS-CATALOG-SPACE-1214-V4 · 중간 행 버전과 WAL 축소
+
+상위 OPS-CATALOG-SPACE-1214-V3·NFR-007. v3 대형 rollback은244.412초·전후 보존을 통과했지만 DB/임시 공간 최대856,756,224bytes, 생성 WAL509,005,072bytes로 v2 대비 약1.23% 감소에 그쳤다. 운영에 재시도하지 않았다. v4는 같은 chunk 행의 ID·release·JSON을 하나의 UPDATE에서 갱신해 중간 tuple과 중복 WAL을 줄인다. 변경 없는 행 건너뛰기·SQL NULL/JSON null 원형·기존 exact proof는 유지한다. 실제 PG17 native24개(행별 UPDATE1회 관측 포함)·builder20개 통과, 대형 v4 rollback/commit 측정은 별도 진행한다.
+
+운영 용량 판단은 clone의 DB/임시 공간 최대치에 live와 clone의 초기 DB 크기 차이, 현재 live WAL·해당 실행에서 발생한 WAL·SYSTEM을 더해 보수적으로 검토한다. partial 대비 운영 추가24,614행의 새 heap/인덱스/백업/WAL 성장과 sampling 간격·WAL segment 반올림·운영 여유도 고려한다. 공유 WAL 누적값과 해당 실행 발생량을 중복 합산하지 않는다. 원본·암호화 백업 삭제나 유료 용량 변경은 하지 않는다. 추가 정책 결정 없음.

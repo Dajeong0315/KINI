@@ -50,7 +50,9 @@ def owned_pg17():
         return p.stdout, p.stderr
     try:
         for _ in range(60):
-            p = subprocess.run(['docker', 'exec', cid, 'pg_isready', '-U', 'postgres'], capture_output=True)
+            # The image's initdb phase briefly serves a Unix socket, then stops
+            # it. TCP becomes ready only on the final server, avoiding that race.
+            p = subprocess.run(['docker', 'exec', cid, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres'], capture_output=True)
             if p.returncode == 0:
                 break
             time.sleep(.2)
@@ -179,6 +181,32 @@ SELECT 'catalog_verified'; ROLLBACK;
 """
     out, _ = owned_pg17('BEGIN;' + SCHEMA + seed() + DDL + check)
     assert 'catalog_verified' in out
+
+
+def test_large_json_rows_receive_one_atomic_update_for_id_release_and_json(owned_pg17):
+    audit = """
+CREATE TEMP TABLE catalog_row_updates(relation_name text,canonical_id text);
+CREATE FUNCTION public.audit_catalog_row_update() RETURNS trigger LANGUAGE plpgsql AS $audit$
+BEGIN
+ INSERT INTO pg_temp.catalog_row_updates VALUES(TG_TABLE_SCHEMA||'.'||TG_TABLE_NAME,NEW.id::text);
+ RETURN NEW;
+END $audit$;
+CREATE TRIGGER audit_catalog_row_update AFTER UPDATE ON public.ingredients FOR EACH ROW EXECUTE FUNCTION public.audit_catalog_row_update();
+CREATE TRIGGER audit_catalog_row_update AFTER UPDATE ON public.recipes FOR EACH ROW EXECUTE FUNCTION public.audit_catalog_row_update();
+CREATE TRIGGER audit_catalog_row_update AFTER UPDATE ON sources.evidence FOR EACH ROW EXECUTE FUNCTION public.audit_catalog_row_update();
+"""
+    proof = """
+DO $proof$ BEGIN
+ IF (SELECT count(*) FROM catalog_row_updates)<>4
+ OR EXISTS(SELECT 1 FROM catalog_row_updates GROUP BY relation_name,canonical_id HAVING count(*)<>1)
+ OR NOT EXISTS(SELECT 1 FROM catalog_row_updates WHERE relation_name='public.recipes' AND canonical_id='R000001')
+ OR NOT EXISTS(SELECT 1 FROM catalog_row_updates WHERE relation_name='sources.evidence' AND canonical_id='EV000001')
+ THEN RAISE EXCEPTION 'each_large_json_row_requires_one_update'; END IF;
+END $proof$;
+SELECT 'single_atomic_row_update_verified'; ROLLBACK;
+"""
+    out, _ = owned_pg17('BEGIN;' + SCHEMA + seed() + audit + DDL + proof)
+    assert 'single_atomic_row_update_verified' in out
 
 
 def test_evidence_columns_rewrite_one_heap_without_second_full_json_temp(owned_pg17):
@@ -371,6 +399,42 @@ SELECT 'materialized_json_equivalent:5'; ROLLBACK;"""
 def test_materialized_expected_json_updates_match_original_and_preserve_null_storage(owned_pg17):
     out, _ = owned_pg17(_materialized_json_matrix_sql())
     assert 'materialized_json_equivalent:5' in out
+
+
+@pytest.mark.parametrize('tamper_future_chunk', [False, True])
+def test_frozen_keys_cover_multiple_chunks_and_reject_same_table_future_changes(owned_pg17, tamper_future_chunk):
+    extra = """
+INSERT INTO public.ingredients(id,name,category,details)
+ SELECT 'ingredient:chunk'||lpad(i::text,3,'0'),'fixture chunk '||i,'test','{}' FROM generate_series(1,200) i;
+INSERT INTO public.ingredients(id,name,category,details) VALUES('ingredient:zzzz','fixture last','test','{}');
+"""
+    fixture = seed().replace('CREATE TEMP TABLE catalog_short_expected_tables', extra + 'CREATE TEMP TABLE catalog_short_expected_tables', 1)
+    trigger = """
+CREATE FUNCTION public.tamper_future_chunk() RETURNS trigger LANGUAGE plpgsql AS $tamper$
+BEGIN
+ IF NEW.id='ingredient:bean' THEN UPDATE public.ingredients SET name='unexpected' WHERE id='ingredient:zzzz'; END IF;
+ RETURN NEW;
+END $tamper$;
+CREATE TRIGGER tamper_future_chunk BEFORE UPDATE ON public.ingredients FOR EACH ROW EXECUTE FUNCTION public.tamper_future_chunk();
+""" if tamper_future_chunk else ''
+    proof = """
+DO $proof$ BEGIN
+ IF (SELECT row_count FROM catalog_short_ids_proofs WHERE schema_name='public' AND table_name='ingredients')<>202
+ OR (SELECT count(*) FROM catalog_short_ids_proofs WHERE full_row_proven)<>9
+ OR EXISTS(SELECT 1 FROM catalog_short_chunk_keys)
+ OR EXISTS(SELECT 1 FROM catalog_short_chunk_hashes)
+ OR EXISTS(SELECT 1 FROM catalog_short_ids_expected)
+ THEN RAISE EXCEPTION 'incomplete_chunked_relation_proof'; END IF;
+END $proof$;
+SELECT 'frozen_chunks_verified'; ROLLBACK;
+"""
+    out, error = owned_pg17('BEGIN;' + SCHEMA + fixture + trigger + DDL + proof, ok=not tamper_future_chunk)
+    if tamper_future_chunk:
+        assert 'catalog_short_ids_chunk_source_changed' in error
+        out, _ = owned_pg17("SELECT to_regclass('public.ingredients') IS NULL;")
+        assert out.strip() == 't'
+    else:
+        assert 'frozen_chunks_verified' in out
 
 
 @pytest.mark.parametrize('change,error', [
