@@ -10,6 +10,7 @@ from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import json
 import os
+from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -92,6 +93,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--account-id')
     parser.add_argument('--login-name')
+    parser.add_argument('--credentials-file')
     parser.add_argument('--member-id', action='append', nargs=2, metavar=('ROLE', 'ID'))
     parser.add_argument('--list-members', action='store_true')
     parser.add_argument('--apply', action='store_true')
@@ -106,6 +108,9 @@ if __name__ == '__main__':
                     print('MEMBER', member[0], member[1])
             raise SystemExit(0)
         account_id = args.account_id
+        if args.credentials_file:
+            payload = json.loads(Path(args.credentials_file).read_text(encoding='utf-8'))
+            account_id = account_id or payload.get('household_id')
         if not account_id and args.login_name:
             account = conn.execute('SELECT id FROM kini_private.accounts WHERE login_name=%s', (args.login_name,)).fetchone()
             if not account:
@@ -114,6 +119,10 @@ if __name__ == '__main__':
         if not account_id:
             raise SystemExit('--account-id 또는 --login-name 중 하나가 필요합니다.')
         members = dict(args.member_id or [])
+        if args.credentials_file and not members:
+            participants = payload.get('participant_ids') or []
+            for role, member_id in zip(('mother', 'son', 'father'), participants):
+                members[role] = str(member_id)
         if not members:
             names = {'mother': '엄마', 'son': '아들', 'father': '아빠'}
             for role, name in names.items():
