@@ -4,6 +4,7 @@ Opt in explicitly with KINI_DB_CONTRACT=lg_kini_v2. This module never changes
 schema, permissions, deployment settings, or a connection URL.
 """
 from .meal_storage import items_json
+from .private_nonces import server_key
 from collections import defaultdict
 from contextlib import closing
 from datetime import date, timedelta
@@ -1053,7 +1054,7 @@ def meal_save(repo,account):
         from .private_deletion import assert_not_deleted
         account_settings=obj(locked['settings'])
         assert_not_deleted(repo,key,account_settings=account_settings)
-        replay=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND member_id=? AND save_request_key=?',(repo.account_id,mid,key)).fetchone()
+        replay=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND member_id=? AND save_request_key=?',(repo.account_id,mid,server_key(key))).fetchone()
         if replay:
             if replay['payload_hash']!=digest: return jsonify(error='같은 저장 키로 다른 식사를 저장할 수 없습니다.'),409
             return jsonify(record_id=entity_id(replay['id']),status='saved',replayed=True)
@@ -1066,12 +1067,12 @@ def meal_save(repo,account):
             remember_replaced_request(repo,old['save_request_key'],account_settings=account_settings)
             repo.db.execute('''UPDATE kini_private.meals SET status=?,items=?::jsonb,feedback='{}'::jsonb,
                 save_request_key=?,payload_hash=?,revision=revision+1,confirmed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
-                WHERE account_id=? AND id=?''',(status,items_json(items),key,digest,repo.account_id,identifier))
+                WHERE account_id=? AND id=?''',(status,items_json(items),server_key(key),digest,repo.account_id,identifier))
         else:
             row = repo.db.execute('''INSERT INTO kini_private.meals
                 (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                 VALUES (?,?,?,?,?,?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
-                (repo.account_id,mid,day,slot,status,items_json(items),key,digest)).fetchone()
+                (repo.account_id,mid,day,slot,status,items_json(items),server_key(key),digest)).fetchone()
             identifier = entity_id(row['id'])
     return jsonify(record_id=identifier,status='saved'),201
 
@@ -1581,7 +1582,7 @@ def meal_reminder_response(repo, account):
                     (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                     VALUES (?,?,?,?,'skipped','[]'::jsonb,?,?,CURRENT_TIMESTAMP)''',
                     (repo.account_id, mid, str(key.meal_date), key.meal_slot,
-                     result.skip_request['request_key'], digest(result.skip_request)))
+                     server_key(result.skip_request['request_key']), digest(result.skip_request)))
         return jsonify(accepted=True, reason=result.reason, record_context=result.record_context)
     except ReminderStoreError:
         return jsonify(error='응답을 저장하지 못했어요. 다시 확인해 주세요.', code='reminder_storage_unavailable'),503

@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from .lg_kini_repository import uid,obj,number,nutrients,WEEK_NUTRIENTS,meal_snapshot
 from .lg_kini_ids import entity_id
 from .private_ids import inventory_item_id, inventory_event_id, cooking_id, canonical_private_storage
-from .private_nonces import nonce_uuid, nonce_storage
+from .private_nonces import nonce_uuid, nonce_storage, server_key
 
 UNMEASURED_KEY = '_unmeasured_recipe_ingredients'
 
@@ -85,7 +85,7 @@ def session(repo,identifier):
     result['planned_servings']=number(result['planned_servings'])
     result['request_id']=uid(result['recommendation_id']) if result['recommendation_id'] else None
     meals=repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
-        (repo.account_id,cooking_nonce(result))).fetchall()
+        (repo.account_id,server_key(cooking_nonce(result)))).fetchall()
     result['meal_record_id']=entity_id(meals[0]['id']) if meals else None
     from .pre_cooking_substitutions import effective_steps, stored_plan
     changed_steps = effective_steps(result)
@@ -565,7 +565,7 @@ def complete(repo,identifier,data):
         draft=session(repo,identifier)
         assert_not_deleted(repo,cooking_id=cooking_nonce(draft))
         prior=repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
-            (repo.account_id,cooking_nonce(draft))).fetchall()
+            (repo.account_id,server_key(cooking_nonce(draft)))).fetchall()
         if draft['status']=='completed':
             if not prior or any(p['payload_hash']!=signature for p in prior): raise ValueError('다른 내용으로 이미 저장한 조리입니다.')
             return {'record_id':entity_id(prior[0]['id']),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
@@ -619,7 +619,7 @@ def complete(repo,identifier,data):
             row = repo.db.execute('''INSERT INTO kini_private.meals
                 (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                 VALUES (?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
-                (repo.account_id,mid,day,slot,items_json([snapshot]),cooking_nonce(draft),signature)).fetchone()
+                (repo.account_id,mid,day,slot,items_json([snapshot]),server_key(cooking_nonce(draft)),signature)).fetchone()
             record_ids.append(entity_id(row['id']))
         repo.db.execute("UPDATE kini_private.cooking_sessions SET status='completed',revision=revision+1,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?",
             (repo.account_id,draft['id']))

@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from .lg_kini_repository import obj
 from .private_ids import uuid_id as uid, recommendation_id
+from .private_nonces import nonce_uuid, server_nonce
 from .recommendation_storage import (enabled as compact_storage, conditions_for_runtime,
     conditions_for_storage, changed_for_storage, changed_for_runtime)
 from .recommendation_refinement import refine
@@ -32,7 +33,7 @@ def identifier(value, prefix):
 
 
 def nonce(row):
-    return uid(row.get('request_key') or row['id'])
+    return nonce_uuid(row.get('request_key') or row['id'])
 
 
 class ConversationError(Exception):
@@ -95,7 +96,7 @@ class Conversations:
         column = 'request_key' if short_ids() and not value.startswith('CV') else 'id'
         row = self.db.execute('SELECT * FROM kini_private.conversation_sessions '
             'WHERE account_id=? AND '+column+'=?' + (' FOR UPDATE' if lock else ''),
-            (self.account, value)).fetchone()
+            (self.account, server_nonce(value) if column=='request_key' else value)).fetchone()
         if not row:
             raise PermissionError('대화에 접근할 수 없습니다.')
         return dict(row)
@@ -126,7 +127,7 @@ class Conversations:
             column = 'request_key' if short_ids() else 'id'
             self.db.execute('INSERT INTO kini_private.conversation_sessions '
                 '('+column+',account_id,source_recommendation_id,storage_notice_version) VALUES (?,?,?,?) '
-                'ON CONFLICT DO NOTHING', (sid, self.account, rid, NOTICE))
+                'ON CONFLICT DO NOTHING', (server_nonce(sid) if column=='request_key' else sid, self.account, rid, NOTICE))
             session = self.session(sid)
             if str(session['source_recommendation_id']) != rid or session['storage_notice_version'] != NOTICE:
                 raise ConversationError('session_payload_mismatch')
@@ -159,7 +160,7 @@ class Conversations:
             result['result_request_id'] = str(turn['result_recommendation_id'])
         elif turn['action']=='confirm':
             saved=self.db.execute('SELECT id FROM kini_private.recommendations WHERE account_id=? AND request_key=?',
-                (self.account,nonce(turn))).fetchone()
+                (self.account,server_nonce(nonce(turn)))).fetchone()
             if saved:
                 result.update(execution_status='succeeded',result_request_id=str(saved['id']))
             elif turn['execution_status']=='processing':
@@ -175,7 +176,7 @@ class Conversations:
         row = self.db.execute('SELECT * FROM kini_private.conversation_turns '
             'WHERE account_id=? AND session_id=? AND '+column+'=?' +
             (' AND expires_at>CURRENT_TIMESTAMP' if live else ''),
-            (self.account, sid, value)).fetchone()
+            (self.account, sid, server_nonce(value) if column=='request_key' else value)).fetchone()
         return dict(row) if row else None
 
     def read_turn(self, sid, tid):
@@ -208,7 +209,7 @@ class Conversations:
                     raise ConversationError('turn_payload_mismatch')
                 return self.response(old, session=session)
             if self.db.execute('SELECT id FROM kini_private.recommendations WHERE account_id=? AND request_key=?',
-                    (self.account,data['turn_id'])).fetchone():
+                    (self.account,server_nonce(data['turn_id']))).fetchone():
                 raise ConversationError('turn_id_already_used')
             if session['status'] != 'active':
                 raise ConversationError('conversation_ended', 410)
@@ -314,7 +315,7 @@ class Conversations:
                 'decision_status,reason_code,confirmed_turn_id,execution_status,payload_hash) '
                 'VALUES (?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?,?,?,?,?,?) '
                 'ON CONFLICT DO NOTHING RETURNING id',
-                (data['turn_id'],self.account,sid,data['base_revision'],revision,action,
+                (server_nonce(data['turn_id']) if column=='request_key' else data['turn_id'],self.account,sid,data['base_revision'],revision,action,
                  audit.get('parser_type'),audit.get('parser_version'),json.dumps(extracted,ensure_ascii=False),
                  json.dumps(stored_changed),json.dumps(stored_base,ensure_ascii=False),json.dumps(stored_after,ensure_ascii=False),interpretation,decision,reason,
                  str(last['id']) if action=='confirm' else None,execution,digest)).fetchone()

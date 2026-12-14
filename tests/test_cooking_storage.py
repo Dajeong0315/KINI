@@ -87,8 +87,11 @@ def test_invalid_confirmation_reference_cannot_invent_materials(bad):
 
 
 @pytest.mark.parametrize('short_mode', [False, True])
-def test_compact_change_review_eat_and_replays_use_the_same_business_data(http,db,monkeypatch,short_mode):
+@pytest.mark.parametrize('nonce_mode', ['legacy_uuid', 'n23_v1'])
+def test_compact_change_review_eat_and_replays_use_the_same_business_data(http,db,monkeypatch,short_mode,nonce_mode):
     from app.services import lg_kini_cooking_review as service
+    from app.services.private_nonces import runtime_key
+    monkeypatch.setenv('KINI_SERVER_NONCES',nonce_mode)
     client,headers=http
     cooking=seed_cooking(db,client,headers)
     db.execute("ALTER TABLE kini_private.cooking_sessions ADD COLUMN review TEXT DEFAULT '{}'")
@@ -104,7 +107,7 @@ def test_compact_change_review_eat_and_replays_use_the_same_business_data(http,d
     assert 'quantity_g' not in json.loads(stored['ingredients'])[0]
     if short_mode:
         assert json.loads(stored['ingredients'])[0]['id']=='L001'
-        assert json.loads(stored['review'])['line_keys']['L001']==changed.json['ingredients'][0]['id']
+        assert runtime_key(json.loads(stored['review'])['line_keys']['L001'])==changed.json['ingredients'][0]['id']
     assert 'review' not in changed.json
     draft=session(Repository(db,ACCOUNT),cooking['id'])
     body={'confirmed':True,'request_id':str(uuid4()),
