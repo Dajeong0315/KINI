@@ -640,3 +640,16 @@ DB의 짧은 저장 계약과 세 코드 플래그 KINI_CONVERSATION_IDS/KINI_CO
 **OPS-ID-PHASE1-1214 · 실제 배포 순서** — 상위 OPS-ID-SHORT-1214. 별도 Vision PC는 Git의 실제 시연 기록에서 DB 직접 연결을 사용했으며 현재 기기/실행 상태는 Git에 보관돼 있지 않다. 재고 쓰기 연속성을 위해 1단계는 자동 대화 저장·최소권한 보관·H1 시연 이력·CV/CT·조리 L 및 취향 분석 연결을 배포한다. 이때 KINI_CONVERSATION_IDS=short_v1, KINI_COOKING_LINE_IDS=short_v1, **KINI_INVENTORY_IDS=legacy_uuid**이며 fridges/inventory_items/inventory_events/current_stock의 실제 UUID 계약은 그대로다.
 
 2단계는 Vision PC 동기화를 멈추고 코드·설정을 맞춘 뒤 FR/II/IE를 전환한다. 기존 queue/state/갤러리·촬영 파일은 삭제하지 않는다. 최신 main은 두 계약을 지원하며 실제 ID DDL 전 flag만 short_v1로 바꾸지 않는다. DB 전환 뒤 실제 소유 FR ID와 기존 wire UUID를 함께 설정해 재개하고 읽기 점검·실제 촬영·재전송 중복 차감을 확인한다. PC에 미커밋 변경이 있으면 덮어쓰지 않고 보존한다. 전체 동시 합본 검증은 별도 보관하고 운영 1단계 artifact/지문을 구분한다.
+
+
+### OPS-SIGNUP-REDEPLOY-1214 · 회원가입 SQL 호환과 main 재배포
+
+상위 API-LGK-SIGNUP-1214·KPI-SIGNUP-REDEPLOY-1214·NFR-007. 대상 운영 B 서버/LG_KINI, 관리 앱·DB 담당, 실제 확인일 2026-12-14 11:25 KST, Codex(전다정 작업 지원). 사용자가 최신 main 검수·가입 함수/권한 적용·재배포와 기존 데이터/환경 보존을 승인했다. 검수 시작 시 고정한 main은 `c0e12c3be16a8257f4edce61cb8cf71f73cc9346`이며, 진행 중 후속 PR242가 병합된 `df3de44`는 이 배포 완료 범위가 아니다.
+
+- 준비: 기존 current `24199c0156ca`, 보호 파일·실효 환경·SQLite 원장 3개 일관 사본·두 가구의 앱 조회 가능 30개 범위 지문을 `/var/backups/kini-b/redeploy-c0e12c3-20261214`에 root 전용으로 보관했다. 로컬 기존 미커밋 작업은 보존하고 별도 브랜치에서 검수했다.
+- DB 실행: [회원가입 SQL](../app/db/lg_kini_household_signup.sql)의 동일 5인자 함수 계약을 사용한다. 운영 compact_v2의 `accounts.id`는 text이며 기본값이 없으므로, 가입 함수 내부에서 계정 INSERT를 `SHARE ROW EXCLUSIVE` 잠금으로 직렬화하고 기존 H 번호 최댓값+1을 6자리로 생성한다. 999999를 넘으면 자르지 않고 실패한다. UUID 기본값이 있는 기존 구조는 기존 INSERT를 유지한다. 기존 행·ID·기본값·환경을 바꾸지 않는다. 함수는 스키마 소유자 SECURITY DEFINER/search_path=pg_catalog이며 PUBLIC 실행을 회수하고 kini_app에 EXECUTE만 부여한다. 계정 테이블 직접 INSERT 권한은 추가하지 않는다.
+- 운영 검증: DDL/가입 호출 전체 롤백 리허설 뒤 같은 함수·권한을 적용했다. 15개 private 테이블의 기존 행 수/내용 해시는 동일했다. 실제 kini_app LOGIN/TLS로 main HTTP 가입 어댑터의 201·H ID·식사시간·선택 동의를 검증하고 전체 검수 트랜잭션을 롤백했다. 신규 검수 계정은 남지 않았다. 관리자 postgres가 kini_app으로 SET ROLE할 권한은 없으므로 역할 승격으로 우회하지 않았다.
+- 코드 전환/성공: 같은 main 아카이브를 새 릴리스에 풀고 기존 venv를 재사용했다. 후보 14건 뒤 current 원자 전환·kini-b 재시작·운영 14건, 전체 2,873개 파일 해시, SQLite 3개 논리값/무결성, 업무 지문·보호 파일·실효 환경 동일, active/NRestarts0를 확인했다. HTTPS ready200과 기존 세션 복원·홈·가족4명·집 설정 식사시간 표시를 실제 Chrome에서 조회했고 저장하지 않고 닫았다. 실제 운영 신규 가입의 영구 저장/물리 음성 E2E 검사는 아니다.
+- 실패 대응: 위 복구 폴더의 `deploy_main.py rollback`은 기본 dry-run이며 `--apply` 시 current가 이 릴리스일 때만 직전 호환 v2 코드로 복귀·앱 재시작·ready를 확인한다. DB·원장·환경을 되돌리지 않는다. 가입 함수는 직전 코드에도 영향을 주지 않으므로 코드 복귀 때 임의 삭제하지 않는다. 후속 current 변경 뒤 이 복구 명령을 재사용하지 않는다.
+
+운영 함수 `prosrc` SHA256은 `9a7a6069579fd4f83139fe2d14a929bd927600b7220a652a7decab6a30e5ed9c`이다. 운영 입력 SQL과 저장소 보완 SQL 본문은 공백·주석을 제외해 일치 확인했다. 배포 아카이브의 SQL 파일은 c0e12c3 원본이며 DB에 적용한 보완본과 구분한다. 보완 SQL·동시가입 회귀 검사를 후속 통합 채팅에 인계했으며 Git 반영은 별도 확인 대상이다. 상세 검사 결과·실패한 기존 테스트의 범위는 [69번](../docs/03_실행가이드/69_시연_및_검수.md#kpi-signup-redeploy-1214--main-가입운영-검수)을 따른다.
