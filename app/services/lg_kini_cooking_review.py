@@ -6,6 +6,7 @@ compatible with the recommendation FK trigger. No schema/permission changes.
 from .meal_storage import items_json
 from .cooking_storage import compact_storage, decode_row, update_ingredients
 from collections import defaultdict
+from .private_nonces import server_key
 from copy import deepcopy
 from datetime import datetime
 from decimal import Decimal
@@ -375,7 +376,7 @@ def eat_review(repo, identifier, data):
             if review.get('meal_request_key') != key:
                 raise ValueError('이전 식사 완료 요청의 결과를 먼저 확인해 주세요.')
             rows = repo.db.execute('SELECT id,payload_hash FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
-                                   (repo.account_id, key)).fetchall()
+                                   (repo.account_id, server_key(key))).fetchall()
             if not rows or any(r['payload_hash'] != signature for r in rows):
                 raise ValueError('이전 식사 완료 요청의 결과를 먼저 확인해 주세요.')
             return {'status': 'saved', 'record_ids': [entity_id(r['id']) for r in rows], 'replayed': True}
@@ -432,7 +433,7 @@ def eat_review(repo, identifier, data):
             row = repo.db.execute('''INSERT INTO kini_private.meals
                 (account_id,member_id,meal_date,meal_slot,status,items,save_request_key,payload_hash,confirmed_at)
                 VALUES (?,?,?,?,'confirmed',?::jsonb,?,?,CURRENT_TIMESTAMP) RETURNING id''',
-                (repo.account_id, mid, day, slot, items_json([item]), key, signature)).fetchone()
+                (repo.account_id, mid, day, slot, items_json([item]), server_key(key), signature)).fetchone()
             result.append(entity_id(row['id']))
         if not result:
             raise ValueError('기록할 식사량이 없습니다.')

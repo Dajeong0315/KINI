@@ -38,7 +38,7 @@ from db.ingredient_map import READER_SQL as MAP_READER_SQL
 from db.ingredient_map import NOT_FOUND, IngredientMapper, Mapping
 from db.pg_client import DbConfigError, identity_problems
 from db.storage_sql import storage_sql, short_inventory
-from db.request_nonce import prior_event_key
+from db.request_nonce import prior_event_key, capture_wire, capture_forms, stored_capture
 
 LOC_X = ("L", "R")                 # 2×2 격자: L=왼쪽, R=오른쪽 (가운데 칸 없음)
 LOC_Y = (1, 2)                     # 층 번호: 1=1층(아래), 2=2층(위)
@@ -99,13 +99,14 @@ SQL_APPLY = (
 SQL_SET_NOTE = ("update kini_private.inventory_items set user_note = %s "
                 "where id = %s and account_id = %s and fridge_id = %s and date_out is null")
 # 원격 보기용 '최근 문 닫힘 이후 내부 사진' (kini_private.fridges.latest_photo, 2026-12-10 마이그레이션)
-SQL_PHOTO_FOR_UPDATE = ("select latest_photo from kini_private.fridges "
+SQL_PHOTO_FOR_UPDATE = ("select latest_photo, pg_typeof((select request_key from kini_private.inventory_events where false))::text "
+                        "as event_request_key_type from kini_private.fridges "
                         "where account_id = %s and id = %s for update")
 SQL_SET_PHOTO = ("update kini_private.fridges set latest_photo = %s::jsonb "
                  "where account_id = %s and id = %s returning id")
 SQL_EVENTS_FOR_CAPTURE = (
     "select id, event_type, source, status, items, created_at, applied_at from kini_private.inventory_events "
-    "where account_id = %s and source = 'vision' and items @> %s::jsonb "
+    "where account_id = %s and source = 'vision' and (items @> %s::jsonb or items @> %s::jsonb) "
     "order by created_at, id")
 SQL_CURRENT_STOCK = (
     "select fridge_name, ingredient_id, ingredient_name, ingredient_category, unit, loc_x, loc_y, slot, "
@@ -645,14 +646,21 @@ class Repository:
             row = cur.fetchone()
             if row is None:
                 raise DbError("missing_item", "이 가구의 냉장고가 DB 에 없음 (.env 의 SUPABASE_ACCOUNT_ID·SUPABASE_FRIDGE_ID)")
-            prev = row["latest_photo"] if isinstance(row, dict) else row[0]
+            try:
+                stored = {**photo, 'capture_id':stored_capture(photo['capture_id'], row.get('event_request_key_type'))}
+            except ValueError:
+                raise DbError('config', '사진 촬영 식별자의 DB 형식을 확인해 주세요.') from None
+            prev = row["latest_photo"]
             if isinstance(prev, str):
                 prev = json.loads(prev)
             if prev and str(prev.get("captured_at") or "") >= photo["captured_at"]:
                 return False, prev
-            cur.execute(SQL_SET_PHOTO, (json.dumps(photo, ensure_ascii=False), acc, fr))
+            cur.execute(SQL_SET_PHOTO, (json.dumps(stored, ensure_ascii=False), acc, fr))
             return cur.fetchone() is not None, prev
-        return self._write(tx)
+        changed, previous = self._write(tx)
+        if previous:
+            previous = {**previous, 'capture_id':capture_wire(previous['capture_id'])}
+        return changed, previous
 
     # -- 읽기 (읽기 전용 연결) ------------------------------------------------
     def _select(self, sql: str, params) -> list[dict]:
@@ -665,13 +673,15 @@ class Repository:
         """그 촬영으로 원장에 들어간 항목 (lot 1개 = 1행): event_id, event_type, ingredient_id, delta_qty, unit,
         loc_x, loc_y(그 lot 의 현재 칸, 잔량이 0 이면 None), status."""
         acc, _ = self._ids()
-        rows = self._select(SQL_EVENTS_FOR_CAPTURE, (acc, json.dumps([{"capture_id": str(capture_id)}])))
+        wire, compact = capture_forms(capture_id)
+        rows = self._select(SQL_EVENTS_FOR_CAPTURE, (acc, json.dumps([{"capture_id": wire}]),
+                                                   json.dumps([{"capture_id": compact}])))
         lots = {str(r["id"]): r for r in self.get_stock_items()} if rows else {}
         out = []
         for ev in rows:
             items = ev["items"] if isinstance(ev["items"], list) else json.loads(ev["items"])
             for it in items:
-                if it.get("capture_id") != str(capture_id):
+                if not isinstance(it.get("capture_id"), str) or capture_wire(it["capture_id"]) != wire:
                     continue
                 lot = lots.get(str(it.get("inventory_item_id")), {})
                 out.append({"event_id": str(ev["id"]), "event_type": ev["event_type"], "status": ev["status"],

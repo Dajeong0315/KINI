@@ -8,6 +8,7 @@ import requests
 
 from .lg_kini_repository import obj
 from .private_ids import fridge_id as parse_fridge_id
+from .private_nonces import runtime_key
 from modules.vision.db.storage_sql import short_inventory
 
 TTL = 120
@@ -30,7 +31,7 @@ def latest_photos(repo):
         try:
             photo = obj(row['latest_photo'])
             fridge_id = parse_fridge_id(row['id'])
-            capture = photo['capture_id']
+            capture = runtime_key(photo['capture_id'])
             if not isinstance(capture, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}', capture):
                 raise ValueError()
             if photo['bucket'] != 'fridge-photos' or photo['path'] != f'{fridge_id}/{capture}.jpg':
