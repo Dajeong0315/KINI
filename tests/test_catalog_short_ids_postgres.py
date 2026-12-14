@@ -204,6 +204,49 @@ SELECT 'archived_donor_verified'; ROLLBACK;
     assert 'archived_donor_verified' in out
 
 
+def _fastpath_matrix_sql():
+    """Compare actual fastpath with the full recursive oracle, without table DDL."""
+    start = DDL.index('CREATE FUNCTION pg_temp.catalog_rewrite_refs(')
+    end = DDL.index('END $rewrite$;', start) + len('END $rewrite$;')
+    optimized = DDL[start:end]
+    fast_return = " IF v::text !~* '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' THEN RETURN v; END IF;"
+    assert optimized.count(fast_return) == 1
+    reference = optimized.replace(fast_return, '').replace('catalog_rewrite_refs', 'catalog_rewrite_refs_reference')
+    donor = f'recipe:{OLD_RELEASE}:retired'
+    upper = 'ABCDEFAB-CDEF-4ABC-8ABC-ABCDEFABCDEF'
+    values = [None, True, False, 0, 12.5, '', '한글', OLD_RELEASE,
+        {'release_id': OLD_RELEASE}, {'출처릴리스': OLD_RELEASE},
+        {'recipe_ref': {'id': OLD_RECIPE}}, {'dish_reference': donor},
+        {'candidate_key': 'catalog:' + donor}, {'excluded_recipe_ids': [OLD_RECIPE, donor]},
+        {'unknown': OLD_RELEASE, 'name': donor},
+        {'source_payload': {'release_id': OLD_RELEASE}, 'plan': {'dish_reference': donor}},
+        {'dish_reference': 'food:' + OLD_RELEASE + ':123'},
+        {'dish_reference': 'recipe:\\u0031' + OLD_RELEASE[1:] + ':123'},
+        {'release_id': upper}, {'dish_reference': f'recipe:{upper}:UPPER'}]
+    for i in range(32):
+        values.extend([{'nutrition': {'energy_kcal': i * 1.5, 'fiber_g': None}, 'items': [i, False]},
+            {'nested': [{'release_id': OLD_RELEASE}, {'dish_reference': donor}], 'index': i}])
+    rows = ','.join('(' + str(i) + ',' + "'" + json.dumps(v, ensure_ascii=True).replace("'", "''") + "'::jsonb)" for i, v in enumerate(values))
+    return f"""BEGIN;
+CREATE TEMP TABLE catalog_short_id_map(kind text,old_id text,new_id text);
+INSERT INTO catalog_short_id_map VALUES('release','{OLD_RELEASE}','RL000001'),('recipe','{OLD_RECIPE}','R000001'),('release','{upper}','RL000002');
+{optimized}
+{reference}
+CREATE TEMP TABLE fastpath_cases(i integer,v jsonb);
+INSERT INTO fastpath_cases VALUES {rows};
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM fastpath_cases WHERE pg_temp.catalog_rewrite_refs(v) IS DISTINCT FROM pg_temp.catalog_rewrite_refs_reference(v))
+ OR pg_temp.catalog_rewrite_refs(NULL::jsonb) IS DISTINCT FROM pg_temp.catalog_rewrite_refs_reference(NULL::jsonb)
+ THEN RAISE EXCEPTION 'fastpath_oracle_mismatch'; END IF;
+END $$;
+SELECT 'fastpath_equivalent:'||count(*) FROM fastpath_cases; ROLLBACK;"""
+
+
+def test_no_uuid_fastpath_matches_full_recursive_oracle(owned_pg17):
+    out, _ = owned_pg17(_fastpath_matrix_sql())
+    assert 'fastpath_equivalent:84' in out
+
+
 @pytest.mark.parametrize('change,error', [
     ('UPDATE catalog_short_ids_review SET approved=false;', 'catalog_short_ids_backup_or_private_contract_pending'),
     ('UPDATE catalog_short_ids_review SET approved=null;', 'catalog_short_ids_backup_or_private_contract_pending'),

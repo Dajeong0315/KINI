@@ -138,6 +138,9 @@ DECLARE result jsonb; child record; mapped text; kind_name text; parts text[];
 BEGIN
  IF k=ANY(ARRAY['payload_json','source_payload','source_metadata','raw','raw_payload',
                'original_payload','original_ingredient','provenance','plan']) THEN RETURN v; END IF;
+ -- Every reviewed old_id contains this UUID pattern. jsonb text retains its
+ -- ASCII hex/hyphens, so a subtree without it cannot contain a mapped identity.
+ IF v::text !~* '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' THEN RETURN v; END IF;
  IF jsonb_typeof(v)='object' THEN
   result:='{}';
   FOR child IN SELECT key,value FROM jsonb_each(v) LOOP

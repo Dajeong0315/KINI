@@ -222,3 +222,10 @@ MCP의 postgres는 kini_app SET ROLE이 거부되어 실제 제한 역할의 조
 **KPI-LGK-CATALOG-DONOR-20261214 · 상위 TBL-LGK-CATALOG-DONOR-20261214.** 후속 Python/소유 network-none PostgreSQL 17 검사 2개가 통과했다(39개 선택 제외). 정확한 R 대응표 우선, 과거 donor의 RL 구간만 변환, 원문·frozen 경계 불변, 미존재 레시피 행 생성 0을 검사했다. 최초 시도는 disposable PG 초기 서버 전환 순간 소켓 준비 실패로 실행되지 않았고, 재실행에서 통과했다. 기존 112개 검사는 반복하지 않았다. 운영 적용과 최신 관리자 전체 검사·조합 리허설은 별도 단계다.
 
 **DEC-LGK-CATALOG-DONOR-20261214 · 상위 KPI-LGK-CATALOG-DONOR-20261214.** [먼저 결정] 실제 실행본의 R 대응표는 현재 레시피 PK에서만 만들고, 과거 참조에 R을 발급하지 않는다. 최신 관리자 트랜잭션에서 릴리스 대응표 누락·미지원 UUID 포함 복합 참조가 없음을 검사하기 전 실행하지 않는다.
+
+
+**NFR-LGK-CATALOG-REWRITE-FASTPATH-20261214 · 상위 TBL-LGK-CATALOG-DONOR-20261214.** 전건 사실 대조의 재귀 비용을 줄이기 위해 immutable key를 먼저 그대로 반환한 뒤, 하위 JSON 전체에 UUID 정규 패턴이 없으면 원래 값을 즉시 반환한다. 검토된 대응표의 old_id는 모두 이 패턴을 포함해야 하며, jsonb 문자열화는 UUID의 ASCII hex·하이픈을 숨기지 않는다. 따라서 exact R 대응표·과거 recipe의 RL 구간·candidate_key 변환 대상을 건너뛰지 않는다. 대응표가 없는 문자열을 추정해 매칭하지 않는다. 모든 행의 원본/예상/실제 사실 대조, 행수, 암호화 백업, 권한·출처 검증은 그대로 유지한다.
+
+**KPI-LGK-CATALOG-REWRITE-FASTPATH-20261214 · 상위 NFR-LGK-CATALOG-REWRITE-FASTPATH-20261214.** UUID 없는 하위 JSON의 불변성 단위 검사와 기존 과거 참조 회귀 2개가 통과했다. 같은 소유 disk 기반 PostgreSQL 17 cluster의 작은 별도 DB에서 fastpath와 기존 전체 재귀 oracle의 84사례(대문자 UUID 포함) 및 SQL NULL 결과가 일치했다. 정확한 R 매핑 우선, 과거 RL 구간, 후보/제외 목록, 한글 key, escaped literal, raw·plan, 숫자와 UUID 없는 중첩을 포함한다. 당시 main 2ef1f49 기반 원판 전건 강제 rollback은 305.990초에 끝났고 26관계 digest가 원복됐다. 두번째 commit pass는 지정한 해당 query 하나만 취소해 QueryCanceled(57014)로 끝났으므로 원판의 commit 성공으로 기록하지 않는다. 같은 disk fixture의 fastpath 전건 강제 rollback은 285.184초, commit은 246.157초에 통과했다. 강제 rollback끼리 비교한 감소는 6.8%이며 각 1회 측정·캐시 차이를 포함한다. 암호화 백업은 전체 235,938행·1,850개 chunk를 보존했다. 운영 잠금 시간은 여전히 수분이므로 예상 전체행 재사용 최적화와 최종 native·최신 관리자 입력 검증은 별도 보호 receipt로 확인한다. 기존 부분 복사본을 현재 관리자 전체 원본이라고 표시하지 않는다.
+
+**DEC-LGK-CATALOG-REWRITE-FASTPATH-20261214 · 상위 KPI-LGK-CATALOG-REWRITE-FASTPATH-20261214.** [먼저 결정] 최종 운영 실행 전 최신 cooking·프로필·metadata와 같은 트랜잭션의 전체 source preimage를 다시 확인한다. 격리 테스트 통과는 운영 DDL 실행 승인을 대체하지 않으며, 남은 검증을 생략하거나 샘플링으로 줄이지 않는다.
