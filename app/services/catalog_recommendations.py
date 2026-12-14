@@ -17,6 +17,8 @@ from .public_catalog import service
 from .recipe_combinations import CombinationIndex, canonical, parse_ingredients, NON_ANCHORS
 from .recommendation_provider import NUTRIENTS, catalog_context
 from .recommendation_context import missing_required, weekly_memory, candidate_memory, storage_priority, bind_storage_classes, focus_score
+from .recipe_meal_roles import menu_role, meal_priority
+from .recipe_cuisine import matches_cuisine
 
 # Text-presence facts only, never vegetable grams, portions or nutrition links.
 VEGETABLE_TERMS = ('브로콜리', '시금치', '당근', '양파', '토마토', '버섯', '파프리카',
@@ -91,6 +93,11 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
         if not nutrition or not text.strip(): reasons.append('영양 기준 또는 재료 원문 확인 필요')
         if any(_contains(t, text) for t in req.get('excluded_ingredients', [])):
             reasons.append('사용자 제외 재료')
+        persisted_cuisine = row.get('cuisine')
+        if req.get('cuisine') and persisted_cuisine and persisted_cuisine != req['cuisine']:
+            reasons.append('요청한 음식 유형과 분류가 다름')
+        elif req.get('cuisine') and not persisted_cuisine and not matches_cuisine(row.get('name', ''), req['cuisine']):
+            reasons.append('요청한 음식 유형 근거 확인 불가')
         for person in people:
             if any(c['kind'] not in {'meal_sodium_max_mg', 'excluded_ingredient'} for c in person['constraints']):
                 raise ValueError('지원하지 않는 필수 제한이 있습니다.')
@@ -134,7 +141,8 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
         vegetable_terms = {term for term in VEGETABLE_TERMS if _contains(term, text)}
         vegetable_mentions = sum(not any(term != other and term in other for other in vegetable_terms)
             for term in vegetable_terms)
-        menu_role = {'밥':'main', '일품':'main', '반찬':'side', '국&찌개':'soup'}.get(row.get('category'), 'other')
+        role = menu_role(row.get('category'), row.get('name',''))
+        priority = meal_priority(row.get('category'), req, row.get('name', ''))
         warnings = ['공개 레시피 1인분 영양이며 개인 목표 충족·질환 적합 판정이 아닙니다.',
                     '재료·제품 성분표와 실제 보유량을 확인해 주세요. 재고 충족은 검증 전입니다.']
         if time is None: warnings.append('조리 시간이 없어 요청한 시간 내 완료 여부는 확인이 필요합니다.')
@@ -155,7 +163,8 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
             'applied_preference_signals': applied, 'ignored_preference_signals': ignored,
             'ranking_facts': {'disliked_matches': int(dislikes), 'liked_matches': int(likes),
                 'inventory_matches': len(matched), 'vegetable_ingredient_mentions': vegetable_mentions,
-                'menu_role': menu_role, 'recent_meals_7d': len(preference_state['recent'].get(history_id, ())),
+                'menu_role': role, 'recent_meals_7d': len(preference_state['recent'].get(history_id, ())),
+                'meal_priority': priority,
                 'history_known': history_id is not None, 'learned_preference_score': personal_score,
                 'recurring_weekly': recurring},
             'source': {'provider': 'mfds_recipe', 'release_id': str(row['release_id']), 'external_id': external}}
@@ -201,6 +210,10 @@ def recommend_catalog(db, req, people, *, nutrition_context=None, release_pointe
                                      c['ranking_facts']['disliked_matches']))
     if any(c['personalization_score'] for c in candidates):
         criteria.insert(0, lambda c: (c['ranking_facts']['disliked_matches'], -c['personalization_score']))
+    # Meal suitability is a hard ordering dimension for ordinary meals. This
+    # keeps dessert/drink/condiment rows behind main/side/soup rows even when
+    # their generic nutrition or preference score happens to be high.
+    criteria.insert(0, lambda c: c['ranking_facts']['meal_priority'])
     ordered = [iter(sorted(candidates, key=lambda c: (criterion(c), c['candidate_key']))) for criterion in criteria]
     pool, seen = [], set()
     while len(pool) < min(4, len(candidates)):

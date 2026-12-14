@@ -54,7 +54,7 @@ CREATE TABLE public.recipes (
   servings numeric CHECK(servings>0 AND servings<=1000000),
   cook_time_minutes integer CHECK(cook_time_minutes>0),
   ingredients_text text NOT NULL CHECK(length(trim(ingredients_text))>0),
-  method text, category text, image_url text, source_url text,
+  method text, category text, cuisine text CHECK (cuisine IS NULL OR cuisine IN ('korean','western','chinese','japanese','other')), image_url text, source_url text,
   PRIMARY KEY(release_id,external_id),
   FOREIGN KEY(release_id,external_id,kind) REFERENCES public.source_records(release_id,external_id,kind)
 );
