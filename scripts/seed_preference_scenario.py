@@ -17,7 +17,7 @@ from uuid import uuid4
 import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.services.private_nonces import server_nonce
+from app.services.private_nonces import nonce_storage
 
 # 30-day conversation retention as of 2026-12-15. Older dates belong in
 # durable meal evidence, not in the retained conversation tables.
@@ -53,8 +53,10 @@ def seed(conn, account_id, members, *, apply):
                 sid, tid = str(uuid4()), str(uuid4())
                 stamp = datetime.combine(observed, time(12), KST)
                 expires = stamp + timedelta(hours=720)
-                session_key = server_nonce(sid)
-                turn_key = server_nonce(tid)
+                # The deployed short-id contract requires N23 request keys;
+                # this fixture is written directly rather than through the API.
+                session_key = nonce_storage(sid)
+                turn_key = nonce_storage(tid)
                 conn.execute('''INSERT INTO kini_private.conversation_sessions
                     (request_key,account_id,source_recommendation_id,speaker_member_id,storage_notice_version,
                      current_revision,status,started_at,last_activity_at,ended_at)
