@@ -134,7 +134,7 @@ END $catalog_coverage$;
 
 CREATE FUNCTION pg_temp.catalog_rewrite_refs(v jsonb,k text DEFAULT '',parent_key text DEFAULT '')
 RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $rewrite$
-DECLARE result jsonb; child record; mapped text; kind_name text;
+DECLARE result jsonb; child record; mapped text; kind_name text; parts text[];
 BEGIN
  IF k=ANY(ARRAY['payload_json','source_payload','source_metadata','raw','raw_payload',
                'original_payload','original_ingredient','provenance','plan']) THEN RETURN v; END IF;
@@ -154,11 +154,20 @@ BEGIN
                    'dish_reference','excluded_recipe_ids','excluded_catalog_recipe_ids'])
    OR (k='id' AND parent_key=ANY(ARRAY['recipe_ref','variant_ref','recipe','source'])) THEN 'recipe' END;
  IF k='candidate_key' AND left(v#>>'{}',8)='catalog:' THEN
-  SELECT new_id INTO mapped FROM pg_temp.catalog_short_id_map WHERE kind='recipe' AND old_id=substring(v#>>'{}' FROM 9);
-  RETURN CASE WHEN mapped IS NULL THEN v ELSE to_jsonb('catalog:'||mapped) END;
+  RETURN to_jsonb('catalog:'||(pg_temp.catalog_rewrite_refs(
+   to_jsonb(substring(v#>>'{}' FROM 9)),'recipe_id')#>>'{}'));
  END IF;
  IF kind_name IS NULL THEN RETURN v; END IF;
  SELECT new_id INTO mapped FROM pg_temp.catalog_short_id_map WHERE kind=kind_name AND old_id=v#>>'{}';
+ IF mapped IS NULL AND kind_name='recipe' THEN
+  -- Retired donor references retain their external identity and remain absent
+  -- from the current catalog. An exact recipe map always takes precedence.
+  parts:=regexp_match(v#>>'{}','^recipe:([0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}):([A-Za-z0-9_.-]{1,160})$');
+  IF parts IS NOT NULL THEN
+   SELECT 'recipe:'||new_id||':'||parts[3] INTO mapped
+    FROM pg_temp.catalog_short_id_map WHERE kind='release' AND old_id=parts[1];
+  END IF;
+ END IF;
  RETURN CASE WHEN mapped IS NULL THEN v ELSE to_jsonb(mapped) END;
 END $rewrite$;
 
