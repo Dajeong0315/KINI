@@ -688,3 +688,16 @@ DB의 짧은 저장 계약과 세 코드 플래그 KINI_CONVERSATION_IDS/KINI_CO
 첫 후보 준비 확인은 클라이언트3초 제한으로 실패했고 운영 current를 바꾸지 않았다. 앱 ready 내부 제한12초보다 긴20초로 운영자 도구만 수정한 뒤 같은 소스 후보를 재검증해 통과했다. 데이터 복원·권한 확대·앱 소스 완화는 없었다. 실패 복구는 데이터/스키마가 그대로인 코드 전환에 한해 이전 호환 코드로 복귀하며, 후속 DDL 이후 이 코드-only 복구 절차를 그대로 사용하지 않는다.
 
 실제 성능과 표본 한계는 [69번 KPI-CODE-2EF-1214](../docs/03_실행가이드/69_시연_및_검수.md#kpi-code-2ef-1214--운영-http와-chrome-후검수)를 따른다. 사람이 결정해야 할 것: 이 코드 선배포의 추가 결정은 없다. 남은 DB 전환은 별도 격리 검증·최신 데이터 보존 guard를 통과한 뒤 적용한다.
+
+
+## OPS-SERVICE-FINAL-PREP-1214 · main 배포 완료와 후속 DB 전환 준비
+
+상위 OPS-CODE-2EF-1214·NFR-007·NFR-032. 작성·실제 확인 2026-12-14, Codex(전다정 작업 지원). 실제 운영 main은 `2592ef7ba5ef41136a81f101f630cf5b3e74ff1a`, current는 `/opt/kini-b/releases/main-20261214-2592ef7ba5ef-compact-v2`, PID418040/NRestarts0다. 코드 아카이브 2,918개 파일과 변경66개를 검증하고 후보14검사·제한 runtime/TLS의 양가구 읽기와 격리·운영 전환 후 보존 검사를 통과했다. 기존 설정·SQLite 원장·대화 worker·삭제/감시 타이머는 보존했다. 보호된 배포 상태는 `/var/backups/kini-b/code-only-live-2592ef7-20261214/`에 있다.
+
+준비: `scripts/build_private_identity_review.py --admin-metadata`와 `scripts/build_catalog_identity_review.py`는 동일 search_path/UTC의 full-admin metadata·실제25표 행수·schema/ACL/sequence 지문을 잠금 뒤 검증하는 기본 차단 SQL을 생성한다. 캡처 설정은 catalog builder의 `CAPTURE_SETTINGS_SQL`, 해시 식은 `FRESHNESS_SQL`을 그대로 사용한다. cooking 원행과 함수 metadata도 같은 설정에서 새로 읽는다. protected input/output·비밀값·원본 snapshot은 Git에 넣지 않는다. catalog는 private 적용 후 새 관리자 metadata로 다시 생성하며 기존 allocator/sequence가 있으면 리허설도 중단한다. 생성 SQL의 차단 해제는 실행 승인을 뜻하지 않는다.
+
+실행·성공 기준: 단일 writer/정지한 Vision과 최신 실행 코드 확인→fresh 비대화12표 및 catalog10표 보호 백업→private 전체 롤백·행/기존 sequence/ACL 보존→private 적용→catalog 직전 재캡처·전체 롤백→catalog 적용→server/inventory nonce→플래그·API/Chrome 재검수 순서다. auth/storage 시스템 영역과 F/I/E ID는 전환 대상에서 제외한다. 대화3표 원문은 새 백업에 복제하지 않는다. 실패 시 트랜잭션을 중단하고 최신 원본을 유지한다. DDL 후 UUID-only 코드·과거 DB로 되돌리지 않는다.
+
+현재 DB UUID 전환·H1 이력 복사는 **미적용**이다. 현재 조리 line flag는 legacy_uuid, CV/CT 및 자동 저장은 활성 상태다. `scripts/build_household_record_transfer.py`는 canonical short/N23 snapshot·실제 allocator 결과로 역할별 매핑과 원본6표×2가구 CAS를 생성한다. recipe availability가 없거나 누락 레시피가 있으면 실행 gate를 바꿔도 중단한다. 정상 meal trigger에 따른 취향 분석 무효화를 되돌리지 않는다.
+
+사람이 결정해야 할 것: [먼저 결정] H2의 기존 누락 레시피 `10000recipe:6942600` 관련 활성2/완료1 조리의 처리 범위. 기존 오류를 복구할지 관련 기록 묶음을 보류할지 사용자에게 확인 중이다. 원천 보관2행은 ID/URL만 있고 steps가 없어 임의 복원할 수 없다. 브라우저의 로컬 파일 URL 열기는 보안 정책으로 차단됐으며, 이 경로를 우회한 SQL 실행은 하지 않았다. 코드 배포의 실제 성능·화면 범위는 [69번 후속 검수](../docs/03_실행가이드/69_시연_및_검수.md#kpi-service-final-prep-1214--배포-후-실측과-복사-차단)를 따른다.
