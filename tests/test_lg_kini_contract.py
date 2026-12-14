@@ -48,6 +48,8 @@ class Database:
     """SQLite SQL syntax shim, not a replacement for live PostgreSQL checks."""
     def __init__(self):
         self.connection=sqlite3.connect(':memory:'); self.connection.row_factory=sqlite3.Row
+        # Model the real UUID DEFAULT used by inventory INSERT ... RETURNING.
+        self.connection.create_function("gen_random_uuid", 0, lambda: str(uuid4()))
         self.connection.create_function("to_regclass", 1, lambda table: None)
         self.connection.create_function("hashtextextended", 2, lambda *args: 0)
         self.connection.create_function("pg_advisory_xact_lock", 1, lambda value: None)
@@ -79,7 +81,7 @@ def db(monkeypatch):
       CREATE TABLE kini_private.members(id TEXT PRIMARY KEY DEFAULT ('M-'||lower(hex(randomblob(8)))),account_id TEXT,name TEXT,age INTEGER,profile TEXT DEFAULT '{}',
         allergy_status TEXT DEFAULT 'none',allergies TEXT DEFAULT '[]',preferences TEXT DEFAULT '{}',nutrition_targets TEXT DEFAULT '{}',
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-      CREATE TABLE kini_private.inventory_items(id TEXT PRIMARY KEY,account_id TEXT,ingredient_id TEXT,name TEXT,quantity REAL,
+      CREATE TABLE kini_private.inventory_items(id TEXT PRIMARY KEY DEFAULT (gen_random_uuid()),account_id TEXT,ingredient_id TEXT,name TEXT,quantity REAL,
         unit TEXT,weight_info TEXT,received_at TEXT,expires_on TEXT,updated_at TEXT);
       CREATE TABLE kini_private.meals(id TEXT PRIMARY KEY DEFAULT ('ME-'||lower(hex(randomblob(8)))),account_id TEXT,member_id TEXT,meal_date TEXT,meal_slot TEXT,
         status TEXT,items TEXT,feedback TEXT DEFAULT '{}',save_request_key TEXT,payload_hash TEXT,revision INTEGER DEFAULT 1,
@@ -90,7 +92,7 @@ def db(monkeypatch):
       CREATE TABLE kini_private.cooking_sessions(id TEXT PRIMARY KEY,account_id TEXT,recommendation_id TEXT,recipe_ref TEXT,
         menu_name TEXT,planned_servings REAL,ingredients TEXT,status TEXT DEFAULT 'active',revision INTEGER DEFAULT 1,
         current_step INTEGER DEFAULT 1,started_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,completed_at TEXT);
-      CREATE TABLE kini_private.inventory_events(id TEXT PRIMARY KEY,account_id TEXT,request_key TEXT,payload_hash TEXT,event_type TEXT,
+      CREATE TABLE kini_private.inventory_events(id TEXT PRIMARY KEY DEFAULT (gen_random_uuid()),account_id TEXT,request_key TEXT,payload_hash TEXT,event_type TEXT,
         source TEXT,status TEXT,items TEXT,cooking_session_id TEXT,applied_at TEXT,UNIQUE(account_id,request_key));
       CREATE TABLE public.ingredients(id TEXT PRIMARY KEY,name TEXT,category TEXT,nutrition TEXT,details TEXT,storage_type TEXT,image_url TEXT);
       CREATE TABLE public.recipes(id TEXT PRIMARY KEY,release_id TEXT,external_id TEXT,name TEXT,category TEXT,

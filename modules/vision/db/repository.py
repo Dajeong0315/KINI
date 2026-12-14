@@ -587,9 +587,9 @@ class Repository:
         """냉장고 안 재고 lot 1개(inventory_items.id)의 특이사항. 빈 문자열·공백만이면 None(지움), 500자 넘으면 거부.
         돌려주는 값: 바뀌었으면 True (이 가구·냉장고의 lot 이 아니거나 이미 꺼낸 lot 이면 False)."""
         try:
-            lid = uuid.UUID(str(lot_id))
+            lid = str(lot_id) if re.fullmatch(r'I[0-9]{6}', str(lot_id)) else uuid.UUID(str(lot_id))
         except (TypeError, ValueError, AttributeError):
-            raise DbError("invalid", "lot_id 는 uuid 여야 함") from None
+            raise DbError("invalid", "lot_id 형식을 확인해 주세요.") from None
         note = None if note is None else str(note).strip()
         if not note:
             note = None

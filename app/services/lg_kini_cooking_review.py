@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .cooking_capture import Capture
 from .lg_kini_ids import entity_id
+from .private_ids import inventory_item_id, inventory_event_id
 from .lg_kini_repository import meal_nutrition, meal_snapshot, number, obj, uid
 from .meal_reporting import kst_today
 from .lg_kini_cooking import (
@@ -307,7 +308,7 @@ def deduct_known_usage(repo, identifier, review, request_id):
             if used > 0:
                 before = float(balance)
                 after = float(balance - used / factor)
-                changes.append({'id': str(uuid4()), 'inventory_item_id': uid(lot['id']), 'ingredient_id': usage['ingredient_id'],
+                changes.append({'id': str(uuid4()), 'inventory_item_id': inventory_item_id(lot['id']), 'ingredient_id': usage['ingredient_id'],
                                 'unit': lot['unit'], 'before': before, 'after': after,
                                 'delta': float(Decimal(str(after)) - Decimal(str(before)))})
                 lot['quantity'] = after
@@ -317,7 +318,7 @@ def deduct_known_usage(repo, identifier, review, request_id):
     event = repo.db.execute("""SELECT kini_private.apply_inventory_event(
         ?,?::uuid,?,'cooking','manual',?::uuid,?::jsonb) AS event_id""",
         (repo.account_id, request_id, digest(changes), identifier, json.dumps(changes))).fetchone()
-    return [uid(event['event_id'])], pending
+    return [inventory_event_id(event['event_id'])], pending
 
 
 def save_review(repo, identifier, data):

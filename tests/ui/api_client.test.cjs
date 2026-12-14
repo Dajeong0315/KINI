@@ -1825,3 +1825,16 @@ test('CV start response without matching UUID echo cannot send the first utteran
  assert.equal(api.state.recommendationConversation.status,'start_unknown');
  assert.equal(calls.some(c=>c.path.endsWith('/turns')),false);
 });
+
+
+test('production completion accepts canonical E events and rejects lot IDs without a write',async()=>{
+  const {api,calls}=client(path=>identity(path)||response({record_id:'ME000001'}),{KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);api.selectMembers([3]);
+  api.state.cooking={id:'10000000-0000-4000-8000-000000000001',status:'active'};
+  const items=[{member_id:3,servings:1}];
+  const count=calls.length;
+  await assert.rejects(()=>api.complete(items,true,false,['I000001']));
+  assert.equal(calls.length,count);
+  await api.complete(items,true,false,['E000001']);
+  assert.deepEqual(calls.at(-1).body.inventory_event_ids,['E000001']);
+});
