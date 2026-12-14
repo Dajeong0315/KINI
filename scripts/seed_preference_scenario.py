@@ -58,9 +58,10 @@ def seed(conn, account_id, members, *, apply):
                 session_key = nonce_storage(sid)
                 turn_key = nonce_storage(tid)
                 conn.execute('''INSERT INTO kini_private.conversation_sessions
-                    (request_key,account_id,source_recommendation_id,speaker_member_id,storage_notice_version,
+                    (request_key,account_id,purpose,source_recommendation_id,speaker_member_id,storage_notice_version,
+                     retention_policy_version,
                      current_revision,status,started_at,last_activity_at,ended_at)
-                    VALUES (%s,%s,NULL,%s,'voice-text-30d-v1',1,'ended',%s,%s,%s)
+                    VALUES (%s,%s,'recommendation',NULL,%s,'voice-text-30d-v1','voice-text-30d-v1',1,'ended',%s,%s,%s)
                     ON CONFLICT DO NOTHING''', (session_key, account_id, member_id, stamp, stamp, stamp))
                 session_id = conn.execute('SELECT id FROM kini_private.conversation_sessions WHERE account_id=%s AND request_key=%s',
                                           (account_id, session_key)).fetchone()[0]
@@ -123,6 +124,8 @@ if __name__ == '__main__':
         if args.credentials_file:
             payload = json.loads(Path(args.credentials_file).read_text(encoding='utf-8'))
             account_id = account_id or payload.get('household_id')
+            if str(account_id).isdigit():
+                account_id = f'H{int(account_id):06d}'
         if not account_id and args.login_name:
             account = conn.execute('SELECT id FROM kini_private.accounts WHERE login_name=%s', (args.login_name,)).fetchone()
             if not account:
@@ -132,7 +135,7 @@ if __name__ == '__main__':
             raise SystemExit('--account-id 또는 --login-name 중 하나가 필요합니다.')
         conn.execute('SELECT set_config(%s,%s,false)', ('kini.account_id', str(account_id)))
         members = dict(args.member_id or [])
-        if args.credentials_file and not members:
+        if args.credentials_file and not members and not all(str(x).isdigit() for x in (payload.get('participant_ids') or [])):
             participants = payload.get('participant_ids') or []
             for role, member_id in zip(('mother', 'son', 'father'), participants):
                 members[role] = str(member_id)
