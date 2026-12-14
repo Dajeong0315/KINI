@@ -357,7 +357,8 @@ def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
     expect(page.get_by_role('heading', name='식사 대상')).to_be_visible()
 
 
-def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_copy(live, browser_page):
+@pytest.mark.parametrize('detail_device', ['fridge', 'mobile'])
+def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_copy(live, browser_page, detail_device):
     from playwright.sync_api import expect
 
     base, _ = live
@@ -396,16 +397,23 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         'recommendations': result,
         f'recommendations/{request_id}': result,
         'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['1. 팥을 삶는다.', '2) 팥을 으깬다.']},
+        'cooking-sessions': {'id': 'synthetic-cooking', 'status': 'active', 'menu_name': menu[0], 'planned_servings': 3},
     }
 
     inspection_count = 0
     recommendation_requests = []
+    instruction_requests = []
+    cooking_requests = []
 
     def synthetic_api(route):
         nonlocal inspection_count
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
         if path == 'recommendations' and route.request.method == 'POST':
             recommendation_requests.append(route.request.post_data_json)
+        if path.endswith('/instructions'):
+            instruction_requests.append(path)
+        if path == 'cooking-sessions':
+            cooking_requests.append(route.request.post_data_json)
         if path == f'recommendations/{request_id}/preparation':
             payload = route.request.post_data_json
             action = payload['action']
@@ -426,7 +434,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
                 }})
             else:
                 count = payload['confirmation']['planned_servings']
-                route.fulfill(json={'status': 'preparation_confirmed', 'preparation_token': 'synthetic-confirmation',
+                route.fulfill(json={'status': 'preparation_confirmed', 'preparation_token': f'synthetic-confirmation-{count}',
                                     'planned_servings': count, 'nutrition_per_serving': {
                                         'energy_kcal': 142 if count == 3 else 136, 'protein_g': 3.6, 'sodium_mg': 5,
                                         'carbohydrate_g': 21.4, 'fat_g': 2.3, 'sugar_g': None, 'fiber_g': 0.7,
@@ -483,14 +491,16 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         previous.click()
     expect(grid.get_by_role('heading')).to_have_text(menu[:3])
     assert len(recommendation_requests) == 1 and recommendation_requests[0]['result_limit'] == 30
-    for device, width, rows in [('fridge', 1060, 1), ('fridge', 740, 2), ('fridge', 320, 3),
-                                ('fridge', 390, 3), ('mobile', 390, 2)]:
+    for device, width, rows in [('fridge', 1060, 1), ('fridge', 820, 1), ('fridge', 740, 1),
+                                ('fridge', 700, 1), ('fridge', 320, 3), ('fridge', 390, 3),
+                                ('mobile', 390, 2), ('mobile', 550, 2), ('mobile', 740, 1),
+                                ('mobile', 820, 1)]:
         page.set_viewport_size({'width': width, 'height': 844})
-        if device == 'mobile':
-            page.locator('[data-device-choice=mobile]').click()
+        if page.locator('#app-shell').get_attribute('data-device') != device:
+            page.locator(f'[data-device-choice={device}]').click()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         assert grid.locator('article').evaluate_all(
-            '(cards) => new Set(cards.map(card => card.offsetTop)).size') == rows
+            '(cards) => new Set(cards.map(card => card.offsetTop)).size') == rows, (device, width)
         overflowing = grid.locator('.nutrient-grid :is(dt, dd)').evaluate_all('''values => values.flatMap(value => {
           const range = document.createRange();
           range.selectNodeContents(value);
@@ -532,7 +542,10 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(detail.locator('.recipe-nutrition dt')).to_have_text(nutrition_labels)
     assert detail.evaluate('(dialog) => dialog.scrollWidth <= dialog.clientWidth')
     page.keyboard.press('Escape')
-    page.locator('[data-device-choice=fridge]').click()
+    if detail_device == 'fridge':
+        page.locator('[data-device-choice=fridge]').click()
+    else:
+        page.set_viewport_size({'width': 390, 'height': 844})
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
     nutrition = detail.locator('.recipe-nutrition')
     expect(nutrition.locator('dt')).to_have_text(nutrition_labels)
@@ -542,63 +555,98 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(photo).to_have_attribute('src', result['recommendations'][0]['image_url'])
     for text in (warning, serving_warning, '추가 확인 필요', '사용자 확인 필요'):
         expect(detail.get_by_text(text, exact=True)).to_have_count(0)
-    confirmed = detail.get_by_role('checkbox', name='실제 재료·분량 및 데이터 품질을 확인했습니다')
-    confirmed.check()
-    steps_button = detail.get_by_role('button', name='조리 순서 확인')
-    steps = page.get_by_role('dialog', name='조리 순서', exact=True)
-    steps_button.click()
+    start = detail.get_by_role('button', name='조리 시작', exact=True)
+    expect(start).to_have_count(0)
+    expect(detail.get_by_role('checkbox')).to_have_count(0)
+    disclosure = detail.locator('details.recipe-steps')
+    steps_summary = disclosure.locator('summary').filter(has_text='조리 순서 확인')
+    steps = detail.locator('.cooking-instructions')
+    assert disclosure.get_attribute('open') is None
+    expect(steps).to_be_hidden()
+    assert instruction_requests == []
+    steps_summary.click()
+    expect(disclosure).to_have_attribute('open', '')
     expect(steps.get_by_role('listitem')).to_have_text(['팥을 삶는다.', '팥을 으깬다.'])
-    steps.get_by_role('button', name='닫기').click()
+    steps_summary.click()
     expect(steps).to_be_hidden()
     expect(detail).to_be_visible()
-    expect(confirmed).to_be_checked()
-    expect(steps_button).to_be_focused()
-
-    steps_button.click()
+    expect(steps_summary).to_be_focused()
+    page.keyboard.press('Enter')
     expect(steps).to_be_visible()
-    page.keyboard.press('Escape')
+    assert instruction_requests == ['recipes/recipe:0/instructions']
+    page.keyboard.press('Space')
     expect(steps).to_be_hidden()
-    expect(detail).to_be_visible()
-    expect(steps_button).to_be_focused()
 
-    detail.get_by_role('button', name='재료·인분 확인하기').click()
+    prepare = detail.get_by_role('button', name='재료·인분 확인하기')
+    prepare.click()
+    expect(detail.get_by_role('heading', name='실제 사용할 재료와 인분 확인')).to_be_visible()
+    assert detail.evaluate('(dialog) => dialog.scrollWidth <= dialog.clientWidth')
+    expect(photo).to_be_hidden()
+    expect(nutrition).to_be_hidden()
+    expect(start).to_be_visible()
+    expect(start).to_be_disabled()
+    confirmed = detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다')
+    expect(detail.get_by_role('checkbox')).to_have_count(1)
+    back = detail.locator('.dialog-heading').get_by_role('button', name='뒤로 가기')
+    expect(back).to_be_focused()
     water = detail.get_by_role('spinbutton', name='물 전체 사용량(g)')
     expect(water).to_have_value('20')
     food_choice = detail.get_by_role('button', name='실제 식품 영양 항목 선택')
     expect(food_choice).to_be_hidden()
     water.fill('21')
     expect(food_choice).to_be_hidden()
+    back.click()
+    expect(prepare).to_be_focused()
+    expect(back).to_have_count(0)
+    expect(start).to_have_count(0)
+    expect(water).to_be_hidden()
+    prepare.click()
+    expect(water).to_have_value('21')
+    assert inspection_count == 1
     water.fill('20')
     expect(food_choice).to_be_hidden()
-    detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다').check()
+    assert water.bounding_box()['y'] < confirmed.bounding_box()['y'] < start.bounding_box()['y']
+    confirmed.check()
+    expect(start).to_be_enabled()
     with page.expect_request(lambda request: request.url.endswith('/preparation')
                              and request.post_data_json['action'] == 'confirm') as submitted:
         detail.get_by_role('button', name='이 재료와 분량으로 확인').click()
     body = submitted.value.post_data_json['confirmation']
     assert body['lines'] == [{'line_index': 0, 'ingredient_id': 'ingredient:water', 'quantity_g': 20}]
-    start = detail.get_by_role('button', name='조리 시작', exact=True)
+    expect(water).to_be_visible()
+    expect(start).to_be_enabled()
+    assert cooking_requests == []
+    confirmed.uncheck()
+    expect(start).to_be_disabled()
+    confirmed.check()
     expect(start).to_be_enabled()
     expect(nutrition.locator('dt')).to_have_text(nutrition_labels)
     expect(nutrition.locator('dd')).to_have_text(['136 kcal', '3.6 g', '21.4 g', '2.3 g', '5 mg', '미제공', '0.7 g'])
     expect(nutrition.get_by_text('전체 2인분 · 열량 272 kcal · 단백질 7.2 g · 탄수화물 42.8 g · 지방 4.6 g · '
                                  '나트륨 10 mg · 당류 미제공 · 식이섬유 1.4 g', exact=True)).to_be_visible()
 
-    detail.get_by_role('button', name='재료·인분 확인하기').click()
+    back.click()
+    expect(nutrition.get_by_text('확정한 조리안 · 1인분 영양', exact=True)).to_be_visible()
+    expect(start).to_have_count(0)
+    prepare.click()
     servings = detail.get_by_role('spinbutton', name='이번 재료량으로 조리할 인분')
     expect(servings).to_have_value('2')
     expect(water).to_have_value('20')
-    expect(start).to_be_disabled()
+    expect(start).to_be_enabled()
     servings.fill('3')
     water.fill('30')
-    detail.get_by_role('checkbox', name='실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다').check()
+    expect(nutrition).to_be_hidden()
+    expect(confirmed).not_to_be_checked()
+    expect(start).to_be_disabled()
+    confirmed.check()
     with page.expect_request(lambda request: request.url.endswith('/preparation')
                              and request.post_data_json['action'] == 'confirm') as submitted:
-        detail.get_by_role('button', name='이 재료와 분량으로 확인').click()
+        start.click()
     assert submitted.value.post_data_json['confirmation']['planned_servings'] == 3
-    expect(start).to_be_enabled()
-    expect(detail.get_by_text('142 kcal', exact=True)).to_be_visible()
-    expect(nutrition.get_by_text('전체 3인분 · 열량 426 kcal · 단백질 10.8 g · 탄수화물 64.2 g · 지방 6.9 g · '
-                                 '나트륨 15 mg · 당류 미제공 · 식이섬유 2.1 g', exact=True)).to_be_visible()
+    expect(page).to_have_url(f'{base}/{detail_device}#cook')
+    expect(detail).to_be_hidden()
+    assert len(cooking_requests) == 1
+    assert cooking_requests[0]['preparation_token'] == 'synthetic-confirmation-3'
 
 
 @pytest.mark.parametrize('short_ids',[False,True])
@@ -778,10 +826,10 @@ def test_header_groups_meal_reminders_without_requiring_microphone(live, browser
     account = '10000000-0000-4000-8000-000000000001'
     mother = '10000000-0000-4000-8000-000000000002'
     father = '10000000-0000-4000-8000-000000000003'
-    members = [{'id': mother, 'name': '엄마'}, {'id': father, 'name': '아빠'}]
+    members = [{'id': mother, 'name': '엄마', 'feature_consents': {
+        'voice_reminders': {'granted': True, 'expires_at': '2099-01-01T00:00:00Z'}}}, {'id': father, 'name': '아빠'}]
     profile = {'id': account, 'name': '합성 가구', 'members': members, 'meal_reminders_enabled': True,
-               'meal_reminder_voice_enabled': True, 'feature_consents': {
-                   'voice_reminders': {'granted': True, 'expires_at': '2099-01-01T00:00:00Z'}}}
+               'meal_reminder_voice_enabled': True}
     reminders = {'enabled': True, 'voice_delivery_enabled': True, 'reminders': [
         {'member_id': member, 'meal_date': '2026-12-10', 'meal_slot': slot, 'meal_slot_label': label, 'attempt': 1}
         for member, slot, label in [(mother, 'breakfast', '아침'), (mother, 'lunch', '점심'), (father, 'lunch', '점심')]
@@ -860,45 +908,84 @@ def test_header_groups_meal_reminders_without_requiring_microphone(live, browser
     expect(popup.get_by_role('button', name='이 기기 음성 알림 끄기', exact=True)).to_be_visible()
 
 
+def test_household_signup_finishes_from_meal_time_without_consent(live, browser_page):
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT = 'lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    household = {'id': account, 'name': '합성 가구', 'members': []}
+
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
+        if path == 'auth/register':
+            route.fulfill(status=201, json={'access_token': 'synthetic-token', 'household_id': account,
+                                           'expires_at': 4102444800, 'role': 'owner', 'household': household})
+        elif path == f'households/{account}':
+            route.fulfill(json=household)
+        else:
+            route.fulfill(status=401 if path == 'auth/session' else 200, json={})
+
+    page.route('**/api/**', synthetic_api)
+    page.goto(f'{base}/mobile#home')
+    page.get_by_role('button', name='회원가입', exact=True).click()
+    dialog = page.get_by_role('dialog', name='가구 계정 회원가입')
+    dialog.get_by_label('우리 집 이름', exact=True).fill('합성 가구')
+    dialog.get_by_label('로그인 ID', exact=True).fill('synthetic-signup')
+    dialog.get_by_label('비밀번호', exact=True).fill('synthetic-signup-password')
+    dialog.get_by_label('비밀번호 확인', exact=True).fill('synthetic-signup-password')
+    dialog.get_by_role('button', name='다음', exact=True).click()
+    expect(dialog.get_by_text('식사 시간 · 2 / 2', exact=True)).to_be_visible()
+    expect(dialog.get_by_text('선택 기능 이용 동의', exact=True)).to_have_count(0)
+    with page.expect_request('**/api/auth/register') as sent:
+        dialog.get_by_role('button', name='가구 계정 만들기', exact=True).click()
+    body = sent.value.post_data_json
+    assert 'feature_consents' not in body
+    assert body['meal_times']['breakfast'] == {'enabled': True, 'time': '08:00'}
+    expect(page.get_by_role('dialog', name='가구 계정을 만들었어요')).to_be_visible()
+
+
 @pytest.mark.parametrize('device,width', [('mobile', 390), ('fridge', 1280)])
-def test_family_profile_hides_saved_consents_and_preserves_management(live, browser_page, device, width):
+def test_family_profile_saves_each_members_consents_in_the_editor(live, browser_page, device, width):
     from playwright.sync_api import expect
 
     base, _ = live
     page = browser_page
     page.set_viewport_size({'width': width, 'height': 850})
+    page.add_init_script("window.KINI_DB_CONTRACT = 'lg_kini_v2'")
     account = '10000000-0000-4000-8000-000000000001'
-    member = '10000000-0000-4000-8000-000000000002'
-    active = {'granted': True, 'expires_at': '2099-01-01T00:00:00Z'}
-    consents = {'voice_reminders': active, 'report_ai': {'granted': False, 'renewal_required': True}}
+    mother = '10000000-0000-4000-8000-000000000002'
+    father = '10000000-0000-4000-8000-000000000003'
+    granted = {'granted': True, 'expires_at': '2099-01-01T00:00:00Z'}
+    members = [
+        {'id': mother, 'name': '엄마', 'age': 38, 'allergy_status': 'none',
+         'feature_consents': {'voice_reminders': granted, 'report_ai': {'granted': False, 'renewal_required': True}}},
+        {'id': father, 'name': '아빠', 'age': 40, 'allergy_status': 'none', 'feature_consents': {}},
+    ]
+    profile = {'id': account, 'name': '합성 가구', 'members': members, 'period_reports_enabled': True}
     session = {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800}
-    profile = {'id': account, 'name': '합성 가구', 'members': [{'id': member, 'name': '엄마'}],
-               'period_reports_enabled': True, 'feature_consents': consents}
     responses = {'auth/login': session, f'households/{account}': profile,
                  'meal-records': {'household_id': account, 'records': []},
-                 'reports/nutrition': {'household_id': account, 'members': [], 'nutrition_totals': {}}}
-    hold_updates = False
-    pending_updates = {}
-
-    def complete_update(scope, route, granted, *, fail=False):
-        if fail:
-            route.fulfill(status=503, json={'error': '동의를 저장하지 못했어요.'})
-            return
-        consents[scope] = active if granted else {'granted': False}
-        route.fulfill(json={'scope': scope, 'consent': consents[scope]})
+                 'reports/nutrition': {'household_id': account, 'members': [], 'nutrition_totals': {}},
+                 'reports/period/weekly': {'reports': [{'title': '합성 주간 보고서',
+                     'period': {'start': '2026-12-07', 'end': '2026-12-13'},
+                     'sections': {}, 'notices': [], 'analysis': {}}]}}
+    writes = []
+    fail = True
 
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
-        if path.startswith('account/feature-consents/'):
-            scope = path.rsplit('/', 1)[1]
-            granted = route.request.post_data_json['granted']
-            assert route.request.method == 'PUT'
-            assert scope in consents
-            if hold_updates:
-                assert scope not in pending_updates
-                pending_updates[scope] = (route, granted)
-            else:
-                complete_update(scope, route, granted)
+        if path == f'households/{account}/members/{mother}':
+            assert route.request.method == 'PATCH'
+            changes = route.request.post_data_json
+            writes.append(changes)
+            if fail:
+                route.fulfill(status=503, json={'error': '동의를 저장하지 못했어요.'})
+                return
+            for scope, accepted in changes['feature_consents'].items():
+                members[0]['feature_consents'][scope] = granted if accepted else {'granted': False}
+            route.fulfill(json=members[0])
         else:
             route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
 
@@ -906,60 +993,56 @@ def test_family_profile_hides_saved_consents_and_preserves_management(live, brow
     page.goto(f'{base}/{device}#profile')
     sign_in(page)
     family = page.locator('[data-view="profile"]')
-    pending = family.get_by_role('heading', name='선택 기능 이용 동의', exact=True)
-    voice_label = '음성 식사 알림 이용에 동의합니다'
-    report_label = '보고서 AI 해설 이용에 동의합니다'
-    expect(pending).to_be_visible()
-    expect(family.get_by_role('checkbox', name=voice_label)).to_have_count(0)
-    expect(family.get_by_text('동의 기간이 끝났거나 내용이 변경됐어요.', exact=False)).to_be_visible()
+    expect(family.get_by_text('선택 기능 이용 동의', exact=True)).to_have_count(0)
+    expect(family.get_by_role('button', name='선택 기능 동의 관리', exact=True)).to_have_count(0)
 
-    family.get_by_role('checkbox', name=report_label).click()
-    expect(pending).to_have_count(0)
-    expect(family.get_by_role('heading', name='엄마', exact=True)).to_be_visible()
-    family.get_by_role('button', name='선택 기능 동의 관리', exact=True).click()
-    dialog = page.get_by_role('dialog', name='선택 기능 동의 관리', exact=True)
-    voice = dialog.get_by_role('checkbox', name=voice_label)
-    report = dialog.get_by_role('checkbox', name=report_label)
+    dialog = page.get_by_role('dialog', name='가족 정보 수정', exact=True)
+    section = dialog.locator('summary').filter(has_text='선택 기능 이용 동의')
+    voice = dialog.get_by_role('checkbox', name='음성 식사 알림 이용에 동의합니다')
+    report = dialog.get_by_role('checkbox', name='보고서 AI 해설 이용에 동의합니다')
+    family.get_by_role('button', name='엄마 상세 보기').click()
+    expect(section).to_be_visible()
+    expect(voice).to_be_hidden()
+    expect(report).to_be_hidden()
+    section.click()
     expect(voice).to_be_checked()
-    expect(report).to_be_checked()
-    expect(dialog.get_by_text('다음 재확인', exact=False)).to_have_count(2)
-
-    hold_updates = True
-    with page.expect_request('**/feature-consents/voice_reminders'):
-        voice.click()
-    expect(voice).to_be_disabled()
-    expect(report).to_be_enabled()
-    with page.expect_request('**/feature-consents/report_ai'):
-        report.click()
-    expect(dialog.get_by_text('저장 중…', exact=True)).to_have_count(2)
-    complete_update('report_ai', *pending_updates.pop('report_ai'))
-    expect(report).to_be_enabled()
     expect(report).not_to_be_checked()
-    expect(voice).to_be_disabled()
-    complete_update('voice_reminders', *pending_updates.pop('voice_reminders'), fail=True)
+    expect(dialog.get_by_text('동의 기간이 끝났거나 내용이 변경됐어요.', exact=False)).to_be_visible()
+    voice.uncheck()
+    report.check()
+    assert writes == []
+    save = dialog.get_by_role('button', name='저장', exact=True)
+    save.click()
     expect(dialog.get_by_role('alert')).to_have_text('동의를 저장하지 못했어요.')
-    expect(voice).to_be_checked()
-    expect(voice).to_be_enabled()
-
-    hold_updates = False
-    voice.click()
-    report.click()
-    expect(dialog).to_be_visible()
     expect(voice).not_to_be_checked()
-    expect(voice).to_be_enabled()
     expect(report).to_be_checked()
-    expect(report).to_be_enabled()
-    expect(dialog.get_by_text('다음 재확인', exact=False)).to_have_count(1)
-    dialog.get_by_role('button', name='닫기', exact=True).click()
+    fail = False
+    save.click()
     expect(dialog).to_be_hidden()
-    expect(pending).to_be_visible()
-    expect(family.get_by_role('checkbox', name=voice_label)).not_to_be_checked()
-    expect(family.get_by_role('checkbox', name=report_label)).to_have_count(0)
+    assert writes == [{'feature_consents': {'voice_reminders': False, 'report_ai': True}}] * 2
 
+    family.get_by_role('button', name='아빠 상세 보기').click()
+    expect(voice).to_be_hidden()
+    section.click()
+    expect(voice).not_to_be_checked()
+    expect(report).not_to_be_checked()
+    dialog.get_by_role('button', name='닫기', exact=True).last.click()
     page.get_by_role('button', name='영양 관리', exact=True).click()
-    page.get_by_role('group', name='영양 현황 대상').get_by_role('button', name='엄마').click()
-    page.get_by_role('button', name='보고서 AI 동의 관리', exact=True).click()
-    expect(dialog.get_by_role('checkbox', name=report_label)).to_be_checked()
+    picker = page.get_by_role('group', name='영양 현황 대상')
+    manage = page.get_by_role('button', name='보고서 AI 동의 관리', exact=True)
+    for label, member, method in [('엄마', mother, 'POST'), ('아빠', father, 'GET')]:
+        picker.get_by_role('button', name=label).click()
+        expect(manage).to_have_count(0)
+        with page.expect_request(lambda request: '/api/reports/period/weekly' in request.url) as sent:
+            page.get_by_role('button', name='지난주 보고서', exact=True).click()
+        assert sent.value.method == method
+        if method == 'POST':
+            assert sent.value.post_data_json == {'member_id': member, 'report_ai_consent': True}
+        else:
+            assert sent.value.url.endswith(f'?member_id={member}')
+        expect(page.get_by_role('dialog', name='합성 주간 보고서')).to_be_visible()
+        page.keyboard.press('Escape')
+
 
 
 def test_family_profile_defers_inventory_and_data_status_until_requested(live, browser_page):
@@ -1631,10 +1714,20 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
         assert dialog.locator('.recipe-stock-details').locator('dt').all_text_contents() == ['보유 재료', '부족한 재료', '원문 확인']
         assert dialog.locator('.recipe-stock-details').locator('dd').all_text_contents() == ['두부 100g', '우유 30g', '소금 약간']
 
+    toggle = dialog.locator('.recipe-steps > summary').filter(has_text='조리 순서 확인')
+    instructions = dialog.locator('.cooking-instructions')
     start = dialog.get_by_role('button', name='조리 시작', exact=True)
+    confirm = dialog.get_by_role('checkbox', name='사용할 재료·분량과 알레르기 조건을 확인했습니다')
+    assert not instructions.is_visible()
+    toggle.click()
+    assert instructions.get_by_role('listitem').all_text_contents() == steps
+    assert instructions.bounding_box()['y'] + instructions.bounding_box()['height'] <= confirm.bounding_box()['y']
+    assert confirm.bounding_box()['y'] < start.bounding_box()['y']
+    toggle.click()
+    assert not instructions.is_visible()
     assert start.is_disabled()
     assert page.evaluate('window.testCookingVoice.opened') == 0
-    dialog.get_by_role('checkbox', name='사용할 재료·분량과 알레르기 조건을 확인했습니다').check()
+    confirm.check()
     start.click()
 
     page.wait_for_url(f'{base}/{device}#cook')
@@ -2970,11 +3063,12 @@ def test_context_dialogue_consent_gates_input_persists_and_can_be_revoked(live,b
     family=page.locator('[data-view="profile"]')
     consent_label='대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다'
     consent=family.get_by_role('checkbox', name=consent_label, exact=True)
+    settings = family.locator('#profile-options > summary')
+    expect(consent).to_be_hidden()
+    settings.click()
     expect(consent).not_to_be_checked()
     consent.check()
-    expect(consent).to_have_count(0)
-    manage=family.get_by_role('button', name='선택 기능 동의 관리', exact=True)
-    expect(manage).to_be_visible()
+    page.locator('body[aria-busy=false]').wait_for()
     assert writes==[{'granted':True}]
     page.locator('[data-view-link=recommend]:visible').click()
     page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
@@ -2989,16 +3083,10 @@ def test_context_dialogue_consent_gates_input_persists_and_can_be_revoked(live,b
     token=page.request.get(base+'/api/auth/session').json().get('access_token')
     open_recommend(page,base,token=token);request_recommend(page)
     page.locator('#household-settings').click()
-    expect(consent).to_have_count(0)
-    manage.click()
-    dialog=page.get_by_role('dialog', name='선택 기능 동의 관리', exact=True)
-    managed_consent=dialog.get_by_role('checkbox', name=consent_label, exact=True)
-    expect(managed_consent).to_be_checked()
-    managed_consent.uncheck()
-    expect(managed_consent).to_be_enabled()
-    expect(managed_consent).not_to_be_checked()
-    dialog.get_by_role('button', name='닫기', exact=True).click()
-    expect(consent).to_be_visible()
+    settings.click()
+    expect(consent).to_be_checked()
+    consent.uncheck()
+    page.locator('body[aria-busy=false]').wait_for()
     expect(consent).not_to_be_checked()
     assert writes==[{'granted':True},{'granted':False}]
     page.locator('[data-view-link=recommend]:visible').click()

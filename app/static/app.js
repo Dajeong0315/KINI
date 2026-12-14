@@ -98,14 +98,16 @@
     }catch{}
     return reminderVoiceDeviceMuted;
   }
-  function featureConsent(scope) {
-    if (scope === 'external_dialogue') return s.externalDialogueConsent === true;
-    const value=s.household?.feature_consents?.[scope];
-    return value?.granted===true && Date.parse(value.expires_at)>Date.now();
+  function featureConsent(scope, memberId) {
+    return s.household?.members?.some(member => {
+      const value = member.feature_consents?.[scope];
+      return (memberId === undefined || member.id === memberId) &&
+        value?.granted === true && Date.parse(value.expires_at) > Date.now();
+    }) === true;
   }
-  function reminderVoiceEligible() {
+  function reminderVoiceEligible(memberId) {
     return Boolean(s.session && s.household?.id===reminderVoiceOwner && !document.hidden &&
-      featureConsent('voice_reminders') &&
+      featureConsent('voice_reminders', memberId) &&
       !busy && current==='home' && !active() && !hasStandaloneGuide() && !menuVoice.capture &&
       !cookingGuide?.voice && !document.querySelector('dialog[open]'));
   }
@@ -293,6 +295,7 @@
     const dialog = $("#scenario-dialog");
     const dialogError = $("#dialog-error");
     if (!dialog.open) dialogTrigger = document.activeElement;
+    $(".dialog-back", dialog)?.remove();
     $("#dialog-title").textContent = title;
     dialog.append(dialogError);
     $("#dialog-body").replaceChildren(...children);
@@ -300,7 +303,6 @@
     if (!dialog.open) dialog.showModal();
   }
   function closeDialog() {
-    $("#recipe-steps-dialog").close();
     $("#scenario-dialog").close();
   }
   function button(text, action, cls = "outline") {
@@ -520,7 +522,7 @@
   function openHouseholdRegistration() {
     const content = node("section", undefined, "family-setup signup-flow");
     const progress = node("progress", undefined, "family-setup-progress");
-    progress.max = 3;
+    progress.max = 2;
     progress.setAttribute("aria-label", "회원가입 진행률");
     const step = node("p", undefined, "family-setup-progress-text");
     const inputs = node("form", undefined, "family-setup-form");
@@ -548,36 +550,15 @@
     const mealForm = node("form", undefined, "family-setup-form");
     const mealTitle = node("h3", "우리 집은 보통 언제 식사하나요?", "family-setup-heading");
     mealTitle.tabIndex = -1;
-    const mealNext = button("다음", () => {}, "primary");
-    mealNext.type = "submit";
-    const mealActions = node("div", undefined, "family-setup-actions");
-    mealActions.append(button("이전", showAccountDetails), mealNext);
-    mealForm.append(mealTitle, note("아침·점심·저녁에 집에서 식사하는지 선택하고 시간을 정해 주세요."),
-      ...schedule.fields(), mealActions);
-
-    const consentForm = node("form", undefined, "family-setup-form");
-    const consentTitle = node("h3", "선택 기능 이용 동의", "family-setup-heading");
-    consentTitle.tabIndex = -1;
-    consentForm.append(consentTitle, note("동의 없이도 가입할 수 있어요. 선택은 가족 관리에서 언제든 바꿀 수 있어요."));
-    const choices = [];
-    for (const [scope, [label, notice]] of Object.entries(featureConsentNotices)) {
-      const choice = checkbox(`${label} 이용에 동의합니다 (선택)`);
-      const section = node("div", undefined, "signup-feature-consent");
-      const description = note(notice);
-      description.id = `signup-consent-${scope}`;
-      choice.input.setAttribute("aria-describedby", description.id);
-      section.append(choice.wrap, description);
-      consentForm.append(section);
-      choices.push([scope, choice.input]);
-    }
     const status = node("p", undefined, "inline-warning");
     status.setAttribute("role", "alert");
     status.hidden = true;
     const submit = button("가구 계정 만들기", () => {}, "primary");
     submit.type = "submit";
-    const consentActions = node("div", undefined, "family-setup-actions");
-    consentActions.append(button("이전", showMealSchedule), submit);
-    consentForm.append(note(featureConsentRenewalNotice), status, consentActions);
+    const mealActions = node("div", undefined, "family-setup-actions");
+    mealActions.append(button("이전", showAccountDetails), submit);
+    mealForm.append(mealTitle, note("아침·점심·저녁에 집에서 식사하는지 선택하고 시간을 정해 주세요."),
+      ...schedule.fields(), status, mealActions);
 
     function showStep(index, label, form, focusTarget) {
       step.textContent = `${label} · ${index} / ${progress.max}`;
@@ -603,21 +584,15 @@
       }
       showMealSchedule();
     };
-    mealForm.onsubmit = event => {
+    mealForm.onsubmit = async event => {
       event.preventDefault();
-      status.hidden = true;
-      showStep(3, "선택 동의", consentForm, consentTitle);
-    };
-    consentForm.onsubmit = async event => {
-      event.preventDefault();
-      const featureConsents = Object.fromEntries(choices.map(([scope, input]) => [scope, input.checked]));
       let registered = false;
       await run(async () => {
         status.hidden = true;
         try {
           await api.registerHousehold({
             household_name: house.input.value, login_name: name.input.value,
-            password: password.input.value, feature_consents: featureConsents, meal_times: schedule.values(),
+            password: password.input.value, meal_times: schedule.values(),
           });
         } catch (error) {
           status.textContent = error.message;
@@ -1324,9 +1299,10 @@
     content.append(node("h3", "재료"), note(item.ingredients_display_text || item.ingredients_text));
     if (allergyReview) content.append(node("p", "성분표 확인 필요 · 실제 제품의 성분과 조리 중 교차접촉을 확인해 주세요.", "inline-warning"));
     if (inventoryMatch) appendInventoryRecipeNotes(content, inventoryMatch);
+    const actions = node("div", undefined, "recipe-detail-actions");
     if (inventoryMatch && !allergyReview) {
       if (active() || hasStandaloneGuide()) {
-        content.append(button("진행 중인 조리 보기", () => go("cook"), "primary"));
+        actions.append(button("진행 중인 조리 보기", () => go("cook"), "primary"));
       } else if (steps.length || cookingAvailable) {
         const confirmed = checkbox("사용할 재료·분량과 알레르기 조건을 확인했습니다");
         const weightFields = (cookingAvailable ? item.missing_cooking_weights || [] : []).map(entry => {
@@ -1396,15 +1372,14 @@
         for (const { input } of weightFields) input.oninput = updateStart;
         updateStart();
         if (cookingAvailable && !s.selected.length) {
-          content.append(note("조리할 식사 대상을 메뉴 화면에서 먼저 선택해 주세요."));
+          actions.append(note("조리할 식사 대상을 메뉴 화면에서 먼저 선택해 주세요."));
         }
-        content.append(confirmed.wrap, start);
-      } else {
-        content.append(note("제공된 조리 단계가 없어요."));
+        actions.append(confirmed.wrap, start);
       }
     }
-    content.append(node("h3", "조리 순서"), recipeStepList(steps));
+    content.append(recipeStepsDisclosure({ steps }));
     if (!lgKini) mealAssistance(content, {catalog_recipe_id:id});
+    if (actions.childElementCount) content.append(actions);
     openDialog(item.name, content);
   }
 
@@ -1416,6 +1391,44 @@
     const list = node("ol", undefined, "cooking-instructions");
     for (const step of steps) list.append(node("li", step));
     return list;
+  }
+
+  function recipeStepsDisclosure({ steps, recipeId }) {
+    const section = node("details", undefined, "recipe-steps");
+    const content = node("div", undefined, "recipe-steps-content");
+    let loaded = steps !== undefined;
+    let loading = false;
+    const showSteps = (entries, message) => {
+      content.replaceChildren();
+      if (message) content.append(note(message));
+      content.append(entries.length ? recipeStepList(entries) : note("제공된 조리 단계가 없어요."));
+    };
+    if (loaded) showSteps(steps);
+
+    section.addEventListener("toggle", async () => {
+      if (!section.open || loaded || loading) return;
+
+      loading = true;
+      const status = note("조리 순서를 불러오고 있어요.");
+      status.setAttribute("role", "status");
+      content.replaceChildren(status);
+      try {
+        const result = await api.recipeInstructions(recipeId);
+        showSteps(normalizedRecipeSteps(result.steps), result.message);
+        loaded = true;
+      } catch (error) {
+        if (error.status === 401) {
+          closeDialog();
+          render();
+        } else {
+          status.textContent = "조리 순서를 불러오지 못했어요. 접었다가 다시 열어 주세요.";
+        }
+      } finally {
+        loading = false;
+      }
+    });
+    section.append(node("summary", "조리 순서 확인"), content);
+    return section;
   }
 
   function appendRecipeTimeEstimate(root, item) {
@@ -1956,14 +1969,14 @@
       );
     p.append(note("이번 식사에 필요한 재료량입니다. 조리 중 재료를 변경하면 총 조리량을 다시 확인할 수 있어요."));
     const nutritionSummary = node("div", undefined, "recipe-nutrition");
-    const renderNutrition = (confirmedFacts, servings) => {
+    const renderNutrition = (confirmedFacts, servings, target = nutritionSummary) => {
       const facts = confirmedFacts ?? r.nutrition_per_serving;
-      nutritionSummary.replaceChildren(note(confirmedFacts ? "확정한 조리안 · 1인분 영양" : "원본 레시피 · 1인분 영양"));
-      nutrition(nutritionSummary, facts ?? {}, recipeDetailNutrients);
+      target.replaceChildren(note(confirmedFacts ? "확정한 조리안 · 1인분 영양" : "원본 레시피 · 1인분 영양"));
+      nutrition(target, facts ?? {}, recipeDetailNutrients);
       if (confirmedFacts && servings > 1) {
         const totals = recipeDetailNutrients.map(([key, label, unit]) =>
           `${label} ${formatAmount(facts[key] == null ? null : facts[key] * servings, unit)}`);
-        nutritionSummary.append(note([`전체 ${displayNumber.format(servings)}인분`, ...totals].join(" · ")));
+        target.append(note([`전체 ${displayNumber.format(servings)}인분`, ...totals].join(" · ")));
       }
     };
     const savedPreparation = s.preCooking?.recipeId === r.recipe_id ? s.preCooking : null;
@@ -1982,27 +1995,7 @@
     } else {
       quality(p, r);
     }
-    const stepsButton = button("조리 순서 확인", async () => {
-      const view = current;
-      let result;
-      await run(async () => {
-        const { message, steps } = await api.recipeInstructions(r.recipe_id);
-        result = { message, steps: normalizedRecipeSteps(steps) };
-      });
-      if (!result || !s.session || current !== view ||
-          (inDialog && (!$("#scenario-dialog").open || !stepsButton.isConnected))) return;
-      const body = $("#recipe-steps-body");
-      body.replaceChildren();
-      if (result.message) body.append(note(result.message));
-      const { steps } = result;
-      body.append(steps.length ? recipeStepList(steps) : note("제공된 조리 단계가 없어요."));
-      $("[data-recipe-steps-trigger]", root)?.focus({ preventScroll: true });
-      const stepsDialog = $("#recipe-steps-dialog");
-      stepsDialog.showModal();
-      stepsDialog.scrollTop = 0;
-    });
-    stepsButton.dataset.recipeStepsTrigger = "";
-    p.append(stepsButton);
+    p.append(recipeStepsDisclosure({ recipeId: r.recipe_id }));
     if (hasStandaloneGuide()) {
       p.append(button("진행 중인 조리 보기", () => go("cook")));
       return;
@@ -2011,46 +2004,80 @@
       preCookingReplacement(p, r, inDialog);
       return;
     }
-    const preparationReady = !revised || Boolean(s.preCooking?.recipeId === r.recipe_id && s.preCooking.preparationToken);
+    const startRecipe = async confirmed => {
+      let session;
+      try {
+        session = await api.startCooking(r.recipe_id, confirmed, conditions);
+      } catch (error) {
+        if (s.result?.status === "stale_unvalidated") closeDialog();
+        throw error;
+      }
+      closeDialog();
+      const guide = { name: r.name, steps: [], stepsMessage: "조리 순서를 확인하고 있어요.", cookingSessionId: session.id };
+      openCookingGuide(guide);
+      loadCookingGuideSteps(guide, r.recipe_id);
+    };
+
     if (revised) {
-      const preparation=node('div');
-      p.append(button('재료·인분 확인하기',()=>run(async()=>{
-        await showRecipePreparation(preparation, r.recipe_id, {onConfirm: result => {
-          renderNutrition(result.nutrition_per_serving, result.planned_servings);
-          const ready = start.cloneNode(true);
-          delete ready.dataset.requestLocked;
-          ready.onclick = start.onclick;
-          ready.disabled = active();
-          start.replaceWith(ready);
-          start = ready;
-          preparation.replaceChildren(note('재료와 인분을 확인했습니다.'));
-        }});
-        start.dataset.requestLocked = 'true';
-      }),'outline'),preparation);
+      const dialog = $("#scenario-dialog");
+      const status = note(savedPreparation?.preparationToken ? "재료와 인분을 확인했어요." : "");
+      status.hidden = !status.textContent;
+      status.setAttribute("role", "status");
+      let preparationPage;
+      let detailScrollTop = 0;
+      const returnToRecipe = () => {
+        errorMessage = "";
+        if (!inDialog) {
+          closeDialog();
+          return;
+        }
+        openDialog(r.name, root);
+        dialog.scrollTop = detailScrollTop;
+        preparationButton.focus({ preventScroll: true });
+      };
+      const back = button("←", returnToRecipe, "icon-button dialog-back");
+      back.setAttribute("aria-label", "뒤로 가기");
+      const preparationButton = button("재료·인분 확인하기", async () => {
+        const view = current;
+        detailScrollTop = dialog.scrollTop;
+        if (!preparationPage) {
+          const form = node("div", undefined, "recipe-preparation-form");
+          preparationButton.textContent = "재료·인분 불러오는 중…";
+          await run(async () => {
+            await showRecipePreparation(form, r.recipe_id, {
+              onStart: startRecipe,
+              onConfirm: (result, preview) => {
+                renderNutrition(result.nutrition_per_serving, result.planned_servings);
+                renderNutrition(result.nutrition_per_serving, result.planned_servings, preview);
+                status.textContent = "재료와 인분을 확인했어요.";
+                status.hidden = false;
+              },
+            });
+          }, preparationButton);
+          preparationButton.textContent = "재료·인분 확인하기";
+          if (!form.childElementCount || !s.session || current !== view || (inDialog && !root.isConnected)) return;
+          preparationPage = node("div", undefined, "recipe-detail recipe-preparation-page");
+          preparationPage.append(form);
+        }
+        openDialog(r.name, preparationPage);
+        $("#dialog-title").before(back);
+        dialog.scrollTop = 0;
+        back.focus({ preventScroll: true });
+      });
+      p.append(preparationButton, status);
+      return;
     }
+
     const confirm = checkbox("실제 재료·분량 및 데이터 품질을 확인했습니다");
-    let start = button(
-      "조리 시작",
-      () =>
-        run(async () => {
-          let session;
-          try {
-            session = await api.startCooking(r.recipe_id, confirm.input.checked, conditions);
-          } catch (error) {
-            if (inDialog && s.result?.status === "stale_unvalidated") closeDialog();
-            throw error;
-          }
-          if (inDialog) closeDialog();
-          const guide = { name: r.name, steps: [], stepsMessage: "조리 순서를 확인하고 있어요.", cookingSessionId: session.id };
-          openCookingGuide(guide);
-          loadCookingGuideSteps(guide, r.recipe_id);
-        }),
-      "primary",
-    );
-    start.disabled = busy || active() || !preparationReady;
-    p.append(confirm.wrap, start);
+    const start = button("조리 시작", () => run(() => startRecipe(confirm.input.checked)), "primary");
+    const updateStart = () => { start.disabled = active() || !confirm.input.checked; };
+    confirm.input.onchange = updateStart;
+    updateStart();
+    const actions = node("div", undefined, "recipe-detail-actions");
+    actions.append(confirm.wrap, start);
+    p.append(actions);
   }
-  async function showRecipePreparation(root, recipeId, {target='source',selectionToken=null,onConfirm}={}) {
+  async function showRecipePreparation(root, recipeId, {target='source',selectionToken=null,onConfirm,onStart}={}) {
     const formResult=await api.recipePreparation(recipeId,{target,action:'inspect',...(selectionToken?{selection_token:selectionToken}:{})});
     const form=formResult.preparation;
     const previous = target === 'source' && s.preCooking?.recipeId === recipeId
@@ -2079,7 +2106,16 @@
       nutritionNote.hidden = !published;
       for (const entry of entries) entry.choose.hidden = published || !needsFood(entry);
     };
-    servings.input.oninput = refreshFoodSelection;
+    const updateDraft = () => {
+      refreshFoodSelection();
+      if (onStart) {
+        preparationToken = null;
+        preview.hidden = true;
+        confirmed.input.checked = false;
+        updateActions();
+      }
+    };
+    servings.input.oninput = updateDraft;
     for(const row of form.lines) {
       const saved = restored.get(row.line_index);
       const card=node('div',undefined,'options');
@@ -2101,27 +2137,35 @@
         food.hidden = false;
         entry.options = [{food_id: saved.food_id, release_id: saved.food_release_id}];
       }
-      const choose=button('실제 식품 영양 항목 선택',()=>run(async()=>{
-        const result=await api.recipePreparation(recipeId,{target,action:'foods',line_index:row.line_index,ingredient_id:item.value,
-          ...(selectionToken?{selection_token:selectionToken}:{})});
-        entry.options=result.options;food.replaceChildren(node('option','실제 식품을 선택해 주세요'));food.firstChild.value='';
-        for(const option of result.options){const nodeOption=node('option',option.name);nodeOption.value=option.food_id+'|'+option.release_id;food.append(nodeOption);}
-        food.hidden=false;
-        if(!result.options.length)card.append(note('확인 가능한 g 기준 영양 항목이 없어요.'));
-      }),'outline');
+      const choose=button('실제 식품 영양 항목 선택', async () => {
+        const previousFood = food.value;
+        await run(async () => {
+          const result=await api.recipePreparation(recipeId,{target,action:'foods',line_index:row.line_index,ingredient_id:item.value,
+            ...(selectionToken?{selection_token:selectionToken}:{})});
+          entry.options=result.options;food.replaceChildren(node('option','실제 식품을 선택해 주세요'));food.firstChild.value='';
+          for(const option of result.options){const nodeOption=node('option',option.name);nodeOption.value=option.food_id+'|'+option.release_id;food.append(nodeOption);}
+          food.hidden=false;
+          if(!result.options.length)card.append(note('확인 가능한 g 기준 영양 항목이 없어요.'));
+        }, choose);
+        if (onStart && previousFood !== food.value) updateDraft();
+      }, 'outline');
       entry.choose = choose;
       entries.push(entry);
       choose.disabled=false;
-      item.onchange=()=>{entry.options=[];food.hidden=true;food.replaceChildren();refreshFoodSelection();};
-      amount.input.oninput = refreshFoodSelection;
-      food.onchange = refreshFoodSelection;
+      item.onchange=()=>{entry.options=[];food.hidden=true;food.replaceChildren();updateDraft();};
+      amount.input.oninput = updateDraft;
+      food.onchange = updateDraft;
       card.append(choose,food);root.append(card);
     }
     refreshFoodSelection();
     const confirmed=checkbox('실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다');
-    const confirm=button('이 재료와 분량으로 확인',()=>run(async()=>{
+    const preview = onStart ? node("div", undefined, "recipe-nutrition") : null;
+    if (preview) preview.hidden = true;
+    let preparationToken = null;
+    const submitPreparation = async () => {
       if(!confirmed.input.checked)throw Error('실제 식품과 분량을 확인해 주세요.');
       const count=Number(servings.input.value);
+      if (!Number.isFinite(count) || count <= 0) throw Error('이번에 조리할 인분을 확인해 주세요.');
       const published = usesPublishedNutrition(count);
       const lines=entries.map(({row,item,amount,food,options})=>{
         const quantity=Number(amount.input.value),selected=options.find(o=>o.food_id+'|'+o.release_id===food.value);
@@ -2134,10 +2178,30 @@
       });
       const result=await api.recipePreparation(recipeId,{target,action:'confirm',...(selectionToken?{selection_token:selectionToken}:{}),
         confirmation:{snapshot:form.snapshot,confirmed:true,recipe_servings:count,planned_servings:count,lines}});
-      await onConfirm(result);
-    }),'primary');
-    confirm.disabled=true;confirmed.input.onchange=()=>{confirm.disabled=!confirmed.input.checked;};
-    root.append(confirmed.wrap,confirm);
+      if (onStart) {
+        if (result.status !== "preparation_confirmed" || !result.preparation_token)
+          throw Error("재료와 인분을 확인하지 못했어요. 다시 시도해 주세요.");
+        preparationToken = result.preparation_token;
+      }
+      await onConfirm(result, preview);
+      if (preview) preview.hidden = false;
+    };
+    const confirm = button("이 재료와 분량으로 확인", () => run(submitPreparation, confirm), onStart ? "outline" : "primary");
+    const start = onStart ? button("조리 시작", () => run(async () => {
+      if (!preparationToken || s.preCooking?.recipeId !== recipeId || s.preCooking.preparationToken !== preparationToken)
+        await submitPreparation();
+      await onStart(confirmed.input.checked);
+    }, start), "primary") : null;
+    const updateActions = () => {
+      confirm.disabled = !confirmed.input.checked;
+      if (start) start.disabled = active() || !confirmed.input.checked;
+    };
+    confirmed.input.onchange = updateActions;
+    updateActions();
+    const actions = node("div", undefined, "recipe-detail-actions");
+    actions.append(confirmed.wrap, confirm);
+    if (start) actions.append(preview, start);
+    root.append(actions);
   }
   function preCookingReplacement(root, recipe, inDialog) {
     root.append(note("참여 가족의 알레르기와 충돌하는 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요."));
@@ -4201,14 +4265,9 @@
     root.append(controls);
     if (s.household.period_reports_enabled && reportMember !== 'all') {
       const actions = node('div', undefined, 'button-row');
-      root.append(note(featureConsent('report_ai')?'저장된 이용 동의에 따라 AI 해설을 함께 제공해요.':'AI 해설 동의 전에는 외부 전달 없이 기본 보고서를 제공해요.'),
-        button('보고서 AI 동의 관리', () => {
-          go('profile');
-          openFeatureConsentSettings();
-        }));
       for (const [kind,label] of [['weekly','지난주 보고서'],['monthly','지난달 보고서']])
         actions.append(button(label, () => run(async () => {
-          const value = await api.periodReport(kind, reportMember,{aiConsent:featureConsent('report_ai')});
+          const value = await api.periodReport(kind, reportMember,{aiConsent:featureConsent('report_ai', reportMember)});
           const report = value.reports[0], box = node('div');
           box.append(note(`${report.period.start} ~ ${report.period.end} · 기록된 날 기준`));
           const text = value => String(value).replaceAll('(AI 추정 포함)', '');
@@ -4697,9 +4756,16 @@
   }
   function openMemberEdit(member) {
     const { form, save, values } = memberProfileForm("저장", member);
+    const consent = window.KINI_DB_CONTRACT === "lg_kini_v2" ? memberConsentOptions(member) : null;
+    if (consent) $(".member-edit-actions", form).before(consent.section);
     const original = values();
-    const changes = () => Object.fromEntries(Object.entries(values())
-      .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(original[key])));
+    const changes = () => {
+      const fields = Object.fromEntries(Object.entries(values())
+        .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(original[key])));
+      const choices = consent?.changes();
+      if (choices && Object.keys(choices).length) fields.feature_consents = choices;
+      return fields;
+    };
     save.disabled = true;
     form.oninput = () => { save.disabled = !Object.keys(changes()).length; };
     form.onsubmit = e => {
@@ -4710,6 +4776,8 @@
         const updated = await api.updateMember(member.id, updatedFields);
         familyMessage = `${updated.name} 구성원의 정보를 저장했습니다.`;
         closeDialog();
+        if (updatedFields.feature_consents?.voice_reminders === false && reminderVoice)
+          void refreshMealReminders();
         if (current === "report") await reloadReports();
       }, save);
     };
@@ -4782,113 +4850,56 @@
     voice_reminders: ['음성 식사 알림', '식사 기록 안내와 응답을 위해 마이크 음성을 서버의 로컬 음성 인식으로 처리해요. OpenAI로 원음·전사를 보내거나 저장하지 않아요. 안내 뒤 10초 동안만 발화 시작을 기다리고, 조리·다른 대화 중에는 안내하지 않아요.'],
     report_ai: ['보고서 AI 해설', '영양 집계·메뉴·알레르기 및 기피 음식 정보를 OpenAI에 보내 보고서 해설을 만들어요. 이름·ID·질환명·원본 음성은 전송 항목에서 제외해요.'],
   };
-  const managedConsentNotices = window.KINI_EXTERNAL_DIALOGUE ? {
-    ...featureConsentNotices,
-    external_dialogue: ['AI 문맥 해석', '음성 인식 결과의 텍스트만 OpenAI에 보내 조리 조건을 해석합니다. 원본 음성과 가족 프로필은 보내지 않으며, 직접 말한 문장에 개인정보가 들어가면 그 텍스트는 전송될 수 있어요.'],
-  } : featureConsentNotices;
   const featureConsentRenewalNotice = '최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.';
 
-  const featureConsentChanges = new WeakMap();
-  const featureConsentRefreshers = new WeakMap();
-
-  function refreshFeatureConsentChoices(root, scope) {
-    for (const row of root.querySelectorAll('[data-feature-consent]')) {
-      if (!scope || row.dataset.featureConsent === scope) featureConsentRefreshers.get(row)();
-    }
-  }
-
-  function appendFeatureConsentChoices(root, scopes) {
-    for (const scope of scopes) {
-      const [label, notice] = managedConsentNotices[scope];
-      const isDialogue = scope === 'external_dialogue';
-      const session = s.session;
-      const row = node('div');
+  function memberConsentOptions(member) {
+    const { section, content } = profileDisclosure("선택 기능 이용 동의", []);
+    content.classList.add("member-consent-options");
+    content.append(note(`${member.name} 구성원의 선택 동의입니다. ${featureConsentRenewalNotice}`));
+    const entries = [];
+    for (const [scope, [label, notice]] of Object.entries(featureConsentNotices)) {
+      const row = node("div");
       row.dataset.featureConsent = scope;
-      const choice = checkbox(isDialogue ? '대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다' : `${label} 이용에 동의합니다`);
-      const status = note('');
-      status.setAttribute('role', 'status');
-      const alert = node('p', '', 'inline-warning');
-      alert.setAttribute('role', 'alert');
-      const renewal = isDialogue ? null : note('');
-      const sync = () => {
-        const change = featureConsentChanges.get(session)?.get(scope);
-        const consented = featureConsent(scope);
-        const value = s.household?.feature_consents?.[scope];
-        choice.input.checked = change?.pending ? change.granted : consented;
-        choice.input.disabled = change?.pending || busy || active() || s.session !== session || session.role === 'viewer';
-        status.hidden = !change?.pending && !change?.message;
-        status.textContent = change?.pending ? '저장 중…' : change?.message ?? '';
-        alert.hidden = !change?.error;
-        alert.textContent = change?.error ?? '';
-        if (renewal) {
-          renewal.hidden = !value?.renewal_required && !consented;
-          renewal.textContent = value?.renewal_required
-            ? '동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'
-            : consented ? `다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}` : '';
-        }
-      };
-      featureConsentRefreshers.set(row, sync);
-      choice.input.onchange = async () => {
-        if (s.session !== session || busy || active() || session.role === 'viewer') return sync();
-        let changes = featureConsentChanges.get(session);
-        if (!changes) featureConsentChanges.set(session, changes = new Map());
-        if (changes.get(scope)?.pending) return sync();
-        const inDialog = Boolean(row.closest('dialog'));
-        const change = { pending: true, granted: choice.input.checked };
-        changes.set(scope, change);
-        refreshFeatureConsentChoices(document, scope);
-        try {
-          if (isDialogue) await api.setDialogueConsent(change.granted);
-          else await api.setFeatureConsent(scope, change.granted);
-          if (s.session !== session) return;
-          if (scope === 'voice_reminders' && !change.granted) {
-            const voice = reminderVoice;
-            reminderVoice = null;
-            reminderVoiceOwner = null;
-            updateReminderVoiceStatus('');
-            if (voice) void voice.stop().catch(() => {});
-          }
-          change.message = change.granted ? '이용 동의를 저장했어요.' : '이용 동의를 철회했어요.';
-          if (current === 'profile' && !inDialog) familyMessage = `${label} ${change.message}`;
-        } catch (error) {
-          if (!s.session && error.status === 401) {
-            closeDialog();
-            errorMessage = error.message;
-            errorStatus = 401;
-            render();
-            return;
-          }
-          if (s.session === session) change.error = error.message || '동의를 저장하지 못했어요. 다시 시도해 주세요.';
-        } finally {
-          change.pending = false;
-          if (s.session === session) {
-            if (!busy && current === 'profile' && change.message) render();
-            else refreshFeatureConsentChoices(document, scope);
-          }
-        }
-      };
-      row.append(choice.wrap, status, alert, note(notice), note(isDialogue
-        ? '한 번 설정하면 추천할 때마다 다시 묻지 않아요. 선택 기능 동의 관리에서 언제든 철회할 수 있어요.'
-        : featureConsentRenewalNotice));
-      if (renewal) row.append(renewal);
-      sync();
-      root.append(row);
+      const choice = checkbox(`${label} 이용에 동의합니다`);
+      const granted = featureConsent(scope, member.id);
+      choice.input.checked = granted;
+      const description = note(notice);
+      description.id = `member-consent-notice-${++fieldId}`;
+      choice.input.setAttribute("aria-describedby", description.id);
+      row.append(choice.wrap, description);
+      const saved = member.feature_consents?.[scope];
+      if (granted) {
+        row.append(note(`다음 재확인: ${new Date(saved.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}`));
+      } else if (saved?.renewal_required) {
+        row.append(note("동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요."));
+      }
+      entries.push([scope, choice.input, granted]);
+      content.append(row);
     }
+    const changes = () => Object.fromEntries(entries.filter(([, input, granted]) => input.checked !== granted)
+      .map(([scope, input]) => [scope, input.checked]));
+    return { section, changes };
   }
 
-  function openFeatureConsentSettings() {
-    const content = document.createDocumentFragment();
-    appendFeatureConsentChoices(content, Object.keys(managedConsentNotices));
-    openDialog('선택 기능 동의 관리', content);
+  function appendDialogueConsent(root) {
+    const section = node("section", undefined, "account-dialogue-consent");
+    section.append(node("h3", "AI 문맥 해석 동의"));
+    const choice = checkbox("대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다");
+    choice.input.checked = s.externalDialogueConsent === true;
+    choice.input.disabled = busy || active() || s.session.role === "viewer";
+    choice.input.onchange = () => run(async () => {
+      const granted = choice.input.checked;
+      await api.setDialogueConsent(granted);
+      familyMessage = granted ? "AI 문맥 해석 동의를 저장했어요." : "AI 문맥 해석 동의를 철회했어요.";
+    }, choice.wrap);
+    section.append(choice.wrap, note("음성 인식 결과의 텍스트를 OpenAI에 보내 조리 조건을 해석합니다. 원본 음성과 가족 프로필은 전송 항목에서 제외합니다. 직접 말한 문장에 개인정보가 들어가면 그 텍스트는 전송될 수 있어요. 이곳에서 언제든 철회할 수 있어요."));
+    root.append(section);
   }
 
   function profile(root) {
     const add = button("+ 구성원 추가", openMemberForm, "primary");
     add.disabled = busy || active() || s.session.role === "viewer";
     heading(root, "가족 관리", `${s.household.name}의 구성원과 식사 조건을 확인하세요.`, add);
-    const scopes = Object.keys(managedConsentNotices);
-    const pendingConsents = scopes.filter(scope => !featureConsent(scope));
-    if (pendingConsents.length) appendFeatureConsentChoices(panel(root, '선택 기능 이용 동의'), pendingConsents);
     if (familyMessage) {
       const message = node("p", familyMessage, "inline-success");
       message.setAttribute("role", "status");
@@ -4913,14 +4924,10 @@
       grid.append(card);
     }
     if (!s.household.members.length) root.append(connectionState("empty", "등록된 가족 구성원이 없어요."));
-    if (pendingConsents.length < scopes.length) {
-      const consentSettings = button('선택 기능 동의 관리', openFeatureConsentSettings);
-      consentSettings.setAttribute('aria-haspopup', 'dialog');
-      root.append(consentSettings);
-    }
     const options = node("details", undefined, "options");
     options.id = "profile-options";
     options.append(node("summary", "가구 계정 및 데이터 출처"));
+    if (window.KINI_EXTERNAL_DIALOGUE) appendDialogueConsent(options);
     if(window.KINI_DB_CONTRACT==='lg_kini_v2' && api.previewDeletion){
       const removeAccount=button('가구 계정과 전체 데이터 삭제',()=>openPrivateDeletion('account',s.household.id,s.household.name));
       removeAccount.disabled=busy || active() || s.session.role==='viewer';
@@ -5008,7 +5015,6 @@
     });
     $("#dataset-badge").hidden = !(s.session && s.data?.datasetMode === "demo");
     const dialogError = $("#dialog-error");
-    refreshFeatureConsentChoices($("#dialog-body"));
     const errorInDialog = Boolean(errorMessage && $("#scenario-dialog").open);
     dialogError.hidden = !errorInDialog;
     if (errorInDialog) {
@@ -5067,7 +5073,6 @@
   $("#home-settings").onclick = openHouseholdSettings;
   $("#meal-reminder-menu").onclick = openMealReminderDialog;
   $(".nav-voice").onclick = toggleBottomVoice;
-  $("#recipe-steps-close").onclick = () => $("#recipe-steps-dialog").close();
   dialog.addEventListener("cancel", event => {
     if (busy) event.preventDefault();
   });
@@ -5076,6 +5081,7 @@
     if (dialog.open) return;
     const hadMealReminders = Boolean($(".meal-reminder-dialog", dialog));
     dialogTrigger = null;
+    $(".dialog-back", dialog)?.remove();
     dialog.append($("#dialog-error"));
     $("#dialog-body").replaceChildren();
     if (document.activeElement === document.body) {

@@ -254,7 +254,8 @@ def test_voice_claim_rechecks_meal_and_keeps_delivery_across_snooze(http,service
         with db:evaluate(repo,{'draft':'hold'},now=Clock.now(KST))
         body={'member_id':mid,'meal_date':'2026-12-06','meal_slot':'lunch','attempt':1,'device_ready':True}
         assert client.post('/api/meal-reminders/voice/claim',headers=headers,json=body).status_code==403
-        assert client.put('/api/account/feature-consents/voice_reminders',headers=headers,json={'granted':True}).status_code==200
+        member_path=f'/api/households/{repo.account_id}/members/{mid}'
+        assert client.patch(member_path,headers=headers,json={'feature_consents':{'voice_reminders':True}}).status_code==200
         reply=client.post('/api/meal-reminders/voice/claim',headers=headers,json=body)
         assert reply.status_code==200,reply.json
         assert reply.json['claimed'] is True
@@ -339,7 +340,9 @@ def test_report_ai_is_requested_only_after_separate_boolean_consent(http,service
         monkeypatch.setenv(key,'1')
     monkeypatch.setenv('KINI_B_AI_MODE','real')
     client,headers=http;db,repo=connection(services)
-    try:mid=repo.members()[0]['id']
+    try:
+        mid=repo.members()[0]['id']
+        member_path=f'/api/households/{repo.account_id}/members/{mid}'
     finally:db.close()
     path='/api/reports/period/weekly'
     assert client.get(path,query_string={'member_id':mid},headers=headers).status_code==200
@@ -348,13 +351,13 @@ def test_report_ai_is_requested_only_after_separate_boolean_consent(http,service
         assert result.status_code==403
     assert writer.calls==[]
     assert client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers).status_code==403
-    assert client.put('/api/account/feature-consents/report_ai',headers=headers,json={'granted':True}).status_code==200
+    assert client.patch(member_path,headers=headers,json={'feature_consents':{'report_ai':True}}).status_code==200
     response=client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers)
     assert response.status_code==200,response.json
     assert len(writer.calls)==1
-    assert client.put('/api/account/feature-consents/report_ai',headers=headers,json={'granted':False}).status_code==200
+    assert client.patch(member_path,headers=headers,json={'feature_consents':{'report_ai':False}}).status_code==200
     assert client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers).status_code==403
-    assert client.put('/api/account/feature-consents/report_ai',headers=headers,json={'granted':True}).status_code==200
+    assert client.patch(member_path,headers=headers,json={'feature_consents':{'report_ai':True}}).status_code==200
     assert all(key not in writer.calls[0][1] for key in ('member_id','name','profile','health','meal_date'))
     monkeypatch.setenv('KINI_B_AI_MODE','rules-only')
     assert client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers).status_code==200
@@ -366,13 +369,15 @@ def test_saved_feature_consent_survives_reload_and_expiry_blocks_new_use(http,se
     client,headers=http;db,repo=connection(services)
     try:
         account=repo.account_id
-        granted=client.put('/api/account/feature-consents/voice_reminders',headers=headers,json={'granted':True})
-        assert granted.status_code==200 and granted.json['consent']['granted'] is True
+        mid=repo.members()[0]['id']
+        member_path=f'/api/households/{account}/members/{mid}'
+        granted=client.patch(member_path,headers=headers,json={'feature_consents':{'voice_reminders':True,'report_ai':True}})
+        assert granted.status_code==200 and granted.json['feature_consents']['voice_reminders']['granted'] is True
         household=client.get('/api/households/'+account,headers=headers)
-        assert household.json['feature_consents']['voice_reminders']['granted'] is True
-        assert household.json['feature_consents']['report_ai']['granted'] is True
+        assert household.json['members'][0]['feature_consents']['voice_reminders']['granted'] is True
+        assert household.json['members'][0]['feature_consents']['report_ai']['granted'] is True
         with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
-            admin.execute("UPDATE kini_private.accounts SET settings=jsonb_set(settings,'{feature_consents,voice_reminders,expires_at}',to_jsonb('2000-01-01T00:00:00+00:00'::text)) WHERE id=%s",(account,))
-        state=client.get('/api/households/'+account,headers=headers).json['feature_consents']['voice_reminders']
+            admin.execute("UPDATE kini_private.members SET profile=jsonb_set(profile,'{feature_consents,voice_reminders,expires_at}',to_jsonb('2000-01-01T00:00:00+00:00'::text)) WHERE id=%s AND account_id=%s",(mid,account))
+        state=client.get('/api/households/'+account,headers=headers).json['members'][0]['feature_consents']['voice_reminders']
         assert state['granted'] is False and state['renewal_required'] is True
     finally:db.close()

@@ -38,7 +38,7 @@ def meal_service_no_cache(response):
     if request.endpoint in {'lg_kini_v2.register_household', 'lg_kini_v2.period_report', 'lg_kini_v2.meal_reminders',
                             'lg_kini_v2.meal_reminder_response', 'lg_kini_v2.reminder_voice_claim',
                             'lg_kini_v2.reminder_voice_result', 'lg_kini_v2.reminder_voice_transcribe',
-                            'lg_kini_v2.feature_consent_update', 'lg_kini_v2.deletion_preview',
+                            'lg_kini_v2.profile_save', 'lg_kini_v2.deletion_preview',
                             'lg_kini_v2.deletion_confirm','lg_kini_v2.restoration_offers',
                             'lg_kini_v2.restoration_respond', 'lg_kini_v2.fridge_latest_photos'}:
         response.headers['Cache-Control'] = 'no-store'
@@ -155,7 +155,6 @@ class HouseholdRegistration(BaseModel):
     login_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     household_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     password: str = Field(min_length=12, max_length=4096)
-    feature_consents: dict[Literal['voice_reminders', 'report_ai'], bool] = Field(default_factory=dict)
     meal_times: HouseholdMealTimes | None = None
 
 
@@ -288,18 +287,14 @@ def session_response(account, *, household_profile=None):
 @api.post('/api/auth/register')
 def register_household():
     from psycopg.errors import InsufficientPrivilege, ReadOnlySqlTransaction, UndefinedFunction, UniqueViolation
-    from .feature_consents import decision, now_utc
 
     try:
         registration = HouseholdRegistration.model_validate(payload())
         if any('\x00' in value for value in (registration.login_name, registration.household_name, registration.password)):
             raise ValueError()
     except ValueError:
-        return jsonify(error='가입 정보, 선택 동의, 식사 시간을 확인해 주세요.'), 400
+        return jsonify(error='가입 정보와 식사 시간을 확인해 주세요.'), 400
 
-    now = now_utc()
-    consents = {scope: decision(scope, True, now=now)
-                for scope, granted in registration.feature_consents.items() if granted}
     setup_settings = {}
     if registration.meal_times is not None:
         setup = HouseholdSetup(name=registration.household_name, meal_times=registration.meal_times).model_dump()
@@ -309,10 +304,10 @@ def register_household():
         with closing(open_db()) as db, db:
             account = db.execute('SELECT * FROM kini_private.register_household(?,?,?,?::jsonb,?::jsonb)', (
                 registration.login_name, generate_password_hash(registration.password),
-                registration.household_name, json.dumps(consents), json.dumps(setup_settings),
+                registration.household_name, '{}', json.dumps(setup_settings),
             )).fetchone()
             profile = household(Repository(db, account['id']), {
-                'household_name': registration.household_name, 'settings': {**setup_settings, 'feature_consents': consents},
+                'household_name': registration.household_name, 'settings': setup_settings,
             }, members=[])
             response = session_response(account, household_profile=profile)
     except UniqueViolation:
@@ -379,7 +374,6 @@ def member_profile_view(person):
 
 def household(repo,account,*,members=None):
     from .lg_kini_reminders import configuration
-    from .feature_consents import VERSIONS,state
     settings = obj(account.get('settings'))
     setup = obj(settings.get('household_setup'))
     meal_times = {x['meal_type']:{'enabled':x['enabled'],'time':x.get('meal_time')}
@@ -388,11 +382,10 @@ def household(repo,account,*,members=None):
         'meal_times':meal_times or obj(setup.get('meal_times')),
         'activity_level_supported':True, 'nutrition_profile_supported':True,
         'external_dialogue_consent': dialogue_consent(account),
-        'feature_consents':{scope:state(account,scope) for scope in VERSIONS},
         'meal_reminders_enabled':configuration() is not None,
         'meal_reminder_voice_enabled':configuration() is not None and os.getenv('KINI_REMINDER_VOICE_ENABLED') == '1',
         'period_reports_enabled':os.getenv('KINI_PERIOD_REPORTS_ENABLED') == '1',
-        'members':[member_profile_view(person) for person in (repo.members() if members is None else members)]}
+        'members':[member_profile_view(person) for person in (repo.members(include_feature_consents=True) if members is None else members)]}
 
 
 DIALOGUE_CONSENT_VERSION = 'openai-dialogue-v1'
@@ -427,24 +420,6 @@ def dialogue_consent_update(repo, account):
 @api.get('/api/households')
 @scoped
 def households(repo,account): return jsonify(households=[household(repo,account)])
-
-
-@api.put('/api/account/feature-consents/<scope>')
-@scoped
-def feature_consent_update(repo,account,scope):
-    from .feature_consents import decision,state
-    data=payload()
-    if set(data)!={'granted'}:raise ValueError()
-    consent=decision(scope,data['granted'])
-    # Update just this choice; preserve concurrent dialogue/profile choices.
-    with repo.db:
-        repo.db.execute("""UPDATE kini_private.accounts
-            SET settings=jsonb_set(settings,'{feature_consents}',
-                COALESCE(settings->'feature_consents','{}'::jsonb) || ?::jsonb),updated_at=CURRENT_TIMESTAMP
-            WHERE id=?""",(json.dumps({scope:consent}),repo.account_id))
-    settings=obj(account.get('settings'))
-    settings['feature_consents']={**settings.get('feature_consents',{}),scope:consent}
-    return jsonify(scope=scope,consent=state({'settings':settings},scope))
 
 
 @api.get('/api/households/<household_id>')
@@ -490,7 +465,7 @@ def preview_nutrition_targets(repo,account,household_id):
 @scoped
 def members(repo,account,household_id=None):
     if household_id is not None and entity_id(household_id)!=repo.account_id: raise PermissionError()
-    return jsonify(members=repo.members())
+    return jsonify(members=repo.members(include_feature_consents=True))
 
 
 @api.post('/api/recommendations')
@@ -900,9 +875,15 @@ def substitution_preview(repo,account):
 @api.patch('/api/households/<household_id>/members/<member_id>')
 @scoped
 def profile_save(repo,account,household_id,member_id=None):
+    from .feature_consents import decision, now_utc
     from .family_api import MemberInput,MemberUpdate
     if entity_id(household_id)!=repo.account_id: raise PermissionError()
     data=payload(); targets=data.pop('nutrition_targets',None)
+    choices = data.pop('feature_consents', {})
+    if not isinstance(choices, dict) or (choices and member_id is None):
+        raise ValueError('가족별 이용 동의 항목을 확인해 주세요.')
+    now = now_utc()
+    consent_updates = {scope: decision(scope, granted, now=now) for scope, granted in choices.items()}
     usual = data.pop('habitual_servings', ...)
     if usual is not ... and usual is not None and (number(usual) is None or not 0 < usual <= 10):
         raise ValueError('평소 식사량은 0 초과 10인분 이하로 입력해 주세요.')
@@ -910,10 +891,12 @@ def profile_save(repo,account,household_id,member_id=None):
     value=(MemberInput if member_id is None else MemberUpdate).model_validate(data)
     changes=value.model_dump(exclude_unset=True)
     identifier = entity_id(member_id) if member_id is not None else None
-    old=repo.db.execute('SELECT * FROM kini_private.members WHERE account_id=? AND id=?',
+    old=repo.db.execute('SELECT * FROM kini_private.members WHERE account_id=? AND id=? FOR UPDATE',
         (repo.account_id,identifier)).fetchone() if identifier is not None else None
     if member_id and not old: raise PermissionError()
     profile=obj(old['profile']) if old else {}; preferences=obj(old['preferences']) if old else {}
+    if consent_updates:
+        profile['feature_consents'] = {**obj(profile.get('feature_consents')), **consent_updates}
     if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'} and 'food' not in preferences:
         preferences['food']=[{'kind':kind,'value':value} for kind,key in (('like','likes'),('dislike','dislikes'))
                              for value in obj(preferences.get('food_preferences')).get(key,[])]
@@ -987,7 +970,7 @@ def profile_save(repo,account,household_id,member_id=None):
                 VALUES (?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb'''+(',?' if compact else '')+') RETURNING *',
                 (repo.account_id,*values,*((diet_goal,) if compact else ()))).fetchone()
             identifier = entity_id(row['id'])
-    return jsonify(member_profile_view(stored_profile(row))),200 if old else 201
+    return jsonify(member_profile_view(stored_profile(row, include_feature_consents=True))),200 if old else 201
 
 
 @api.post('/api/meal-records')
@@ -1494,10 +1477,9 @@ def period_report(repo, account, kind):
     if request.method=='POST':
         if set(data)-{'member_id','estimate_policy','report_ai_consent'} or data.get('report_ai_consent') is not True:
             return jsonify(error='보고서 AI 해설의 외부 전달 안내를 확인하고 동의해 주세요.'),403
-        from .feature_consents import state
-        if not state(account,'report_ai')['granted']:
-            return jsonify(error='가족 관리에서 보고서 AI 이용 동의를 설정하거나 갱신해 주세요.',code='report_consent_required'),403
     mid = entity_id(data['member_id'])  # one member per bounded request
+    if request.method == 'POST' and not repo.member_feature_consent(mid, 'report_ai'):
+        return jsonify(error='이 구성원의 상세 보기에서 보고서 AI 해설 동의를 설정하거나 갱신해 주세요.',code='report_consent_required'),403
     policy = data.get('estimate_policy', 'reference')
     if policy not in ('reference', 'exclude'):
         raise ValueError('추정값 포함 방식을 명시해 주세요.')

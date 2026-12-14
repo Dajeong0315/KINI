@@ -41,6 +41,7 @@
 .card > .readout, .card > .scenario-controls { width: 100%; }
 .card h2, .card h3 { margin-bottom: 1px; }
 [data-feature-consent] > .data-note { margin-top: 8px; }
+.account-dialogue-consent { display: grid; gap: 8px; }
 .home-summary .card > button:last-child { margin-top: auto; }
 .purchase-suggestions > :is(button, .recommendation-pager) { align-self: stretch; }
 .home-recommendation-link {
@@ -167,18 +168,31 @@
   border-radius: var(--radius);
   background: var(--soft);
 }
-:is(.recipe-detail, :where(#recipe-steps-dialog)) .cooking-instructions {
+.recipe-detail-actions, .recipe-preparation-form, .recipe-steps-content {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.recipe-detail-actions { padding-block-start: 16px; border-top: 1px solid var(--line); }
+.recipe-preparation-form > .options {
+  padding: 14px;
+  border-color: var(--line);
+  background: var(--soft);
+}
+.recipe-steps > summary { width: fit-content; }
+:is(.recipe-detail, .recipe-steps) .cooking-instructions {
   display: grid;
   gap: 8px;
   padding: 0;
   list-style-position: inside;
 }
-:is(.recipe-detail, :where(#recipe-steps-dialog)) .cooking-instructions li {
+:is(.recipe-detail, .recipe-steps) .cooking-instructions li {
   padding: 13px 15px;
   border-radius: var(--radius);
   background: var(--soft);
 }
-:is(.recipe-detail, :where(#recipe-steps-dialog)) .cooking-instructions li::marker {
+:is(.recipe-detail, .recipe-steps) .cooking-instructions li::marker {
   color: var(--accent-text);
   font-weight: 700;
 }
@@ -517,7 +531,7 @@
 @container recommendation-results (min-width: 33rem) {
   .recommendation-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@container recommendation-results (min-width: 50rem) {
+@container recommendation-results (min-width: 40rem) {
   .recommendation-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .recommendation-card-grid .recipe-option { padding: clamp(14px, 2cqi, 22px); gap: 12px; }
@@ -974,6 +988,7 @@
   border-bottom: 1px solid var(--line);
   background: var(--paper);
 }
+.dialog-heading > .dialog-back + h2 { margin-inline-end: auto; }
 .dialog-body { display: grid; gap: 14px; padding: 20px 24px 24px; }
 #dialog-error { margin: 0 24px 24px; }
 #dialog-body > form { display: grid; gap: 13px; }

@@ -188,18 +188,6 @@
       if (!allowed) state.recommendationConversation=null;
       return value;
     }
-    async function setFeatureConsent(scope,granted) {
-      if(!['voice_reminders','report_ai'].includes(scope) || typeof granted!=='boolean')
-        throw new APIError('이용 동의 항목을 확인해 주세요.');
-      const household = state.household, epoch = sessionEpoch;
-      const value=await request(`/api/account/feature-consents/${scope}`,{granted},true,'PUT');
-      if (epoch !== sessionEpoch || household !== state.household)
-        throw new APIError('가구가 변경되었습니다.', 409);
-      if(typeof value.consent?.granted!=='boolean')throw new APIError('동의 상태를 확인해 주세요.');
-      household.feature_consents ||= {};
-      household.feature_consents[scope]=value.consent;
-      return value;
-    }
     function clearSession() {
       state.externalDialogueConsent=false;
       clearPreCooking();
@@ -354,7 +342,7 @@
       const household = state.household;
       const member = await request(`/api/households/${household.id}/members/${memberId}`, profile, true, "PATCH");
       household.members = household.members.map(current => current.id === member.id ? member : current);
-      invalidate();
+      if (Object.keys(profile).some(key => key !== "feature_consents")) invalidate();
       return member;
     }
     async function inventory() {
@@ -1645,7 +1633,6 @@
       recommendByVoice,
       refineRecommendation,
       setDialogueConsent,
-      setFeatureConsent,
       startRecommendationConversation,
       recoverRecommendationConversation,
       retryRecommendationConversation,

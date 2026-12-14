@@ -3,7 +3,7 @@
   window.createReminderVoice = ({api, eligible, onAction, onStatus}) => {
     let context, stream, source, recorder, timer, controller, stopped=false, current=null, finishPlayback;
     const seen = new Set();
-    const live = () => !stopped && eligible();
+    const live = () => !stopped && eligible(current?.member_id);
     const identity = r => `${r.member_id}/${r.meal_date}/${r.meal_slot}/${r.attempt}`;
     function release() {
       clearInterval(timer); timer=null;
@@ -29,7 +29,7 @@
       onStatus('음성 식사 알림이 켜졌어요. 안내 후 10초 동안 응답을 기다려요.');
     }
     async function announce(reminder) {
-      if (!live() || current || seen.has(identity(reminder))) return;
+      if (stopped || !eligible(reminder.member_id) || current || seen.has(identity(reminder))) return;
       seen.add(identity(reminder)); controller=new AbortController();
       current={...reminder};
       try {

@@ -1,5 +1,6 @@
 """Bounded read/login processes. Never cache credentials or private responses."""
 import atexit
+import json
 import logging
 import multiprocessing as mp
 import os
@@ -20,6 +21,7 @@ PATHS = frozenset({
     '/api/recommendation-conversations',
     '/api/purchase-suggestions', '/api/nutrition', '/api/fridges/latest-photos',
 })
+SPEECH_AUTH_PATHS = frozenset({'/api/recommendations/transcribe', '/api/recommendations/speech'})
 
 
 def accepts(data, *, allow_login=False):
@@ -27,6 +29,20 @@ def accepts(data, *, allow_login=False):
         return False
     if allow_login and data[0] == 'POST' and data[1] in {'/api/auth/login', '/api/auth/account-login'}:
         return data[2] == '' and isinstance(data[3], bytes) and len(data[3]) <= 16384
+    if data[0] == 'speech_authorize':
+        # Only the dispatcher can send this internal operation. Public POST
+        # speech requests must pass authorization and then run real inference.
+        return data[1] in SPEECH_AUTH_PATHS and isinstance(data[3], bytes) and len(data[3]) <= 16384
+    if data[0] == 'POST' and re.fullmatch(r'/api/recommendations/(?:RC[0-9]{6}|[a-fA-F0-9-]{36})/preparation', data[1]):
+        if data[2] != '' or not isinstance(data[3], bytes) or not 0 < len(data[3]) <= 16384:
+            return False
+        try:
+            body = json.loads(data[3])
+        except (ValueError, RecursionError):
+            return False
+        return (isinstance(body, dict) and body.keys() <= {'action', 'target', 'recipe_id'}
+                and body.get('action') == 'inspect' and body.get('target', 'source') == 'source'
+                and isinstance(body.get('recipe_id'), str) and 0 < len(body['recipe_id']) <= 160)
     return (data[0] == 'GET' and (data[1] in PATHS or re.fullmatch(
                 rf'/api/(?:households/{ENTITY_ID_PATTERN}(?:/members)?|'
                 r'data/catalog/recipes/[A-Za-z0-9_:.-]{1,160}|'
@@ -44,7 +60,9 @@ def serve(pipe):
         # connection policy stays unchanged.
         os.environ['KINI_DB_REUSE'] = '1'
         from app.b_runtime import internal_app, settings
-        app = internal_app(settings()[0])
+        mode = settings()[0]
+        app = internal_app(mode)
+        speech_app = None
         while True:
             data = pipe.recv()
             response = result = client = None
@@ -59,9 +77,15 @@ def serve(pipe):
                 if not accepts(data, allow_login=True):
                     raise ValueError('unsupported_read')
                 method, path, query, body, authorization, cookie, secure, content_type = data
+                request_app = app
+                if method == 'speech_authorize':
+                    if speech_app is None:
+                        speech_app = internal_app(mode, authorize_speech=True)
+                    request_app = speech_app
+                    method = 'POST'
                 # A new client/context on each read rechecks token version, RLS
                 # and consent. No cookies survive between requests/accounts.
-                with app.test_client(use_cookies=False) as client:
+                with request_app.test_client(use_cookies=False) as client:
                     response = client.open(path + ('?' + query if query else ''),
                         method=method, data=body, content_type=content_type,
                         base_url='https://localhost' if secure else 'http://localhost',

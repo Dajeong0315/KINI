@@ -100,6 +100,10 @@
   gap: 10px;
 }
 
+@container recommendation-results (min-width: 34rem) {
+  :root[data-device="mobile"] .recommendation-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
 :root[data-device="mobile"] .recommendation-card-grid .recipe-option { padding: 11px; gap: 8px; }
 :root[data-device="mobile"] .recommendation-card-grid .public-recipe-photo {
   order: -1;
@@ -173,6 +177,17 @@
   margin-inline: calc(-1 * var(--app-gutter));
   border-radius: 0;
 }
+
+:root[data-device="mobile"] .scenario-dialog:has(.recipe-preparation-page) .dialog-heading {
+  justify-content: space-between;
+}
+
+:root[data-device="mobile"] .scenario-dialog:has(.recipe-preparation-page) #dialog-close {
+  order: 0;
+  font-size: 1.6rem;
+}
+
+:root[data-device="mobile"] .scenario-dialog:has(.recipe-preparation-page) #dialog-close::before { content: none; }
 
 :root[data-device="mobile"] .recipe-detail > h3 + .data-note,
 :root[data-device="mobile"] .recipe-detail .cooking-instructions li {

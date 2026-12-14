@@ -293,8 +293,9 @@ def endpoint(repo, request_id, recipe_id, *, action='inspect', target='source', 
              preparation_token=None, confirmation=None, line_index=None, ingredient_id=None, cache=None):
     from .pre_cooking_substitutions import context, get, put, selected_item
     source_token = preparation_token if target == 'alternative' else None
-    ctx = context(repo, request_id, recipe_id, allow_pending=True, preparation_token=source_token, cache=cache)
-    recipe = propose(ctx['raw_recipe'], ctx['ingredients'], ctx.get('mapping_index'))
+    ctx = context(repo, request_id, recipe_id, allow_pending=True, preparation_token=source_token, cache=cache,
+                  include_recipe_candidates=target == 'alternative')
+    recipe = ctx['recipe']
     if target == 'alternative':
         data = get(cache, 'selection', selection_token)
         item = selected_item(ctx, data, repo)

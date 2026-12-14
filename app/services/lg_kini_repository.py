@@ -96,7 +96,7 @@ def nutrients(payload, *, basis_amount=None, basis_unit=None):
     return result, basis, unit
 
 
-def profile(row):
+def profile(row, *, include_feature_consents=False):
     raw = dict(row)
     physical, preferences, targets = obj(raw.get('profile')), obj(raw.get('preferences')), obj(raw.get('nutrition_targets'))
     result = {'id':entity_id(raw['id']), 'household_id':entity_id(raw['account_id']),
@@ -115,6 +115,9 @@ def profile(row):
     result['health_status'] = raw.get('health_status', 'unknown')
     result['health_conditions'] = obj(raw.get('health_conditions'), list)
     result['diet_goal'] = raw.get('diet_goal')
+    if include_feature_consents:
+        from .feature_consents import states
+        result['feature_consents'] = states(physical)
     if raw.get('diet_goal') and not any(p.get('kind')=='nutrition_goal' for p in result['preferences']):
         result['preferences'].append({'kind':'nutrition_goal','value':raw['diet_goal']})
     for raw_key, fact in targets.items():
@@ -225,14 +228,22 @@ class Repository:
     def __init__(self, db, account_id):
         self.db, self.account_id = db, entity_id(account_id)
 
-    def members(self, ids=None):
+    def members(self, ids=None, *, include_feature_consents=False):
         rows = self.db.execute('SELECT * FROM kini_private.members WHERE account_id=? ORDER BY id', (self.account_id,))
-        people = [profile(row) for row in rows]
+        people = [profile(row, include_feature_consents=include_feature_consents) for row in rows]
         if ids is not None:
             wanted = {entity_id(i) for i in ids}
             people = [p for p in people if p['id'] in wanted]
             if len(people) != len(wanted): raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
         return people
+
+    def member_feature_consent(self, member_id, scope):
+        from .feature_consents import state
+        row = self.db.execute('SELECT profile FROM kini_private.members WHERE account_id=? AND id=?',
+                              (self.account_id, entity_id(member_id))).fetchone()
+        if not row:
+            raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
+        return state(row['profile'], scope)['granted']
 
     def meal_feedback(self, record_id, data=None):
         """Read or update one confirmed cooking record in the current transaction."""

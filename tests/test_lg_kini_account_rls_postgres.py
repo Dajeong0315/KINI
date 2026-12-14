@@ -106,7 +106,7 @@ def test_http_login_session_and_household_isolation_under_real_rls(isolated_acco
 
 
 @pytest.mark.parametrize('storage', ['legacy', 'compact_v2'])
-def test_household_signup_saves_meal_times_and_selected_consents(isolated_accounts, monkeypatch, storage):
+def test_household_signup_saves_meal_times_without_member_consents(isolated_accounts, monkeypatch, storage):
     from contextlib import closing
     from psycopg.errors import InsufficientPrivilege
     from werkzeug.security import check_password_hash
@@ -126,7 +126,7 @@ def test_household_signup_saves_meal_times_and_selected_consents(isolated_accoun
                   'dinner': {'enabled': True, 'time': '19:30'}}
     path = '/api/auth/register'
     assert lg_kini_api.permitted_route('POST', path)
-    assert client.post(path, json={**registration, 'feature_consents': {'report_ai': 'true'}}).status_code == 400
+    assert client.post(path, json={**registration, 'feature_consents': {'report_ai': True}}).status_code == 400
     assert client.post(path, json={**registration, 'feature_consents': {'unknown': True}}).status_code == 400
     assert client.post(path, json={**registration, 'password': 'short'}).status_code == 400
     assert client.post(path, json={**registration, 'meal_times': {'breakfast': meal_times['breakfast']}}).status_code == 400
@@ -138,19 +138,15 @@ def test_household_signup_saves_meal_times_and_selected_consents(isolated_accoun
         with pytest.raises(InsufficientPrivilege):
             db.execute("INSERT INTO kini_private.accounts(login_name,password_hash,household_name) VALUES ('direct','synthetic-password-hash','direct')")
 
-    declined = client.post(path, json={**registration, 'login_name': f'{login}-no-consent',
-                                      'feature_consents': {'report_ai': False, 'voice_reminders': False}})
-    assert declined.status_code == 201, declined.json
-    assert not any(choice['granted'] for choice in declined.json['household']['feature_consents'].values())
-    assert declined.json['household']['meal_times'] == {}
-    created = client.post(path, json={**registration, 'meal_times': meal_times,
-                                     'feature_consents': {'report_ai': True, 'voice_reminders': False}})
+    unscheduled = client.post(path, json={**registration, 'login_name': f'{login}-no-schedule'})
+    assert unscheduled.status_code == 201, unscheduled.json
+    assert unscheduled.json['household']['meal_times'] == {}
+    created = client.post(path, json={**registration, 'meal_times': meal_times})
     assert created.status_code == 201, created.json
     assert created.headers['Cache-Control'] == 'no-store'
     assert created.json['household']['name'] == '시연 가구'
     assert created.json['household']['members'] == []
-    assert created.json['household']['feature_consents']['report_ai']['granted']
-    assert not created.json['household']['feature_consents']['voice_reminders']['granted']
+    assert 'feature_consents' not in created.json['household']
     assert created.json['household']['meal_times'] == meal_times
     assert client.post(path, json={**registration, 'login_name': login}).status_code == 409
     headers = {'Authorization': 'Bearer ' + created.json['access_token']}
@@ -169,11 +165,7 @@ def test_household_signup_saves_meal_times_and_selected_consents(isolated_accoun
             ]
         else:
             assert stored['settings']['household_setup'] == {'name': '시연 가구', 'meal_times': meal_times}
-        consents = stored['settings']['feature_consents']
-        assert set(consents) == {'report_ai'}
-        assert consents['report_ai']['version'] == 'report-ai-v1'
-        assert consents['report_ai']['decision'] == 'granted'
-        assert consents['report_ai']['expires_at'] > consents['report_ai']['granted_at']
+        assert not stored['settings'].get('feature_consents')
 
 
 @pytest.fixture(scope='module')
@@ -187,7 +179,7 @@ def inventory_accounts(isolated_accounts):
     return isolated_accounts
 
 
-def test_dialogue_and_report_consent_saves_do_not_overwrite_each_other(inventory_accounts, monkeypatch):
+def test_concurrent_member_consent_changes_preserve_both_scopes(inventory_accounts, monkeypatch):
     from threading import Barrier
     from flask import request
     from app.services import lg_kini_api
@@ -201,26 +193,30 @@ def test_dialogue_and_report_consent_saves_do_not_overwrite_each_other(inventory
                           'household_name': '합성 가구', 'password': 'isolated-consent-password'})
     assert created.status_code == 201
     headers = {'Authorization': 'Bearer ' + created.json['access_token']}
+    household_id = created.json['household_id']
+    path = f'/api/households/{household_id}/members'
+    person = client.post(path, headers=headers, json={'name': '합성 사용자', 'age': 38})
+    assert person.status_code == 201, person.json
+    path += '/' + person.json['id']
     barrier = Barrier(2, timeout=5)
     identity = lg_kini_api.identity
 
     def read_identity(db, token=None):
         account = identity(db, token)
-        if request.method == 'PUT':
+        if request.method == 'PATCH':
             barrier.wait()
         return account
 
     monkeypatch.setattr(lg_kini_api, 'identity', read_identity)
     with ThreadPoolExecutor(max_workers=2) as threads:
-        dialogue = threads.submit(app.test_client().put, '/api/account/dialogue-consent',
-                                  headers=headers, json={'granted': True})
-        report = threads.submit(app.test_client().put, '/api/account/feature-consents/report_ai',
-                                headers=headers, json={'granted': True})
-        assert dialogue.result().status_code == report.result().status_code == 200
+        voice = threads.submit(app.test_client().patch, path,
+                               headers=headers, json={'feature_consents': {'voice_reminders': True}})
+        report = threads.submit(app.test_client().patch, path,
+                                headers=headers, json={'feature_consents': {'report_ai': True}})
+        assert voice.result().status_code == report.result().status_code == 200
 
     household = client.get(f"/api/households/{created.json['household_id']}", headers=headers).json
-    assert household['external_dialogue_consent'] is True
-    assert household['feature_consents']['report_ai']['granted'] is True
+    assert all(choice['granted'] for choice in household['members'][0]['feature_consents'].values())
 
 
 def test_native_unit_outflow_and_quantity_retries_preserve_actual_balance(inventory_accounts, monkeypatch):
