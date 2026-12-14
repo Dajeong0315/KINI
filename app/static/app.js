@@ -4655,40 +4655,92 @@
     voice_reminders: ['음성 식사 알림', '식사 기록 안내와 응답을 위해 마이크 음성을 서버의 로컬 음성 인식으로 처리해요. OpenAI로 원음·전사를 보내거나 저장하지 않아요. 안내 뒤 10초 동안만 발화 시작을 기다리고, 조리·다른 대화 중에는 안내하지 않아요.'],
     report_ai: ['보고서 AI 해설', '영양 집계·메뉴·알레르기 및 기피 음식 정보를 OpenAI에 보내 보고서 해설을 만들어요. 이름·ID·질환명·원본 음성은 전송 항목에서 제외해요.'],
   };
+  const featureConsentRenewalNotice = '최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.';
 
-  function appendFeatureConsentChoices(root, scopes, { inDialog = false } = {}) {
+  const featureConsentChanges = new WeakMap();
+  const featureConsentRefreshers = new WeakMap();
+
+  function refreshFeatureConsentChoices(root, scope) {
+    for (const row of root.querySelectorAll('[data-feature-consent]')) {
+      if (!scope || row.dataset.featureConsent === scope) featureConsentRefreshers.get(row)();
+    }
+  }
+
+  function appendFeatureConsentChoices(root, scopes) {
     for (const scope of scopes) {
       const [label, notice] = featureConsentNotices[scope];
-      const value = s.household.feature_consents?.[scope];
+      const session = s.session;
+      const row = node('div');
+      row.dataset.featureConsent = scope;
       const choice = checkbox(`${label} 이용에 동의합니다`);
-      const consented = featureConsent(scope);
-      choice.input.checked = consented;
-      choice.input.disabled = busy || active() || s.session.role === 'viewer';
-      choice.input.onchange = () => run(async () => {
-        const granted = choice.input.checked;
-        familyMessage = '';
+      const status = note('');
+      status.setAttribute('role', 'status');
+      const alert = node('p', '', 'inline-warning');
+      alert.setAttribute('role', 'alert');
+      const renewal = note('');
+      const sync = () => {
+        const change = featureConsentChanges.get(session)?.get(scope);
+        const consented = featureConsent(scope);
+        const value = s.household?.feature_consents?.[scope];
+        choice.input.checked = change?.pending ? change.granted : consented;
+        choice.input.disabled = change?.pending || busy || active() || s.session !== session || session.role === 'viewer';
+        status.hidden = !change?.pending && !change?.message;
+        status.textContent = change?.pending ? '저장 중…' : change?.message ?? '';
+        alert.hidden = !change?.error;
+        alert.textContent = change?.error ?? '';
+        renewal.hidden = !value?.renewal_required && !consented;
+        renewal.textContent = value?.renewal_required
+          ? '동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'
+          : consented ? `다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}` : '';
+      };
+      featureConsentRefreshers.set(row, sync);
+      choice.input.onchange = async () => {
+        if (s.session !== session || busy || active() || session.role === 'viewer') return sync();
+        let changes = featureConsentChanges.get(session);
+        if (!changes) featureConsentChanges.set(session, changes = new Map());
+        if (changes.get(scope)?.pending) return sync();
+        const inDialog = Boolean(row.closest('dialog'));
+        const change = { pending: true, granted: choice.input.checked };
+        changes.set(scope, change);
+        refreshFeatureConsentChoices(document, scope);
         try {
-          await api.setFeatureConsent(scope, granted);
+          await api.setFeatureConsent(scope, change.granted);
+          if (s.session !== session) return;
+          if (scope === 'voice_reminders' && !change.granted) {
+            const voice = reminderVoice;
+            reminderVoice = null;
+            reminderVoiceOwner = null;
+            updateReminderVoiceStatus('');
+            if (voice) void voice.stop().catch(() => {});
+          }
+          change.message = change.granted ? '이용 동의를 저장했어요.' : '이용 동의를 철회했어요.';
+          if (current === 'profile' && !inDialog) familyMessage = `${label} ${change.message}`;
+        } catch (error) {
+          if (!s.session && error.status === 401) {
+            closeDialog();
+            errorMessage = error.message;
+            errorStatus = 401;
+            render();
+            return;
+          }
+          if (s.session === session) change.error = error.message || '동의를 저장하지 못했어요. 다시 시도해 주세요.';
         } finally {
-          choice.input.checked = featureConsent(scope);
+          change.pending = false;
+          if (s.session === session) {
+            if (!busy && current === 'profile' && change.message) render();
+            else refreshFeatureConsentChoices(document, scope);
+          }
         }
-        if (scope === 'voice_reminders' && !granted) {
-          await reminderVoice?.stop();
-          reminderVoice = null;
-          reminderVoiceOwner = null;
-        }
-        familyMessage = granted ? '이용 동의를 1년간 저장했습니다. 매번 다시 묻지 않습니다.' : '이용 동의를 철회했습니다.';
-        if (inDialog) closeDialog();
-      });
-      root.append(choice.wrap, note(notice), note('최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.'));
-      if (value?.renewal_required) root.append(note('동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'));
-      else if (consented) root.append(note(`다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}`));
+      };
+      row.append(choice.wrap, status, alert, note(notice), note(featureConsentRenewalNotice), renewal);
+      sync();
+      root.append(row);
     }
   }
 
   function openFeatureConsentSettings() {
     const content = document.createDocumentFragment();
-    appendFeatureConsentChoices(content, Object.keys(featureConsentNotices), { inDialog: true });
+    appendFeatureConsentChoices(content, Object.keys(featureConsentNotices));
     openDialog('선택 기능 동의 관리', content);
   }
 
@@ -4832,6 +4884,7 @@
     });
     $("#dataset-badge").hidden = !(s.session && s.data?.datasetMode === "demo");
     const dialogError = $("#dialog-error");
+    refreshFeatureConsentChoices($("#dialog-body"));
     const errorInDialog = Boolean(errorMessage && $("#scenario-dialog").open);
     dialogError.hidden = !errorInDialog;
     if (errorInDialog) {
