@@ -8,6 +8,7 @@ from modules.meal_record.meal_reminders import KST, MealKey
 from .lg_kini_reminders import ReminderStore, active
 from .lg_kini_repository import uid, obj
 from .lg_kini_ids import entity_id
+from .private_nonces import server_nonce, runtime_key
 
 
 def key_from(data, account):
@@ -44,7 +45,7 @@ def claim(repo, config, data, *, now=None):
           AND event_name='meal_record_reminder' AND dedupe_key=?
           AND (details->>'revision')::int=?
           AND COALESCE((details->'voice_delivery'->>'attempt')::int,0)<>?""",
-        (json.dumps(delivery), repo.account_id, key.member_id, key.dedupe_key, state.revision, state.attempt))
+        (json.dumps({**delivery, 'claim_id': server_nonce(token)}), repo.account_id, key.member_id, key.dedupe_key, state.revision, state.attempt))
     if result.rowcount != 1:
         return None
     return delivery
@@ -57,11 +58,11 @@ def verify(repo, config, data, *, now=None):
         AND category='reminder' AND event_name='meal_record_reminder' AND dedupe_key=?""",
         (repo.account_id, key.dedupe_key)).fetchone()
     value = obj(row['details']).get('voice_delivery', {}) if row else {}
-    if (value.get('claim_id') != uid(data['claim_id']) or value.get('attempt') != data['attempt']
+    if (runtime_key(value.get('claim_id')) != uid(data['claim_id']) or value.get('attempt') != data['attempt']
             or value.get('status') not in ('claimed','played')
             or now >= datetime.fromisoformat(value['expires_at'])):
         raise ValueError('음성 안내 시간이 끝났어요. 화면에서 확인해 주세요.')
-    return key, value
+    return key, {**value, 'claim_id': runtime_key(value['claim_id'])}
 
 
 def delivery_result(repo, data):
@@ -78,7 +79,7 @@ def delivery_result(repo, data):
           AND (details->'voice_delivery'->>'attempt')::int=?
           AND (details->'voice_delivery'->>'status'='claimed'
                OR (?<>'played' AND details->'voice_delivery'->>'status'='played'))""",
-        (status, repo.account_id, key.member_id, key.dedupe_key, uid(data['claim_id']), data['attempt'],status))
+        (status, repo.account_id, key.member_id, key.dedupe_key, server_nonce(uid(data['claim_id'])), data['attempt'],status))
     return result.rowcount == 1
 
 
