@@ -1,6 +1,7 @@
 from uuid import UUID, uuid4
 
 import pytest
+from test_lg_kini_contract import http, db
 
 from app.services.private_nonces import nonce_storage, nonce_uuid
 from app.services.private_ids import cooking_id, new_resource_id, private_id
@@ -80,3 +81,44 @@ def test_completed_original_payload_retry_uses_original_CS_nonce(monkeypatch):
     # Altering the original request stays a rejection, never an automatic approval.
     with pytest.raises(ValueError):
         cooking.complete(repo, 'CS000001', {**body, 'items': [{'member_id': 'M000001', 'servings': 2}]})
+
+
+@pytest.mark.parametrize('boundary', ['canonical_cooking_reference', 'session'])
+@pytest.mark.parametrize('mode', ['legacy_uuid', 'short_v1'])
+def test_cooking_runtime_rejects_predeploy_cs_before_uuid_query(monkeypatch, boundary, mode):
+    from app.services import lg_kini_cooking as cooking
+    monkeypatch.setenv('KINI_PRIVATE_CANONICAL_IDS', mode)
+    calls = []
+    class DB:
+        def execute(self, query, args):
+            calls.append((query, args))
+            return type('Cursor', (), {'fetchone': lambda self: None})()
+    repo = type('Repo', (), {'db': DB(), 'account_id': 'H000001'})()
+    lookup = getattr(cooking, boundary)
+    if mode == 'legacy_uuid':
+        with pytest.raises(ValueError): lookup(repo, 'CS000001')
+        assert calls == []
+    elif boundary == 'canonical_cooking_reference':
+        assert lookup(repo, 'CS000001') == 'CS000001'
+        assert calls == []
+    else:
+        with pytest.raises(PermissionError): lookup(repo, 'CS000001')
+        assert calls[-1][1] == ('H000001', 'CS000001')
+    calls.clear()
+    for invalid in ('CM000001', 'RC000001', 'CS1'):
+        with pytest.raises(ValueError): lookup(repo, invalid)
+    assert calls == []
+    original = str(uuid4())
+    if boundary == 'canonical_cooking_reference' and mode == 'legacy_uuid':
+        assert lookup(repo, original) == original
+    else:
+        with pytest.raises(PermissionError): lookup(repo, original)
+        assert calls[-1][1] == ('H000001', nonce_storage(original) if mode == 'short_v1' else original)
+
+
+def test_http_predeploy_cs_and_foreign_namespace_are_400(http, monkeypatch):
+    monkeypatch.setenv('KINI_PRIVATE_CANONICAL_IDS', 'legacy_uuid')
+    client, headers = http
+    for identifier in ('CS000001', 'CM000001', 'RC000001'):
+        response = client.get('/api/cooking-sessions/' + identifier, headers=headers)
+        assert response.status_code == 400, response.json

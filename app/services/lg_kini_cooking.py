@@ -49,6 +49,8 @@ def cooking_nonce(draft):
 
 def canonical_cooking_reference(repo, identifier):
     value=cooking_id(identifier)
+    if value.startswith('CS') and not canonical_private_storage():
+        raise ValueError('현재 조리 식별자 형식을 확인해 주세요.')
     if canonical_private_storage() and not value.startswith('CS'):
         row=repo.db.execute('SELECT id FROM kini_private.cooking_sessions WHERE account_id=? AND request_key=?',
             (repo.account_id,nonce_storage(value))).fetchone()
@@ -59,6 +61,8 @@ def canonical_cooking_reference(repo, identifier):
 
 def session(repo,identifier):
     identifier=cooking_id(identifier)
+    if identifier.startswith('CS') and not canonical_private_storage():
+        raise ValueError('현재 조리 식별자 형식을 확인해 주세요.')
     if canonical_private_storage() and not identifier.startswith('CS'):
         row=repo.db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND request_key=?',
             (repo.account_id,nonce_storage(identifier))).fetchone()
