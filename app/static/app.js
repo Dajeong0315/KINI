@@ -1802,7 +1802,7 @@
     const focusLabels = {higher_protein:"단백질 늘리기",higher_fiber:"식이섬유 늘리기",lower_sodium:"나트륨 줄이기",lower_carbohydrate:"탄수화물 줄이기"};
     const phrases = {
       cook_time_limit_minutes: draft.cook_time_limit_minutes == null ? "조리 시간 제한 없이" : `조리 시간을 ${draft.cook_time_limit_minutes}분으로`,
-      cuisine: draft.cuisine ? `${{western:'양식',chinese:'중식',japanese:'일식'}[draft.cuisine]} 위주로` : '음식 유형 제한 없이',
+      cuisine: draft.cuisine ? `${{korean:'한식',western:'양식',chinese:'중식',japanese:'일식',other:'기타'}[draft.cuisine]} 위주로` : '음식 유형 제한 없이',
       desired_menu: draft.desired_menu ? `${draft.desired_menu} 메뉴로` : '메뉴 지정 없이',
       purchase_allowed: draft.purchase_allowed ? "부족한 재료는 살 수 있게" : "집에 있는 재료만 쓰도록",
       required_ingredients: draft.required_ingredients?.length ? `${draft.required_ingredients.join(", ")} 필수 포함으로` : "필수 재료 지정 없이",

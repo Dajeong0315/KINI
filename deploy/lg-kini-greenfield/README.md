@@ -17,6 +17,9 @@
 | 1 | [20261203060210_kini_greenfield.sql](20261203060210_kini_greenfield.sql) | 업무 스키마·카탈로그·가족과 재고·출처 관리, RLS와 역할 권한 |
 | 2 | [20261203063927_kini_nutrition_fiber_jsonb.sql](20261203063927_kini_nutrition_fiber_jsonb.sql) | 식이섬유를 영양 JSON으로 이관하고 조건이 맞는 기존 음식 영양을 보완 |
 | 3 | [20261203080228_kini_recipe_time_details.sql](20261203080228_kini_recipe_time_details.sql) | 총 시간 생성열·근거 3컬럼 추가 및 레시피 1,152건 예상시간 보완 |
+| 5 | [20261215090000_kini_recipe_cuisine.sql](20261215090000_kini_recipe_cuisine.sql) | `public.recipes.cuisine` 독립 분류 컬럼·검증 제약·조회 인덱스와 보수적 기존값 보완 |
+
+5번 SQL은 `kini_app` 런타임 역할로 실행하지 않는다. `public.recipes` 소유자 또는 승인된 DB 마이그레이션 역할로 적용한 뒤 `information_schema`, 제약, 인덱스와 분류별 건수를 읽기 전용으로 확인한다. 앱 역할에 DDL 권한을 부여하거나 승격하지 않는다.
 
 최초 세 버전과 아래 4번 버전 모두 실제 `LG_KINI`의 Supabase 마이그레이션 이력에 등록돼 있다. 적용된 DB의 이력을 다시 확인하고 필요한 후속 변경만 새 버전으로 작성한다.
 

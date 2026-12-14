@@ -136,6 +136,14 @@ def recipe(row, version, source='mfds_recipe'):
     row = dict(row)
     nutrition, basis, unit = nutrients(row.get('nutrition'))
     cooking, lines = obj(row.get('cooking')), obj(row.get('ingredients'), list)
+    if '_search_ingredients' in row:
+        # A fixed public projection, not estimated quantities or new mappings.
+        keys=('항목유형','이름','원문','식자재ID','중량_g','수량','단위','연결상태','계량상태')
+        lines=[]
+        for values in obj(row['_search_ingredients'],list):
+            line=dict(zip(keys,values[1:],strict=True))
+            if not values[0]: line.pop('항목유형')
+            lines.append(line)
     steps = obj(row.get('cooking_steps'), list) or obj(cooking.get('조리단계'), list)
     steps = [s if isinstance(s,str) else s.get('설명','') for s in steps if isinstance(s,(str,dict))]
     explicit, estimate = row.get('cook_time_minutes'), row.get('estimated_cook_time_minutes')
@@ -157,7 +165,9 @@ def recipe(row, version, source='mfds_recipe'):
         if source == '10000recipe':
             ingredients[-1]['quantity_status'] = line.get('계량상태')
         role_ingredients.append({**ingredients[-1],'source_role':source_role,'quantity_status':line.get('계량상태')})
-    return {**display_fields(row),'id':row['id'], 'external_id':row.get('external_id'), 'name':row['name'],
+    return {**({'_instructions_available': row['_instructions_available']} if '_instructions_available' in row else {}),
+        **display_fields(row),'id':row['id'], 'external_id':row.get('external_id'), 'name':row['name'],
+        'cuisine':row.get('cuisine'),
         'release_id':str(row['release_id']) if row.get('release_id') else None,
         'version':version, 'category':row.get('category'), 'servings':number(row.get('servings')),
         **({'catalog_source':source} if source != 'mfds_recipe' else {}),
@@ -183,16 +193,42 @@ def recipe_ingredient_ids(recipes):
             if line['ingredient_id']}
 
 
-def recipe_fields(summary, postgres):
+def recipe_fields(summary, postgres, search=False, cuisine=True):
+    if search and postgres:
+        # Evaluate the complete release without transferring recipe instructions,
+        # source excerpts or large provenance JSON for every row. Ingredients
+        # retain their original roles, weights and mapping status for all gates.
+        fields = '''id,external_id,name,release_id,category,{cuisine}servings,nutrition,ingredients_text,
+            (SELECT jsonb_agg(jsonb_build_array(jsonb_exists(line,'항목유형'),
+                line->'항목유형',line->'이름',line->'원문',line->'식자재ID',line->'중량_g',
+                line->'수량',line->'단위',line->'연결상태',line->'계량상태') ORDER BY pos)
+             FROM jsonb_array_elements(COALESCE(ingredients,'[]'::jsonb))
+                WITH ORDINALITY AS item(line,pos) WHERE jsonb_typeof(line)='object') AS _search_ingredients,
+            estimated_cook_time_minutes,image_url,
+            EXISTS (SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_array_length(COALESCE(NULLIF(cooking_steps,'null'::jsonb),'[]'::jsonb)) > 0
+                     THEN cooking_steps ELSE COALESCE(NULLIF(cooking->'조리단계','null'::jsonb),'[]'::jsonb) END
+                ) AS step WHERE COALESCE(CASE WHEN jsonb_typeof(step)='string' THEN step #>> '{}'
+                    WHEN jsonb_typeof(step)='object' THEN step->>'설명' END,'') <> '') AS _instructions_available,
+            jsonb_build_object('인분추정',jsonb_build_object('status',cooking#>'{인분추정,status}'),
+                '중량추정',jsonb_build_object('status',cooking#>'{중량추정,status}',
+                    'per_serving_g',cooking#>'{중량추정,per_serving_g}',
+                    'confidence',cooking#>'{중량추정,confidence}','basis',cooking#>'{중량추정,basis}'),
+                '인분검토필요',cooking->'인분검토필요',
+                '영양추정',jsonb_build_object('status',cooking#>'{영양추정,status}'),
+                '조리시간_분',cooking->'조리시간_분',
+                '이미지',cooking->'이미지') AS cooking'''
+        return fields.replace('{cuisine}', 'cuisine,' if cuisine else '')
     if not (summary and postgres):
         return 'recipes.*'
-    return '''id,external_id,name,release_id,category,servings,
+    fields = '''id,external_id,name,release_id,category,{cuisine}servings,
         (to_jsonb(recipes)->>'cook_time_minutes')::integer AS cook_time_minutes,
         estimated_cook_time_minutes,image_url,
         jsonb_build_object('인분추정',cooking->'인분추정',
             '중량추정',cooking->'중량추정','인분검토필요',cooking->'인분검토필요',
             '영양추정',cooking->'영양추정','조리시간_분',cooking->'조리시간_분',
             '이미지',cooking->'이미지') AS cooking'''
+    return fields.replace('{cuisine}', 'cuisine,' if cuisine else '')
 
 
 def meal_snapshot(item_id,name,quantity,quantity_type,facts,*,recipe_ref=None,basis):
@@ -228,6 +264,18 @@ def meal_nutrition(items):
 class Repository:
     def __init__(self, db, account_id):
         self.db, self.account_id = db, entity_id(account_id)
+        self._recipe_cuisine_available = None
+
+    def _has_recipe_cuisine(self):
+        """Allow the app to start before the owner-run column migration lands."""
+        if self._recipe_cuisine_available is None:
+            if not getattr(self.db, 'is_postgres', False):
+                self._recipe_cuisine_available = True
+            else:
+                row = self.db.execute("""SELECT 1 FROM information_schema.columns
+                    WHERE table_schema='public' AND table_name='recipes' AND column_name='cuisine'""").fetchone()
+                self._recipe_cuisine_available = bool(row)
+        return self._recipe_cuisine_available
 
     def members(self, ids=None, *, include_feature_consents=False):
         rows = self.db.execute('SELECT * FROM kini_private.members WHERE account_id=? ORDER BY id', (self.account_id,))
@@ -300,7 +348,8 @@ class Repository:
         return self._inventory_rows(stock), self._release_row(release.fetchone(), source)
 
     def recipes(self, *, ids=None, term='', max_minutes=None, limit=None, offset=0,
-                stock_ids=(), require_stock=False, release=None, summary=False, required_names=(), cuisine=None):
+                stock_ids=(), require_stock=False, release=None, summary=False, required_names=(), cuisine=None,
+                search=False):
         release = self.release() if release is None else release
         if not release or (ids is not None and not ids) or (require_stock and not stock_ids):
             return []
@@ -318,15 +367,32 @@ class Repository:
             conditions.append("ingredients::text LIKE ? ESCAPE '!'" if getattr(self.db,'is_postgres',False)
                               else "ingredients LIKE ? ESCAPE '!'")
             parameters.append(recipe_name_pattern(label))
+        has_cuisine = self._has_recipe_cuisine()
         if cuisine is not None:
-            terms=cuisine_terms(cuisine)
-            conditions.append('('+' OR '.join('name LIKE ?' for _ in terms)+')')
-            parameters.extend('%'+word+'%' for word in terms)
+            if not getattr(self.db, 'is_postgres', False):
+                terms=cuisine_terms(cuisine)
+                if cuisine != 'other':
+                    conditions.append('('+' OR '.join('name LIKE ?' for _ in terms)+')')
+                    parameters.extend('%'+word+'%' for word in terms)
+            elif not has_cuisine:
+                if cuisine != 'other':
+                    terms=cuisine_terms(cuisine)
+                    conditions.append('('+' OR '.join('name LIKE ?' for _ in terms)+')')
+                    parameters.extend('%'+word+'%' for word in terms)
+            elif cuisine == 'other':
+                conditions.append('cuisine=?')
+                parameters.append(cuisine)
+            else:
+                # The persisted classification is authoritative. The legacy
+                # name fallback keeps pre-column SQLite fixtures compatible.
+                terms=cuisine_terms(cuisine)
+                conditions.append('(cuisine=? OR (cuisine IS NULL AND ('+' OR '.join('name LIKE ?' for _ in terms)+')))')
+                parameters.extend((cuisine, *('%'+word+'%' for word in terms)))
         if max_minutes is not None:
             conditions.append('estimated_cook_time_minutes BETWEEN 1 AND ?')
             parameters.append(max_minutes)
         postgres = getattr(self.db, 'is_postgres', False)
-        fields = recipe_fields(summary, postgres)
+        fields = recipe_fields(summary, postgres, search, has_cuisine)
         filtered = 'FROM public.recipes WHERE ' + ' AND '.join(conditions)
         query = f'SELECT {fields} {filtered}'
         order = 'id'

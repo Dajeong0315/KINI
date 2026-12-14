@@ -13,6 +13,7 @@ from .public_catalog import _recipe_image_url
 from .recommendation_context import missing_required, storage_priority, candidate_memory, focus_score, featured_ingredient_evidence
 from .recipe_combinations import canonical
 from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS
+from .recipe_meal_roles import menu_role, meal_priority
 
 
 ALLERGY_STATUS_UNKNOWN_REASON = "함께 먹을 가족의 알레르기 정보를 먼저 확인해 주세요."
@@ -102,7 +103,8 @@ def recommendation_recipes(repo, req, stock_ids, only_recipe_id):
     if ids is not None:
         return repo.recipes(ids=ids if allowed is None else [value for value in ids if value in allowed],release=release)
     return repo.recipes(ids=allowed, term=req.get('desired_menu') or '', max_minutes=req.get('cook_time_limit_minutes'),
-                        limit=MANRE_CANDIDATE_LIMIT, stock_ids=stock_ids,
+                        limit=MANRE_CANDIDATE_LIMIT if allowed is not None else None,
+                        stock_ids=stock_ids if allowed is not None else (), search=allowed is None,
                         release=release,required_names=req.get('required_ingredients',()),cuisine=req.get('cuisine'))
 
 
@@ -232,14 +234,20 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         else:
             nutrition={k:(v/basis['amount'] if v is not None else None) for k,v in nutrition.items()}
         nutrition['fiber_g']=nutrition.get('fiber_g') if nutrition.get('fiber_g') is not None else fiber_from_ingredients(recipe,ingredients)
-        if not matches_cuisine(recipe['name'], req.get('cuisine')):
+        if req.get('cuisine') and recipe.get('cuisine') and recipe['cuisine'] != req['cuisine']:
+            reasons.append('요청한 음식 유형과 분류가 다름')
+        elif not matches_cuisine(recipe['name'], req.get('cuisine')):
             reasons.append('요청한 음식 유형 확인 필요')
         required=missing_required(req.get('required_ingredients',[]),names)
         if required: reasons.append('필수 재료 확인 불가: '+', '.join(required))
         featured=featured_ingredient_evidence(recipe['name'],recipe.get('role_ingredients',recipe['ingredients']),req.get('featured_ingredients',[]))
         if req.get('featured_ingredients') and not featured:
             reasons.append('주재료 근거 확인 불가: '+', '.join(req['featured_ingredients']))
-        if not recipe['steps'] or not names: reasons.append('재료 또는 조리 단계 확인 필요')
+        if not recipe.get('_instructions_available', bool(recipe['steps'])) or not names:
+            reasons.append('재료 또는 조리 단계 확인 필요')
+        priority=meal_priority(recipe['category'], req, recipe['name'])
+        if priority == 3:
+            reasons.append('일반 식사 대신 제공할 수 없는 간식·음료·양념 분류')
         core=('energy_kcal','protein_g','carbohydrate_g','fat_g','sodium_mg')
         if any(nutrition[k] is None for k in core): reasons.append('필수 영양값 확인 필요')
         if nutrition.get('energy_kcal') is not None and nutrition['energy_kcal']<=0: reasons.append('열량 확인 필요')
@@ -281,7 +289,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         facts.update(disliked_matches=dislikes,liked_matches=likes,inventory_matches=inventory['matched'],
             ingredient_preference_score=ingredient_preference_score(names,req.get('ingredient_preferences',[])),
             storage_age_days=inventory['storage_age_days'],history_known=bool(memory['recent_recipe_counts']),
-            menu_role={'밥':'main','일품':'main','반찬':'side','국&찌개':'soup'}.get(recipe['category'],'other'))
+            menu_role=menu_role(recipe['category'],recipe['name']))
         warnings=[]
         if recipe.get('nutrition_status')=='unconfirmed_reference_scenario':
             warnings.append('영양 수치는 미확정 식품·분량을 가정한 참고값입니다. 실제 변경안 확인 후 다시 계산합니다.')
@@ -295,6 +303,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         if conflicts: warnings.append('알레르기 충돌 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.')
         candidates.append({'recipe_id':recipe['id'],'catalog_recipe_id':recipe['id'],'catalog_release_id':recipe['release_id'],
             'can_start_cooking':not bool(conflicts), 'allergen_conflicts':conflicts,
+            '_meal_priority':priority,
             'candidate_key':'catalog:'+recipe['id'],'recipe_ref':reference(recipe),'name':recipe['name'],
             'image_url':_recipe_image_url(recipe.get('image_url'), source=recipe.get('catalog_source','mfds_recipe')),
             'cook_time_minutes':minutes,'cook_time_status':recipe['cook_time_status'],
@@ -312,7 +321,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     goal_focus={'protein_management':'higher_protein','fiber_intake':'higher_fiber',
         'sodium_management':'lower_sodium','carbohydrate_control':'lower_carbohydrate'}
     focus.extend(v for k,v in goal_focus.items() if k in goals and v not in focus)
-    candidates.sort(key=lambda c:(c['ranking_facts']['disliked_matches'],
+    candidates.sort(key=lambda c:(c['_meal_priority'],c['ranking_facts']['disliked_matches'],
         -c['ranking_facts']['ingredient_preference_score'],
         -focus_score(c['nutrition_per_serving'],focus) if focus else 0,
         -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['learned_preference_score'],
@@ -320,11 +329,27 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         -c['ranking_facts']['liked_matches'],c['candidate_key']))
     review=[c for c in candidates if c['can_start_cooking'] is False][:4]
     candidates=[c for c in candidates if c['can_start_cooking'] is not False]
+    if candidates:
+        # The external ranker must not reintroduce a lower meal-suitability tier.
+        best=candidates[0]['_meal_priority']
+        candidates=[c for c in candidates if c['_meal_priority']==best]
+    # Search projections contain no executable instructions. Hydrate only the
+    # visible candidate pool, retaining the same active release references.
+    visible=[*candidates[:max(4,result_limit or 0)],*review]
+    if visible and any('_instructions_available' in r for r in recipes):
+        details={r['id']:r for r in repo.recipes(ids=[c['recipe_id'] for c in visible])}
+        for candidate in visible:
+            detail=details.get(candidate['recipe_id'])
+            if not detail or reference(detail)!=candidate['recipe_ref'] or not detail['steps']:
+                raise RecipeCatalogUnavailable('추천 후보의 조리법과 활성 릴리스를 다시 확인해 주세요.')
+            candidate['steps']=detail['steps']
+    for candidate in [*candidates,*review]:
+        candidate.pop('_meal_priority',None)
     shortlist = candidates[:(result_limit or 4) if ranker else 4]
     result={'status':'recommendations_available' if candidates else 'no_safe_recommendation',
         'recommendations':shortlist,'excluded':excluded,'excluded_candidates':excluded,
         'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
-        'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.2-weekly-preferences',
+        'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.3-meal-goals',
         'allergy_review_candidates':review,
         'warnings':sorted({w for c in [*shortlist,*review] for w in c['warnings']}
             | ({'요청한 음식 유형과 나머지 조건을 만족하는 메뉴가 없어요. 조건을 완화할지 확인해 주세요.'}
@@ -333,6 +358,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         'data_quality':'confirmation_required','ranking_source':'pending_langchain'}
     if not candidates and req.get('featured_ingredients'):
         result['message']='주재료 근거와 현재 조건을 함께 충족하는 메뉴를 찾지 못했어요. 조건과 재료 정보를 확인해 주세요.'
+    elif not candidates and any('일반 식사 대신 제공할 수 없는 간식·음료·양념 분류' in row['reasons'] for row in excluded):
+        result['message']='현재 조건을 만족하는 식사 메뉴가 없어요. 조리 시간과 재료·구매 조건을 확인해 주세요.'
     if review and not candidates:
         result['message']='현재 조건으로 원본 조리 가능한 메뉴가 없어요. 대체 검토용 메뉴에서 재료 변경을 검토해 주세요.'
     if ranker: return ranker(req,result) if candidates else result
