@@ -11,7 +11,7 @@ def build(replace_hash=None):
     assert '$recipe$' not in body
     sql = """DO $patch$
 DECLARE m jsonb := $recipe$"""+body+"""$recipe$::jsonb;
- r uuid; lines jsonb; facts jsonb; n jsonb; g numeric; k text; section text; row record;
+ r sources.releases.id%TYPE; lines jsonb; facts jsonb; n jsonb; g numeric; k text; section text; row record;
  keys text[]:=ARRAY['열량_kcal','단백질_g','탄수화물_g','지방_g','나트륨_mg','당류_g','식이섬유_g'];
 BEGIN
  PERFORM pg_advisory_xact_lock(hashtextextended(m->>'id',0));

@@ -174,3 +174,39 @@ MCP의 postgres는 kini_app SET ROLE이 거부되어 실제 제한 역할의 조
 [먼저 결정] PR #105의 범위 전달 코드로 실제 kini_app 읽기 전용 gate와 계정별 조회를 재검사한 뒤
 운영 전환 여부를 결정한다. 동시 쓰기·앱 조리/식사 종단 동작은 별도 검증한다.
 커밋·push는 변경 요약에 대한 사용자 확인 후 진행한다.
+
+
+## TBL-LGK-CATALOG-ID-20261214 · 서비스 카탈로그 식별자 단축 초안
+
+상위: TBL-LG-KINI-02, TBL-LGK-011, TBL-LGK-014. 2026-12-14 사용자 요청에 따른 구현·격리 검증 기록이다. **운영 DB에는 적용하지 않았다.** 권리 승인·활성 릴리스·게시 상태·캐시 버전 조건은 유지한다.
+
+`RL`(릴리스), `EV`(근거), `R`(UUID를 포함한 레시피 canonical ID)와 6자리 번호를 사용한다. 기존 `10000recipe:...` 등 원천 자연키와 이미 짧은 ID는 유지한다. 단축은 검토한 일대일 대응표로만 수행하며, 다른 레시피로의 매칭·대체나 누락 행 복원은 하지 않는다. 현재 카탈로그에 없는 과거 recipe 참조는 새 조리에 사용할 수 있는 레시피로 취급하지 않는다.
+
+- [격리 DDL 초안](../../app/db/catalog_short_ids.sql)은 기본 실행 차단이다. 호출자가 동일 트랜잭션에서 검토한 임시 대응표, 전체 관리자 사전이미지·백업 지문, private 참조 호환 검토 증거를 제공해야 한다. `pg_temp.catalog_short_expected_tables`에는 registry를 포함한 10개 관계의 행수·행 SHA256 multiset 지문을 제공하며, 잠금 직후 실제 값 및 source manifest 지문과 일치하지 않으면 중단한다. 새 영구 alias 테이블은 만들지 않는다.
+- PK/FK·타입·기본값과 소유한 구조화 JSON 참조를 함께 바꾼다. 원문 `payload_json`·`source_payload`, 원문 SHA256, 원천 `import_reference`, 동결 `plan`·승인 해시는 보존한다. 공개 값의 음식명·영양·재료량·시간·상태·권리·캐시 버전은 전체 행 multiset 대조로 검증한다.
+- `release_id` 비교를 포함한 public/sources RLS 정책은 같은 트랜잭션과 테이블 잠금 안에서 원래 역할·조건·permissive 정의로 재생성하고 논리 정의 전체가 같은지 검사한다. RLS/FORCE 플래그·ACL과 private 정책·트리거는 변경하지 않는다. 정책의 UUID cast, 미검토 release 컬럼·외부 FK, 대응표 누락·중복·충돌은 중단한다.
+- [소비 경계](../../app/services/catalog_identities.py)는 RL과 기존 UUID를 정확히 검증한다. [공개 카탈로그 캐시](../../app/services/public_catalog.py)는 새 RL 값도 source·version·kind·external_id로 분리하며 매 조회에 기존 권리·활성·게시 조건을 재검사한다. runtime 조회에 alias나 자동 매칭을 추가하지 않았다.
+- 요청 nonce·claim·dedupe·payload hash는 이 묶음의 변경 대상이 아니다. 활성 preview/확인 토큰은 릴리스 식별자가 바뀌면 안전한 stale 응답과 재확인이 필요하며 자동 승인하지 않는다. 완료 요청의 같은 nonce 재시도는 저장 결과를 복원하고 재고를 다시 차감하지 않는지 통합 검증해야 한다.
+
+**KPI-LGK-CATALOG-ID-20261214 · 상위 TBL-LGK-CATALOG-ID-20261214.** 순수 identity/cache/ref 검사와 별도 소유한 network-none PostgreSQL 17에서 실제 DDL·기본값·FK·출처 RLS·원문 보존·F 냉장고 canary 불변·오류 rollback을 검사한다. 테스트는 [단위/캐시 검사](../../tests/test_catalog_identities.py), [격리 PostgreSQL 검사](../../tests/test_catalog_short_ids_postgres.py)에 있다. 신규 identity/cache/외식 필드 검사 24개, network-none PostgreSQL 17 검사 13개와 기존 관련 회귀를 묶어 총 112개가 통과했다. 실제 운영 적용·전체 관리자 최신 데이터 리허설·완료 재시도 종단 검증은 아직 미실시다.
+
+**DEC-LGK-CATALOG-ID-20261214 · 상위 KPI-LGK-CATALOG-ID-20261214.** [먼저 결정] 운영 실행 전 최신 관리자 전체 백업과 JSON canonical 참조 전수 대조를 완료하고, immutable 과거 원천 참조 예외 목록·private stale/완료 재시도 검증을 승인해야 한다. 문서의 초안이 운영 실행 승인을 대신하지 않는다.
+
+
+### TBL-LGK-CATALOG-WRITER-20261214 · 후속 신규 발급 경계 검토
+
+상위: TBL-LGK-CATALOG-ID-20261214. 위 112개 검사는 최초 초안의 기록으로 보존한다. 후속 writer 권한·호출 경계 변경은 별도 소유 network-none PostgreSQL 17의 native 2개 검사만 추가 실행해 2개 통과했다(기존 13개 선택 제외). 운영 DB·서버 변경은 없었다.
+
+| 소비 경로 | 실제 대상과 처리 |
+| --- | --- |
+| `tools/db-explorer/collect_catalog.py` | 현재 public/sources의 SELECT-only export. 신규 식별자를 발급하거나 INSERT하지 않는다. |
+| `catalog_repository.stage` | unqualified legacy SQLite `data_releases` 경로. 기본 UUID 생성은 현재 서비스26의 sources가 아니므로 유지한다. 명시 RL 입력 호환만 추가했다. |
+| `data_import/cloud_plan.prepare` | 구형 `public.data_releases`/`public.active_data_releases`용 별도 offline SQL manifest. 현재 sources 릴리스 번호를 오프라인에서 추정하도록 바꾸지 않았다. 현재 서비스에 직접 적용할 import 도구로 안내하지 않는다. |
+| `serve_adaptation_rehearsal.prepare` | loopback·빈 disposable DB만 허용하는 과거 fixture 복제. 원본 릴리스 UUID를 보존하는 격리 초기 스키마 적재이며 현재 운영 source writer가 아니다. |
+| 기존 source evidence backfill SQL 5종 | `id`를 생략하므로 새 EV DEFAULT를 그대로 사용한다. 기존 원문·보완 사실과 소스 검토 조건을 바꾸지 않았다. |
+| `scripts/build_pasta_recipe_sql.py` | 현재 sources 활성 릴리스를 읽어 source_records/public.recipes를 쓰는 실제 SQL 생성 경계. `r uuid`를 `sources.releases.id%TYPE`으로 바꿔 UUID/RL 양쪽 스키마를 따른다. 번호 추정이나 원문 변경은 없다. |
+| `catalog_writes.create_release/add_evidence` | 현재 PostgreSQL 전용 관리자 import 경계. ID를 직접 만들지 않고 RL/EV DEFAULT+RETURNING을 사용한다. release는 staging으로 시작하며, psycopg savepoint로 호출자의 바깥 트랜잭션을 먼저 commit하지 않는다. 미전환 스키마가 UUID를 반환하면 해당 저장을 rollback한다. |
+
+최신 보호 metadata의 sources.releases/evidence INSERT 권한은 postgres에만 있고 service_role에는 SELECT만 있다. public.recipes의 실제 INSERT 역할은 postgres와 BYPASSRLS service_role이다. 따라서 allocator는 단순 table ACL로 전체 EXEC 권한을 늘리지 않는다. 호출 역할은 PostgreSQL의 보호된 role 설정/직접 로그인으로 식별하고, 요청 prefix별 기존 INSERT·schema USAGE 및 RLS bypass/owner 능력을 재검사한다. service_role의 R 발급은 유지하되 RL/EV는 거부하며, 다른 namespace의 카운터도 증가시키지 않는다. anon/authenticated가 INSERT table ACL만 있고 RLS 쓰기가 막힌 경우에는 allocator EXEC를 부여하지 않는다. app·retention의 allocator 권한과 모든 비소유자의 sequence USAGE도 추가하지 않는다. 알 수 없는 비우회 역할의 INSERT policy나 app의 실제 쓰기 능력이 발견되면 최신 DBA 검토가 필요하다는 오류로 중단한다.
+
+**DEC-LGK-CATALOG-WRITER-20261214 · 상위 TBL-LGK-CATALOG-WRITER-20261214.** [먼저 결정] 운영 전에는 최신 전체 역할/ACL/RLS와 외부 관리자 import 호출자를 재확인한다. `R`을 기존 `historical_references`·카탈로그 KEY SHARE·조리 validator의 정확한 namespace 검사에 포함하는 private 통합 검증이 필요하다. 이를 해결하기 전 catalog 초안만 단독 적용하지 않는다.
