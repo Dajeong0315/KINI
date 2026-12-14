@@ -762,3 +762,9 @@ v3는 큰 JSON 표 ingredients·recipes·evidence를 최대128행씩 처리한�
 **OPS-CATALOG-SPACE-1214-V4-RESULT** — 상위 OPS-CATALOG-SPACE-1214-V4. 대형 partial235,938행의 v4 rollback253.826초·commit265.203초와 전후 보존 감사를 통과했다. 관측 DB/임시 peak는 rollback801,923,072bytes/commit784,887,808bytes, 발생 WAL은464,065,568/451,014,960bytes다. 9표 전체행 proof·1,850청크/235,938행·364회 역할/RLS 조회와 ACL·column ACL·policy 식·원천/비관련 private 보존을 확인했다. clone에서 개인 recovery key로 GPG 복호화한 결과는 아니다.
 
 운영 읽기 집계는260,552행/JSON430,436,069bytes, clone은235,938행/414,347,344bytes로 차이24,614행/16,088,725bytes다. 운영 WAL은352,321,903bytes이며 current7/B 뒤 같은 timeline의16개16MiB 파일(268,435,456bytes)이 이미 연속 할당돼 있었다. wal_init_zero/recycle on·16MB segment·slot 없음·wal_keep_size0·archive 실패0을 확인했다. 이미 할당된 미래 파일을 새 증가분에 다시 더하지 않되, 과거 segment recycle는 여유로 계산하지 않는다. full 추가 행 성장·segment 반올림·측정 간격·운영 reserve 검토 전 실제 catalog 실행 여유가 확정됐다고 기록하지 않는다. CHECKPOINT·slot/backup 삭제·설정 변경은 수행하지 않았다.
+
+## OPS-FINAL-1214 · 최신 main·H1·알림 운영 반영
+
+2026-12-14 실제 반영 완료: 최신 main `ff316d396b18970453b7f46e6574f7a0541ca8b8`을 활성화했고 live/ready 및 주요 화면·정적 자산이 200을 반환했다. 보호 API는 미인증 요청을 401, 잘못된 회원가입을 400으로 거부했다. H1 통합 후 기대 건수를 확인했다.
+
+알림 타이머 3개를 active로 전환했고 공용 identity 환경에 `KINI_PRIVATE_STORAGE_VERSION=compact_v2`를 추가했다. 원본 unit·환경 백업과 backup schema는 삭제하지 않았다.
