@@ -56,6 +56,11 @@ BEGIN
   IF v#>>'{details,previous_request_key}' IS NOT NULL THEN
    v:=jsonb_set(v,'{details,previous_request_key}',to_jsonb(kini_private.server_nonce_key(v#>>'{details,previous_request_key}')));
   END IF;
+  -- Historical UUID identity metadata, not a current RC foreign key. Preserve bits,
+  -- never rematch a recommendation or rewrite its raw/provenance payload.
+  IF v#>>'{details,original_recommendation_id}' IS NOT NULL THEN
+   v:=jsonb_set(v,'{details,original_recommendation_id}',to_jsonb(kini_private.server_nonce_key(v#>>'{details,original_recommendation_id}')));
+  END IF;
   IF v->>'event_name'='external_meal_saved' AND v->>'dedupe_key' LIKE 'external-request:%' THEN
    v:=jsonb_set(v,'{dedupe_key}',to_jsonb('external-request:'||kini_private.server_nonce_key(substring(v->>'dedupe_key',18))));
   END IF;
