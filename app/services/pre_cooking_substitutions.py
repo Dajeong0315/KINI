@@ -116,7 +116,8 @@ def outcome(status, reason, candidates=None, **extra):
             if technical else '확인된 대체 재료가 부족해요. 다른 메뉴를 선택하거나 다시 조회해 주세요.', **extra}
 
 
-def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, preparation_token=None, cache=None):
+def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, preparation_token=None, cache=None,
+            include_recipe_candidates=True):
     recommendation = repo.recommendation(request_id)
     if recommendation['status'] != 'completed': raise ValueError('추천을 다시 확인해 주세요.')
     candidate = next((c for c in recommendation['candidates'] if c['recipe_id'] == recipe_id), None)
@@ -124,7 +125,9 @@ def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, 
     recipe = next(iter(repo.recipes(ids=[recipe_id])), None)
     if not candidate or not recipe or candidate['recipe_ref'] != reference(recipe):
         raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
-    recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT) if recipe_source() == '10000recipe' else repo.recipes())
+    recipes = []
+    if include_recipe_candidates:
+        recipes = repo.recipes(limit=MANRE_CANDIDATE_LIMIT) if recipe_source() == '10000recipe' else repo.recipes()
     people = repo.members(recommendation['participant_ids'])
     if not people or any(p['allergy_status'] == 'unknown' for p in people):
         raise ValueError('함께 먹을 가족의 알레르기 정보를 확인해 주세요.')

@@ -556,7 +556,15 @@ def test_original_proportions_use_published_nutrition_when_one_ingredient_is_inc
     monkeypatch.setattr(prep, 'food_options', lambda repo, row: [])
     path = f'/api/recommendations/{rid}/preparation'
     request = {'recipe_id': 'recipe:chicken'}
-    form = client.post(path, json={**request, 'action': 'inspect'}, headers=headers).json['preparation']
+    recipes = Repository.recipes
+
+    def selected_recipe_only(repo, **kwargs):
+        assert kwargs.get('ids') == ['recipe:chicken']
+        return recipes(repo, **kwargs)
+
+    with monkeypatch.context() as preparation_patch:
+        preparation_patch.setattr(Repository, 'recipes', selected_recipe_only)
+        form = client.post(path, json={**request, 'action': 'inspect'}, headers=headers).json['preparation']
     assert form['published_nutrition_available']
     rice = next(row for row in form['lines'] if row['ingredient_id'] == 'ingredient:rice')
     assert rice['ingredient_options'][0]['nutrition_selection_required']

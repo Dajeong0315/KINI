@@ -91,6 +91,23 @@ def test_additional_reads_reuse_process_without_accepting_writes(path):
     assert not accepts(read_args(path + '/invalid!'))
 
 
+@pytest.mark.parametrize('request_id', [str(uuid4()), 'RC000052'])
+def test_inspect_reuses_read_worker_without_accepting_preparation_writes(request_id):
+    path = f'/api/recommendations/{request_id}/preparation'
+    payload = {'action': 'inspect', 'target': 'source', 'recipe_id': '10000recipe:1003235'}
+
+    def request(body):
+        return ('POST', path, '', json.dumps(body).encode(), 'Bearer synthetic', '', False, 'application/json')
+
+    assert accepts(request(payload))
+    assert not accepts(request({**payload, 'action': 'confirm'}))
+    assert not accepts(request({**payload, 'action': 'foods'}))
+    assert not accepts(request({**payload, 'target': 'alternative'}))
+    assert not accepts(request({**payload, 'preparation_token': 'token'}))
+    assert not accepts(request({**payload, 'recipe_id': None}))
+    assert not accepts(('POST', path, '', b'invalid json', '', '', False, 'application/json'))
+
+
 def test_pool_queue_time_counts_toward_deadline():
     pool = ReadPool(size=1)
     taken = pool.available.get_nowait()
@@ -200,8 +217,49 @@ def test_persistent_read_dispatch_is_explicit_and_retains_no_store(monkeypatch):
     monkeypatch.setattr(read_request_worker.pool, 'call',
         lambda args, **kwargs: (calls.append(args) or ({'status': 'synthetic'}, 200, [])))
     monkeypatch.setattr(runtime, 'bounded', lambda *args: pytest.fail('unexpected spawn'))
-    response = runtime.create_app().test_client().get('/api/reports/nutrition',
+    client = runtime.create_app().test_client()
+    response = client.get('/api/reports/nutrition',
         headers={'Authorization': 'Bearer synthetic'})
     assert response.status_code == 200
     assert response.headers['Cache-Control'] == 'no-store'
     assert calls[0][4] == 'Bearer synthetic'
+    response = client.post(f'/api/recommendations/{uuid4()}/preparation',
+        json={'action': 'inspect', 'recipe_id': 'recipe:synthetic'}, headers={'Authorization': 'Bearer synthetic'})
+    assert response.status_code == 200
+    assert response.headers['Cache-Control'] == 'no-store'
+    assert calls[1][0] == 'POST'
+
+
+def test_persistent_speech_reuses_authorization_without_forwarding_audio(monkeypatch):
+    from app import b_runtime as runtime
+    from app.services import local_speech_worker, read_request_worker
+
+    for key in ('KINI_PERSISTENT_SPEECH', 'KINI_PERSISTENT_READS'):
+        monkeypatch.setenv(key, '1')
+    monkeypatch.setenv('KINI_DB_CONTRACT', 'lg_kini_v2')
+    monkeypatch.setattr(runtime, 'settings', lambda: ('rules-only', 'synthetic-sqlite', 20))
+    monkeypatch.setattr(runtime, 'bounded', lambda *args: pytest.fail('unexpected spawn'))
+    request_id = str(uuid4())
+    speech = []
+
+    def authorize(args, *, timeout):
+        assert read_request_worker.accepts(args)
+        assert args[:4] == ('speech_authorize', '/api/recommendations/transcribe', f'request_id={request_id}', b'authorize')
+        if args[4] != 'Bearer synthetic':
+            return {'error': '다시 로그인해 주세요.'}, 401, []
+        return {'source_request_id': request_id, 'transcript': '__authorized__'}, 200, []
+
+    def transcribe(operation, audio, *, timeout):
+        speech.append((operation, audio))
+        return '합성 테스트 전사'
+
+    monkeypatch.setattr(read_request_worker.pool, 'call', authorize)
+    monkeypatch.setattr(local_speech_worker.worker, 'call', transcribe)
+    client = runtime.create_app().test_client()
+    path = f'/api/recommendations/transcribe?request_id={request_id}'
+    denied = client.post(path, data=b'test-audio', content_type='audio/wav')
+    assert denied.status_code == 401 and not speech
+    response = client.post(path, data=b'test-audio', content_type='audio/wav', headers={'Authorization': 'Bearer synthetic'})
+    assert response.status_code == 200
+    assert response.json == {'source_request_id': request_id, 'transcript': '합성 테스트 전사'}
+    assert speech == [('transcribe', b'test-audio')]

@@ -217,7 +217,7 @@ def warm_reads_at_startup():
         return False
 
 
-def internal_app(mode):
+def internal_app(mode, *, authorize_speech=False):
     # Imports are lazy; no audio/video models are loaded for this text service.
     from app.services import recommendation_api as api
     from app.services.local_auth_api import api as auth
@@ -248,6 +248,9 @@ def internal_app(mode):
     app.config['B_PRIVACY_GATEWAY'] = PrivacyGateway(inspector, required=True)
     app.config['B_AI_CLIENT'] = external
     app.config['MAX_CONTENT_LENGTH'] = VOICE_MAX_BYTES
+    if authorize_speech:
+        app.config['B_STT_TRANSCRIBER'] = lambda data: '__authorized__'
+        app.config['B_TTS_SYNTHESIZER'] = lambda text: b'authorized'
     from app.services.lg_kini_repository import enabled as lg_kini_enabled
     if lg_kini_enabled():
         from app.services.lg_kini_api import api as lg_api, signer
@@ -377,11 +380,8 @@ def child(pipe, operation, args):
         else:
             method, path, query, body, authorization, cookie, secure = args[:7]
             content_type = args[7] if len(args)>7 else 'application/json'
-            app=internal_app(mode)
+            app=internal_app(mode, authorize_speech=operation == 'speech_authorize')
             app.config['B_RECOMMENDATION_PROGRESS'] = lambda stage: pipe.send(('recommendation_stage', stage))
-            if operation=='speech_authorize':
-                app.config['B_STT_TRANSCRIBER']=lambda data:'__authorized__'
-                app.config['B_TTS_SYNTHESIZER']=lambda text:b'authorized'
             response = app.test_client(use_cookies=False).open(path + ('?' + query if query else ''),
                 method=method, data=body, content_type=content_type,
                 base_url='https://localhost' if secure else 'http://localhost',
@@ -560,9 +560,14 @@ def create_app():
                 args=(request.method,request.path,query,b'authorize' if request.path==VOICE_TRANSCRIBE_PATH else body,
                     request.headers.get('Authorization',''),request.headers.get('Cookie',''),request.is_secure or
                     request.headers.get('X-Forwarded-Proto')=='https',request.content_type or 'application/json')
-                checked=bounded('speech_authorize',args,min(8,budget))
-                if checked[1]!=200: return jsonify(checked[0]),checked[1]
                 try:
+                    if revised and os.getenv('KINI_PERSISTENT_READS') == '1':
+                        from app.services.read_request_worker import pool
+                        checked = pool.call(('speech_authorize', *args[1:]), timeout=min(8, budget))
+                    else:
+                        checked = bounded('speech_authorize', args, min(8, budget))
+                    if checked[1] != 200:
+                        return jsonify(checked[0]), checked[1]
                     remaining=max(0,min(15,budget)-(time.monotonic()-started))
                     if request.path==VOICE_TRANSCRIBE_PATH:
                         if not 0<len(body)<=VOICE_MAX_BYTES: return jsonify(error='음성은 2MB 이하로 보내 주세요.'),413
