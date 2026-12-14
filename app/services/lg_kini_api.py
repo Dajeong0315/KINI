@@ -407,18 +407,17 @@ def dialogue_consent_update(repo, account):
     data = payload()
     if set(data) != {'granted'} or type(data['granted']) is not bool:
         raise ValueError('동의 변경 형식을 확인해 주세요.')
-    settings = obj(account.get('settings'))
+    change = {}
     if data['granted']:
         from datetime import datetime, timezone
-        settings['external_dialogue_consent'] = {
+        change['external_dialogue_consent'] = {
             'decision': 'granted', 'version': DIALOGUE_CONSENT_VERSION,
             'decided_at': datetime.now(timezone.utc).isoformat(),
         }
-    else:
-        settings.pop('external_dialogue_consent', None)
     with repo.db:
-        repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
-                        (json.dumps(settings, ensure_ascii=False), repo.account_id))
+        repo.db.execute("""UPDATE kini_private.accounts
+            SET settings=(settings-'external_dialogue_consent') || ?::jsonb, updated_at=CURRENT_TIMESTAMP
+            WHERE id=?""", (json.dumps(change), repo.account_id))
     return jsonify(external_dialogue_consent=data['granted'])
 
 

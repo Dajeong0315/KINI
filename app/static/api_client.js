@@ -179,7 +179,9 @@
     }
     async function setDialogueConsent(allowed) {
       if (typeof allowed!=='boolean') throw new APIError('대화 처리 동의를 확인해 주세요.');
+      const epoch = sessionEpoch;
       const value = await request('/api/account/dialogue-consent', {granted: allowed}, true, 'PUT');
+      if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
       if (typeof value.external_dialogue_consent !== 'boolean')
         throw new APIError('대화 처리 동의 상태를 확인해 주세요.');
       state.externalDialogueConsent=value.external_dialogue_consent;

@@ -60,6 +60,8 @@ class Database:
         # metadata column used by projected inventory/search queries.
         sql = sql.replace('INSERT INTO public.ingredients VALUES',
             'INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES')
+        sql = sql.replace("(settings-'external_dialogue_consent') || ?::jsonb",
+                          "json_patch(json_remove(settings,'$.external_dialogue_consent'),?)")
         return self.connection.execute(sql.replace('::jsonb','').replace(' FOR UPDATE',''),tuple(str(p) if isinstance(p,UUID) else p for p in params))
     def set_lg_scope(self, *, account_id=None, login_name=None):
         self.scope = (account_id, login_name)
@@ -827,6 +829,9 @@ def test_dialogue_consent_is_account_scoped_and_reversible(http,db,monkeypatch):
     client,headers=http
     monkeypatch.setenv('KINI_MEAL_REMINDERS_ENABLED','1')
     monkeypatch.setenv('KINI_PERIOD_REPORTS_ENABLED','1')
+    existing = {'feature_consents': {'report_ai': {'decision': 'withdrawn'}},
+                'household_meals': [{'meal_type': 'breakfast', 'enabled': True, 'meal_time': '08:00'}]}
+    db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?', (json.dumps(existing), ACCOUNT))
     assert client.get(f'/api/households/{ACCOUNT}',headers=headers).json['external_dialogue_consent'] is False
     granted=client.put('/api/account/dialogue-consent',headers=headers,json={'granted':True})
     assert granted.status_code==200 and granted.json['external_dialogue_consent'] is True
@@ -836,9 +841,12 @@ def test_dialogue_consent_is_account_scoped_and_reversible(http,db,monkeypatch):
     assert household['period_reports_enabled'] is True
     stored=json.loads(db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',(ACCOUNT,)).fetchone()['settings'])
     assert stored['external_dialogue_consent']['version']=='openai-dialogue-v1'
+    assert {key: stored[key] for key in existing} == existing
     revoked=client.put('/api/account/dialogue-consent',headers=headers,json={'granted':False})
     assert revoked.status_code==200 and revoked.json['external_dialogue_consent'] is False
     assert client.get(f'/api/households/{ACCOUNT}',headers=headers).json['external_dialogue_consent'] is False
+    stored=json.loads(db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',(ACCOUNT,)).fetchone()['settings'])
+    assert stored == existing
 
 
 def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
