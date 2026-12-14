@@ -59,7 +59,7 @@ def browser_page():
 
 
 def sign_in(page, name='browser-owner', password='synthetic-browser-password'):
-    page.get_by_label('로그인 이름').fill(name)
+    page.get_by_label('로그인 ID', exact=True).fill(name)
     page.get_by_label('비밀번호').fill(password)
     with page.expect_response(lambda r: r.url.endswith('/api/auth/login')) as login:
         page.get_by_role('button', name='로그인', exact=True).click()
@@ -247,7 +247,7 @@ def test_thinq_demo_menu_opens_kini_login_even_with_existing_session(live, brows
     expect(page).to_have_url(demo_url + '#home')
     page.get_by_role('link', name='메뉴', exact=True).click()
     page.get_by_role('link', name='제품 및 앱 활용', exact=True).click()
-    login_name = page.get_by_label('로그인 이름')
+    login_name = page.get_by_label('로그인 ID', exact=True)
     expect(login_name).to_be_visible()
     page.reload()
     expect(login_name).to_be_visible()
@@ -869,7 +869,15 @@ def test_family_profile_hides_saved_consents_and_preserves_management(live, brow
     responses = {'auth/login': session, f'households/{account}': profile,
                  'meal-records': {'household_id': account, 'records': []},
                  'reports/nutrition': {'household_id': account, 'members': [], 'nutrition_totals': {}}}
-    fail_withdrawal = True
+    hold_updates = False
+    pending_updates = {}
+
+    def complete_update(scope, route, granted, *, fail=False):
+        if fail:
+            route.fulfill(status=503, json={'error': '동의를 저장하지 못했어요.'})
+            return
+        consents[scope] = active if granted else {'granted': False}
+        route.fulfill(json={'scope': scope, 'consent': consents[scope]})
 
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
@@ -878,11 +886,11 @@ def test_family_profile_hides_saved_consents_and_preserves_management(live, brow
             granted = route.request.post_data_json['granted']
             assert route.request.method == 'PUT'
             assert scope in consents
-            if not granted and fail_withdrawal:
-                route.fulfill(status=503, json={'error': '동의를 저장하지 못했어요.'})
-                return
-            consents[scope] = active if granted else {'granted': False}
-            route.fulfill(json={'consent': consents[scope]})
+            if hold_updates:
+                assert scope not in pending_updates
+                pending_updates[scope] = (route, granted)
+            else:
+                complete_update(scope, route, granted)
         else:
             route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
 
@@ -903,15 +911,38 @@ def test_family_profile_hides_saved_consents_and_preserves_management(live, brow
     family.get_by_role('button', name='선택 기능 동의 관리', exact=True).click()
     dialog = page.get_by_role('dialog', name='선택 기능 동의 관리', exact=True)
     voice = dialog.get_by_role('checkbox', name=voice_label)
+    report = dialog.get_by_role('checkbox', name=report_label)
     expect(voice).to_be_checked()
-    expect(dialog.get_by_role('checkbox', name=report_label)).to_be_checked()
+    expect(report).to_be_checked()
     expect(dialog.get_by_text('다음 재확인', exact=False)).to_have_count(2)
 
-    voice.click()
+    hold_updates = True
+    with page.expect_request('**/feature-consents/voice_reminders'):
+        voice.click()
+    expect(voice).to_be_disabled()
+    expect(report).to_be_enabled()
+    with page.expect_request('**/feature-consents/report_ai'):
+        report.click()
+    expect(dialog.get_by_text('저장 중…', exact=True)).to_have_count(2)
+    complete_update('report_ai', *pending_updates.pop('report_ai'))
+    expect(report).to_be_enabled()
+    expect(report).not_to_be_checked()
+    expect(voice).to_be_disabled()
+    complete_update('voice_reminders', *pending_updates.pop('voice_reminders'), fail=True)
     expect(dialog.get_by_role('alert')).to_have_text('동의를 저장하지 못했어요.')
     expect(voice).to_be_checked()
-    fail_withdrawal = False
+    expect(voice).to_be_enabled()
+
+    hold_updates = False
     voice.click()
+    report.click()
+    expect(dialog).to_be_visible()
+    expect(voice).not_to_be_checked()
+    expect(voice).to_be_enabled()
+    expect(report).to_be_checked()
+    expect(report).to_be_enabled()
+    expect(dialog.get_by_text('다음 재확인', exact=False)).to_have_count(1)
+    dialog.get_by_role('button', name='닫기', exact=True).click()
     expect(dialog).to_be_hidden()
     expect(pending).to_be_visible()
     expect(family.get_by_role('checkbox', name=voice_label)).not_to_be_checked()

@@ -31,6 +31,7 @@ def isolated_accounts():
                          '20261204080908_kini_ingredient_images.sql'):
             db.execute((root / 'deploy/lg-kini-greenfield' / filename).read_text(encoding='utf-8'))
         db.execute('GRANT SELECT (settings) ON kini_private.accounts TO kini_app')
+        db.execute((root / 'app/db/lg_kini_household_signup.sql').read_text(encoding='utf-8'))
         for index, account_id in enumerate(ids):
             db.execute('INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name,active) '
                        'VALUES (%s,%s,%s,%s,%s)',
@@ -102,6 +103,77 @@ def test_http_login_session_and_household_isolation_under_real_rls(isolated_acco
     assert client.get('/api/households/' + str(ids[1]), headers=headers).status_code == 403
     assert client.get('/api/auth/session').status_code == 200
     assert client.get('/api/members', headers={'Authorization':'Bearer forged'}).status_code == 401
+
+
+@pytest.mark.parametrize('storage', ['legacy', 'compact_v2'])
+def test_household_signup_saves_meal_times_and_selected_consents(isolated_accounts, monkeypatch, storage):
+    from contextlib import closing
+    from psycopg.errors import InsufficientPrivilege
+    from werkzeug.security import check_password_hash
+    from app.services import lg_kini_api
+
+    ids, connect = isolated_accounts
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-household-signup-secret-at-least-32')
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', storage)
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('household_signup'); app.register_blueprint(lg_kini_api.api)
+    client = app.test_client()
+    login = f'new-family-{storage}'
+    registration = {'login_name': f' {login.upper()} ', 'household_name': '시연 가구',
+                    'password': 'isolated-signup-password'}
+    meal_times = {'breakfast': {'enabled': True, 'time': '08:20'},
+                  'lunch': {'enabled': False, 'time': None},
+                  'dinner': {'enabled': True, 'time': '19:30'}}
+    path = '/api/auth/register'
+    assert lg_kini_api.permitted_route('POST', path)
+    assert client.post(path, json={**registration, 'feature_consents': {'report_ai': 'true'}}).status_code == 400
+    assert client.post(path, json={**registration, 'feature_consents': {'unknown': True}}).status_code == 400
+    assert client.post(path, json={**registration, 'password': 'short'}).status_code == 400
+    assert client.post(path, json={**registration, 'meal_times': {'breakfast': meal_times['breakfast']}}).status_code == 400
+    without_time = {**meal_times, 'dinner': {'enabled': True, 'time': None}}
+    assert client.post(path, json={**registration, 'meal_times': without_time}).status_code == 400
+    with closing(connect()) as db:
+        db.set_lg_scope(login_name=login)
+        assert db.execute('SELECT id FROM kini_private.accounts').fetchone() is None
+        with pytest.raises(InsufficientPrivilege):
+            db.execute("INSERT INTO kini_private.accounts(login_name,password_hash,household_name) VALUES ('direct','synthetic-password-hash','direct')")
+
+    declined = client.post(path, json={**registration, 'login_name': f'{login}-no-consent',
+                                      'feature_consents': {'report_ai': False, 'voice_reminders': False}})
+    assert declined.status_code == 201, declined.json
+    assert not any(choice['granted'] for choice in declined.json['household']['feature_consents'].values())
+    assert declined.json['household']['meal_times'] == {}
+    created = client.post(path, json={**registration, 'meal_times': meal_times,
+                                     'feature_consents': {'report_ai': True, 'voice_reminders': False}})
+    assert created.status_code == 201, created.json
+    assert created.headers['Cache-Control'] == 'no-store'
+    assert created.json['household']['name'] == '시연 가구'
+    assert created.json['household']['members'] == []
+    assert created.json['household']['feature_consents']['report_ai']['granted']
+    assert not created.json['household']['feature_consents']['voice_reminders']['granted']
+    assert created.json['household']['meal_times'] == meal_times
+    assert client.post(path, json={**registration, 'login_name': login}).status_code == 409
+    headers = {'Authorization': 'Bearer ' + created.json['access_token']}
+    assert client.get('/api/households/' + str(ids[0]), headers=headers).status_code == 403
+    restored = client.get('/api/auth/session?include_household=1').json['household']
+    assert restored['name'] == '시연 가구' and restored['meal_times'] == meal_times
+    assert client.post('/api/auth/login', json={key: registration[key] for key in ('login_name', 'password')}).status_code == 200
+    with closing(connect()) as db:
+        db.set_lg_scope(account_id=created.json['household_id'])
+        stored = db.execute('SELECT settings,password_hash FROM kini_private.accounts').fetchone()
+        assert check_password_hash(stored['password_hash'], registration['password'])
+        if storage == 'compact_v2':
+            assert stored['settings']['household_meals'] == [
+                {'meal_type': key, 'enabled': value['enabled'], 'meal_time': value['time']}
+                for key, value in meal_times.items()
+            ]
+        else:
+            assert stored['settings']['household_setup'] == {'name': '시연 가구', 'meal_times': meal_times}
+        consents = stored['settings']['feature_consents']
+        assert set(consents) == {'report_ai'}
+        assert consents['report_ai']['version'] == 'report-ai-v1'
+        assert consents['report_ai']['decision'] == 'granted'
+        assert consents['report_ai']['expires_at'] > consents['report_ai']['granted_at']
 
 
 @pytest.fixture(scope='module')

@@ -68,6 +68,8 @@
 .family-setup-progress::-webkit-progress-bar { background: var(--soft); border-radius: 99px; }
 .family-setup-progress::-webkit-progress-value { background: var(--accent); border-radius: 99px; }
 .family-setup-progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
+.signup-flow .family-setup-form { margin-top: 8px; }
+.signup-feature-consent { padding: 4px 14px 14px; border-radius: 12px; background: var(--soft); }
 .family-setup-heading { margin-top: 7px; font-size: clamp(1.35rem, 5.8vw, 1.85rem); }
 .family-setup-heading:focus { outline: none; }
 .family-setup-description, .family-setup-note { color: var(--muted); font-size: .9rem; }

@@ -116,7 +116,7 @@ def register():
             # psycopg is optional for SQLite installs; recognize PostgreSQL's
             # unique violation without importing its driver on the SQLite path.
             if isinstance(exc, sqlite3.IntegrityError) or getattr(exc, 'sqlstate', None) == '23505':
-                return jsonify({'error': '사용할 수 없는 로그인 이름입니다.'}), 409
+                return jsonify({'error': '사용할 수 없는 로그인 ID입니다.'}), 409
             raise
     return jsonify({'account_id': account_id, 'login_name': obj.login_name.casefold()}), 201
 

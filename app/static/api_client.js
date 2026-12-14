@@ -178,10 +178,13 @@
     async function setFeatureConsent(scope,granted) {
       if(!['voice_reminders','report_ai'].includes(scope) || typeof granted!=='boolean')
         throw new APIError('이용 동의 항목을 확인해 주세요.');
+      const household = state.household, epoch = sessionEpoch;
       const value=await request(`/api/account/feature-consents/${scope}`,{granted},true,'PUT');
+      if (epoch !== sessionEpoch || household !== state.household)
+        throw new APIError('가구가 변경되었습니다.', 409);
       if(typeof value.consent?.granted!=='boolean')throw new APIError('동의 상태를 확인해 주세요.');
-      state.household.feature_consents ||= {};
-      state.household.feature_consents[scope]=value.consent;
+      household.feature_consents ||= {};
+      household.feature_consents[scope]=value.consent;
       return value;
     }
     function clearSession() {
@@ -233,6 +236,12 @@
       });
       if (ticket !== sessionEpoch) throw new APIError("로그인 요청이 변경되었습니다.", 409);
       await acceptSession(v, nextOwner, ticket);
+    }
+    async function registerHousehold(registration) {
+      const ticket = ++sessionEpoch;
+      const value = await request('/api/auth/register', registration, false);
+      if (ticket !== sessionEpoch) throw new APIError('회원가입 요청이 변경되었습니다.', 409);
+      await acceptSession(value, `${registration.login_name.trim().toLowerCase()}:undefined`, ticket);
     }
     async function restoreSession() {
       const ticket = ++sessionEpoch;
@@ -1516,6 +1525,7 @@
         }, true);
       },
       login,
+      registerHousehold,
       restoreSession,
       clearSession,
       logout,

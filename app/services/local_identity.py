@@ -16,7 +16,7 @@ class AuthorizationError(PermissionError):
 
 def create_account(db, login_name, password, household_id=None):
     if not login_name.strip() or len(password) < 12:
-        raise ValueError('로그인 이름과 12자 이상 비밀번호가 필요합니다.')
+        raise ValueError('로그인 ID와 12자 이상 비밀번호가 필요합니다.')
     account_id = str(uuid.uuid4())
     with db:
         db.execute('INSERT INTO local_accounts(id,login_name,password_hash) VALUES (?,?,?)',
