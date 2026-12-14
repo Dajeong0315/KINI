@@ -9,7 +9,7 @@ pytestmark=pytest.mark.skipif(os.getenv('KINI_RUN_VISION_NONCE_TESTS')!='1',reas
 
 @pytest.fixture(scope='module')
 def owned_pg17():
- cid=subprocess.check_output(['docker','run','--detach','--rm','--tmpfs','/var/lib/postgresql/data:rw','-p','127.0.0.1::5432','-e','POSTGRES_HOST_AUTH_METHOD=trust','postgres:17-alpine'],text=True).strip()
+ cid=subprocess.check_output(['docker','run','--detach','--rm','--memory','512m','--cpus','0.5','--label','kini.owner=deployment_test_readiness','--label','kini.task=vision-capture-compat-1214','--tmpfs','/var/lib/postgresql/data:rw,size=256m','-p','127.0.0.1::5432','-e','POSTGRES_HOST_AUTH_METHOD=trust','postgres:17-alpine'],text=True).strip()
  try:
   port=json.loads(subprocess.check_output(['docker','inspect',cid],text=True))[0]['NetworkSettings']['Ports']['5432/tcp'][0]['HostPort']
   dsn=f'host=127.0.0.1 port={port} dbname=postgres user=postgres connect_timeout=2'
@@ -30,24 +30,27 @@ def test_vision_prior_lookup_retry_scope_and_ddl_lock(owned_pg17,kind):
   if not db.execute("SELECT 1 FROM pg_roles WHERE rolname='vision_nonce_writer'").fetchone():db.execute('CREATE ROLE vision_nonce_writer NOLOGIN NOSUPERUSER NOBYPASSRLS')
   db.execute("""CREATE TABLE kini_private.accounts(id text PRIMARY KEY);
    INSERT INTO kini_private.accounts VALUES('H000001'),('H000002');
-   CREATE TABLE kini_private.fridges(id text PRIMARY KEY,account_id text NOT NULL REFERENCES kini_private.accounts,name text);
+   CREATE TABLE kini_private.fridges(id text PRIMARY KEY,account_id text NOT NULL REFERENCES kini_private.accounts,name text,latest_photo jsonb);
    INSERT INTO kini_private.fridges VALUES('F000001','H000001','owned'),('F000002','H000002','foreign');
    CREATE SEQUENCE kini_private.lots; CREATE SEQUENCE kini_private.events;
    CREATE TABLE kini_private.inventory_items(id text PRIMARY KEY DEFAULT ('I'||lpad(nextval('kini_private.lots')::text,6,'0')),
     account_id text,fridge_id text,ingredient_id text,name text,quantity numeric,unit text,expires_on date,
-    received_at timestamptz,loc_x text,loc_y integer,date_out timestamptz);
+    received_at timestamptz,loc_x text,loc_y integer,date_out timestamptz,user_note text);
    CREATE TABLE public.ingredients(id text PRIMARY KEY,name text);
    INSERT INTO public.ingredients VALUES('ingredient:bean','synthetic bean');
    CREATE TABLE kini_private.test_rpc_calls(request_key uuid NOT NULL);""")
   db.execute(sql.SQL("""CREATE TABLE kini_private.inventory_events(id text PRIMARY KEY DEFAULT ('E'||lpad(nextval('kini_private.events')::text,6,'0')),
-   account_id text, request_key {} NOT NULL,payload_hash text,event_type text,source text,status text,items jsonb,
+   account_id text, request_key {} NOT NULL,payload_hash text,event_type text,source text,status text,items jsonb,created_at timestamptz DEFAULT now(),applied_at timestamptz DEFAULT now(),
    UNIQUE(account_id,request_key))""").format(sql.SQL(kind)))
   for table in ('accounts','fridges','inventory_items','inventory_events'):
    col='id' if table=='accounts' else 'account_id'
    db.execute(sql.SQL('ALTER TABLE kini_private.{} ENABLE ROW LEVEL SECURITY; ALTER TABLE kini_private.{} FORCE ROW LEVEL SECURITY').format(sql.Identifier(table),sql.Identifier(table)))
    db.execute(sql.SQL("CREATE POLICY scope ON kini_private.{} TO vision_nonce_writer USING ({}=current_setting('kini.account_id',true)) WITH CHECK ({}=current_setting('kini.account_id',true))").format(sql.Identifier(table),sql.Identifier(col),sql.Identifier(col)))
-  db.execute('GRANT USAGE ON SCHEMA kini_private,public TO vision_nonce_writer; GRANT SELECT,UPDATE ON kini_private.accounts TO vision_nonce_writer; GRANT SELECT ON kini_private.fridges,kini_private.inventory_events,public.ingredients TO vision_nonce_writer; GRANT SELECT,INSERT,UPDATE ON kini_private.inventory_items TO vision_nonce_writer; GRANT USAGE ON ALL SEQUENCES IN SCHEMA kini_private TO vision_nonce_writer;')
+  db.execute('GRANT USAGE ON SCHEMA kini_private,public TO vision_nonce_writer; GRANT SELECT,UPDATE ON kini_private.accounts TO vision_nonce_writer; GRANT SELECT,UPDATE ON kini_private.fridges TO vision_nonce_writer; GRANT SELECT ON kini_private.inventory_events,public.ingredients TO vision_nonce_writer; GRANT SELECT,INSERT,UPDATE ON kini_private.inventory_items TO vision_nonce_writer; GRANT USAGE ON ALL SEQUENCES IN SCHEMA kini_private TO vision_nonce_writer;')
   stored="'N'||rtrim(translate(encode(uuid_send(p_request_key),'base64'),'+/','-_'),'=')" if kind=='text' else 'p_request_key'
+  capture_encoding = """SELECT jsonb_agg(CASE WHEN x->>'capture_id' ~ '^[0-9a-f-]{36}$' THEN
+   jsonb_set(x,'{capture_id}',to_jsonb('N'||rtrim(translate(encode(uuid_send((x->>'capture_id')::uuid),'base64'),'+/','-_'),'='))) ELSE x END)
+   INTO p_items FROM jsonb_array_elements(p_items) x;""" if kind=='text' else ''
   # Disposable RPC fixture preserves UUID wire input and models exactly-once lot application.
   db.execute("""CREATE FUNCTION kini_private.apply_inventory_event(p_account_id text,p_request_key uuid,p_payload_hash text,
     p_event_type text,p_source text,p_cooking_id uuid,p_items jsonb) RETURNS text LANGUAGE plpgsql SECURITY DEFINER
@@ -60,6 +63,7 @@ def test_vision_prior_lookup_retry_scope_and_ddl_lock(owned_pg17,kind):
        WHERE account_id=p_account_id AND id=line->>'inventory_item_id' AND quantity=(line->>'before')::numeric;
      IF NOT FOUND THEN RAISE EXCEPTION 'lot_scope_or_amount'; END IF;
     END LOOP;
+    """+capture_encoding+"""
     INSERT INTO kini_private.inventory_events(account_id,request_key,payload_hash,event_type,source,status,items)
       VALUES(p_account_id,"""+stored+""",p_payload_hash,p_event_type,p_source,'applied',p_items) RETURNING id INTO result;
     RETURN result; END $body1$;
@@ -97,6 +101,27 @@ else:
   row=db.execute('SELECT request_key,payload_hash,items FROM kini_private.inventory_events WHERE id=%s',(first['event_id'],)).fetchone()
   assert row[0]==prior_event_key(key,kind) and row[1]==digest;uuid.UUID(row[2][0]['id'])
   assert db.execute("SELECT pg_get_function_identity_arguments('kini_private.apply_inventory_event(text,uuid,text,text,text,uuid,jsonb)'::regprocedure)").fetchone()[0].find('p_request_key uuid')>=0
+ # Typed capture metadata changes representation, never external UUID/hash/path.
+ typed={**change,'capture_id':str(uuid.uuid4())};typed_key=request_key(typed);typed_hash=payload_hash(typed,repo.wire_fridge_id)
+ saved=repo.apply_change(typed);assert saved['ok'] and repo.apply_change(typed)['already']
+ from db.request_nonce import capture_forms
+ wire,compact=capture_forms(typed['capture_id'])
+ events=repo.get_events(wire);assert len(events)==1 and events==repo.get_events(compact)
+ assert events[0]['event_id']==saved['event_id'] and events[0]['delta_qty']==2
+ assert len(repo.get_events('same-capture'))==2
+ with psycopg.connect(dsn) as db:
+  row=db.execute('SELECT items,payload_hash FROM kini_private.inventory_events WHERE id=%s',(saved['event_id'],)).fetchone()
+  assert row[0][0]['capture_id']==(compact if kind=='text' else wire) and row[1]==typed_hash
+ photo={'bucket':'fridge-photos','path':'F000001/'+wire+'.jpg','capture_id':wire,'captured_at':'2026-12-14T00:00:00+00:00'}
+ assert repo.set_latest_photo(photo)==(True,None)
+ changed,previous=repo.set_latest_photo(photo);assert not changed and previous==photo
+ assert photo['capture_id']==wire
+ with psycopg.connect(dsn) as db:
+  rawphoto=db.execute("SELECT latest_photo FROM kini_private.fridges WHERE id='F000001'").fetchone()[0]
+  assert rawphoto=={**photo,'capture_id':compact if kind=='text' else wire}
+ natural={**photo,'capture_id':'capture-20261214-120000-123:baseline','captured_at':'2026-12-14T00:01:00+00:00'}
+ changed,previous=repo.set_latest_photo(natural);assert changed and previous==photo
+ with psycopg.connect(dsn) as db:assert db.execute("SELECT latest_photo->>'capture_id' FROM kini_private.fridges WHERE id='F000001'").fetchone()[0]==natural['capture_id']
  foreign=Repository(clients,log=lambda _:None,account_id='H000001',fridge_id='F000002')
  try:foreign.apply_change(change)
  except DbError as e:assert e.kind=='config'

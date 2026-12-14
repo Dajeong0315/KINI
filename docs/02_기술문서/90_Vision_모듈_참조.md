@@ -682,3 +682,15 @@ FR canonical 값과 기존 wire UUID는 함께 검증한다. 사진 Storage의 �
 `db/request_nonce.py`는 앱/모델 의존성 없는 UUID→N23 순수 인코딩이다. 기존 UUIDv5 생성·EVENT_NAMESPACE·KEY_VERSION·payload_hash·capture_id·RPC p_request_key UUID·오프라인 queue 원문·F/I/E ID·재고량/원장 의미를 바꾸지 않는다. 반환 request_key 역시 기존 UUID 문자열이다. 선택적 short_inventory wire-view 모드에서도 WHERE false의 테이블 식별자가 같은 라우터를 통과하므로 실제 읽는 열의 타입을 관측한다. 신규 테이블·DDL·권한·환경 플래그는 없다.
 
 검수: 소유한 disposable PostgreSQL17의 UUID/text/미지원 타입 세 계약에서 실제 Vision Repository와 UUID RPC fixture를 실행해 재전송의 동일 이벤트/lot 1회, 출고 중복 차감 없음, 같은 촬영의 변경 내용 충돌, 타 가구 냉장고/RLS 거절, bare 비교의 index 경로, 타입 조회 중 DDL 잠금 대기를 확인한다. 이는 실운영 전체 RPC/정책 원문 검증이나 민준님 PC 실기 증거를 대신하지 않는다. 실제 전환 순서는 [66번](../03_실행가이드/66_environment.md#env-vision-nonce-compat-1214--pc-코드-우선-전환-준비)을 따른다. 사람이 결정해야 할 것: [먼저 결정] 검토 후 정확한 main commit/PC 반영 여부를 확인하고 DB 전환을 별도로 승인한다.
+
+
+## API-VISION-CAPTURE-COMPAT-1214 · 촬영 메타데이터 읽기 호환 준비
+
+상위 API-VISION-NONCE-COMPAT-1214·TBL-VISION-HANDOFF-001. 작성 Codex(전다정 작업 지원), 2026-12-14 준비. typed capture_id의 UUID/N23만 동일 128비트로 해석한다. `get_events`는 동일 촬영의 두 JSONB containment 조건을 OR로 묶어 한 조회로 읽고, 각 항목의 최상위 capture_id를 wire UUID로 비교한다. items 열의 text cast/전체 원문 검색/재귀 raw·provenance 치환을 하지 않는다. 원장 행은 OR 조건으로 한 번 반환되어 같은 행을 중복 합산하지 않는다. 실제 GIN 실행 계획은 후속 PG 검증 대상으로 구분한다.
+
+사진은 기존 FOR UPDATE 조회에 request_key 열 타입 관측을 함께 넣고 UUID 저장 계약에서는 UUID, text/N23 계약에서는 typed capture_id만 N23로 저장한다. 이전 사진의 반환 capture_id는 wire UUID로 복원한다. bucket/path/captured_at와 Storage 객체명은 변경하지 않는다. capture-날짜 자연키와 :baseline 접미사는 UUID/N23으로 추정하거나 잘라내지 않고 원문을 유지한다. 재전송 UUIDv5/hash/오프라인 queue와 RPC 입력은 바꾸지 않으며, RPC가 저장하는 항목의 typed 메타데이터 정규화는 별도 DB 전환의 책임이다. 사진과 원장 메타데이터 전환은 같은 검토된 request_key 타입 전환 계약을 전제로 한다.
+
+검수: 가짜 DB/Storage 회귀102개 통과·기존 모듈 import 제한1개 건너뜀. UUID/N23 혼합 원장 조회·동일 촬영 한 번 반환·사진 경로/원문 입력/자연키 보존·raw/provenance 불변을 포함한다. 확장 disposable PG17 검사는 Docker 엔진이 컨테이너 생성 단계에서 오류를 반환해 3개 setup ERROR이며 새 capture 호환의 실제 PG 성공으로 표시하지 않는다. 기존 요청키 호환 PG17 성공 근거는 별도로 보존한다. 엔진 재시작·다른 컨테이너 중단·운영 DB/PC 변경은 하지 않았다. 사람이 결정해야 할 것: [먼저 결정] 확장 PG 증거와 최종 main PC 반영 여부를 확인한 뒤 DB typed capture 전환을 통합 담당이 결정한다. 환경 문서66번의 PC 코드 우선 순서는 유지한다.
+
+
+**KPI-VISION-CAPTURE-COMPAT-1214 · 후속 실제 PG 검사:** 상위 API-VISION-CAPTURE-COMPAT-1214. 사용자 승인 Docker 복구 후 소유 label·메모리512MiB/CPU0.5·tmpfs256MiB·loopback 전용 PostgreSQL17에서 확장3개 검사가 6.01초에 통과했고 해당 컨테이너는 fixture 종료 시 제거했다. 앞선 엔진 setup ERROR는 실행 이력으로 보존하며 운영 실패로 해석하지 않는다. UUID/text 양쪽의 실제 Repository 사진 쓰기·이전 값 복원·원장 조회·재전송·RPC UUID wire·자연키 보존과 잠금/index 계약을 검수했다. 실제 커서는 `_run`이 psycopg `dict_row`로 만들며, 사진 잠금 조회가 tuple fallback 없이 이 계약을 쓰는 별도 단위 검사도 통과했다. full 운영 RPC/CHECK와 물리 PC는 여전히 별도 확인 대상이다. 통합 담당의 2026-12-14 06:48:49Z 읽기 조사에서 현재 원장/사진의 UUID capture 값은0이므로 이번 capture 호환의 현재 데이터 변환은0이며 미래 typed UUID 입력을 위한 호환 준비다. 자연 capture 값과 사진 경로는 그대로 유지한다.
