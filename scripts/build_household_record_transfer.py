@@ -85,14 +85,85 @@ def existing_meal_session_links(snapshot):
     return links
 
 
+def recipe_reference_corrections(snapshot):
+    """Explicit restored-MFDS identity proofs, applicable only to copied rows."""
+    result = {}
+    source = snapshot['tables'][SOURCE]
+    proofs = snapshot.get('recipe_correction_proofs', {})
+    declared_targets = {old:proof.get('target_recipe',{}).get('id') for old,proof in proofs.items()}
+    cooking_by_id = {row['id']:row for row in source['cooking_sessions']}
+    for old, proof in proofs.items():
+        row, release, registry = (proof.get(key, {}) for key in ('target_recipe','release','registry'))
+        target = row.get('id', '')
+        fail(bool(re.fullmatch(r'R[0-9]{6}', target)) and target != old, 'invalid corrected recipe identity')
+        fail(row.get('release_id') == release.get('id') and release.get('source_code') == 'mfds_recipe'
+             and release.get('status') == 'published' and registry.get('code') == 'mfds_recipe'
+             and registry.get('rights_status') == 'approved', 'corrected recipe lacks approved published MFDS proof')
+        servings = row.get('servings')
+        fail(isinstance(servings,(int,float,Decimal)) and not isinstance(servings,bool) and servings > 0,
+             'corrected recipe servings unconfirmed')
+        originals = [r for r in source['cooking_sessions'] if r.get('recipe_ref',{}).get('id') == old]
+        if not originals:
+            # Historical meals may retain the exact release/external identity
+            # while their owned cooking retained a different mistaken reference.
+            # Require that exact logical identity AND a proved same-object link.
+            fail(old == 'recipe:'+str(release['id'])+':'+str(row.get('external_id')),
+                 'recipe correction has no owned source cooking')
+            linked = []
+            for meal in source['meals']:
+                for item in meal['items']:
+                    if item.get('recipe_id') != old:
+                        continue
+                    original = cooking_by_id.get(item.get('cooking_session_id'))
+                    fail(original is not None and declared_targets.get(original.get('recipe_ref',{}).get('id')) == target,
+                         'logical recipe correction has no proved owned cooking link')
+                    linked.append(original)
+            fail(bool(linked), 'logical recipe correction has no owned meal reference')
+            originals = linked
+        base = []
+        for line in row.get('ingredients', []):
+            identifier = line.get('식자재ID')
+            fail(isinstance(identifier,str) and identifier, 'corrected recipe has unlinked source ingredient')
+            grams = line.get('중량_g')
+            fail(grams is None or isinstance(grams,(int,float,Decimal)) and not isinstance(grams,bool),
+                 'corrected recipe ingredient mass invalid')
+            base.append((identifier, grams))
+        fail(bool(base), 'corrected recipe has no source materials')
+        for original in originals:
+            fail(original['menu_name'] == row.get('name'), 'corrected recipe menu identity mismatch')
+            planned = original.get('planned_servings')
+            fail(isinstance(planned,(int,float,Decimal)) and not isinstance(planned,bool) and planned > 0,
+                 'source cooking servings unconfirmed')
+            ratio = Decimal(str(planned)) / Decimal(str(servings))
+            expected = sorted([(identifier,None if grams is None else Decimal(str(grams))*ratio)
+                               for identifier,grams in base],key=str)
+            actual = sorted([(line.get('ingredient_id'),None if line.get('grams') is None else Decimal(str(line['grams'])))
+                             for line in original['ingredients']],key=str)
+            fail(actual == expected, 'corrected recipe material identity mismatch')
+        for recommendation in source['recommendations']:
+            for candidate in recommendation['candidates']:
+                if candidate.get('recipe_id') == old:
+                    fail(candidate.get('name') == row['name'] and not candidate.get('overrides'),
+                         'corrected recipe candidate identity mismatch')
+        for meal in source['meals']:
+            for item in meal['items']:
+                if item.get('recipe_id') == old:
+                    fail(re.sub(r'^\[(?:시연|데모)\]\s*','',item['name']) == row['name'],
+                         'corrected recipe meal identity mismatch')
+        result[old] = target
+    return result
+
+
 def required_recipe_ids(snapshot):
     """Physical recipes touched by copied cooking or new/merged meal validation."""
     source, target = snapshot["tables"][SOURCE], snapshot["tables"][TARGET]
+    corrections = recipe_reference_corrections(snapshot)
     slots = {(r["member_id"],r["meal_date"],r["meal_slot"]):r for r in target["meals"]}
-    identifiers = {r.get("recipe_ref", {}).get("id") for r in source["cooking_sessions"]}
+    identifiers = {corrections.get(r.get('recipe_ref',{}).get('id'),r.get('recipe_ref',{}).get('id'))
+                   for r in source["cooking_sessions"]}
     for row in source["meals"]:
         old = slots.get((MEMBERS[row["member_id"]],row["meal_date"],row["meal_slot"]))
-        identifiers.update(item.get("recipe_id") for item in row["items"])
+        identifiers.update(corrections.get(item.get('recipe_id'),item.get('recipe_id')) for item in row["items"])
         if old:
             identifiers.update(item.get("recipe_id") for item in old["items"])
     return sorted(value for value in identifiers if value)
@@ -125,6 +196,7 @@ def build(snapshot, allocations, namespace):
     UUID(namespace)
     fail(snapshot.get("identity_contract") == "canonical_short_n23_v1", "fresh canonical short/N23 contract required")
     source, target = snapshot["tables"][SOURCE], snapshot["tables"][TARGET]
+    corrections = recipe_reference_corrections(snapshot)
     for account, tables in ((SOURCE, source), (TARGET, target)):
         fail(set(TABLES) <= set(tables), "missing scoped source tables")
         for table in TABLES:
@@ -168,6 +240,14 @@ def build(snapshot, allocations, namespace):
                    request_key=nonce(namespace, "recommendation", row["id"]))
         for candidate in new["candidates"]:
             candidate["id"] = maps["candidates"][candidate["id"]]
+            if candidate.get('recipe_id') in corrections:
+                candidate['recipe_id'] = corrections[candidate['recipe_id']]
+        for field in ('target_recipe_id',):
+            if field in new.get('conditions', {}):
+                new['conditions'][field] = corrections.get(new['conditions'][field],new['conditions'][field])
+        if 'excluded_catalog_recipe_ids' in new.get('conditions', {}):
+            new['conditions']['excluded_catalog_recipe_ids'] = [corrections.get(value,value)
+                for value in new['conditions']['excluded_catalog_recipe_ids']]
         if row.get("selected_candidate_id"):
             new["selected_candidate_id"] = maps["candidates"][row["selected_candidate_id"]]
         inserts["recommendations"].append(new)
@@ -180,6 +260,8 @@ def build(snapshot, allocations, namespace):
         new = member_refs(row)
         new.update(id=maps["cooking_sessions"][row["id"]], account_id=TARGET,
                    request_key=nonce(namespace, "cooking", row["id"]))
+        if new.get('recipe_ref',{}).get('id') in corrections:
+            new['recipe_ref']['id'] = corrections[new['recipe_ref']['id']]
         if row.get("recommendation_id"):
             new["recommendation_id"] = maps["recommendations"][row["recommendation_id"]]
         review = new["review"]
@@ -238,6 +320,8 @@ def build(snapshot, allocations, namespace):
             item["name"] = re.sub(r"^\[(?:시연|데모)\]\s*", "", item["name"])
             if item.get("cooking_session_id"):
                 item["cooking_session_id"] = maps["cooking_sessions"][item["cooking_session_id"]]
+            if item.get('recipe_id') in corrections:
+                item['recipe_id'] = corrections[item['recipe_id']]
             if factor != 1:
                 item["quantity"] = amount(item["quantity"],factor)
                 for line in item.get("ingredients",[]):
@@ -277,6 +361,7 @@ def build(snapshot, allocations, namespace):
     native_blockers, missing_recipes = recipe_import_blockers(snapshot)
     return {"execution_gate":False,"state":"BLOCKED" if native_blockers else "NATIVE_REHEARSAL_REQUIRED", "namespace":namespace,
             "native_blockers":native_blockers,"missing_recipe_ids":missing_recipes,
+            "copied_recipe_reference_corrections":corrections,
             "source_hashes":{a:{t:digest(sorted(v[t],key=encoded)) for t in TABLES} for a,v in snapshot["tables"].items() if a in (SOURCE,TARGET)},
             "allocations":maps,"meal_map":meal_map,"inserts":inserts,"meal_updates":updates,
             "blockers":["native SQL constraints/RLS and exact source CAS rehearsal required",
@@ -312,6 +397,22 @@ def review_sql(snapshot, proposal):
             while tag in literal:
                 tag = tag[:-1] + "x$"
             sql.append("DO "+tag+" BEGIN IF EXISTS ((SELECT value FROM jsonb_array_elements("+literal+"::jsonb) EXCEPT ALL SELECT to_jsonb(t) FROM kini_private."+table+" t WHERE account_id="+quote(account)+") UNION ALL (SELECT to_jsonb(t) FROM kini_private."+table+" t WHERE account_id="+quote(account)+" EXCEPT ALL SELECT value FROM jsonb_array_elements("+literal+"::jsonb))) THEN RAISE EXCEPTION 'household_transfer_source_drift_"+table+"'; END IF; END "+tag+";")
+    corrections = recipe_reference_corrections(snapshot)
+    fail(proposal.get('copied_recipe_reference_corrections',{}) == corrections, 'recipe correction proposal mismatch')
+    for old, proof in snapshot.get('recipe_correction_proofs',{}).items():
+        target = corrections[old]
+        tag = '$recipe_proof_' + digest(proof) + '$'
+        while tag in encoded(proof):
+            tag = tag[:-1] + 'x$'
+        # Lock the exact public/source rows while comparing full current images.
+        # No active pointer is changed or borrowed from another source.
+        sql.append('DO '+tag+" BEGIN PERFORM 1 FROM public.recipes r JOIN sources.releases l ON l.id=r.release_id JOIN sources.registry g ON g.code=l.source_code WHERE r.id="+quote(target)+" FOR SHARE OF r,l,g; IF NOT FOUND THEN RAISE EXCEPTION 'corrected_owned_recipe_proof_missing'; END IF;")
+        for table, key, value, expected in (
+                ('public.recipes','id',target,proof['target_recipe']),
+                ('sources.releases','id',proof['release']['id'],proof['release']),
+                ('sources.registry','code','mfds_recipe',proof['registry'])):
+            sql.append('IF (SELECT to_jsonb(t) FROM '+table+' t WHERE '+key+'='+quote(value)+') IS DISTINCT FROM '+quote(encoded(expected))+"::jsonb THEN RAISE EXCEPTION 'corrected_owned_recipe_source_drift'; END IF;")
+        sql.append('END '+tag+';')
     for table in ("recommendations","cooking_sessions","external_meals","meals","external_meal_members"):
         rows = proposal["inserts"][table]
         if not rows: continue

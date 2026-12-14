@@ -363,6 +363,30 @@ class Repository:
             parameters.extend((limit, offset))
         return [recipe(row, release['version'], release['source']) for row in self.db.execute(sql, parameters)]
 
+    def owned_cooking_recipe(self, session_id):
+        """Resolve one existing owned MFDS cooking reference, never a shortlist.
+
+        A published, approved historical MFDS release may have no active pointer.
+        Ownership and the stored recipe identity are checked in the same query;
+        this path does not enable new recommendations or cooking starts.
+        """
+        if (not getattr(self.db, 'is_postgres', False)
+                or os.getenv('KINI_PRIVATE_STORAGE_VERSION') != 'compact_v2'
+                or not canonical_private_storage()):
+            return None
+        from .private_ids import cooking_id
+        row = self.db.execute('''SELECT kini_private.read_owned_cooking_recipe(?,?) AS owned_recipe''',
+            (self.account_id, cooking_id(session_id))).fetchone()
+        if not row or row['owned_recipe'] is None:
+            return None
+        value = obj(row['owned_recipe'])
+        source = value.pop('owned_source_code')
+        content_hash = value.pop('owned_content_sha256')
+        version = 'published:' + str(value['release_id']) + ':' + content_hash
+        if not 1 <= len(version) <= 160:
+            raise ValueError('기존 조리의 레시피 버전을 확인해 주세요.')
+        return recipe(value, version, source)
+
     def recipe_page(self, term, limit, offset, *, summary=False):
         release = self.release()
         if not release:

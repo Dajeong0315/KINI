@@ -185,6 +185,82 @@ def test_availability_covers_existing_items_in_merged_h1_meals():
     assert build(s,a,NS)["native_blockers"]==["recipe_availability_unverified"]
 
 
+def correction_fixture():
+    from scripts.build_household_record_transfer import PREFIXES
+    s,_=fixture();old='10000recipe:wrong-historical-link'
+    cooking=s['tables'][SOURCE]['cooking_sessions'][0]
+    cooking.update(menu_name='preserved MFDS recipe',planned_servings=1,recipe_ref={'id':old})
+    cooking['ingredients']=[{'id':'L001','ingredient_id':'ingredient:bean','name':'bean','grams':400,'input':None},
+                            {'id':'L002','ingredient_id':'ingredient:salt','name':'salt','grams':None,'input':None}]
+    cooking['review']['line_keys']['L002']='second-old-wire'
+    candidate=s['tables'][SOURCE]['recommendations'][0]['candidates'][0]
+    candidate.update(recipe_id=old,name=cooking['menu_name'],overrides=None)
+    s['tables'][SOURCE]['recommendations'][0]['conditions']={'target_recipe_id':old,'excluded_catalog_recipe_ids':[old]}
+    extra=deepcopy(s['tables'][SOURCE]['meals'][1])
+    extra.update(id='ME001999',member_id='M000006',meal_date='2026-12-11',meal_slot='dinner',meal_session_id=None)
+    extra['items'][0].update(name=cooking['menu_name'],recipe_id=old)
+    extra['items'][0]['nutrition']['energy_kcal']={'amount':None,'status':'UNKNOWN'}
+    s['tables'][SOURCE]['meals'].append(extra)
+    s['recipe_correction_proofs']={old:{
+        'target_recipe':{'id':'R000123','release_id':'RL000003','name':cooking['menu_name'],'servings':1,
+                         'ingredients':[{'식자재ID':'ingredient:bean','중량_g':400},{'식자재ID':'ingredient:salt','중량_g':None}]},
+        'release':{'id':'RL000003','source_code':'mfds_recipe','status':'published'},
+        'registry':{'code':'mfds_recipe','rights_status':'approved'}}}
+    s['recipe_availability']={'R000123':True}
+    a={kind:{identifier:PREFIXES[kind]+str(900000+i).zfill(6) for i,identifier in enumerate(ids)}
+       for kind,ids in required_allocations(s).items()}
+    return s,a,old
+
+
+def test_proven_recipe_correction_changes_only_copied_live_reference_roles():
+    s,a,old=correction_fixture();before=deepcopy(s);p=build(s,a,NS)
+    assert s==before and p['native_blockers']==[]
+    assert p['inserts']['cooking_sessions'][0]['recipe_ref']=={'id':'R000123'}
+    recommendation=p['inserts']['recommendations'][0]
+    assert recommendation['candidates'][0]['recipe_id']=='R000123'
+    assert recommendation['conditions']=={'target_recipe_id':'R000123','excluded_catalog_recipe_ids':['R000123']}
+    copied=next(r for r in p['inserts']['meals'] if r['member_id']=='M000002')
+    assert copied['items'][0]['recipe_id']=='R000123'
+    assert copied['items'][0]['nutrition']['energy_kcal']=={'amount':None,'status':'UNKNOWN'}
+    sql=review_sql(s,p)
+    assert 'FOR SHARE OF r,l,g' in sql and 'corrected_owned_recipe_source_drift' in sql
+    assert 'sources.active_data_releases' not in sql
+
+
+def test_correction_rejects_wrong_identity_materials_and_unapproved_source():
+    s,a,old=correction_fixture();s['recipe_correction_proofs'][old]['target_recipe']['ingredients'][0]['중량_g']=399
+    with pytest.raises(ValueError,match='material identity mismatch'):build(s,a,NS)
+    s,a,old=correction_fixture();s['recipe_correction_proofs'][old]['registry']['rights_status']='pending'
+    with pytest.raises(ValueError,match='approved published MFDS'):build(s,a,NS)
+    s,a,old=correction_fixture();s['recipe_correction_proofs'][old]['target_recipe']['name']='another recipe'
+    with pytest.raises(ValueError,match='menu identity mismatch'):build(s,a,NS)
+
+
+def test_preexisting_h1_item_reference_is_never_corrected_by_copy_mapping():
+    s,a,old=correction_fixture()
+    s['tables'][TARGET]['meals'][0]['items'][0]['recipe_id']=old
+    s['recipe_availability'][old]=False
+    p=build(s,a,NS)
+    assert p['meal_updates'][0]['items'][0]['recipe_id']==old
+    assert p['missing_recipe_ids']==[old] and p['state']=='BLOCKED'
+
+
+def test_same_object_logical_meal_identity_requires_proved_owned_cooking_link():
+    s,a,old=correction_fixture()
+    proof=s['recipe_correction_proofs'][old]
+    proof['target_recipe']['external_id']='1001'
+    logical='recipe:RL000003:1001'
+    s['recipe_correction_proofs'][logical]=deepcopy(proof)
+    meal=next(row for row in s['tables'][SOURCE]['meals'] if row['id']=='ME001999')
+    meal['items'][0]['recipe_id']=logical
+    p=build(s,a,NS)
+    copied=next(row for row in p['inserts']['meals'] if row['member_id']=='M000002')
+    assert copied['items'][0]['recipe_id']=='R000123'
+    assert meal['items'][0]['recipe_id']==logical
+    meal['items'][0]['cooking_session_id']=None
+    with pytest.raises(ValueError,match='proved owned cooking link'):build(s,a,NS)
+
+
 @pytest.mark.skipif(not __import__("os").getenv("KINI_H1_TRANSFER_NATIVE_DSN"),
                     reason="explicit disposable cloned PostgreSQL connection required")
 def test_native_clone_sql_constraints_preservation_and_retries(monkeypatch):
@@ -252,6 +328,11 @@ def _native_clone_transfer_contract(monkeypatch, *, expect_archived_block):
                 for table in TABLES:
                     rows=raw.execute(sql.SQL("SELECT to_jsonb(t) AS row FROM kini_private.{} t WHERE account_id=%s").format(sql.Identifier(table)),(account,)).fetchall()
                     snapshot["tables"][account][table]=[r["row"] for r in rows]
+            proof_path=os.getenv('KINI_H1_TRANSFER_NATIVE_RECIPE_PROOFS')
+            if proof_path:
+                from pathlib import Path
+                import json
+                snapshot['recipe_correction_proofs']=json.loads(Path(proof_path).read_text(encoding='utf-8'))
             required=required_recipe_ids(snapshot)
             current={r[0] for r in raw.execute("SELECT id FROM public.recipes WHERE id=ANY(%s)",(required,))}
             snapshot["recipe_availability"]={identifier:identifier in current for identifier in required}
@@ -266,6 +347,7 @@ def _native_clone_transfer_contract(monkeypatch, *, expect_archived_block):
             def fingerprints(only_protected=True):
                 return {name:raw.execute(sql.SQL("SELECT count(*),md5(coalesce(string_agg(md5(to_jsonb(t)::text),',' ORDER BY to_jsonb(t)::text),'')) FROM kini_private.{} t").format(sql.Identifier(name))).fetchone() for name in names if not only_protected or name not in altered}
             protected_before=fingerprints()
+            pointer_before=raw.execute("SELECT md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.source_code)::text,'')) FROM sources.active_data_releases t").fetchone()[0]
             h2_analysis_before=raw.execute("SELECT md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.member_id)::text,'')) FROM kini_private.ai_preference_analysis t WHERE account_id=%s",(SOURCE,)).fetchone()[0]
             h1_analysis_before=[dict(r) for r in raw.execute("SELECT member_id,revision,learning_enabled FROM kini_private.ai_preference_analysis WHERE account_id=%s",(TARGET,))]
             allocated=raw.execute(allocation_sql(snapshot)).fetchall()
@@ -291,6 +373,7 @@ def _native_clone_transfer_contract(monkeypatch, *, expect_archived_block):
                 return
             raw.execute(enabled)
             assert protected_before==fingerprints()
+            assert pointer_before==raw.execute("SELECT md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.source_code)::text,'')) FROM sources.active_data_releases t").fetchone()[0]
             assert h2_analysis_before==raw.execute("SELECT md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.member_id)::text,'')) FROM kini_private.ai_preference_analysis t WHERE account_id=%s",(SOURCE,)).fetchone()[0]
             for table, rows in proposal["inserts"].items():
                 before_count=len(snapshot["tables"][TARGET][table])
@@ -319,6 +402,40 @@ def _native_clone_transfer_contract(monkeypatch, *, expect_archived_block):
             for copied in proposal["inserts"]["cooking_sessions"]:
                 identifier=copied["id"]
                 before=fingerprints(False)
+                if copied.get('recipe_ref',{}).get('id') in proposal['copied_recipe_reference_corrections'].values():
+                    resolved=cooking.session(repo,identifier)
+                    assert resolved['recipe_ref']['source']=='mfds_recipe'
+                    assert resolved['recipe_ref']['version'].startswith('published:')
+                    assert len(resolved['recipe_ref']['version'])<=160
+                    assert isinstance(resolved['steps'],list) and resolved['steps']
+                    if copied['status']=='active':
+                        context=cooking.dialogue_context(repo,resolved)
+                        assert context['steps'] and len(context['version'])==64
+                        assert context['source']['id']==copied['recipe_ref']['id']
+                        with raw.transaction():
+                            raw.execute('SET SESSION AUTHORIZATION kini_voice_runtime')
+                            capabilities=raw.execute('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user').fetchone()
+                            assert capabilities['rolsuper'] is False and capabilities['rolbypassrls'] is False
+                            limited_db=SavepointAdapter(raw)
+                            limited_db.set_lg_scope(account_id=TARGET)
+                            limited_repo=Repository(limited_db,TARGET)
+                            limited=cooking.session(limited_repo,identifier)
+                            limited_context=cooking.dialogue_context(limited_repo,limited)
+                            assert limited_context['source']['id']==copied['recipe_ref']['id']
+                            assert limited_context['steps']==context['steps']
+                            # The inactive MFDS object remains unavailable to
+                            # general active-catalog lookups and new starts.
+                            assert limited_repo.release('mfds_recipe') is None
+                            assert limited_repo.recipes(ids=[copied['recipe_ref']['id']])==[]
+                            limited_db.set_lg_scope(account_id=SOURCE)
+                            foreign_repo=Repository(limited_db,SOURCE)
+                            assert foreign_repo.owned_cooking_recipe(identifier) is None
+                            with pytest.raises(PermissionError):cooking.session(foreign_repo,identifier)
+                            with pytest.raises(psycopg.Error) as scope_error:
+                                with raw.transaction():
+                                    raw.execute('SELECT kini_private.read_owned_cooking_recipe(%s,%s)',(TARGET,identifier))
+                            assert scope_error.value.sqlstate=='42501'
+                            raw.execute('SET SESSION AUTHORIZATION postgres')
                 if copied["status"]=="completed":
                     with pytest.raises(ValueError):
                         review.save_review(repo,identifier,{"request_id":str(uuid4()),"context_version":"0"*64,"confirmed":True,"capture":{"phase":"review"}})

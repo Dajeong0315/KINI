@@ -701,3 +701,19 @@ DB의 짧은 저장 계약과 세 코드 플래그 KINI_CONVERSATION_IDS/KINI_CO
 현재 DB UUID 전환·H1 이력 복사는 **미적용**이다. 현재 조리 line flag는 legacy_uuid, CV/CT 및 자동 저장은 활성 상태다. `scripts/build_household_record_transfer.py`는 canonical short/N23 snapshot·실제 allocator 결과로 역할별 매핑과 원본6표×2가구 CAS를 생성한다. recipe availability가 없거나 누락 레시피가 있으면 실행 gate를 바꿔도 중단한다. 정상 meal trigger에 따른 취향 분석 무효화를 되돌리지 않는다.
 
 사람이 결정해야 할 것: [먼저 결정] H2의 기존 누락 레시피 `10000recipe:6942600` 관련 활성2/완료1 조리의 처리 범위. 기존 오류를 복구할지 관련 기록 묶음을 보류할지 사용자에게 확인 중이다. 원천 보관2행은 ID/URL만 있고 steps가 없어 임의 복원할 수 없다. 브라우저의 로컬 파일 URL 열기는 보안 정책으로 차단됐으며, 이 경로를 우회한 SQL 실행은 하지 않았다. 코드 배포의 실제 성능·화면 범위는 [69번 후속 검수](../docs/03_실행가이드/69_시연_및_검수.md#kpi-service-final-prep-1214--배포-후-실측과-복사-차단)를 따른다.
+
+
+**OPS-SERVICE-FINAL-FOLLOWUP-1214** — 상위 OPS-SERVICE-FINAL-PREP-1214. 사용자 후속 회신으로 누락 레시피 기존 오류의 복구 검토를 이번 범위에 포함했다. 위의 범위 확인 대기는 이 승인으로 해소됐으며 실제 복구 적용 승인을 뜻하는 검증 완료 기록은 아니다. 보관 URL·외부 원문·과거 physical row·private 조리의 의미 대조 결과는69번 후속 항목을 따른다. 현재 UUID DDL/H1 복사는 여전히 미적용이다. 사람이 결정해야 할 것: [먼저 결정] 정확한 동일 레시피를 찾지 못한 기존 조리의 실제 처리 방식. 원문과 다른 메뉴를 같은 레시피라고 복구하지 않는다.
+
+
+## OPS-SERVICE-IDENTITY-LIVE-1214 · 개인 ID 적용과 나머지 단계 진행
+
+상위 OPS-SERVICE-FINAL-PREP-1214·NFR-007·NFR-032. 작성·실제 확인 2026-12-14 Codex(전다정 작업 지원). 앞선 미적용/복구 범위 대기 기록 이후 사용자 승인과 실제 검증을 반영한 중간 상태다. Vision 중지 확인 후 운영 main2592ef7의2,918개 source·환경·SQLite3개·양가구15표 hash를 보호하고 앱/알림/retention/monitor writer를 정지했다. 보호 상태는 `/var/backups/kini-b/identity-live-20261214-v1/`에 있다.
+
+개인 ID는 실제 롤백 리허설에서 schema/ACL/sequence·조리 UUID 계약·백업 rollback을 확인한 뒤 커밋했다. admin-only 암호화12표 백업을 root GPG로 복호화하여 원문 SHA와 scope/행수를 확인했고 conversation3표 본문은 제외했다. 기본 GPG primary-only 공개키는 pgcrypto 호환 문제가 있어 암호화 subkey를 추가한 v2를 실제 pgcrypto→GPG roundtrip으로 검증했다. 원래 key/snapshot은 보존했다.
+
+카탈로그는 full-admin10표260,552행 기준이다. 운영 rollback 실행의 최종 응답은 장기 HTTP 연결 오류로 수집하지 못했으므로 성공으로 합산하지 않는다. 이후 전체25표 count와 원 schema/ACL/sequence hash가 동일함을 확인했다. 같은 source-equality/private-fact guard를 유지한 실제 transaction을 bounded600초로 실행 중이며, 전체 비교를 통과한 COMMIT과 durable encrypted backup을 확인하기 전 완료로 표시하지 않는다. server/inventory nonce·최종 flag·H1 복사는 아직 적용 전이다.
+
+기존 결손6942600의 정확한 원본은 보호 snapshot의 MFDS 식혜 팥빙수(external1001)로 확인했다. recipe13필드·재료6행·published release/approved registry/source record를 독립 대조했다. 원 external6942600을 부활시키거나 active pointer를 바꾸지 않는다. 복원은 원 release에 신규 R 한 객체와6links만 추가하고, H1 복사본의 명시적인 잘못된 참조 역할만 교정한다. 원 H2·기존 H1 수치와 UNKNOWN은 유지한다. 설치/검수는 [API-OWNED-RECIPE-1214](../docs/02_기술문서/08_음성조리_대화_API_및_팀연결.md#api-owned-recipe-1214--기존-조리의-보존-mfds-참조)를 따른다.
+
+nonce builder는 RC/동일pathUTC와 잠금 후 함수 pin 검사, 알려진7역할의 실효 schema/table/column 거부를 사용하며 ciphertext grant도 하지 않는다. 새 소유 조리 함수는 nonce의 기존33함수 pin 적용 이후 설치한다. 함수 설치 성공을 먼저 확인하고 이를 호출하는 runtime을 배포한다. canonical private/cooking은 short_v1, server/inventory nonce는 n23_v1, inventory IDs는 기존 legacy_uuid 호환 flag를 유지한다. 과거 UUID-only 코드나 snapshot으로 되돌리지 않는다. 사람이 결정해야 할 것: 추가 제품 정책 결정 없음. 운영 적용과 후검수는 완료 후 별도 기록한다.
