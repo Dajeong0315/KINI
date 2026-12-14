@@ -758,3 +758,7 @@ v3는 큰 JSON 표 ingredients·recipes·evidence를 최대128행씩 처리한�
 상위 OPS-CATALOG-SPACE-1214-V3·NFR-007. v3 대형 rollback은244.412초·전후 보존을 통과했지만 DB/임시 공간 최대856,756,224bytes, 생성 WAL509,005,072bytes로 v2 대비 약1.23% 감소에 그쳤다. 운영에 재시도하지 않았다. v4는 같은 chunk 행의 ID·release·JSON을 하나의 UPDATE에서 갱신해 중간 tuple과 중복 WAL을 줄인다. 변경 없는 행 건너뛰기·SQL NULL/JSON null 원형·기존 exact proof는 유지한다. 실제 PG17 native24개(행별 UPDATE1회 관측 포함)·builder20개 통과, 대형 v4 rollback/commit 측정은 별도 진행한다.
 
 운영 용량 판단은 clone의 DB/임시 공간 최대치에 live와 clone의 초기 DB 크기 차이, 현재 live WAL·해당 실행에서 발생한 WAL·SYSTEM을 더해 보수적으로 검토한다. partial 대비 운영 추가24,614행의 새 heap/인덱스/백업/WAL 성장과 sampling 간격·WAL segment 반올림·운영 여유도 고려한다. 공유 WAL 누적값과 해당 실행 발생량을 중복 합산하지 않는다. 원본·암호화 백업 삭제나 유료 용량 변경은 하지 않는다. 추가 정책 결정 없음.
+
+**OPS-CATALOG-SPACE-1214-V4-RESULT** — 상위 OPS-CATALOG-SPACE-1214-V4. 대형 partial235,938행의 v4 rollback253.826초·commit265.203초와 전후 보존 감사를 통과했다. 관측 DB/임시 peak는 rollback801,923,072bytes/commit784,887,808bytes, 발생 WAL은464,065,568/451,014,960bytes다. 9표 전체행 proof·1,850청크/235,938행·364회 역할/RLS 조회와 ACL·column ACL·policy 식·원천/비관련 private 보존을 확인했다. clone에서 개인 recovery key로 GPG 복호화한 결과는 아니다.
+
+운영 읽기 집계는260,552행/JSON430,436,069bytes, clone은235,938행/414,347,344bytes로 차이24,614행/16,088,725bytes다. 운영 WAL은352,321,903bytes이며 current7/B 뒤 같은 timeline의16개16MiB 파일(268,435,456bytes)이 이미 연속 할당돼 있었다. wal_init_zero/recycle on·16MB segment·slot 없음·wal_keep_size0·archive 실패0을 확인했다. 이미 할당된 미래 파일을 새 증가분에 다시 더하지 않되, 과거 segment recycle는 여유로 계산하지 않는다. full 추가 행 성장·segment 반올림·측정 간격·운영 reserve 검토 전 실제 catalog 실행 여유가 확정됐다고 기록하지 않는다. CHECKPOINT·slot/backup 삭제·설정 변경은 수행하지 않았다.
