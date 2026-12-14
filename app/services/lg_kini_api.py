@@ -1121,7 +1121,8 @@ def inventory_recipes(repo,account):
     available = defaultdict(Decimal)
     unknown_weight = set()
     today = kst_today()
-    for lot in repo.inventory():
+    stock, release = repo.inventory_recipe_inputs()
+    for lot in stock:
         if lot['storage_type'] not in COLD_STORAGE_TYPES or (
             lot['expires_on'] and date.fromisoformat(str(lot['expires_on'])) < today
         ):
@@ -1134,8 +1135,11 @@ def inventory_recipes(repo,account):
     stock_ids = available.keys() | unknown_weight
 
     ready, review = [], []
-    recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT, stock_ids=sorted(stock_ids), require_stock=True)
-               if recipe_source() == '10000recipe' else repo.recipes())
+    recipes = []
+    if release:
+        recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT, stock_ids=sorted(stock_ids),
+                                require_stock=True, release=release)
+                   if recipe_source() == '10000recipe' else repo.recipes(release=release))
     catalog = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)))
     for recipe in recipes:
         lines = []
