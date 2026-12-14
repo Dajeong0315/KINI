@@ -351,3 +351,10 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 
 **ENV-VOICE-LIVE-1214** — 상위 OPS-VOICE-LIVE-1214. 2026-12-14 실제 kini-b main590d에서 제한 runtime·보관 LOGIN을 검증하고 두 저장 플래그1 및 대화 short_v1을 활성화했다. 앱과 worker는 별도 root 보호 환경 파일을 사용하며 DSN/비밀번호는 공개하지 않는다. 현재 조리·재고 legacy_uuid 라벨과 실제 F/I/E text를 구분한다. 정적 가구 파일 대신 매 실행 동적 발견, 삭제03:00/확인03:30 Asia/Seoul/Persistent=false다. 실제 상태·실패 복구와 다음 정규 예약 확인은 [110번](110_대화보관_삭제_운영적용.md#ops-voice-live-1214--실제-활성화저장만료-삭제-완료)을 따른다.
+
+
+## ENV-VISION-NONCE-COMPAT-1214 · PC 코드 우선 전환 준비
+
+상위 ENV-ID-PHASE1-1214·TBL-VISION-HANDOFF-001. 2026-12-14 준비, 관리 Vision PC/DB 통합 담당. 신규 환경 플래그·DSN·권한은 추가하지 않는다. Vision은 기존 냉장고 소유 확인 SELECT에 데이터 0건 하위 조회의 pg_typeof만 포함해 원장 request_key의 실제 uuid/text 형식을 같은 트랜잭션에서 관측한다. uuid 열에는 기존 UUID를, text 열에는 같은 128비트의 N23을 바인딩하며 indexed 열을 cast하지 않는다. RPC UUID·요청 namespace/version·hash·queue·F/I/E·사진 경로는 보존한다. 형식 누락/그 외 타입은 queue를 버리지 않고 설정 오류로 중단한다.
+
+준비/실행 순서: ① 검토·main 병합된 정확한 호환 commit을 민준님 PC에 먼저 반영 ② 기존 UUID DB에서 큐/재시도·동일 촬영 중복 방지 확인 및 반영 commit/실기 결과 인계 ③ 그 확인 뒤 별도 승인된 DB N23 전환 ④ 같은 코드에서 text 관측·기존 큐 재전송/재고 조회 확인. 이 코드 준비 자체로 PC 반영·DB 전환·실제 촬영이 완료된 것은 아니며 [확인 필요]다. 실패 시 신규 이벤트를 임의 생성하거나 queue/hash를 재작성하지 않고 설정·스키마를 확인한다. text DB 전환 후 UUID 전용 구코드로 PC만 되돌리지 않는다. 기술·검수 경계는 [90번](../02_기술문서/90_Vision_모듈_참조.md#api-vision-nonce-compat-1214--원장-요청키-타입-호환-준비)을 따른다. 사람이 결정해야 할 것: [먼저 결정] PC 반영 commit과 실기 확인을 받은 뒤 DB 전환 시점을 통합 담당이 확정한다.
