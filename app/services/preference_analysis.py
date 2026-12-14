@@ -8,11 +8,54 @@ from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import json
 import math
+import re
 
 from .weekly_preferences import POLICY_VERSION, week_bounds
 
 KST = timezone(timedelta(hours=9))
 ANALYZER = POLICY_VERSION + ':member-snapshot-v1'
+
+CONVERSATION_TERMS = {
+    '브로콜리': ('ingredient', '브로콜리', 'prefer'),
+    '새우': ('ingredient', '새우', 'prefer'),
+    '버섯 싫': ('ingredient', '버섯', 'avoid'),
+    '피망 싫': ('ingredient', '피망', 'avoid'),
+}
+
+
+def conversation_facts(repo, member_id, *, start, end):
+    """Read explicit member utterances without making an AI call.
+
+    Conversation retention is optional on older deployments, so absence of the
+    table/column is treated as no facts. Only user messages and UUID message
+    identifiers are eligible as materialized evidence.
+    """
+    if not getattr(repo.db, 'is_postgres', False):
+        return []
+    try:
+        exists = repo.db.execute("SELECT to_regclass('kini_private.conversation_messages') AS relation").fetchone()
+        if not exists or exists['relation'] is None:
+            return []
+        rows = repo.db.execute('''SELECT m.id,m.content,m.created_at
+            FROM kini_private.conversation_messages m
+            JOIN kini_private.conversation_sessions s
+              ON s.account_id=m.account_id AND s.id=m.session_id
+            WHERE m.account_id=? AND s.speaker_member_id=? AND m.role='user'
+              AND m.created_at>=? AND m.created_at<?
+            ORDER BY m.created_at,m.id''',
+            (repo.account_id, member_id, start.isoformat(), end.isoformat())).fetchall()
+    except Exception:
+        return []
+    facts = []
+    for row in rows:
+        content = str(row['content'] or '')
+        for term, (feature_type, value, signal) in CONVERSATION_TERMS.items():
+            if term in content and str(row['id']) and re.fullmatch(
+                    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', str(row['id'])):
+                facts.append({'source_id': str(row['id']), 'feature_type': feature_type,
+                              'value': value, 'signal': signal,
+                              'observed_at': str(row['created_at'])})
+    return facts
 
 
 def canonical(value):
@@ -72,7 +115,7 @@ def source_facts(account_id, member_id, meals, references, *, today):
     return dict(facts)
 
 
-def build_snapshot(account_id, person, meals, references, consents, *, today, now=None):
+def build_snapshot(account_id, person, meals, references, consents, *, today, now=None, conversations=()):
     """Compute from authoritative inputs, with no probability/retired thresholds."""
     if not isinstance(today, date):
         today = date.fromisoformat(today)
@@ -87,11 +130,13 @@ def build_snapshot(account_id, person, meals, references, consents, *, today, no
         'account_id': account_id, 'member_id': person['id'], 'policy': ANALYZER,
         'week': str(monday), 'preferences': person.get('preferences', []),
         'consents': consents, 'sources': sources,
+        'conversations': conversations,
         'references': {k: references[k] for k in sorted(references)
                        if any(i.get('recipe_id') == k for m in meals for i in _object(m.get('items'), list)
                               if isinstance(i, dict))},
     }).encode('utf-8')).hexdigest()
     signals = []
+    long_term_signals = []
     for key, entries in sorted(facts.items()):
         current = max(entries, key=lambda e: (e['date'], e['slot'], e['meal_id']))
         direction = {'good': 'prefer', 'bad': 'avoid'}.get(current['taste'])
@@ -124,10 +169,26 @@ def build_snapshot(account_id, person, meals, references, consents, *, today, no
             'evidence_refs': [{'source_type': 'meal_feedback' if basis == 'meal_taste' else 'meal_consumption',
                                'source_id': e['meal_id']} for e in evidence],
         })
-    if len(signals) > 50:
+    for fact in conversations:
+        try:
+            at = datetime.fromisoformat(str(fact['observed_at']).replace('Z', '+00:00'))
+        except (TypeError, ValueError):
+            continue
+        if at.tzinfo is None or at >= now or at.date() > today:
+            continue
+        long_term_signals.append({
+            'feature_type': fact['feature_type'], 'value': fact['value'],
+            'signal': fact['signal'], 'confidence': 'medium', 'support_count': 1,
+            'contradiction_count': 0, 'context': {},
+            'last_observed_at': at.isoformat(),
+            'expires_at': (at + timedelta(days=90)).isoformat(),
+            'evidence_refs': [{'source_type': 'conversation_message',
+                               'source_id': fact['source_id']}],
+        })
+    if len(signals) + len(long_term_signals) > 50:
         raise ValueError('취향 근거가 저장 한도를 넘어 검토가 필요합니다.')
     return {'analysis': {'schema_version': 'member-preference-v1', 'analyzer_version': ANALYZER,
-                         'analyzed_at': now.isoformat(), 'long_term': [], 'contextual': signals},
+                         'analyzed_at': now.isoformat(), 'long_term': long_term_signals, 'contextual': signals},
             'source_hash': digest, 'facts': facts, 'week_start': str(monday)}
 
 
@@ -237,8 +298,12 @@ def refresh_member(repo, person, *, today, apply=False):
     ids = sorted({i['recipe_id'] for m in meals for i in m['items']
                   if isinstance(i, dict) and isinstance(i.get('recipe_id'), str)})
     references = {r['id']: reference(r) for r in repo.recipes(ids=ids)} if ids else {}
+    conversations = conversation_facts(repo, person['id'],
+                                       start=datetime.combine(date(2026, 11, 16), time()),
+                                       end=datetime.combine(today + timedelta(days=1), time()))
     expected = build_snapshot(repo.account_id, person, meals, references,
-                              _object(row.get('consents'), list), today=today)
+                              _object(row.get('consents'), list), today=today,
+                              conversations=conversations)
     analysis = expected['analysis']
     if not repo.db.execute('SELECT kini_private.member_ai_preference_valid(?::jsonb) AS valid',
                            (canonical(analysis),)).fetchone()['valid']:

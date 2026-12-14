@@ -1,0 +1,101 @@
+"""Create the synthetic preference-learning fixture for the demo household.
+
+The script is intentionally dry-run by default. It writes only when --apply is
+provided and refuses historical conversation rows that would violate the
+30-day conversation-retention contract. Meal rows remain the durable source
+for the preference snapshot.
+"""
+import argparse
+from datetime import date, datetime, time, timedelta, timezone
+import hashlib
+import json
+import os
+from uuid import uuid4
+
+import psycopg
+
+# 30-day conversation retention as of 2026-12-15. Older dates belong in
+# durable meal evidence, not in the retained conversation tables.
+START = date(2026, 11, 16)
+END = date(2026, 12, 14)
+KST = timezone(timedelta(hours=9))
+RECIPE = 'kini:shrimp-broccoli-cream-pasta-v1'
+
+MESSAGES = {
+    'son': [('브로콜리 들어간 요리가 좋아. 다른 채소보다 브로콜리를 더 잘 먹어.', '브로콜리 선호를 기록할게요.')],
+    'mother': [('새우를 좋아하고, 요즘은 체중과 열량을 관리하고 싶어.', '새우 선호와 열량 관리 목표를 확인했어요.')],
+    'father': [('당뇨 식단이라 탄수화물과 당류를 조절해야 해.', '등록된 건강 목표와 식사 조건을 확인할게요.')],
+}
+
+
+def payload_hash(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def seed(conn, account_id, members, *, apply):
+    now = datetime.now(KST)
+    if now.date() - START > timedelta(days=30):
+        raise RuntimeError('conversation_retention_would_be_bypassed')
+    if not apply:
+        return {'status': 'dry_run', 'conversation_rows': sum(len(v) for v in MESSAGES.values()),
+                'meal_dates': (START.isoformat(), END.isoformat())}
+    with conn.transaction():
+        for key, member_id in members.items():
+            if key not in MESSAGES:
+                continue
+            for offset, (user_text, assistant_text) in enumerate(MESSAGES[key]):
+                observed = START + timedelta(days=offset * 14)
+                sid, tid = str(uuid4()), str(uuid4())
+                stamp = datetime.combine(observed, time(12), KST)
+                expires = stamp + timedelta(hours=720)
+                conn.execute('''INSERT INTO kini_private.conversation_sessions
+                    (id,account_id,source_recommendation_id,speaker_member_id,storage_notice_version,
+                     current_revision,status,started_at,last_activity_at,ended_at)
+                    VALUES (%s,%s,NULL,%s,'voice-text-30d-v1',1,'ended',%s,%s,%s)
+                    ON CONFLICT (id) DO NOTHING''', (sid, account_id, member_id, stamp, stamp, stamp))
+                conn.execute('''INSERT INTO kini_private.conversation_turns
+                    (id,account_id,session_id,base_revision,revision,action,conditions_before,
+                     conditions_after,interpretation_status,decision_status,payload_hash,created_at,expires_at)
+                    VALUES (%s,%s,%s,0,1,'refine','{}','{}','success','proposed',%s,%s,%s)
+                    ON CONFLICT (id) DO NOTHING''', (tid, account_id, sid, payload_hash(user_text), stamp, expires))
+                for seq, role, text in ((1, 'user', user_text), (2, 'assistant', assistant_text)):
+                    conn.execute('''INSERT INTO kini_private.conversation_messages
+                        (id,account_id,session_id,turn_id,sequence_no,role,input_mode,content,created_at,expires_at)
+                        VALUES (%s,%s,%s,%s,%s,%s,'text',%s,%s,%s)
+                        ON CONFLICT (id) DO NOTHING''',
+                        (str(uuid4()), account_id, sid, tid, seq, role, text,
+                         stamp + timedelta(seconds=seq), expires))
+        # Durable meal evidence: one confirmed meal per family member per week.
+        for member_id in members.values():
+            for observed in (date(2026, 11, 12), date(2026, 11, 19), date(2026, 11, 26),
+                             date(2026, 12, 3), date(2026, 12, 10)):
+                item = {'recipe_id': RECIPE, 'quantity': 1,
+                        'recipe_ref': {'id': RECIPE, 'name': '새우 브로콜리 크림파스타'}}
+                feedback = {'taste': 'good', 'seasoning': 'balanced', 'difficulty': 'easy'}
+                request_key = str(uuid4())
+                conn.execute('''INSERT INTO kini_private.meals
+                    (account_id,member_id,meal_date,meal_slot,status,items,feedback,save_request_key,
+                     payload_hash,revision,confirmed_at,created_at,updated_at)
+                    VALUES (%s,%s,%s,'dinner','confirmed',%s::jsonb,%s::jsonb,%s,%s,1,%s,%s,%s)
+                    ON CONFLICT (account_id,member_id,meal_date,meal_slot) DO UPDATE SET
+                      items=EXCLUDED.items,feedback=EXCLUDED.feedback,revision=kini_private.meals.revision+1,
+                      updated_at=EXCLUDED.updated_at''',
+                    (account_id, member_id, observed, json.dumps([item], ensure_ascii=False),
+                     json.dumps(feedback), request_key, payload_hash(item),
+                     datetime.combine(observed, time(19), KST), datetime.combine(observed, time(19), KST),
+                     datetime.combine(observed, time(19), KST)))
+    return {'status': 'applied', 'conversation_rows': sum(len(v) for v in MESSAGES.values()),
+            'meal_dates': (START.isoformat(), END.isoformat())}
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--account-id', required=True)
+    parser.add_argument('--member-id', action='append', nargs=2, metavar=('ROLE', 'ID'), required=True)
+    parser.add_argument('--apply', action='store_true')
+    args = parser.parse_args()
+    if os.getenv('KINI_DB_BACKEND') != 'postgres' or not os.getenv('KINI_DATABASE_URL'):
+        raise SystemExit('명시적으로 설정한 PostgreSQL 연결이 필요합니다.')
+    members = dict(args.member_id)
+    with psycopg.connect(os.environ['KINI_DATABASE_URL'], connect_timeout=8) as conn:
+        print(json.dumps(seed(conn, args.account_id, members, apply=args.apply), ensure_ascii=False))
