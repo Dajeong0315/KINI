@@ -619,3 +619,15 @@ systemd의 `EnvironmentFile` 값이 `Environment=`보다 우선하므로 단순 
 ### OPS-CUTOVER-FINAL-1214 · 호환 릴리스 재배포
 
 상위 OPS-CUTOVER-LIVE-1214. PR #237의 main `5cbac1f` 후속 코드를 compact_v2 상태에서 재배포했다. 새 배포 아카이브의 지문, 이전 current 커밋, 실제 MainPID의 릴리스 경로, 유효 모드, ready 응답과 보호 설정 지문을 검사했다. DB는 변경하지 않았다. 이후 기록 문서만 병합한 main도 같은 방식으로 배포한다. 기능 검증 범위와 장치 한계는 [109번](../docs/03_실행가이드/109_로컬_DB_운영전환.md)·[69번](../docs/03_실행가이드/69_시연_및_검수.md), 실제 성능은 [111번 최종 결과](../docs/04_작업기록/111_로컬DB전환_성능검증_2026-12-14.md#kpi-cutover-perf-final-1214--실제-운영-재배포-후-결과)를 따른다. 실패 시 DB를 과거 값으로 덮어쓰지 않고 호환되는 v2 코드로 되돌린다.
+
+### OPS-SIGNUP-REDEPLOY-1214 · 회원가입 SQL 호환과 main 재배포
+
+상위 API-LGK-SIGNUP-1214·KPI-SIGNUP-REDEPLOY-1214·NFR-007. 대상 운영 B 서버/LG_KINI, 관리 앱·DB 담당, 실제 확인일 2026-12-14 11:25 KST, Codex(전다정 작업 지원). 사용자가 최신 main 검수·가입 함수/권한 적용·재배포와 기존 데이터/환경 보존을 승인했다. 검수 시작 시 고정한 main은 `c0e12c3be16a8257f4edce61cb8cf71f73cc9346`이며, 진행 중 후속 PR242가 병합된 `df3de44`는 이 배포 완료 범위가 아니다.
+
+- 준비: 기존 current `24199c0156ca`, 보호 파일·실효 환경·SQLite 원장 3개 일관 사본·두 가구의 앱 조회 가능 30개 범위 지문을 `/var/backups/kini-b/redeploy-c0e12c3-20261214`에 root 전용으로 보관했다. 로컬 기존 미커밋 작업은 보존하고 별도 브랜치에서 검수했다.
+- DB 실행: [회원가입 SQL](../app/db/lg_kini_household_signup.sql)의 동일 5인자 함수 계약을 사용한다. 운영 compact_v2의 `accounts.id`는 text이며 기본값이 없으므로, 가입 함수 내부에서 계정 INSERT를 `SHARE ROW EXCLUSIVE` 잠금으로 직렬화하고 기존 H 번호 최댓값+1을 6자리로 생성한다. 999999를 넘으면 자르지 않고 실패한다. UUID 기본값이 있는 기존 구조는 기존 INSERT를 유지한다. 기존 행·ID·기본값·환경을 바꾸지 않는다. 함수는 스키마 소유자 SECURITY DEFINER/search_path=pg_catalog이며 PUBLIC 실행을 회수하고 kini_app에 EXECUTE만 부여한다. 계정 테이블 직접 INSERT 권한은 추가하지 않는다.
+- 운영 검증: DDL/가입 호출 전체 롤백 리허설 뒤 같은 함수·권한을 적용했다. 15개 private 테이블의 기존 행 수/내용 해시는 동일했다. 실제 kini_app LOGIN/TLS로 main HTTP 가입 어댑터의 201·H ID·식사시간·선택 동의를 검증하고 전체 검수 트랜잭션을 롤백했다. 신규 검수 계정은 남지 않았다. 관리자 postgres가 kini_app으로 SET ROLE할 권한은 없으므로 역할 승격으로 우회하지 않았다.
+- 코드 전환/성공: 같은 main 아카이브를 새 릴리스에 풀고 기존 venv를 재사용했다. 후보 14건 뒤 current 원자 전환·kini-b 재시작·운영 14건, 전체 2,873개 파일 해시, SQLite 3개 논리값/무결성, 업무 지문·보호 파일·실효 환경 동일, active/NRestarts0를 확인했다. HTTPS ready200과 기존 세션 복원·홈·가족4명·집 설정 식사시간 표시를 실제 Chrome에서 조회했고 저장하지 않고 닫았다. 실제 운영 신규 가입의 영구 저장/물리 음성 E2E 검사는 아니다.
+- 실패 대응: 위 복구 폴더의 `deploy_main.py rollback`은 기본 dry-run이며 `--apply` 시 current가 이 릴리스일 때만 직전 호환 v2 코드로 복귀·앱 재시작·ready를 확인한다. DB·원장·환경을 되돌리지 않는다. 가입 함수는 직전 코드에도 영향을 주지 않으므로 코드 복귀 때 임의 삭제하지 않는다. 후속 current 변경 뒤 이 복구 명령을 재사용하지 않는다.
+
+운영 함수 `prosrc` SHA256은 `9a7a6069579fd4f83139fe2d14a929bd927600b7220a652a7decab6a30e5ed9c`이다. 운영 입력 SQL과 저장소 보완 SQL 본문은 공백·주석을 제외해 일치 확인했다. 배포 아카이브의 SQL 파일은 c0e12c3 원본이며 DB에 적용한 보완본과 구분한다. 보완 SQL·동시가입 회귀 검사를 후속 통합 채팅에 인계했으며 Git 반영은 별도 확인 대상이다. 상세 검사 결과·실패한 기존 테스트의 범위는 [69번](../docs/03_실행가이드/69_시연_및_검수.md#kpi-signup-redeploy-1214--main-가입운영-검수)을 따른다.
