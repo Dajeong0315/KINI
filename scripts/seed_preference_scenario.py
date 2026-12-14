@@ -11,9 +11,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 from uuid import uuid4
 
 import psycopg
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.services.private_nonces import server_nonce
 
 # 30-day conversation retention as of 2026-12-15. Older dates belong in
 # durable meal evidence, not in the retained conversation tables.
@@ -49,22 +53,28 @@ def seed(conn, account_id, members, *, apply):
                 sid, tid = str(uuid4()), str(uuid4())
                 stamp = datetime.combine(observed, time(12), KST)
                 expires = stamp + timedelta(hours=720)
+                session_key = server_nonce(sid)
+                turn_key = server_nonce(tid)
                 conn.execute('''INSERT INTO kini_private.conversation_sessions
-                    (id,account_id,source_recommendation_id,speaker_member_id,storage_notice_version,
+                    (request_key,account_id,source_recommendation_id,speaker_member_id,storage_notice_version,
                      current_revision,status,started_at,last_activity_at,ended_at)
                     VALUES (%s,%s,NULL,%s,'voice-text-30d-v1',1,'ended',%s,%s,%s)
-                    ON CONFLICT (id) DO NOTHING''', (sid, account_id, member_id, stamp, stamp, stamp))
+                    ON CONFLICT DO NOTHING''', (session_key, account_id, member_id, stamp, stamp, stamp))
+                session_id = conn.execute('SELECT id FROM kini_private.conversation_sessions WHERE account_id=%s AND request_key=%s',
+                                          (account_id, session_key)).fetchone()[0]
                 conn.execute('''INSERT INTO kini_private.conversation_turns
-                    (id,account_id,session_id,base_revision,revision,action,conditions_before,
+                    (request_key,account_id,session_id,base_revision,revision,action,conditions_before,
                      conditions_after,interpretation_status,decision_status,payload_hash,created_at,expires_at)
                     VALUES (%s,%s,%s,0,1,'refine','{}','{}','success','proposed',%s,%s,%s)
-                    ON CONFLICT (id) DO NOTHING''', (tid, account_id, sid, payload_hash(user_text), stamp, expires))
+                    ON CONFLICT DO NOTHING''', (turn_key, account_id, session_id, payload_hash(user_text), stamp, expires))
+                turn_id = conn.execute('SELECT id FROM kini_private.conversation_turns WHERE account_id=%s AND request_key=%s',
+                                       (account_id, turn_key)).fetchone()[0]
                 for seq, role, text in ((1, 'user', user_text), (2, 'assistant', assistant_text)):
                     conn.execute('''INSERT INTO kini_private.conversation_messages
-                        (id,account_id,session_id,turn_id,sequence_no,role,input_mode,content,created_at,expires_at)
-                        VALUES (%s,%s,%s,%s,%s,%s,'text',%s,%s,%s)
+                        (account_id,session_id,turn_id,sequence_no,role,input_mode,content,created_at,expires_at)
+                        VALUES (%s,%s,%s,%s,%s,'text',%s,%s,%s)
                         ON CONFLICT (id) DO NOTHING''',
-                        (str(uuid4()), account_id, sid, tid, seq, role, text,
+                        (account_id, session_id, turn_id, seq, role, text,
                          stamp + timedelta(seconds=seq), expires))
         # Durable meal evidence: one confirmed meal per family member per week.
         for member_id in members.values():
