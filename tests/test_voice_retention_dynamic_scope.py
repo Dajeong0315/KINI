@@ -142,6 +142,20 @@ def test_exact_definition_and_worker_access_boundary(worker17, pg17, checked_row
 
 
 @db_test
+@pytest.mark.parametrize('eol', ['\n', '\r\n'], ids=['LF', 'Windows-clipboard-CRLF'])
+def test_scope_sql_keeps_exact_function_body_across_editor_line_endings(worker17, pg17, eol):
+    import psycopg
+    source = (ROOT/'app/db/voice_retention_scope.sql').read_text().replace('\n', eol)
+    with psycopg.connect(pg17[0], autocommit=True) as admin:
+        with admin.transaction(force_rollback=True):
+            admin.execute('DROP FUNCTION kini_private.voice_retention_accounts()')
+            admin.execute(source, prepare=False)
+            assert admin.execute("SELECT prosrc FROM pg_proc WHERE oid='kini_private.voice_retention_accounts()'::regprocedure").fetchone()[0] == DISCOVERY_BODY
+            admin.execute('SET LOCAL SESSION AUTHORIZATION kini_voice_retention_worker')
+            assert inspect(admin)['status'] == 'ready'
+
+
+@db_test
 @pytest.mark.parametrize('change,expected', [
     ("GRANT EXECUTE ON FUNCTION kini_private.voice_retention_accounts() TO PUBLIC", 'dynamic_discovery_contract'),
     ("ALTER FUNCTION kini_private.voice_retention_accounts() SECURITY INVOKER", 'dynamic_discovery_contract'),

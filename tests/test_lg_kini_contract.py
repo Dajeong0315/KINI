@@ -1739,3 +1739,75 @@ def test_compact_onboarding_goal_labels_store_canonical_codes(http,db,monkeypatc
     for invalid in (['Unsupported goal'],[label,'protein_management']):
         assert client.patch(path+'/'+mid,json={'nutrition_goals':invalid},headers=headers).status_code==400
     assert db.execute('SELECT diet_goal FROM kini_private.members WHERE id=?',(mid,)).fetchone()[0]==code
+
+
+@pytest.mark.parametrize('view', ['full', 'summary'])
+@pytest.mark.parametrize('source', ['mfds_recipe', '10000recipe'])
+@pytest.mark.parametrize('other_account', [False, True])
+@pytest.mark.parametrize('case', ['valid', 'custom_classes', 'unknown_grams', 'expired', 'empty_stock',
+                                  'missing_release', 'disabled_registry', 'unpublished_pointer', 'draft_release'])
+def test_inventory_recipe_batch_preserves_full_json_and_one_fewer_flight(
+        http, db, monkeypatch, view, source, other_account, case):
+    """Same scoped rows, source gate, matching and warnings; only roundtrips change."""
+    from app.services import lg_kini_api
+    from werkzeug.security import generate_password_hash
+    monkeypatch.setattr(lg_kini_api, 'kst_today', lambda: date(2026, 12, 14))
+    monkeypatch.setenv('KINI_RECIPE_SOURCE', source)
+    if source != 'mfds_recipe':
+        for table, column in [('active_data_releases','source_code'), ('registry','code'), ('releases','source_code')]:
+            db.execute(f'UPDATE sources.{table} SET {column}=?', (source,))
+    db.execute('CREATE TABLE public.recipe_ingredients(recipe_id TEXT,ingredient_id TEXT)')
+    db.execute("INSERT INTO public.recipe_ingredients VALUES ('recipe:beans','ingredient:bean')")
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated' WHERE id='ingredient:bean'")
+    db.execute('INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name) VALUES (?,?,?,?)',
+               (OTHER, 'batch-other', generate_password_hash('synthetic-password'), 'Other synthetic'))
+    own = purchase_lot(db, quantity=250)
+    other = purchase_lot(db, quantity=50, account=OTHER)
+    account, lot = (OTHER, other) if other_account else (ACCOUNT, own)
+    if case == 'custom_classes':
+        db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?',
+                   (json.dumps({'inventory_storage_classes': {lot: 'short'}}), account))
+    elif case == 'unknown_grams':
+        db.execute("UPDATE kini_private.inventory_items SET unit='개',weight_info='{}' WHERE id=?", (lot,))
+    elif case == 'expired':
+        db.execute("UPDATE kini_private.inventory_items SET expires_on='2026-12-13' WHERE id=?", (lot,))
+    elif case == 'empty_stock':
+        db.execute('UPDATE kini_private.inventory_items SET quantity=0 WHERE account_id=?', (account,))
+    elif case == 'missing_release': db.execute('DELETE FROM sources.active_data_releases')
+    elif case == 'disabled_registry': db.execute("UPDATE sources.registry SET rights_status='review_required'")
+    elif case == 'unpublished_pointer': db.execute("UPDATE sources.active_data_releases SET release_status='staging'")
+    elif case == 'draft_release': db.execute("UPDATE sources.releases SET status='staging'")
+    client, headers = http
+    if other_account:
+        response=client.post('/api/auth/login', json={'login_name':'batch-other','password':'synthetic-password'})
+        assert response.status_code == 200
+        headers={'Authorization':'Bearer '+response.json['access_token']}
+    original_execute=db.execute;flights=[];batches=[]
+    def observed(sql, args=()):
+        flights.append('single');return original_execute(sql,args)
+    db.execute=observed
+    path='/api/data/inventory/recipes?view='+view
+    baseline=client.get(path,headers=headers);before_flights=len(flights)
+    assert baseline.status_code == 200
+    flights.clear()
+    def read_batch(statements):
+        flights.append('batch');batches.append(statements)
+        return [original_execute(sql,args) for sql,args in statements]
+    db.read_batch=read_batch
+    actual=client.get(path,headers=headers)
+    assert actual.status_code == 200
+    assert json.dumps(actual.json,sort_keys=True)==json.dumps(baseline.json,sort_keys=True)
+    assert len(flights)==before_flights-1
+    assert len(batches)==1 and len(batches[0])==2
+    assert batches[0][0][1]==(account,) and batches[0][1][1]==(source,)
+    assert all(sql.lstrip().startswith('SELECT') for sql,args in batches[0])
+    if case in {'missing_release','disabled_registry','unpublished_pointer','draft_release','empty_stock','expired'}:
+        # MFDS exposes catalog availability independently from matching stock.
+        catalog_available = source == 'mfds_recipe' and case in {'empty_stock','expired'}
+        assert actual.json == {'catalog_available':catalog_available,'ready':[],'needs_review':[]}
+    else:
+        assert actual.json['catalog_available'] is True
+        candidates=actual.json['ready']+actual.json['needs_review']
+        assert len(candidates)==1 and candidates[0]['id']=='recipe:beans'
+        if case=='valid':assert bool(actual.json['ready']) is (not other_account)
+    assert client.get(path).status_code==401

@@ -38,6 +38,7 @@ from db.ingredient_map import READER_SQL as MAP_READER_SQL
 from db.ingredient_map import NOT_FOUND, IngredientMapper, Mapping
 from db.pg_client import DbConfigError, identity_problems
 from db.storage_sql import storage_sql, short_inventory
+from db.request_nonce import prior_event_key
 
 LOC_X = ("L", "R")                 # 2×2 격자: L=왼쪽, R=오른쪽 (가운데 칸 없음)
 LOC_Y = (1, 2)                     # 층 번호: 1=1층(아래), 2=2층(위)
@@ -52,7 +53,9 @@ KEY_VERSION = "vision-ledger-v1"
 # ---------------------------------------------------------------------------
 # 고정 SQL — 문자열 이어붙이기·f-string 으로 SQL 을 만들지 않음. 스키마까지 적음
 # ---------------------------------------------------------------------------
-SQL_FRIDGE_OWNED = "select name from kini_private.fridges where account_id = %s and id = %s"
+SQL_FRIDGE_OWNED = (
+    "select name, pg_typeof((select request_key from kini_private.inventory_events where false))::text "
+    "as event_request_key_type from kini_private.fridges where account_id = %s and id = %s")
 SQL_RESOLVE_FRIDGE = ("select id, wire_id from kini_private.fridges where account_id = %s "
                       "and (id = %s or wire_id::text = %s)")
 # 앱(app/services/lg_kini_cooking.lock_account)과 같은 잠금 순서: 가구 행 → 가구 advisory lock
@@ -521,14 +524,19 @@ class Repository:
         def tx(cur):
             from psycopg.types.json import Jsonb
             cur.execute(SQL_FRIDGE_OWNED, (acc, fr))
-            if cur.fetchone() is None:
+            owned = cur.fetchone()
+            if owned is None:
                 raise DbError("config", "SUPABASE_FRIDGE_ID 가 SUPABASE_ACCOUNT_ID 가구의 냉장고가 아님 (.env)")
+            try:
+                lookup_key = prior_event_key(key, owned.get('event_request_key_type'))
+            except ValueError:
+                raise DbError("config", "재고 원장 요청 키의 DB 형식을 확인해 주세요.") from None
             cur.execute(SQL_LOCK_ACCOUNT, (acc,))
             if cur.fetchone() is None:
                 raise DbError("config", "SUPABASE_ACCOUNT_ID 가구가 DB 에 없음 (.env)")
             cur.execute(SQL_LOCK_LEDGER, (str(acc),))
             cur.fetchall()
-            cur.execute(SQL_PRIOR_EVENT, (acc, key))
+            cur.execute(SQL_PRIOR_EVENT, (acc, lookup_key))
             prior = cur.fetchone()
             if prior is not None:
                 if (prior["payload_hash"], prior["event_type"], prior["source"], prior["status"]) == \

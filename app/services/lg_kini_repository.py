@@ -12,7 +12,7 @@ import math
 import os
 from typing import Annotated
 from uuid import UUID, uuid4
-from .private_ids import private_id, new_private_id, recommendation_id, uuid_id, inventory_item_id
+from .private_ids import private_id, new_private_id, recommendation_id, uuid_id, inventory_item_id, new_resource_id, canonical_private_storage
 
 from pydantic import BeforeValidator
 
@@ -23,6 +23,17 @@ from .recommendation_context import WEEK_NUTRIENTS, REGULAR_MEALS, valid_number
 CONTRACT = 'lg_kini_v2'
 EntityID = Annotated[str, BeforeValidator(entity_id)]
 INGREDIENT_FIELDS = 'id,name,category,nutrition,details,storage_type'
+RECIPE_RELEASE_SQL = '''SELECT a.release_id,a.cache_version,s.rights_status,r.status
+    FROM sources.active_data_releases a JOIN sources.registry s ON s.code=a.source_code
+    JOIN sources.releases r ON r.id=a.release_id AND r.source_code=a.source_code
+    WHERE a.source_code=? AND a.release_status='published' '''
+INVENTORY_CATALOG_SQL = '''SELECT i.*, c.id AS catalog_id,
+    c.name AS catalog_name,c.category AS catalog_category,c.details AS catalog_details,
+    c.storage_type AS catalog_storage_type,c.image_url AS catalog_image_url
+    FROM kini_private.inventory_items i
+    LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
+    WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id'''
+
 PUBLIC_RECIPE_SOURCES = frozenset({'mfds_recipe', '10000recipe'})
 MANRE_CANDIDATE_LIMIT = 80
 NUTRIENT_KEYS = {'energy_kcal':'열량_kcal', 'protein_g':'단백질_g',
@@ -266,15 +277,26 @@ class Repository:
                 (json.dumps(updated), *key))
         return updated
 
-    def release(self, source=None):
-        source = recipe_source() if source is None else source
-        row = self.db.execute('''SELECT a.release_id,a.cache_version,s.rights_status,r.status
-            FROM sources.active_data_releases a JOIN sources.registry s ON s.code=a.source_code
-            JOIN sources.releases r ON r.id=a.release_id AND r.source_code=a.source_code
-            WHERE a.source_code=? AND a.release_status='published' ''', (source,)).fetchone()
+    @staticmethod
+    def _release_row(row, source):
         if not row or row['rights_status'] != 'approved' or row['status'] != 'published':
             return None
         return {'release_id':str(row['release_id']), 'version':row['cache_version'], 'source':source}
+
+    def release(self, source=None):
+        source = recipe_source() if source is None else source
+        return self._release_row(self.db.execute(RECIPE_RELEASE_SQL, (source,)).fetchone(), source)
+
+    def inventory_recipe_inputs(self):
+        """Read independent stock/release facts together in this scoped transaction."""
+        if not hasattr(self.db, 'read_batch'):
+            return self.inventory(), self.release()
+        source = recipe_source()
+        stock, release = self.db.read_batch([
+            (INVENTORY_CATALOG_SQL, (self.account_id,)),
+            (RECIPE_RELEASE_SQL, (source,)),
+        ])
+        return self._inventory_rows(stock), self._release_row(release.fetchone(), source)
 
     def recipes(self, *, ids=None, term='', max_minutes=None, limit=None, offset=0,
                 stock_ids=(), require_stock=False, release=None, summary=False, required_names=(), cuisine=None):
@@ -378,16 +400,14 @@ class Repository:
 
     def inventory(self, *, ingredient_catalog=None):
         if ingredient_catalog is None:
-            rows = self.db.execute('''SELECT i.*, c.id AS catalog_id,
-                c.name AS catalog_name,c.category AS catalog_category,c.details AS catalog_details,
-                c.storage_type AS catalog_storage_type,c.image_url AS catalog_image_url
-                FROM kini_private.inventory_items i
-                LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
-                WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id''', (self.account_id,))
+            rows = self.db.execute(INVENTORY_CATALOG_SQL, (self.account_id,))
         else:
             rows = self.db.execute(
                 'SELECT * FROM kini_private.inventory_items WHERE account_id=? AND quantity>0 ORDER BY id',
                 (self.account_id,))
+        return self._inventory_rows(rows, ingredient_catalog=ingredient_catalog)
+
+    def _inventory_rows(self, rows, *, ingredient_catalog=None):
         if hasattr(self, 'account_settings'):
             settings = self.account_settings
         else:
@@ -513,7 +533,7 @@ class Repository:
         compact = enabled()
         identifier = None if compact else str(uuid4())
         recommended=result.get('recommendations',[])
-        candidates = [{**c,'id':c.get('id') or str(uuid4()),'rank':rank}
+        candidates = [{**c,'id':new_resource_id(self.db,'CA') if canonical_private_storage() else c.get('id') or str(uuid4()),'rank':rank}
             for rank,c in enumerate([*recommended,*result.get('allergy_review_candidates',[])],1)]
         runtime_conditions = conditions
         warnings=list(result.get('warnings', []))
@@ -547,7 +567,7 @@ class Repository:
                 self.db.execute("""INSERT INTO kini_private.operation_logs
                     (id,account_id,category,event_name,dedupe_key,status,details)
                     VALUES (?,?,'ai','recommendation_execution',?,?,?::jsonb)""",
-                    (str(uuid4()),self.account_id,'recommendation_execution:'+identifier,
+                    (new_resource_id(self.db,'OL'),self.account_id,'recommendation_execution:'+identifier,
                      'success' if status in {'completed','no_safe_recommendation'} else 'failed',json.dumps(details,ensure_ascii=False)))
         return {**result,'request_id':identifier,'recommendations':candidates[:len(recommended)],
                 'allergy_review_candidates':candidates[len(recommended):]}

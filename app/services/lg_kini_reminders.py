@@ -13,6 +13,7 @@ from modules.meal_record.meal_reminders import (
     list_active, to_kst,
 )
 from .lg_kini_ids import entity_id
+from .private_ids import new_resource_id
 from .lg_kini_repository import obj
 
 
@@ -162,7 +163,7 @@ class ReminderStore:
             (id,account_id,member_id,category,event_name,dedupe_key,status,details)
             VALUES (?,?,?,'reminder','meal_record_reminder',?,?,?::jsonb)
             ON CONFLICT DO NOTHING''',
-            (str(uuid4()), self.repo.account_id, entity_id(state.key.member_id), state.key.dedupe_key,
+            (new_resource_id(self.repo.db,'OL'), self.repo.account_id, entity_id(state.key.member_id), state.key.dedupe_key,
              *self._values(state))).rowcount == 1
 
     def replace_reminder(self, state, expected_revision):

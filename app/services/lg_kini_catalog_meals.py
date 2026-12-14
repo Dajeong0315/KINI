@@ -10,11 +10,12 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter
 
 from .lg_kini_external_nutrition import METRICS, calculate_intake, food_options, menu_key
 from .lg_kini_ids import entity_id
 from .private_ids import private_id
+from .catalog_identities import release_id as validate_release_id
 from .lg_kini_repository import EntityID
 from .meal_reporting import _number, _sum, kst_today
 
@@ -31,7 +32,7 @@ class CatalogMealError(ValueError):
 
 class FoodReference(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    release_id: UUID
+    release_id: Annotated[str, BeforeValidator(validate_release_id)]
     food_id: str = Field(min_length=1, max_length=240)
 
 
