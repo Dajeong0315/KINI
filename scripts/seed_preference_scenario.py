@@ -90,12 +90,30 @@ def seed(conn, account_id, members, *, apply):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--account-id', required=True)
-    parser.add_argument('--member-id', action='append', nargs=2, metavar=('ROLE', 'ID'), required=True)
+    parser.add_argument('--account-id')
+    parser.add_argument('--login-name')
+    parser.add_argument('--member-id', action='append', nargs=2, metavar=('ROLE', 'ID'))
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     if os.getenv('KINI_DB_BACKEND') != 'postgres' or not os.getenv('KINI_DATABASE_URL'):
         raise SystemExit('명시적으로 설정한 PostgreSQL 연결이 필요합니다.')
-    members = dict(args.member_id)
     with psycopg.connect(os.environ['KINI_DATABASE_URL'], connect_timeout=8) as conn:
-        print(json.dumps(seed(conn, args.account_id, members, apply=args.apply), ensure_ascii=False))
+        account_id = args.account_id
+        if not account_id and args.login_name:
+            account = conn.execute('SELECT id FROM kini_private.accounts WHERE login_name=%s', (args.login_name,)).fetchone()
+            if not account:
+                raise SystemExit('account_not_found')
+            account_id = str(account[0])
+        if not account_id:
+            raise SystemExit('--account-id 또는 --login-name 중 하나가 필요합니다.')
+        members = dict(args.member_id or [])
+        if not members:
+            names = {'mother': '엄마', 'son': '아들', 'father': '아빠'}
+            for role, name in names.items():
+                row = conn.execute('SELECT id FROM kini_private.members WHERE account_id=%s AND name=%s',
+                                   (account_id, name)).fetchone()
+                if row:
+                    members[role] = str(row[0])
+        if not members:
+            raise SystemExit('members_not_found')
+        print(json.dumps(seed(conn, account_id, members, apply=args.apply), ensure_ascii=False))
