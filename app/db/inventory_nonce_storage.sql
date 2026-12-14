@@ -62,6 +62,24 @@ DO $writer_helpers$ DECLARE r text; BEGIN
   END IF;
  END LOOP;
 END $writer_helpers$;
+-- Do not guess the PC's login. Inherited existing grants work automatically;
+-- an unreviewed direct writer causes a metadata-only, rollback-safe refusal.
+DO $known_writers$ DECLARE blocked text; BEGIN
+ WITH candidates AS (
+  SELECT oid FROM pg_roles WHERE has_function_privilege(oid,'kini_private.apply_inventory_event(text,uuid,text,text,text,text,jsonb)','EXECUTE')
+  UNION
+  SELECT a.grantee FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a
+   WHERE c.oid IN ('kini_private.fridges'::regclass,'kini_private.inventory_events'::regclass,'kini_private.operation_logs'::regclass)
+    AND a.privilege_type IN ('INSERT','UPDATE')
+  UNION
+  SELECT x.grantee FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) x
+   WHERE a.attrelid IN ('kini_private.fridges'::regclass,'kini_private.inventory_events'::regclass,'kini_private.operation_logs'::regclass)
+    AND NOT a.attisdropped AND x.privilege_type IN ('INSERT','UPDATE'))
+ SELECT string_agg(CASE WHEN c.oid=0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END,',' ORDER BY c.oid) INTO blocked
+ FROM candidates c LEFT JOIN pg_roles r ON r.oid=c.oid
+ WHERE c.oid=0 OR NOT has_function_privilege(c.oid,'kini_private.inventory_nonce_key(text)','EXECUTE');
+ IF blocked IS NOT NULL THEN RAISE EXCEPTION 'unreviewed_existing_nonce_writer_roles:%',blocked; END IF;
+END $known_writers$;
 
 CREATE FUNCTION pg_temp.inventory_nonce_expected(t text,v jsonb) RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog AS $expected$
 BEGIN
