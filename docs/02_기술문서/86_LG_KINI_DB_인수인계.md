@@ -213,3 +213,12 @@ MCP의 postgres는 kini_app SET ROLE이 거부되어 실제 제한 역할의 조
 
 
 **TBL-LGK-CATALOG-R-DEFAULT-20261214 · 상위 TBL-LGK-CATALOG-WRITER-20261214.** 후속 검토에서 레시피 `id` 기본값 누락을 보완했다. `public.recipes.id DEFAULT sources.next_catalog_id('R')`는 ID를 생략한 기존 유효 writer에게만 R을 발급하며, 명시한 원천 자연키는 유지한다. 이미 있던 releases RL/evidence EV/recipes UUID-token 금지 CHECK도 유지한다. native 권한 2개 검사에 실제 service_role의 누락 ID INSERT→R, 명시 UUID의 CHECK 거절, 기존 자연키 보존을 추가해 2개 통과했다. 기존 112개 검사는 반복하지 않았다. 운영 DB 적용은 여전히 미실시다.
+
+
+**TBL-LGK-CATALOG-DONOR-20261214 · 상위 TBL-LGK-CATALOG-ID-20261214.** 마스킹된 부분 조회본에서 영양 근거의 `dish_reference` 292곳(고유 70개)은 모두 `recipe:<release UUID>:<external key>`였고, 현재 `public.recipes` PK와 일치하는 항목은 0개였다. 해당 릴리스는 모두 sources에 존재했다. 이는 관리자 전체 원본을 검사한 결과가 아니다. 현재 PK의 명시적인 R 대응표를 먼저 적용하며, 대응표에 없는 과거 참조는 정확한 문법과 릴리스 대응표가 모두 맞는 경우에만 `recipe:<같은 릴리스의 RL>:<기존 external key>`로 바꾼다. 다른 레시피를 매칭하거나 레시피 행·존재하지 않는 R 식별자를 만들지 않으며, 과거 카탈로그 미존재 상태는 유지한다. 알 수 없는 릴리스와 다른 복합 식품 형식은 그대로 두어 최종 관리자 검토에서 차단한다.
+
+`new/previous_nutrition_evidence`와 `new/previous_nutrition_proof` 안의 typed `dish_reference`는 서비스가 관리하는 출처 연결로 취급한다. 수치·이전/새 근거의 비교 사실·자연 원천키를 바꾸지 않는다. `raw`, `payload_json`, `source_payload`, `source_metadata`, `original_payload`, `original_ingredient`, `provenance`, `plan` 하위 원문은 기존 그대로 보존한다. 자유문 문자열을 일괄 치환하지 않는다.
+
+**KPI-LGK-CATALOG-DONOR-20261214 · 상위 TBL-LGK-CATALOG-DONOR-20261214.** 후속 Python/소유 network-none PostgreSQL 17 검사 2개가 통과했다(39개 선택 제외). 정확한 R 대응표 우선, 과거 donor의 RL 구간만 변환, 원문·frozen 경계 불변, 미존재 레시피 행 생성 0을 검사했다. 최초 시도는 disposable PG 초기 서버 전환 순간 소켓 준비 실패로 실행되지 않았고, 재실행에서 통과했다. 기존 112개 검사는 반복하지 않았다. 운영 적용과 최신 관리자 전체 검사·조합 리허설은 별도 단계다.
+
+**DEC-LGK-CATALOG-DONOR-20261214 · 상위 KPI-LGK-CATALOG-DONOR-20261214.** [먼저 결정] 실제 실행본의 R 대응표는 현재 레시피 PK에서만 만들고, 과거 참조에 R을 발급하지 않는다. 최신 관리자 트랜잭션에서 릴리스 대응표 누락·미지원 UUID 포함 복합 참조가 없음을 검사하기 전 실행하지 않는다.

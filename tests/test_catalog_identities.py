@@ -63,6 +63,27 @@ def test_candidate_and_nonce_namespaces_are_not_catalog_release_ids():
         catalog_id('RC000001', 'release')
 
 
+def test_archived_recipe_donor_changes_only_its_exact_release_segment():
+    old, missing = str(uuid4()), str(uuid4())
+    ref = f'recipe:{old}:retired-123'
+    mapped = f'recipe:{old}:current-123'
+    m = CatalogIdentityMap(releases={old: 'RL000001'}, recipes={mapped: 'R000001'})
+    original = {'dish_reference': ref, 'recipe_ref': {'id': mapped},
+        'candidate_key': 'catalog:' + ref, 'excluded_recipe_ids': [ref],
+        'name': ref, 'plan': {'dish_reference': ref},
+        'raw': {'dish_reference': ref}, 'provenance': {'dish_reference': ref}}
+    result = m.structured(original)
+    assert result['dish_reference'] == 'recipe:RL000001:retired-123'
+    assert result['recipe_ref']['id'] == 'R000001'
+    assert result['candidate_key'] == 'catalog:recipe:RL000001:retired-123'
+    assert result['excluded_recipe_ids'] == [result['dish_reference']]
+    for key in ('name', 'plan', 'raw', 'provenance'):
+        assert result[key] == original[key]
+    for untouched in (f'recipe:{missing}:retired-123', f'food:{old}:123',
+                      f'prefix-recipe:{old}:123', f'recipe:{old}:123/other'):
+        assert m.structured({'dish_reference': untouched})['dish_reference'] == untouched
+
+
 @pytest.mark.parametrize('value', ['RL000001', str(uuid4())])
 def test_outside_meal_food_reference_accepts_exact_canonical_or_legacy_release(value):
     from app.services.lg_kini_catalog_meals import FoodReference

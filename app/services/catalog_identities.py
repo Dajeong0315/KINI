@@ -10,6 +10,7 @@ from uuid import UUID
 
 
 _UUID_TOKEN = re.compile(r'(?i)(?<![0-9a-f])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f])')
+_RECIPE_RELEASE = re.compile(r'recipe:([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}):([A-Za-z0-9_.-]{1,160})')
 _OPAQUE = re.compile(r'[A-Za-z0-9_:.-]{1,160}')
 _PREFIX = {'release': 'RL', 'evidence': 'EV', 'recipe': 'R'}
 _RELEASE_KEYS = frozenset(('release_id', 'catalog_release_id', '출처릴리스'))
@@ -57,7 +58,16 @@ class CatalogIdentityMap:
             setattr(self, kind, MappingProxyType(mapping))
 
     def canonical(self, value, kind):
-        return getattr(self, kind).get(value, value)
+        mapping = getattr(self, kind)
+        if value in mapping:
+            return mapping[value]
+        # An archived donor reference need not be a current recipe PK. Preserve
+        # its external key and unavailable status; only reissue its owned release.
+        if kind == 'recipe' and (parts := _RECIPE_RELEASE.fullmatch(value)):
+            release = self.release.get(parts[1])
+            if release is not None:
+                return f'recipe:{release}:{parts[2]}'
+        return value
 
     def structured(self, payload):
         """Rewrite only owned, exact typed references; never string replacement.
@@ -78,9 +88,9 @@ class CatalogIdentityMap:
             if key in _RELEASE_KEYS:
                 return self.release.get(value, value)
             if key in _RECIPE_KEYS or key == 'id' and parent in _RECIPE_OBJECTS:
-                return self.recipe.get(value, value)
+                return self.canonical(value, 'recipe')
             if key == 'candidate_key' and value.startswith('catalog:'):
                 old = value[len('catalog:'):]
-                return 'catalog:' + self.recipe[old] if old in self.recipe else value
+                return 'catalog:' + self.canonical(old, 'recipe')
             return value
         return walk(payload)

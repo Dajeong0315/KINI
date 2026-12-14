@@ -181,6 +181,29 @@ SELECT 'catalog_verified'; ROLLBACK;
     assert 'catalog_verified' in out
 
 
+def test_archived_recipe_donor_release_segment_is_exact_without_catalog_resurrection(owned_pg17):
+    donor = f'recipe:{OLD_RELEASE}:retired-donor'
+    missing = 'recipe:30000000-0000-4000-8000-000000000001:retired-donor'
+    check = f"""
+DO $$ DECLARE x jsonb; BEGIN
+ x:=pg_temp.catalog_rewrite_refs('{{"dish_reference":"{donor}","recipe_ref":{{"id":"{OLD_RECIPE}"}},"candidate_key":"catalog:{donor}","plan":{{"dish_reference":"{donor}"}},"raw":{{"dish_reference":"{donor}"}}}}');
+ IF x->>'dish_reference'<>'recipe:RL000001:retired-donor'
+ OR x#>>'{{recipe_ref,id}}'<>'R000001'
+ OR x->>'candidate_key'<>'catalog:recipe:RL000001:retired-donor'
+ OR x#>>'{{plan,dish_reference}}'<>'{donor}'
+ OR x#>>'{{raw,dish_reference}}'<>'{donor}'
+ OR pg_temp.catalog_rewrite_refs(to_jsonb('{missing}'::text),'dish_reference')#>>'{{}}'<>'{missing}'
+ OR pg_temp.catalog_rewrite_refs(to_jsonb('food:{OLD_RELEASE}:123'::text),'dish_reference')#>>'{{}}'<>'food:{OLD_RELEASE}:123'
+ OR EXISTS(SELECT 1 FROM public.recipes WHERE id='recipe:RL000001:retired-donor')
+ OR (SELECT payload_json->>'release_id' FROM sources.source_records WHERE external_id='legacy-1')<>'{OLD_RELEASE}'
+ THEN RAISE EXCEPTION 'archived_recipe_release_segment_regression'; END IF;
+END $$;
+SELECT 'archived_donor_verified'; ROLLBACK;
+"""
+    out, _ = owned_pg17('BEGIN;' + SCHEMA + seed() + DDL + check)
+    assert 'archived_donor_verified' in out
+
+
 @pytest.mark.parametrize('change,error', [
     ('UPDATE catalog_short_ids_review SET approved=false;', 'catalog_short_ids_backup_or_private_contract_pending'),
     ('UPDATE catalog_short_ids_review SET approved=null;', 'catalog_short_ids_backup_or_private_contract_pending'),
