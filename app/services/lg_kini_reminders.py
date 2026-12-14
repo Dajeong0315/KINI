@@ -54,7 +54,7 @@ class ReminderStore:
 
     def meal_times(self, household, member):
         self._scope(household)
-        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1', 'compact_v2'}:
             row=self._query('SELECT settings FROM kini_private.accounts WHERE id=?',(self.repo.account_id,)).fetchone()
             if not row: raise ReminderStoreError('settings_unavailable')
             return self._compact_times(obj(row['settings']))
@@ -209,7 +209,7 @@ class EvaluationStore(ReminderStore):
     def meal_times(self, household, member):
         self._scope(household)
         row = self.member_rows[entity_id(member)]
-        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1', 'compact_v2'}:
             return self._compact_times(obj(row['account_settings']))
         return self._meal_times(row)
 
