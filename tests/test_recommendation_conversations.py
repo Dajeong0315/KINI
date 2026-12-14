@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import threading
@@ -46,6 +47,14 @@ def pg():
                 ('docs/02_기술문서/96_추천_음성대화_DB_설계.sql',False)]:
                 sql=(ROOT/path).read_text(encoding='utf-8')
                 admin.execute('BEGIN;'+sql+'COMMIT;' if transaction else sql,prepare=False)
+            # Current voice guards are tested verbatim; the surrounding historical
+            # catalog fixture remains UUID/legacy to retain its business-row tests.
+            current=(ROOT/'app/db/compact_v2_contract.sql').read_text(encoding='utf-8')
+            pattern=r'CREATE OR REPLACE FUNCTION kini_private\.(compact_json_keys|voice_condition_keys_valid|guard_voice_record)\b.*?\bAS\s+(\$[A-Za-z_]*\$)(.*?)\2\s*;'
+            functions=list(re.finditer(pattern,current,re.S|re.I))
+            assert {item.group(1) for item in functions}=={'compact_json_keys','voice_condition_keys_valid','guard_voice_record'}
+            for item in functions:admin.execute(item.group(0),prepare=False)
+            admin.execute('REVOKE ALL ON FUNCTION kini_private.compact_json_keys(jsonb,text[]) FROM PUBLIC; GRANT EXECUTE ON FUNCTION kini_private.compact_json_keys(jsonb,text[]) TO kini_app;',prepare=False)
         def connect(role='kini_app'):
             raw=psycopg.connect(dsn,row_factory=hybrid_row)
             assert role in {'kini_app','kini_voice_retention','postgres'}
@@ -69,6 +78,9 @@ def setup(pg,monkeypatch):
         db.execute("INSERT INTO kini_private.members(id,account_id,name,age) VALUES (%s,%s,'synthetic',30)",(person,account))
         db.execute("INSERT INTO kini_private.recommendations(id,account_id,request_key,participant_ids,conditions,status,completed_at) VALUES (%s,%s,%s,%s::jsonb,%s::jsonb,'failed',clock_timestamp())",
             (rid,account,str(uuid4()),json.dumps([person]),json.dumps(conditions)))
+    # Exercise the production voice snapshot codec while legacy catalog rows
+    # keep their original schema, IDs and unrelated integrity constraints.
+    monkeypatch.setattr('app.services.recommendation_conversations.compact_storage',lambda:True)
     monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
     monkeypatch.setenv('KINI_SESSION_SECRET','synthetic-voice-test-secret-at-least-32')
     monkeypatch.setenv('KINI_VOICE_TEXT_STORAGE','1');monkeypatch.setenv('KINI_VOICE_RETENTION_READY','1')
@@ -295,7 +307,8 @@ def test_expiry_hides_text_and_purge_dry_run_then_cascade(setup,pg):
         finally:
             db.execute('ALTER TABLE kini_private.conversation_turns ENABLE TRIGGER voice_record_guard')
             db.execute('ALTER TABLE kini_private.conversation_messages ENABLE TRIGGER voice_record_guard')
-    assert setup[0].test_client().get(f'/api/recommendation-conversations/{sid}',headers=setup[1]).json['messages']==[]
+    expired=setup[0].test_client().get(f'/api/recommendation-conversations/{sid}',headers=setup[1])
+    assert expired.status_code==410 and expired.json['code']=='conversation_expired'
     with closing(pg[1]('postgres')) as db:
         assert purge(db,setup[2])=={'expired_turns':1,'applied':False}
         assert purge(db,setup[2],apply=True)=={'expired_turns':1,'applied':True}

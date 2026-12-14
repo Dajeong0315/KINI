@@ -80,7 +80,8 @@ class Worker:
             self.log(f"DB: 냉장고 사진 갱신 실패 ({cid}) — Storage 연결 {type(e).__name__}")
             return
         captured = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(timespec="seconds")
-        photo = {"bucket": bucket, "path": f"{self.repo.fridge_id}/{cid}.jpg", "capture_id": cid, "captured_at": captured}
+        fridge_wire_id = getattr(self.repo, 'wire_fridge_id', self.repo.fridge_id)
+        photo = {"bucket": bucket, "path": f"{fridge_wire_id}/{cid}.jpg", "capture_id": cid, "captured_at": captured}
         try:
             storage.upload(photo["path"], f.read_bytes(), {"content-type": "image/jpeg", "upsert": "true"})
         except Exception as e:  # noqa: BLE001
@@ -219,7 +220,7 @@ class InventorySync:
         self.review_file.parent.mkdir(parents=True, exist_ok=True)
         with self.review_file.open("a", encoding="utf-8") as fp:
             for r in rows:
-                fp.write(json.dumps({"v": JOB_VERSION, "at": at, "fridge_id": str(self.repo.fridge_id),
+                fp.write(json.dumps({"v": JOB_VERSION, "at": at, "fridge_id": str(getattr(self.repo, 'wire_fridge_id', self.repo.fridge_id)),
                                      "unit": config.VISION_COUNT_UNIT, **{k: r[k] for k in keep if k in r}},
                                     ensure_ascii=False) + "\n")
 
@@ -282,7 +283,7 @@ class InventorySync:
         with self.lock:
             jobs = self._load(self.outbox) + new_jobs
             for i, job in enumerate(jobs):
-                if job.get("v") != JOB_VERSION or job.get("fridge_id") != str(self.repo.fridge_id):
+                if job.get("v") != JOB_VERSION or job.get("fridge_id") != str(getattr(self.repo, 'wire_fridge_id', self.repo.fridge_id)):
                     self._to_legacy([job])
                     self.log(f"DB: 작업 보내지 않음 ({self._job_name(job)}) — 형식이 다르거나 다른 냉장고"
                              f"(SUPABASE_FRIDGE_ID)의 작업 → {self.legacy.name} 로 옮김")
@@ -306,7 +307,7 @@ class InventorySync:
         return fut
 
     def _job(self, **kw) -> dict:
-        return {"v": JOB_VERSION, "fridge_id": str(self.repo.fridge_id), **kw}
+        return {"v": JOB_VERSION, "fridge_id": str(getattr(self.repo, 'wire_fridge_id', self.repo.fridge_id)), **kw}
 
     # -- main.py 가 부르는 함수 ------------------------------------------
     def record(self, result: dict):

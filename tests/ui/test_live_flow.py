@@ -601,21 +601,25 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
                                  '나트륨 15 mg · 당류 미제공 · 식이섬유 2.1 g', exact=True)).to_be_visible()
 
 
-def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,browser_page):
-    base,_=live;page=browser_page;writes=[];sid='10000000-0000-4000-8000-000000000099';saved=[]
+@pytest.mark.parametrize('short_ids',[False,True])
+def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,browser_page,short_ids):
+    base,_=live;page=browser_page;writes=[];sid='10000000-0000-4000-8000-000000000099';saved=[];session_nonce=None
     page.add_init_script('window.KINI_VOICE_TEXT_STORAGE=true')
     def storage(route):
         req=route.request;body=req.post_data_json if req.method=='POST' else {}
         path=req.url.split('/api/recommendation-conversations',1)[1]
         if req.method=='POST': writes.append(body)
         if req.method=='POST' and not path:
-            nonlocal sid
-            sid=body['session_id'];value={'session_id':sid,'revision':0,'status':'active'}
+            nonlocal sid,session_nonce
+            session_nonce=body['session_id'];sid='CV000099' if short_ids else session_nonce
+            value={'session_id':sid,'revision':0,'status':'active',**({'session_request_key':session_nonce} if short_ids else {})}
         elif req.method=='POST':
-            value={'session_id':sid,'turn_id':body['turn_id'],'revision':body['base_revision']+1,'action':'refine',
+            value={'session_id':sid,'turn_id':f'CT{len(saved)+1:06}' if short_ids else body['turn_id'],
+                **({'session_request_key':session_nonce,'turn_request_key':body['turn_id']} if short_ids else {}),
+                'revision':body['base_revision']+1,'action':'refine',
                 'status':'conditions_proposed','question':'20분·브로콜리 변경안','conditions':{
                     'household_id':1,'participant_ids':[3],'meal_type':'dinner','cook_time_limit_minutes':20,
-                    'purchase_allowed':True,'required_ingredients':['브로콜리'],'featured_ingredients':['브로콜리'],
+                    'purchase_allowed':False,'required_ingredients':['브로콜리'],'featured_ingredients':['브로콜리'],
                     'excluded_ingredients':[],'nutrition_focus':[]}}
             saved.append(value)
         elif req.method=='DELETE': value={'deleted':True,'session_id':sid}
@@ -626,14 +630,17 @@ def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,b
     open_recommend(page,base);request_recommend(page)
     assert writes==[]
     assert page.get_by_text('원본 음성은 저장하지 않아요.',exact=False).is_visible()
-    page.get_by_role('button',name='대화 기록 저장 시작',exact=True).click()
-    page.locator('body[aria-busy=false]').wait_for()
-    assert writes[0]['storage_notice_version']=='voice-text-30d-v1'
+    assert page.get_by_role('button',name='대화 기록 저장 시작',exact=True).count()==0
+    assert page.get_by_text('조건을 처음 입력하거나 음성이 인식되면 대화 기록을 자동으로 저장하고',exact=False).is_visible()
     page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
     page.get_by_label('바꾸고 싶은 점').fill('브로콜리 먹고 싶어')
     page.get_by_role('button',name='KINI와 조건 조정',exact=True).click()
     page.locator('body[aria-busy=false]').wait_for()
+    assert writes[0]['storage_notice_version']=='voice-text-30d-v1'
     assert writes[1]['input_mode']=='text' and writes[1]['base_revision']==0
+    if short_ids:
+        assert sid=='CV000099' and saved[0]['turn_id']=='CT000001'
+        assert saved[0]['turn_request_key']==writes[1]['turn_id']
     assert page.locator('.recommendation-change-feedback.inline-success').inner_text() == (
         '조리 시간을 20분으로, 브로콜리 중심 메뉴로 바꿀게요.')
     page.get_by_role('button',name='저장한 대화 이력 조회',exact=True).click()
@@ -644,7 +651,8 @@ def test_voice_text_storage_notice_history_delete_and_no_automatic_resume(live,b
     assert len(writes)==2
     page.get_by_role('button',name='이 대화 기록 삭제',exact=True).click()
     page.locator('body[aria-busy=false]').wait_for()
-    assert page.get_by_role('button',name='대화 기록 저장 시작',exact=True).is_visible()
+    assert page.get_by_role('button',name='대화 기록 저장 시작',exact=True).count()==0
+    assert page.get_by_text('다음 조건 입력부터 대화 기록이 자동으로 저장됩니다.',exact=True).is_visible()
     page.reload();page.locator('body[aria-busy=false]').wait_for()
     assert len(writes)==2  # No microphone, model, session creation or execution on reload.
 
@@ -2869,8 +2877,7 @@ def test_stored_clarification_disables_confirm_then_accepts_next_condition(live,
             'answer':'질문','conditions':conditions,'execution_status':'not_requested'})
     page.route('**/api/recommendation-conversations**',storage)
     open_recommend(page,base);request_recommend(page)
-    page.get_by_role('button',name='대화 기록 저장 시작',exact=True).click()
-    page.locator('body[aria-busy=false]').wait_for()
+    assert writes==[]  # Browsing alone never creates a stored session.
     def ask(text):
         page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
         page.get_by_label('바꾸고 싶은 점').fill(text)
@@ -3041,3 +3048,39 @@ def test_bottom_voice_microphone_denial_is_visible_and_releases_state(live,brows
     expect(page.locator('#voice-nav-reply')).to_contain_text('마이크')
     expect(mic).to_have_attribute('aria-pressed','false')
     assert page.evaluate('window.testCookingVoice.opened')==0
+
+
+
+def test_auto_storage_start_failure_keeps_notice_and_retries_same_session_without_unsaved_fallback(live,browser_page):
+    base,_=live;page=browser_page;starts=[];turns=[];unsaved=[]
+    page.add_init_script('window.KINI_VOICE_TEXT_STORAGE=true')
+    def storage(route):
+        body=route.request.post_data_json
+        if route.request.url.endswith('/api/recommendation-conversations'):
+            starts.append(body)
+            if len(starts)==1:
+                route.fulfill(status=503,json={'error':'저장 연결을 확인해 주세요.'});return
+            route.fulfill(json={'session_id':body['session_id'],'revision':0,'status':'active'});return
+        turns.append(body)
+        route.fulfill(json={'session_id':starts[-1]['session_id'],'turn_id':body['turn_id'],
+            'revision':body['base_revision']+1,'action':'refine','status':'clarification_required',
+            'question':'어떤 재료를 원하세요?','answer':'어떤 재료를 원하세요?','changed_fields':[]})
+    page.route('**/api/recommendation-conversations**',storage)
+    page.route('**/api/recommendations/refine',lambda route: (unsaved.append(True),route.fulfill(json={'error':'unexpected'},status=500)))
+    open_recommend(page,base);request_recommend(page)
+    assert starts==[] and turns==[]
+    def ask():
+        page.get_by_text('직접 입력해서 바꾸기',exact=True).click()
+        page.get_by_label('바꾸고 싶은 점').fill('20분으로 해줘')
+        page.get_by_role('button',name='KINI와 조건 조정',exact=True).click()
+        page.locator('body[aria-busy=false]').wait_for()
+    ask()
+    assert len(starts)==1 and turns==[] and unsaved==[]
+    retry=page.get_by_role('button',name='같은 대화 저장 시작 요청 다시 확인',exact=True)
+    retry.wait_for(state='visible')
+    assert retry.is_visible()
+    retry.click();page.locator('body[aria-busy=false]').wait_for()
+    assert starts[0]==starts[1] and turns==[]
+    ask()
+    assert len(starts)==2 and len(turns)==1 and turns[0]['base_revision']==0
+    assert unsaved==[]

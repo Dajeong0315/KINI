@@ -9,6 +9,7 @@ import os
 import re
 import threading
 from contextlib import contextmanager
+from modules.vision.db.storage_sql import storage_sql, StorageCursor
 
 _idle_connection = threading.local()
 
@@ -65,12 +66,12 @@ class PostgresConnection:
         """
         with self._connection.pipeline():
             self.set_lg_scope(account_id=account_id, login_name=login_name)
-            cursor = self._connection.execute(_qmark_to_postgres(query), params)
+            cursor = self._connection.execute(_qmark_to_postgres(storage_sql(query)), params)
         return PostgresCursor(cursor)
 
     def execute(self, query, params=()):
         self._ensure_lg_scope()
-        query = _qmark_to_postgres(query)
+        query = _qmark_to_postgres(storage_sql(query))
         match = re.match(r"\s*INSERT\s+INTO\s+([a-z_]+)\s*\([^)]*\)", query, re.I)
         if match and "RETURNING" not in query.upper() and match.group(1) in {"households", "members", "ingredients", "inventory_items", "inventory_events", "meal_sessions", "recipes", "recommendation_requests", "recommendation_feedback", "preference_evidence", "inferred_preferences", "meal_records", "meal_record_items", "cooking_sessions"}:
             query += " RETURNING id"
@@ -82,19 +83,19 @@ class PostgresConnection:
             raise ValueError('read_batch requires SELECT statements')
         with self._connection.pipeline():
             self._ensure_lg_scope()
-            cursors = [self._connection.execute(_qmark_to_postgres(sql), params)
+            cursors = [self._connection.execute(_qmark_to_postgres(storage_sql(sql)), params)
                        for sql, params in statements]
         return [PostgresCursor(cursor) for cursor in cursors]
 
     def executemany(self, query, params_seq):
         self._ensure_lg_scope()
         with self._connection.cursor() as cursor:
-            cursor.executemany(_qmark_to_postgres(query), params_seq)
+            cursor.executemany(_qmark_to_postgres(storage_sql(query)), params_seq)
             return cursor
 
     def cursor(self, *args, **kwargs):
         self._ensure_lg_scope()
-        return self._connection.cursor(*args, **kwargs)
+        return StorageCursor(self._connection.cursor(*args, **kwargs))
 
     def commit(self):
         try:

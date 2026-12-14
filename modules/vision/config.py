@@ -525,6 +525,9 @@ DB_CONNECT_TIMEOUT = 5                         # 초 (접속)
 DB_STATEMENT_TIMEOUT_MS = 5000                 # 밀리초 (SQL 1개). 네트워크가 느려도 화면은 멈추지 않음 (별도 스레드)
 SUPABASE_ACCOUNT_ID = os.getenv("SUPABASE_ACCOUNT_ID", "").strip()
 SUPABASE_FRIDGE_ID = os.getenv("SUPABASE_FRIDGE_ID", "").strip()
+# short_v1 uses FR as the stored/configured ID; retain the old UUID for hashes,
+# private photo paths and offline queue identity. Verify ownership before use.
+SUPABASE_FRIDGE_WIRE_ID = os.getenv("SUPABASE_FRIDGE_WIRE_ID", "").strip()
 
 # 이 DB 쓰기 경로는 명시적으로 켜야만 동작 (KINI 기본 재고 경로는 kini_private g 단위 lot + 후보 확인 API).
 #   VISION_ALLOW_LEGACY_SUPABASE_WRITE=1 이고 KINI_API_URL·KINI_A_API_URL 이 비어 있을 때만 활성화. 접속 정보만으로는 켜지지 않음

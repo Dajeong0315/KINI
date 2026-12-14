@@ -16,7 +16,8 @@ sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
 from db import pg_client  # noqa: E402
-from db.repository import classify  # noqa: E402
+from db.repository import classify, Repository  # noqa: E402
+from db.storage_sql import short_inventory  # noqa: E402
 
 # 고정 SQL (읽기만)
 SQL_RECENT = (
@@ -33,7 +34,7 @@ def main() -> int:
     if problems:
         print("[확인 불가] .env 설정이 비었거나 잘못됨: " + ", ".join(problems))
         return 1
-    acc, fr = uuid.UUID(config.SUPABASE_ACCOUNT_ID), uuid.UUID(config.SUPABASE_FRIDGE_ID)
+    acc, fr = str(config.SUPABASE_ACCOUNT_ID), config.SUPABASE_FRIDGE_ID
     try:
         conn = pg_client.connect(read_only=True)
     except Exception as e:  # noqa: BLE001
@@ -41,7 +42,13 @@ def main() -> int:
         return 1
     try:
         from psycopg.rows import dict_row
+        if short_inventory():
+            acc, fr = Repository(pg_client.Clients(reader=conn), log=lambda _: None)._ids()
+        else:
+            fr = uuid.UUID(fr)
         with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            if short_inventory():
+                cur.execute("select set_config('kini.account_id',%s,true)",(acc,))
             cur.execute(SQL_RECENT, (acc, limit))
             events = cur.fetchall()
             cur.execute(SQL_STOCK, (acc, fr))

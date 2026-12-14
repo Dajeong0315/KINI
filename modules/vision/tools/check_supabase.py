@@ -23,7 +23,8 @@ sys.path.insert(0, str(ROOT))
 import config  # noqa: E402
 from db import pg_client  # noqa: E402
 from db.ingredient_map import IngredientMapper  # noqa: E402
-from db.repository import DbError, classify  # noqa: E402
+from db.repository import DbError, classify, Repository  # noqa: E402
+from db.storage_sql import short_inventory  # noqa: E402
 
 # 고정 SQL (읽기만)
 SQL_READ_ONLY = "show transaction_read_only"
@@ -74,6 +75,8 @@ def _query(conn, sql, params=None):
     from psycopg.rows import dict_row
     with conn.transaction():
         with conn.cursor(row_factory=dict_row) as cur:
+            if short_inventory():
+                cur.execute("select set_config('kini.account_id',%s,true)",(str(config.SUPABASE_ACCOUNT_ID),))
             cur.execute(sql, params)
             return cur.fetchall()
 
@@ -122,8 +125,11 @@ def read_checks(conn) -> bool:
         ok_all = False
         row("가구·냉장고 ID (.env)", False, ", ".join(problems))
     else:
-        acc, fridge = config.SUPABASE_ACCOUNT_ID, uuid.UUID(config.SUPABASE_FRIDGE_ID)
         try:
+            if short_inventory():
+                acc, fridge = Repository(pg_client.Clients(reader=conn),log=lambda _:None)._ids()
+            else:
+                acc, fridge = config.SUPABASE_ACCOUNT_ID, uuid.UUID(config.SUPABASE_FRIDGE_ID)
             found = _query(conn, SQL_FRIDGE, (acc, fridge))
             if found:
                 row("가구·냉장고 ID → kini_private.fridges", True, f"냉장고 이름: {found[0]['name']}")

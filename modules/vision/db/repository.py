@@ -37,6 +37,7 @@ import config
 from db.ingredient_map import READER_SQL as MAP_READER_SQL
 from db.ingredient_map import NOT_FOUND, IngredientMapper, Mapping
 from db.pg_client import DbConfigError, identity_problems
+from db.storage_sql import storage_sql, short_inventory
 
 LOC_X = ("L", "R")                 # 2×2 격자: L=왼쪽, R=오른쪽 (가운데 칸 없음)
 LOC_Y = (1, 2)                     # 층 번호: 1=1층(아래), 2=2층(위)
@@ -52,6 +53,8 @@ KEY_VERSION = "vision-ledger-v1"
 # 고정 SQL — 문자열 이어붙이기·f-string 으로 SQL 을 만들지 않음. 스키마까지 적음
 # ---------------------------------------------------------------------------
 SQL_FRIDGE_OWNED = "select name from kini_private.fridges where account_id = %s and id = %s"
+SQL_RESOLVE_FRIDGE = ("select id, wire_id from kini_private.fridges where account_id = %s "
+                      "and (id = %s or wire_id::text = %s)")
 # 앱(app/services/lg_kini_cooking.lock_account)과 같은 잠금 순서: 가구 행 → 가구 advisory lock
 SQL_LOCK_ACCOUNT = "select id from kini_private.accounts where id = %s for update"
 SQL_LOCK_LEDGER = "select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s::text, 81202))"
@@ -117,7 +120,7 @@ SQL_STOCK_ITEMS = (
 WRITER_SQL = frozenset({SQL_FRIDGE_OWNED, SQL_LOCK_ACCOUNT, SQL_LOCK_LEDGER, SQL_PRIOR_EVENT, SQL_INGREDIENT_NAME,
                         SQL_INSERT_LOT, SQL_LOTS_FOR_UPDATE, SQL_LOT_UNITS, SQL_NAMED_LOTS_FOR_UPDATE,
                         SQL_NAMED_LOT_UNITS, SQL_APPLY, SQL_SET_NOTE, SQL_PHOTO_FOR_UPDATE, SQL_SET_PHOTO})
-READER_SQL = frozenset({SQL_EVENTS_FOR_CAPTURE, SQL_CURRENT_STOCK, SQL_STOCK_ITEMS}) | MAP_READER_SQL
+READER_SQL = frozenset({SQL_EVENTS_FOR_CAPTURE, SQL_CURRENT_STOCK, SQL_STOCK_ITEMS, SQL_RESOLVE_FRIDGE}) | MAP_READER_SQL
 WRITE_SQL = frozenset({SQL_INSERT_LOT, SQL_APPLY, SQL_SET_NOTE, SQL_SET_PHOTO})      # 실제로 DB 를 바꾸는 SQL
 PHOTO_KEYS = ("bucket", "path", "capture_id", "captured_at")       # latest_photo jsonb 의 키 (마이그레이션 CHECK 와 같음)
 
@@ -221,7 +224,7 @@ class _GuardedCursor:
     def execute(self, sql, params=None):
         if sql not in self._allowed:
             raise DbError("invalid", "허용되지 않은 SQL — 코드 오류 (실행하지 않음)")
-        return self._cur.execute(sql, params)
+        return self._cur.execute(storage_sql(sql), params)
 
     def fetchall(self):
         return self._cur.fetchall()
@@ -391,20 +394,39 @@ def _label(change: dict) -> str:
 # ---------------------------------------------------------------------------
 class Repository:
     def __init__(self, clients, log: Callable[[str], None] = print,
-                 account_id: str | None = None, fridge_id: str | None = None) -> None:
+                 account_id: str | None = None, fridge_id: str | None = None,
+                 fridge_wire_id: str | None = None) -> None:
         """clients: db.pg_client.Clients (reader·writer). 테스트에서는 가짜 연결."""
         self.clients = clients
         self.log = log
         self.account_id = config.SUPABASE_ACCOUNT_ID if account_id is None else account_id
         self.fridge_id = config.SUPABASE_FRIDGE_ID if fridge_id is None else fridge_id
+        self._fridge_wire_id = getattr(config, 'SUPABASE_FRIDGE_WIRE_ID', '') if fridge_wire_id is None else fridge_wire_id
         self.mapper = IngredientMapper(self._read, log)
 
     # -- 내부 ----------------------------------------------------------------
-    def _ids(self) -> tuple[str, uuid.UUID]:
-        problems = identity_problems(self.account_id, self.fridge_id)
+    @property
+    def wire_fridge_id(self) -> str:
+        value = self._fridge_wire_id if short_inventory() and re.fullmatch(r'FR[0-9]{6}', str(self.fridge_id)) else self.fridge_id
+        try:
+            return str(uuid.UUID(str(value)))
+        except (ValueError, TypeError, AttributeError):
+            raise DbError('config', '냉장고의 기존 UUID 별칭을 설정해 주세요.') from None
+
+    def _ids(self) -> tuple[str, str | uuid.UUID]:
+        problems = identity_problems(self.account_id, self.fridge_id, self._fridge_wire_id)
         if problems:
             raise DbError("config", "가구·냉장고 ID 설정 오류 (.env): " + ", ".join(problems))
-        return str(self.account_id), uuid.UUID(str(self.fridge_id))
+        if not short_inventory():
+            return str(self.account_id), uuid.UUID(str(self.fridge_id))
+        def resolve(cur):
+            cur.execute(SQL_RESOLVE_FRIDGE, (str(self.account_id), str(self.fridge_id), str(self.fridge_id)))
+            return cur.fetchone()
+        row = self._read(resolve)
+        if (not row or not re.fullmatch(r'FR[0-9]{6}', str(row['id']))
+                or str(row['wire_id']) != self.wire_fridge_id):
+            raise DbError('config', '냉장고 ID·기존 UUID 별칭·가구의 연결을 확인해 주세요.')
+        return str(self.account_id), str(row['id'])
 
     def _run(self, role: str, fn):
         """fn(cursor) 를 트랜잭션 1개에서 실행. 실패하면 롤백(연결은 계속 씀), 연결 오류면 연결을 버리고 다음에 다시 연결."""
@@ -418,6 +440,10 @@ class Repository:
             with conn.transaction():
                 cur = conn.cursor(row_factory=dict_row) if dict_row else conn.cursor()
                 try:
+                    if short_inventory():
+                        # The compatibility views enforce the same tenant filter
+                        # even for an existing direct Vision writer connection.
+                        cur.execute("select set_config('kini.account_id', %s, true)", (str(self.account_id),))
                     return fn(_GuardedCursor(cur, allowed))
                 finally:
                     cur.close()
@@ -467,7 +493,7 @@ class Repository:
         if not change.get("capture_id"):
             raise DbError("invalid", "capture_id 없는 변경은 원장에 넣지 않음 (재시도 키를 만들 수 없음)")
         acc, fr = self._ids()
-        key, digest = request_key(change), payload_hash(change, fr)
+        key, digest = request_key(change), payload_hash(change, self.wire_fridge_id)
         unit = config.VISION_COUNT_UNIT
         custom = None if change.get("ingredient_id") else change.get("name")
         base = {"capture_id": change["capture_id"], "action": change["action"], "ingredient_id": change["ingredient_id"],

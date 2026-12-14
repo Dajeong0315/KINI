@@ -1825,16 +1825,18 @@
         : '사용하려면 가족 관리에서 AI 문맥 해석 동의를 먼저 설정해 주세요.'));
     }
     if (window.KINI_VOICE_TEXT_STORAGE) {
-      box.append(note('대화 저장을 시작하면 입력·인식 문장, KINI 답변과 조건 변경안이 30일 보관됩니다. 원본 음성은 저장하지 않아요. 대화 삭제는 확정 추천을 삭제하지 않으며, 새로고침하면 미확정 변경안은 자동 복구되지 않아요.'));
-      const stored=s.recommendationConversation;
-      if (!stored || stored.status!=='active' || stored.source_request_id!==s.result.request_id) {
-        const start=button('대화 기록 저장 시작',()=>run(async()=>{
+      box.append(note('조건을 처음 입력하거나 음성이 인식되면 대화 기록을 자동으로 저장하고, 입력·인식 문장, KINI 답변과 조건 변경안을 30일 보관합니다. 원본 음성은 저장하지 않아요. 대화 삭제는 확정 추천을 삭제하지 않으며, 새로고침하면 미확정 변경안은 자동 복구되지 않아요.'));
+      const stored=s.recommendationConversation?.source_request_id===s.result.request_id ? s.recommendationConversation : null;
+      if (stored && ['start_unknown','stale','ended'].includes(stored.status)) {
+        const retry=button(stored.status==='start_unknown' ? '같은 대화 저장 시작 요청 다시 확인' : '새 저장 대화로 다시 시작',()=>run(async()=>{
           stopMenuVoice();
           await api.startRecommendationConversation();
-          Object.assign(conversation,{draft:null,changeSummary:"",turns:[],answers:[],question:'새 저장 대화를 시작했어요.',awaitingClarification:false});
+          Object.assign(conversation,{draft:null,changeSummary:"",turns:[],answers:[],question:'저장 대화를 준비했어요. 조건을 다시 입력해 주세요.',awaitingClarification:false});
         }));
-        start.disabled=busy||active();box.append(start);
-      } else box.append(note(stored.pending ? '발화 저장·처리 결과 미확인: 자동 재실행하지 않습니다.' : '대화 기록 저장 중'));
+        retry.disabled=busy||active();box.append(retry);
+      } else box.append(note(stored?.pending ? '발화 저장·처리 결과 미확인: 자동 재실행하지 않습니다.' :
+        stored?.status==='starting' ? '대화 기록 저장을 준비하고 있어요.' :
+        stored?.status==='active' ? '대화 기록 자동 저장 중' : '다음 조건 입력부터 대화 기록이 자동으로 저장됩니다.'));
       if (stored?.pending) box.append(button('미확인 발화 상태 조회',()=>run(async()=>{
         const value=await api.recoverRecommendationConversation();
         conversation.question=value.action==='confirm' ? `추천 처리 상태: ${value.execution_status}. 이력에서 결과를 확인해 주세요.` : value.answer;
