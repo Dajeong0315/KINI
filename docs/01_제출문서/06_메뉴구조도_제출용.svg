@@ -1,0 +1,239 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1770" height="1360" viewBox="0 0 1770 1360" role="img" aria-labelledby="title desc">
+<title id="title">KINI 메뉴 구조도</title><desc id="desc">가구 계정 로그인 뒤 주요 메뉴인 홈·식재료·메뉴 추천·영양 관리와 상단 진입인 가족 관리로 구분한다. 각 메뉴의 하위 화면과 내부 기능을 계층형 상자와 연결선으로 표시한다. 실행 순서가 아닌 메뉴 포함·진입 관계다.</desc>
+<metadata>MENU-VISUAL-1214. Author Codex supporting Dajeong. Parents MENU-SUBMIT-FINAL-1214, SCR-SUBMIT-FINAL-1214. 2026-12-14. Reference team hierarchy layout adapted to KINI. Source docs and origin/main navigation reviewed; no new operational verification.</metadata>
+<style>text{font-family:'Malgun Gothic','Segoe UI',sans-serif;fill:#30292C}.line{fill:none;stroke:#B9B1B5;stroke-width:1.45;stroke-linejoin:round;stroke-linecap:round}.node-text{font-size:19px}.group-text{font-size:21px;font-weight:600}.menu-text{font-size:25px;font-weight:700}.caption{font-size:17px;fill:#7A7076}</style>
+<rect width="1770" height="1360" fill="#FFFFFF"/>
+<text x="885" y="54" text-anchor="middle" font-size="34" font-weight="700" style="fill:#A50034">KINI 메뉴 구조도</text>
+<text x="885" y="88" text-anchor="middle" font-size="20" style="fill:#73686E">서비스 진입부터 주요 메뉴와 하위 화면까지</text>
+<path id="service-login-link" class="line" d="M885 186 V216"/>
+<path id="login-menu-link" class="line" d="M885 262 V300 H225"/>
+<path id="menu-bus" class="line" d="M885 300 H1545"/>
+<path id="parent-meal-notice" class="line" d="M93 461 H105"/>
+<path id="children-meal-notice" class="line" d="M125 482 V560"/>
+<path id="leaf-link-meal-notice-0" class="line" d="M125 514 H140"/>
+<path id="leaf-link-meal-notice-1" class="line" d="M125 560 H140"/>
+<path id="parent-purchase" class="line" d="M93 623 H105"/>
+<path id="children-purchase" class="line" d="M125 644 V676"/>
+<path id="leaf-link-purchase-0" class="line" d="M125 676 H140"/>
+<path id="spine-home" class="line" d="M225 408 V422 H93 V623"/>
+<path id="parent-stock" class="line" d="M423 461 H435"/>
+<path id="children-stock" class="line" d="M455 482 V560"/>
+<path id="leaf-link-stock-0" class="line" d="M455 514 H470"/>
+<path id="leaf-link-stock-1" class="line" d="M455 560 H470"/>
+<path id="parent-vision" class="line" d="M423 623 H435"/>
+<path id="children-vision" class="line" d="M455 644 V722"/>
+<path id="leaf-link-vision-0" class="line" d="M455 676 H470"/>
+<path id="leaf-link-vision-1" class="line" d="M455 722 H470"/>
+<path id="parent-photos" class="line" d="M423 785 H435"/>
+<path id="children-photos" class="line" d="M455 806 V884"/>
+<path id="leaf-link-photos-0" class="line" d="M455 838 H470"/>
+<path id="leaf-link-photos-1" class="line" d="M455 884 H470"/>
+<path id="spine-inventory" class="line" d="M555 408 V422 H423 V785"/>
+<path id="parent-recommendation" class="line" d="M753 461 H765"/>
+<path id="children-recommendation" class="line" d="M785 482 V606"/>
+<path id="leaf-link-recommendation-0" class="line" d="M785 514 H800"/>
+<path id="leaf-link-recommendation-1" class="line" d="M785 560 H800"/>
+<path id="leaf-link-recommendation-2" class="line" d="M785 606 H800"/>
+<path id="parent-recipe-prep" class="line" d="M753 669 H765"/>
+<path id="children-recipe-prep" class="line" d="M785 690 V768"/>
+<path id="leaf-link-recipe-prep-0" class="line" d="M785 722 H800"/>
+<path id="leaf-link-recipe-prep-1" class="line" d="M785 768 H800"/>
+<path id="parent-cooking" class="line" d="M753 831 H765"/>
+<path id="children-cooking" class="line" d="M785 852 V976"/>
+<path id="leaf-link-cooking-0" class="line" d="M785 884 H800"/>
+<path id="leaf-link-cooking-1" class="line" d="M785 930 H800"/>
+<path id="leaf-link-cooking-2" class="line" d="M785 976 H800"/>
+<path id="parent-meal-record" class="line" d="M753 1039 H765"/>
+<path id="children-meal-record" class="line" d="M785 1060 V1184"/>
+<path id="leaf-link-meal-record-0" class="line" d="M785 1092 H800"/>
+<path id="leaf-link-meal-record-1" class="line" d="M785 1138 H800"/>
+<path id="leaf-link-meal-record-2" class="line" d="M785 1184 H800"/>
+<path id="spine-recommend" class="line" d="M885 408 V422 H753 V1039"/>
+<path id="parent-overview" class="line" d="M1083 461 H1095"/>
+<path id="children-overview" class="line" d="M1115 482 V560"/>
+<path id="leaf-link-overview-0" class="line" d="M1115 514 H1130"/>
+<path id="leaf-link-overview-1" class="line" d="M1115 560 H1130"/>
+<path id="parent-history" class="line" d="M1083 623 H1095"/>
+<path id="children-history" class="line" d="M1115 644 V722"/>
+<path id="leaf-link-history-0" class="line" d="M1115 676 H1130"/>
+<path id="leaf-link-history-1" class="line" d="M1115 722 H1130"/>
+<path id="parent-period" class="line" d="M1083 785 H1095"/>
+<path id="children-period" class="line" d="M1115 806 V884"/>
+<path id="leaf-link-period-0" class="line" d="M1115 838 H1130"/>
+<path id="leaf-link-period-1" class="line" d="M1115 884 H1130"/>
+<path id="parent-external-meal" class="line" d="M1083 947 H1095"/>
+<path id="children-external-meal" class="line" d="M1115 968 V1046"/>
+<path id="leaf-link-external-meal-0" class="line" d="M1115 1000 H1130"/>
+<path id="leaf-link-external-meal-1" class="line" d="M1115 1046 H1130"/>
+<path id="spine-nutrition" class="line" d="M1215 408 V422 H1083 V947"/>
+<path id="parent-profile" class="line" d="M1413 461 H1425"/>
+<path id="children-profile" class="line" d="M1445 482 V606"/>
+<path id="leaf-link-profile-0" class="line" d="M1445 514 H1460"/>
+<path id="leaf-link-profile-1" class="line" d="M1445 560 H1460"/>
+<path id="leaf-link-profile-2" class="line" d="M1445 606 H1460"/>
+<path id="parent-meal-time" class="line" d="M1413 669 H1425"/>
+<path id="children-meal-time" class="line" d="M1445 690 V722"/>
+<path id="leaf-link-meal-time-0" class="line" d="M1445 722 H1460"/>
+<path id="parent-account-consent" class="line" d="M1413 785 H1425"/>
+<path id="children-account-consent" class="line" d="M1445 806 V884"/>
+<path id="leaf-link-account-consent-0" class="line" d="M1445 838 H1460"/>
+<path id="leaf-link-account-consent-1" class="line" d="M1445 884 H1460"/>
+<path id="parent-restore" class="line" d="M1413 947 H1425"/>
+<path id="children-restore" class="line" d="M1445 968 V1000"/>
+<path id="leaf-link-restore-0" class="line" d="M1445 1000 H1460"/>
+<path id="spine-family" class="line" d="M1545 408 V422 H1413 V947"/>
+<g id="root"><rect x="775" y="130" width="220" height="56" rx="8" fill="#A50034"/><text x="885" y="167" text-anchor="middle" font-size="29" font-weight="700" style="fill:white">KINI</text></g>
+<g id="login"><rect x="775" y="216" width="220" height="46" rx="7" fill="#F3F1F2" stroke="#D2CBCD"/><text x="885" y="246" text-anchor="middle" font-size="21" font-weight="600">가구 계정 로그인</text></g>
+
+<path id="branch-home" class="line" d="M225 300 V350"/>
+<g id="menu-home" data-menu="true"><rect x="85" y="350" width="280" height="58" rx="8" fill="#F5F0E8" stroke="#C8B79F" stroke-width="1.5"/>
+<text x="225" y="387" text-anchor="middle" class="menu-text">홈</text>
+</g>
+
+<g id="group-meal-notice" data-group="true"><title>SCR-NOTICE-01</title><rect x="105" y="440" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="235" y="468" text-anchor="middle" class="group-text">식사 알림</text></g>
+
+
+<g id="leaf-meal-notice-0" data-leaf="true"><rect x="140" y="496" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="252.5" y="521" text-anchor="middle" class="node-text">미기록 식사 확인</text></g>
+
+<g id="leaf-meal-notice-1" data-leaf="true"><rect x="140" y="542" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="252.5" y="567" text-anchor="middle" class="node-text">기록·응답 선택</text></g>
+
+<g id="group-purchase" data-group="true"><title>SCR-PURCHASE-01</title><rect x="105" y="602" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="235" y="630" text-anchor="middle" class="group-text">구매 제안</text></g>
+
+
+<g id="leaf-purchase-0" data-leaf="true"><rect x="140" y="658" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="252.5" y="683" text-anchor="middle" class="node-text">부족 재료·메뉴 확인</text></g>
+
+<path id="branch-inventory" class="line" d="M555 300 V350"/>
+<g id="menu-inventory" data-menu="true"><rect x="415" y="350" width="280" height="58" rx="8" fill="#EEF3E9" stroke="#ADBDA0" stroke-width="1.5"/>
+<text x="555" y="387" text-anchor="middle" class="menu-text">식재료</text>
+</g>
+
+<g id="group-stock" data-group="true"><title>SCR-INVENTORY-01</title><rect x="435" y="440" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="565" y="468" text-anchor="middle" class="group-text">재고 관리</text></g>
+
+
+<g id="leaf-stock-0" data-leaf="true"><rect x="470" y="496" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="582.5" y="521" text-anchor="middle" class="node-text">재료 목록·상세</text></g>
+
+<g id="leaf-stock-1" data-leaf="true"><rect x="470" y="542" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="582.5" y="567" text-anchor="middle" class="node-text">입고·수량 수정</text></g>
+
+<g id="group-vision" data-group="true"><title>SCR-DETECTION-01</title><rect x="435" y="602" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="565" y="630" text-anchor="middle" class="group-text">실시간 인식</text></g>
+
+
+<g id="leaf-vision-0" data-leaf="true"><rect x="470" y="658" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="582.5" y="683" text-anchor="middle" class="node-text">인식 후보 확인</text></g>
+
+<g id="leaf-vision-1" data-leaf="true"><rect x="470" y="704" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="582.5" y="729" text-anchor="middle" class="node-text">종류·수량 수정</text></g>
+
+<g id="group-photos" data-group="true"><title>기존 사진 대화상자</title><rect x="435" y="764" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="565" y="792" text-anchor="middle" class="group-text">냉장고 사진</text></g>
+
+
+<g id="leaf-photos-0" data-leaf="true"><rect x="470" y="820" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="582.5" y="845" text-anchor="middle" class="node-text">사진 목록</text></g>
+
+<g id="leaf-photos-1" data-leaf="true"><rect x="470" y="866" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="582.5" y="891" text-anchor="middle" class="node-text">확대 보기</text></g>
+
+<path id="branch-recommend" class="line" d="M885 300 V350"/>
+<g id="menu-recommend" data-menu="true"><rect x="745" y="350" width="280" height="58" rx="8" fill="#FAEDF2" stroke="#C78BA1" stroke-width="1.5"/>
+<text x="885" y="387" text-anchor="middle" class="menu-text">메뉴 추천</text>
+</g>
+
+<g id="group-recommendation" data-group="true"><title>SCR-RECOMMEND-01 / UC-01~04</title><rect x="765" y="440" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="895" y="468" text-anchor="middle" class="group-text">추천·조건 대화</text></g>
+
+
+<g id="leaf-recommendation-0" data-leaf="true"><rect x="800" y="496" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="521" text-anchor="middle" class="node-text">조건 확인·수정</text></g>
+
+<g id="leaf-recommendation-1" data-leaf="true"><rect x="800" y="542" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="567" text-anchor="middle" class="node-text">추천 결과·이유</text></g>
+
+<g id="leaf-recommendation-2" data-leaf="true"><rect x="800" y="588" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="613" text-anchor="middle" class="node-text">후보 비교·재추천</text></g>
+
+<g id="group-recipe-prep" data-group="true"><title>SCR-RECIPE-01·SCR-PREP-01</title><rect x="765" y="648" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="895" y="676" text-anchor="middle" class="group-text">메뉴 상세·준비</text></g>
+
+
+<g id="leaf-recipe-prep-0" data-leaf="true"><rect x="800" y="704" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="729" text-anchor="middle" class="node-text">레시피 상세</text></g>
+
+<g id="leaf-recipe-prep-1" data-leaf="true"><rect x="800" y="750" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="775" text-anchor="middle" class="node-text">재료·인분·대체안 확인</text></g>
+
+<g id="group-cooking" data-group="true"><title>SCR-COOK-01 / UC-05~07</title><rect x="765" y="810" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="895" y="838" text-anchor="middle" class="group-text">음성 조리</text></g>
+
+
+<g id="leaf-cooking-0" data-leaf="true"><rect x="800" y="866" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="891" text-anchor="middle" class="node-text">조리 안내·질문</text></g>
+
+<g id="leaf-cooking-1" data-leaf="true"><rect x="800" y="912" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="937" text-anchor="middle" class="node-text">재료 변경·대체</text></g>
+
+<g id="leaf-cooking-2" data-leaf="true"><rect x="800" y="958" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="983" text-anchor="middle" class="node-text">일시정지·재개·종료</text></g>
+
+<g id="group-meal-record" data-group="true"><title>SCR-INTAKE-01 / UC-08~09</title><rect x="765" y="1018" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="895" y="1046" text-anchor="middle" class="group-text">조리·식사 기록</text></g>
+
+
+<g id="leaf-meal-record-0" data-leaf="true"><rect x="800" y="1074" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="1099" text-anchor="middle" class="node-text">조리 요약·저장</text></g>
+
+<g id="leaf-meal-record-1" data-leaf="true"><rect x="800" y="1120" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="1145" text-anchor="middle" class="node-text">섭취량 확인·수정</text></g>
+
+<g id="leaf-meal-record-2" data-leaf="true"><rect x="800" y="1166" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="912.5" y="1191" text-anchor="middle" class="node-text">식사 완료</text></g>
+
+<path id="branch-nutrition" class="line" d="M1215 300 V350"/>
+<g id="menu-nutrition" data-menu="true"><rect x="1075" y="350" width="280" height="58" rx="8" fill="#EEF3E9" stroke="#ADBDA0" stroke-width="1.5"/>
+<text x="1215" y="387" text-anchor="middle" class="menu-text">영양 관리</text>
+</g>
+
+<g id="group-overview" data-group="true"><title>SCR-NUTRITION-01 / UC-10</title><rect x="1095" y="440" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="1225" y="468" text-anchor="middle" class="group-text">영양 현황</text></g>
+
+
+<g id="leaf-overview-0" data-leaf="true"><rect x="1130" y="496" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1242.5" y="521" text-anchor="middle" class="node-text">가족·개인 선택</text></g>
+
+<g id="leaf-overview-1" data-leaf="true"><rect x="1130" y="542" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1242.5" y="567" text-anchor="middle" class="node-text">오늘·최근 7일</text></g>
+
+<g id="group-history" data-group="true"><title>SCR-HISTORY-01·SCR-MEAL-01</title><rect x="1095" y="602" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="1225" y="630" text-anchor="middle" class="group-text">식사 이력</text></g>
+
+
+<g id="leaf-history-0" data-leaf="true"><rect x="1130" y="658" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1242.5" y="683" text-anchor="middle" class="node-text">식사 기록·상세</text></g>
+
+<g id="leaf-history-1" data-leaf="true"><rect x="1130" y="704" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1242.5" y="729" text-anchor="middle" class="node-text">식후 평가</text></g>
+
+<g id="group-period" data-group="true"><title>개인별 기간 보고서 대화상자</title><rect x="1095" y="764" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="1225" y="792" text-anchor="middle" class="group-text">기간 보고서</text></g>
+
+
+<g id="leaf-period-0" data-leaf="true"><rect x="1130" y="820" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1242.5" y="845" text-anchor="middle" class="node-text">지난주 보고서</text></g>
+
+<g id="leaf-period-1" data-leaf="true"><rect x="1130" y="866" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1242.5" y="891" text-anchor="middle" class="node-text">지난달 보고서</text></g>
+
+<g id="group-external-meal" data-group="true"><title>외식 입력 대화상자</title><rect x="1095" y="926" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="1225" y="954" text-anchor="middle" class="group-text">외식 기록</text></g>
+
+
+<g id="leaf-external-meal-0" data-leaf="true"><rect x="1130" y="982" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1242.5" y="1007" text-anchor="middle" class="node-text">글·사진 입력</text></g>
+
+<g id="leaf-external-meal-1" data-leaf="true"><rect x="1130" y="1028" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1242.5" y="1053" text-anchor="middle" class="node-text">섭취량 확인·저장</text></g>
+
+<path id="branch-family" class="line" d="M1545 300 V350"/>
+<g id="menu-family" data-menu="true"><rect x="1405" y="350" width="280" height="58" rx="8" fill="#F5F0E8" stroke="#C8B79F" stroke-width="1.5"/>
+<text x="1545" y="378" text-anchor="middle" class="menu-text" style="font-size:23px">가족 관리</text><text x="1545" y="402" text-anchor="middle" font-size="12" style="fill:#897964">상단 바로가기</text>
+</g>
+
+<g id="group-profile" data-group="true"><title>SCR-FAMILY-01·SCR-GOAL-01</title><rect x="1425" y="440" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="1555" y="468" text-anchor="middle" class="group-text">가족 정보</text></g>
+
+
+<g id="leaf-profile-0" data-leaf="true"><rect x="1460" y="496" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1572.5" y="521" text-anchor="middle" class="node-text">가족 추가·수정</text></g>
+
+<g id="leaf-profile-1" data-leaf="true"><rect x="1460" y="542" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1572.5" y="567" text-anchor="middle" class="node-text">건강 목표·알레르기</text></g>
+
+<g id="leaf-profile-2" data-leaf="true"><rect x="1460" y="588" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1572.5" y="613" text-anchor="middle" class="node-text">선호·기피 음식</text></g>
+
+<g id="group-meal-time" data-group="true"><title>SCR-REMINDER-01</title><rect x="1425" y="648" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="1555" y="676" text-anchor="middle" class="group-text">식사 설정</text></g>
+
+
+<g id="leaf-meal-time-0" data-leaf="true"><rect x="1460" y="704" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1572.5" y="729" text-anchor="middle" class="node-text">기본 식사 시간</text></g>
+
+<g id="group-account-consent" data-group="true"><title>SCR-CONSENT-01·SCR-ACCOUNT-01</title><rect x="1425" y="764" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="1555" y="792" text-anchor="middle" class="group-text">동의·계정 관리</text></g>
+
+
+<g id="leaf-account-consent-0" data-leaf="true"><rect x="1460" y="820" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1572.5" y="845" text-anchor="middle" class="node-text">기능별 동의</text></g>
+
+<g id="leaf-account-consent-1" data-leaf="true"><rect x="1460" y="866" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1572.5" y="891" text-anchor="middle" class="node-text">구성원·계정 삭제</text></g>
+
+<g id="group-restore" data-group="true"><title>SCR-RESTORE-01</title><rect x="1425" y="926" width="260" height="42" rx="6" fill="#F4F2F3" stroke="#D4CDD0"/><text x="1555" y="954" text-anchor="middle" class="group-text">재고 복구 제안</text></g>
+
+
+<g id="leaf-restore-0" data-leaf="true"><rect x="1460" y="982" width="225" height="36" rx="5" fill="#FFFFFF" stroke="#DED8DB"/><text x="1572.5" y="1007" text-anchor="middle" class="node-text">복구 내역 확인·선택</text></g>
+
+<path class="line" d="M85 1260 H1685" style="stroke:#E3DDE0"/>
+<rect x="425" y="1294" width="30" height="18" rx="4" fill="#FAEDF2" stroke="#C78BA1"/><text x="470" y="1309" class="caption">주요 메뉴 / 상단 진입</text>
+<rect x="785" y="1294" width="30" height="18" rx="4" fill="#F4F2F3" stroke="#D4CDD0"/><text x="830" y="1309" class="caption">하위 화면·기능 묶음</text>
+<rect x="1160" y="1294" width="30" height="18" rx="4" fill="white" stroke="#DED8DB"/><text x="1205" y="1309" class="caption">상세 화면·내부 기능</text>
+<text x="885" y="1348" text-anchor="middle" font-size="16" style="fill:#8D8188">연결선은 메뉴의 포함·진입 관계이며, 기능의 실행 순서를 뜻하지 않습니다.</text>
+</svg>
