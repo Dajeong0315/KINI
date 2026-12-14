@@ -18,7 +18,7 @@ from flask import Blueprint, current_app, jsonify, request
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, BeforeValidator, model_validator
 from typing import Annotated,Literal
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from .lg_kini_ids import entity_id
 from .lg_kini_repository import Repository, EntityID, uid, obj, number, recipe_source, CONTRACT, MANRE_CANDIDATE_LIMIT
@@ -35,7 +35,7 @@ api=Blueprint('lg_kini_v2',__name__)
 
 @api.after_request
 def meal_service_no_cache(response):
-    if request.endpoint in {'lg_kini_v2.period_report', 'lg_kini_v2.meal_reminders',
+    if request.endpoint in {'lg_kini_v2.register_household', 'lg_kini_v2.period_report', 'lg_kini_v2.meal_reminders',
                             'lg_kini_v2.meal_reminder_response', 'lg_kini_v2.reminder_voice_claim',
                             'lg_kini_v2.reminder_voice_result', 'lg_kini_v2.reminder_voice_transcribe',
                             'lg_kini_v2.feature_consent_update', 'lg_kini_v2.deletion_preview',
@@ -139,10 +139,32 @@ class HouseholdMealTime(BaseModel):
         return self
 
 
+HouseholdMealTimes = Annotated[dict[Literal['breakfast', 'lunch', 'dinner'], HouseholdMealTime],
+                               Field(min_length=3, max_length=3)]
+
+
 class HouseholdSetup(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
-    meal_times: dict[Literal['breakfast', 'lunch', 'dinner'], HouseholdMealTime] = Field(min_length=3, max_length=3)
+    meal_times: HouseholdMealTimes
+
+
+class HouseholdRegistration(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    login_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    household_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    password: str = Field(min_length=12, max_length=4096)
+    feature_consents: dict[Literal['voice_reminders', 'report_ai'], bool] = Field(default_factory=dict)
+    meal_times: HouseholdMealTimes | None = None
+
+
+def household_setup_settings(setup, *, compact):
+    if not compact:
+        return {'household_setup': setup}
+    return {'household_meals': [
+        {'meal_type': key, 'enabled': setup['meal_times'][key]['enabled'], 'meal_time': setup['meal_times'][key]['time']}
+        for key in ('breakfast', 'lunch', 'dinner')
+    ]}
 
 
 def permitted_route(method,path):
@@ -260,6 +282,43 @@ def session_response(account, *, household_profile=None):
     return response
 
 
+@api.post('/api/auth/register')
+def register_household():
+    from psycopg.errors import InsufficientPrivilege, ReadOnlySqlTransaction, UndefinedFunction, UniqueViolation
+    from .feature_consents import decision, now_utc
+
+    try:
+        registration = HouseholdRegistration.model_validate(payload())
+        if any('\x00' in value for value in (registration.login_name, registration.household_name, registration.password)):
+            raise ValueError()
+    except ValueError:
+        return jsonify(error='가입 정보, 선택 동의, 식사 시간을 확인해 주세요.'), 400
+
+    now = now_utc()
+    consents = {scope: decision(scope, True, now=now)
+                for scope, granted in registration.feature_consents.items() if granted}
+    setup_settings = {}
+    if registration.meal_times is not None:
+        setup = HouseholdSetup(name=registration.household_name, meal_times=registration.meal_times).model_dump()
+        compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1', 'compact_v2'}
+        setup_settings = household_setup_settings(setup, compact=compact)
+    try:
+        with closing(open_db()) as db, db:
+            account = db.execute('SELECT * FROM kini_private.register_household(?,?,?,?::jsonb,?::jsonb)', (
+                registration.login_name, generate_password_hash(registration.password),
+                registration.household_name, json.dumps(consents), json.dumps(setup_settings),
+            )).fetchone()
+            profile = household(Repository(db, account['id']), {
+                'household_name': registration.household_name, 'settings': {**setup_settings, 'feature_consents': consents},
+            }, members=[])
+            response = session_response(account, household_profile=profile)
+    except UniqueViolation:
+        return jsonify(error='사용할 수 없는 로그인 ID예요. 다른 ID를 입력해 주세요.'), 409
+    except (UndefinedFunction, InsufficientPrivilege, ReadOnlySqlTransaction):
+        return jsonify(error='현재 연결에서는 가구 계정 만들기를 이용할 수 없어요.', code='signup_unavailable'), 503
+    return response, 201
+
+
 @api.post('/api/auth/login')
 @api.post('/api/auth/account-login')
 def login():
@@ -315,7 +374,7 @@ def member_profile_view(person):
     return {**person, 'stored_targets': person['targets'], **profile_goals(person)}
 
 
-def household(repo,account):
+def household(repo,account,*,members=None):
     from .lg_kini_reminders import configuration
     from .feature_consents import VERSIONS,state
     settings = obj(account.get('settings'))
@@ -330,7 +389,7 @@ def household(repo,account):
         'meal_reminders_enabled':configuration() is not None,
         'meal_reminder_voice_enabled':configuration() is not None and os.getenv('KINI_REMINDER_VOICE_ENABLED') == '1',
         'period_reports_enabled':os.getenv('KINI_PERIOD_REPORTS_ENABLED') == '1',
-        'members':[member_profile_view(person) for person in repo.members()]}
+        'members':[member_profile_view(person) for person in (repo.members() if members is None else members)]}
 
 
 DIALOGUE_CONSENT_VERSION = 'openai-dialogue-v1'
@@ -399,6 +458,7 @@ def household_settings_update(repo, account, household_id):
     if entity_id(household_id) != repo.account_id:
         raise PermissionError()
     setup = HouseholdSetup.model_validate(payload()).model_dump()
+    compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1', 'compact_v2'}
     with repo.db:
         row = repo.db.execute(
             'SELECT settings FROM kini_private.accounts WHERE id=? FOR UPDATE', (repo.account_id,),
@@ -406,14 +466,9 @@ def household_settings_update(repo, account, household_id):
         if row is None:
             raise PermissionError()
         settings = obj(row['settings'])
-        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'}:
-            settings.pop('household_setup',None)
-            settings['household_meals']=[{'meal_type':key,'enabled':setup['meal_times'][key]['enabled'],
-                                         'meal_time':setup['meal_times'][key]['time']}
-                                        for key in ('breakfast','lunch','dinner')]
-        else:
-            settings['household_setup'] = setup
-        compact = os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'}
+        if compact:
+            settings.pop('household_setup', None)
+        settings.update(household_setup_settings(setup, compact=compact))
         repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP'+
                         (',household_name=?' if compact else '')+' WHERE id=?',
                         (json.dumps(settings, ensure_ascii=False), *((setup['name'],) if compact else ()), repo.account_id))

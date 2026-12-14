@@ -155,7 +155,7 @@ def login():
         ).fetchone()
         password_hash = account["password_hash"] if account else _DUMMY_HASH
         if not check_password_hash(password_hash, obj.password) or not account:
-            raise ScopeError("로그인 이름 또는 비밀번호를 확인해 주세요.", 401)
+            raise ScopeError("로그인 ID 또는 비밀번호를 확인해 주세요.", 401)
     expires_at = int(time.time()) + SESSION_TTL
     token = signer().dumps({"id": str(account["id"]), "version": account["auth_version"], "expires_at": expires_at})
     return session_response(token, account, expires_at)

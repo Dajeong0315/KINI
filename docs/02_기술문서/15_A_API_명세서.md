@@ -1,5 +1,7 @@
 # A 데이터 플랫폼 API 명세서
 
+**API-LGK-SIGNUP-1214 · 가구 계정 가입** — 상위 SCR-FAMILY-SIGNUP-1214, SCR-CONSENT-01. LG_KINI의 `POST /api/auth/register`는 `login_name`, `household_name`, `password`와 선택 필드 `feature_consents`, `meal_times`를 받는다. `feature_consents`는 `voice_reminders`, `report_ai` 키에 각각 JSON 불리언을 받는다. `meal_times`를 보내는 경우 집 설정과 같이 `breakfast`, `lunch`, `dinner`의 `enabled`와 `time`을 보낸다. 켜진 끼니는 24시간제 `HH:MM`이 필요하고, 끈 끼니는 `null` 시간을 허용한다. 선택한 동의와 전달된 식사 시간은 가구 계정 생성과 같은 트랜잭션에서 저장한다. `201`과 식사 시간·선택 동의 상태가 포함된 가구·세션을 반환한다. 입력 오류는 `400`, 사용할 수 없는 로그인 ID는 `409`, 등록 함수 또는 쓰기 권한이 없는 연결은 `503`이다. [가입 DB 함수](../../app/db/lg_kini_household_signup.sql)
+
 **API-CUTOVER-1214 · 축소 저장과 외식 섭취** — 상위 TBL-CUTOVER-1214·API-MEAL-CONNECT-03~06. 내부 compact_v2 저장은 어댑터로 기존 추천/조리 화면 응답을 복원한다. 현재 카탈로그에서 사라진 연결은 `catalog_reference_status: archived_unavailable`로 표시하고 후보 시작을 허용하지 않는다. 해당 조리의 변경·완료 POST는 재고 쓰기 전에 409 `historical_recipe_unavailable`을 반환한다. 기존 확정 요청은 원래 hash 기반 재요청 검증을 유지한다. 과거 식사의 영양·섭취 자료를 바꾸지 않는 개인 평가 갱신과 개인정보 삭제는 허용한다.
 
 `POST /api/external-meals/catalog/records`는 선택적 `servings:[{member_id,quantity}]`로 개인의 실제 먹은 인분을 받는다(양수, 최대100). 음식 영양 기준이 없으면 인분을 직접 입력해야 한다. 기준 음식과 g/ml 측정량이 있으면 인분을 모르는 상태도 보존한다. 끼니·참여자·가구를 검증하며 같은 사람/날짜/끼니에 이미 식사가 있으면 409로 전체 저장을 취소한다. 동일 요청은 같은 외식과 개인 식사를 반환하며, 삭제된 요청은 다시 생성하지 않는다. 세부 전환/검증 범위는 [109번](../03_실행가이드/109_로컬_DB_운영전환.md)을 따른다. 운영 배포 결과는 아직 [확인 필요].

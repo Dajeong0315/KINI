@@ -210,7 +210,7 @@ def test_mobile_chrome_period_reports_and_reminder_recording(services, monkeypat
             page.set_default_timeout(15000); errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(f'http://127.0.0.1:{server.server_port}/mobile?demo_login=1')
-            page.get_by_label('로그인 이름',exact=True).fill('rls-family-0')
+            page.get_by_label('로그인 ID', exact=True).fill('rls-family-0')
             page.get_by_label('비밀번호',exact=True).fill('isolated-only-password')
             page.get_by_role('button',name='로그인',exact=True).click()
             page.get_by_role('button',name='식사 알림 확인',exact=True).click()

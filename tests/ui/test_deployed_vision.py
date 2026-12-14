@@ -22,7 +22,7 @@ def test_deployed_vision_screen_reload():
         writes = []
         page.on('request', lambda req: writes.append(req.url) if req.method not in ('GET','HEAD') and not req.url.endswith('/api/auth/login') else None)
         def sign_in():
-            page.get_by_label('로그인 이름', exact=True).fill(credentials['login_name'])
+            page.locator('input[autocomplete="username"]').fill(credentials['login_name'])
             page.get_by_label('비밀번호', exact=True).fill(credentials['password'])
             page.get_by_label('가구 ID', exact=True).fill(str(credentials['household_id']))
             with page.expect_response(lambda res: res.url.endswith('/api/auth/login')) as response:
@@ -44,7 +44,7 @@ def test_deployed_vision_screen_reload():
             assert source.status == 200
             assert hashlib.sha256(source.body()).digest() == hashlib.sha256((root / 'app/static' / filename).read_bytes()).digest()
         page.reload()
-        login_field = page.get_by_label('로그인 이름', exact=True)
+        login_field = page.locator('input[autocomplete="username"]')
         pending = page.get_by_role('heading', name='인식 확인 대기', exact=True)
         pending.or_(login_field).wait_for()
         if login_field.is_visible():

@@ -467,7 +467,7 @@
     );
     const p = panel(root, "가구 계정"),
       form = node("form");
-    const name = field("로그인 이름"),
+    const name = field("로그인 ID"),
       password = field("비밀번호", { type: "password" });
     const household = field("가구 ID", {
       type: "number",
@@ -491,6 +491,7 @@
     form.append(name.wrap, password.wrap);
     if (!lgKini) form.append(household.wrap);
     form.append(submit);
+    if (window.KINI_DB_CONTRACT === "lg_kini_v2") form.append(button("회원가입", openHouseholdRegistration));
     form.onsubmit = (e) => {
       e.preventDefault();
       run(async () => {
@@ -514,6 +515,129 @@
       });
     };
     p.append(form);
+  }
+  function openHouseholdRegistration() {
+    const content = node("section", undefined, "family-setup signup-flow");
+    const progress = node("progress", undefined, "family-setup-progress");
+    progress.max = 3;
+    progress.setAttribute("aria-label", "회원가입 진행률");
+    const step = node("p", undefined, "family-setup-progress-text");
+    const inputs = node("form", undefined, "family-setup-form");
+    const house = field("우리 집 이름"), name = field("로그인 ID"),
+      password = field("비밀번호", { type: "password" }), repeat = field("비밀번호 확인", { type: "password" });
+    for (const { input } of [house, name, password, repeat]) input.required = true;
+    house.input.maxLength = name.input.maxLength = 100;
+    house.input.placeholder = "예: 우리 집";
+    name.input.autocomplete = "username";
+    for (const { input } of [password, repeat]) {
+      input.autocomplete = "new-password";
+      input.minLength = 12;
+      input.maxLength = 4096;
+      input.addEventListener("input", () => repeat.input.setCustomValidity(""));
+    }
+    password.input.placeholder = "12자 이상";
+    const next = button("다음", () => {}, "primary");
+    next.type = "submit";
+    const inputActions = node("div", undefined, "family-setup-actions");
+    inputActions.append(button("닫기", closeDialog), next);
+    inputs.append(house.wrap, name.wrap, password.wrap, repeat.wrap,
+      note("우리 집 이름과 로그인 ID는 계정에 저장돼요. 비밀번호는 해시로 보관해요."), inputActions);
+
+    const schedule = window.KiniFamilySetup.createMealSchedule();
+    const mealForm = node("form", undefined, "family-setup-form");
+    const mealTitle = node("h3", "우리 집은 보통 언제 식사하나요?", "family-setup-heading");
+    mealTitle.tabIndex = -1;
+    const mealNext = button("다음", () => {}, "primary");
+    mealNext.type = "submit";
+    const mealActions = node("div", undefined, "family-setup-actions");
+    mealActions.append(button("이전", showAccountDetails), mealNext);
+    mealForm.append(mealTitle, note("아침·점심·저녁에 집에서 식사하는지 선택하고 시간을 정해 주세요."),
+      ...schedule.fields(), mealActions);
+
+    const consentForm = node("form", undefined, "family-setup-form");
+    const consentTitle = node("h3", "선택 기능 이용 동의", "family-setup-heading");
+    consentTitle.tabIndex = -1;
+    consentForm.append(consentTitle, note("동의 없이도 가입할 수 있어요. 선택은 가족 관리에서 언제든 바꿀 수 있어요."));
+    const choices = [];
+    for (const [scope, [label, notice]] of Object.entries(featureConsentNotices)) {
+      const choice = checkbox(`${label} 이용에 동의합니다 (선택)`);
+      const section = node("div", undefined, "signup-feature-consent");
+      const description = note(notice);
+      description.id = `signup-consent-${scope}`;
+      choice.input.setAttribute("aria-describedby", description.id);
+      section.append(choice.wrap, description);
+      consentForm.append(section);
+      choices.push([scope, choice.input]);
+    }
+    const status = node("p", undefined, "inline-warning");
+    status.setAttribute("role", "alert");
+    status.hidden = true;
+    const submit = button("가구 계정 만들기", () => {}, "primary");
+    submit.type = "submit";
+    const consentActions = node("div", undefined, "family-setup-actions");
+    consentActions.append(button("이전", showMealSchedule), submit);
+    consentForm.append(note(featureConsentRenewalNotice), status, consentActions);
+
+    function showStep(index, label, form, focusTarget) {
+      step.textContent = `${label} · ${index} / ${progress.max}`;
+      progress.value = index;
+      content.replaceChildren(step, progress, form);
+      focusTarget.focus({ preventScroll: true });
+      content.closest("dialog")?.scrollTo(0, 0);
+    }
+    function showAccountDetails() {
+      showStep(1, "가구 계정 정보", inputs, house.input);
+    }
+    function showMealSchedule() {
+      showStep(2, "식사 시간", mealForm, mealTitle);
+    }
+    inputs.onsubmit = event => {
+      event.preventDefault();
+      for (const { input } of [house, name]) input.value = input.value.trim();
+      if (!inputs.reportValidity()) return;
+      if (repeat.input.value !== password.input.value) {
+        repeat.input.setCustomValidity("비밀번호가 일치하지 않아요.");
+        repeat.input.reportValidity();
+        return;
+      }
+      showMealSchedule();
+    };
+    mealForm.onsubmit = event => {
+      event.preventDefault();
+      status.hidden = true;
+      showStep(3, "선택 동의", consentForm, consentTitle);
+    };
+    consentForm.onsubmit = async event => {
+      event.preventDefault();
+      const featureConsents = Object.fromEntries(choices.map(([scope, input]) => [scope, input.checked]));
+      let registered = false;
+      await run(async () => {
+        status.hidden = true;
+        try {
+          await api.registerHousehold({
+            household_name: house.input.value, login_name: name.input.value,
+            password: password.input.value, feature_consents: featureConsents, meal_times: schedule.values(),
+          });
+        } catch (error) {
+          status.textContent = error.message;
+          status.hidden = false;
+          return;
+        }
+        password.input.value = repeat.input.value = "";
+        registered = true;
+        showDemoLogin = false;
+        closeDialog();
+        resetScreenContext();
+        current = "home";
+        await loadSignedInData();
+      });
+      if (registered && s.session) {
+        openDialog("가구 계정을 만들었어요", note("식사 시간을 저장했어요. 상단의 집 설정에서 바꿀 수 있어요."),
+          button("홈으로", closeDialog, "primary"));
+      }
+    };
+    openDialog("가구 계정 회원가입", content);
+    showAccountDetails();
   }
   async function loadSignedInData() {
     if (current === "profile") return;
@@ -4657,40 +4781,92 @@
     voice_reminders: ['음성 식사 알림', '식사 기록 안내와 응답을 위해 마이크 음성을 서버의 로컬 음성 인식으로 처리해요. OpenAI로 원음·전사를 보내거나 저장하지 않아요. 안내 뒤 10초 동안만 발화 시작을 기다리고, 조리·다른 대화 중에는 안내하지 않아요.'],
     report_ai: ['보고서 AI 해설', '영양 집계·메뉴·알레르기 및 기피 음식 정보를 OpenAI에 보내 보고서 해설을 만들어요. 이름·ID·질환명·원본 음성은 전송 항목에서 제외해요.'],
   };
+  const featureConsentRenewalNotice = '최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.';
 
-  function appendFeatureConsentChoices(root, scopes, { inDialog = false } = {}) {
+  const featureConsentChanges = new WeakMap();
+  const featureConsentRefreshers = new WeakMap();
+
+  function refreshFeatureConsentChoices(root, scope) {
+    for (const row of root.querySelectorAll('[data-feature-consent]')) {
+      if (!scope || row.dataset.featureConsent === scope) featureConsentRefreshers.get(row)();
+    }
+  }
+
+  function appendFeatureConsentChoices(root, scopes) {
     for (const scope of scopes) {
       const [label, notice] = featureConsentNotices[scope];
-      const value = s.household.feature_consents?.[scope];
+      const session = s.session;
+      const row = node('div');
+      row.dataset.featureConsent = scope;
       const choice = checkbox(`${label} 이용에 동의합니다`);
-      const consented = featureConsent(scope);
-      choice.input.checked = consented;
-      choice.input.disabled = busy || active() || s.session.role === 'viewer';
-      choice.input.onchange = () => run(async () => {
-        const granted = choice.input.checked;
-        familyMessage = '';
+      const status = note('');
+      status.setAttribute('role', 'status');
+      const alert = node('p', '', 'inline-warning');
+      alert.setAttribute('role', 'alert');
+      const renewal = note('');
+      const sync = () => {
+        const change = featureConsentChanges.get(session)?.get(scope);
+        const consented = featureConsent(scope);
+        const value = s.household?.feature_consents?.[scope];
+        choice.input.checked = change?.pending ? change.granted : consented;
+        choice.input.disabled = change?.pending || busy || active() || s.session !== session || session.role === 'viewer';
+        status.hidden = !change?.pending && !change?.message;
+        status.textContent = change?.pending ? '저장 중…' : change?.message ?? '';
+        alert.hidden = !change?.error;
+        alert.textContent = change?.error ?? '';
+        renewal.hidden = !value?.renewal_required && !consented;
+        renewal.textContent = value?.renewal_required
+          ? '동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'
+          : consented ? `다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}` : '';
+      };
+      featureConsentRefreshers.set(row, sync);
+      choice.input.onchange = async () => {
+        if (s.session !== session || busy || active() || session.role === 'viewer') return sync();
+        let changes = featureConsentChanges.get(session);
+        if (!changes) featureConsentChanges.set(session, changes = new Map());
+        if (changes.get(scope)?.pending) return sync();
+        const inDialog = Boolean(row.closest('dialog'));
+        const change = { pending: true, granted: choice.input.checked };
+        changes.set(scope, change);
+        refreshFeatureConsentChoices(document, scope);
         try {
-          await api.setFeatureConsent(scope, granted);
+          await api.setFeatureConsent(scope, change.granted);
+          if (s.session !== session) return;
+          if (scope === 'voice_reminders' && !change.granted) {
+            const voice = reminderVoice;
+            reminderVoice = null;
+            reminderVoiceOwner = null;
+            updateReminderVoiceStatus('');
+            if (voice) void voice.stop().catch(() => {});
+          }
+          change.message = change.granted ? '이용 동의를 저장했어요.' : '이용 동의를 철회했어요.';
+          if (current === 'profile' && !inDialog) familyMessage = `${label} ${change.message}`;
+        } catch (error) {
+          if (!s.session && error.status === 401) {
+            closeDialog();
+            errorMessage = error.message;
+            errorStatus = 401;
+            render();
+            return;
+          }
+          if (s.session === session) change.error = error.message || '동의를 저장하지 못했어요. 다시 시도해 주세요.';
         } finally {
-          choice.input.checked = featureConsent(scope);
+          change.pending = false;
+          if (s.session === session) {
+            if (!busy && current === 'profile' && change.message) render();
+            else refreshFeatureConsentChoices(document, scope);
+          }
         }
-        if (scope === 'voice_reminders' && !granted) {
-          await reminderVoice?.stop();
-          reminderVoice = null;
-          reminderVoiceOwner = null;
-        }
-        familyMessage = granted ? '이용 동의를 1년간 저장했습니다. 매번 다시 묻지 않습니다.' : '이용 동의를 철회했습니다.';
-        if (inDialog) closeDialog();
-      });
-      root.append(choice.wrap, note(notice), note('최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.'));
-      if (value?.renewal_required) root.append(note('동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'));
-      else if (consented) root.append(note(`다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}`));
+      };
+      row.append(choice.wrap, status, alert, note(notice), note(featureConsentRenewalNotice), renewal);
+      sync();
+      root.append(row);
     }
   }
 
   function openFeatureConsentSettings() {
     const content = document.createDocumentFragment();
-    appendFeatureConsentChoices(content, Object.keys(featureConsentNotices), { inDialog: true });
+    appendFeatureConsentChoices(content, Object.keys(featureConsentNotices));
     openDialog('선택 기능 동의 관리', content);
   }
 
@@ -4834,6 +5010,7 @@
     });
     $("#dataset-badge").hidden = !(s.session && s.data?.datasetMode === "demo");
     const dialogError = $("#dialog-error");
+    refreshFeatureConsentChoices($("#dialog-body"));
     const errorInDialog = Boolean(errorMessage && $("#scenario-dialog").open);
     dialogError.hidden = !errorInDialog;
     if (errorInDialog) {

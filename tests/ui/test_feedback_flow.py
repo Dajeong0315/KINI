@@ -50,7 +50,7 @@ def test_shared_meal_skip_save_edit_and_reconnect(tmp_path, monkeypatch, browser
     page.on('request', lambda req: writes.append(req.url) if req.method == 'PUT' else None)
 
     def login():
-        page.get_by_label('로그인 이름', exact=True).fill('synthetic-feedback-ui')
+        page.get_by_label('로그인 ID', exact=True).fill('synthetic-feedback-ui')
         page.get_by_label('비밀번호', exact=True).fill('synthetic-password')
         page.get_by_role('button', name='로그인', exact=True).click()
         page.locator('body[aria-busy=false]').wait_for()

@@ -40,6 +40,7 @@
 .card > .grid-two, .card > details, .card > ul, .card > form,
 .card > .readout, .card > .scenario-controls { width: 100%; }
 .card h2, .card h3 { margin-bottom: 1px; }
+[data-feature-consent] > .data-note { margin-top: 8px; }
 .home-summary .card > button:last-child { margin-top: auto; }
 .purchase-suggestions > :is(button, .recommendation-pager) { align-self: stretch; }
 .home-recommendation-link {
