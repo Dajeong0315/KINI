@@ -21,7 +21,7 @@ def literal(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def build(public_key, fingerprints, source):
+def build(public_key, fingerprints, source, *, inventory_source=None):
     if not public_key.startswith('-----BEGIN PGP PUBLIC KEY BLOCK-----'):
         raise ValueError('A public PGP recovery key is required')
     if not isinstance(fingerprints, dict) or not fingerprints:
@@ -35,6 +35,8 @@ def build(public_key, fingerprints, source):
     pieces = ','.join(literal(t) for t in TABLES)
     lock_tables = ','.join('kini_private.' + t for t in (*TABLES, 'conversation_sessions',
                                                         'conversation_turns', 'conversation_messages'))
+    if inventory_source is not None:
+        source += "\nSET LOCAL kini.inventory_nonce_reviewed='true';\n" + inventory_source
     return f"""-- REVIEW ONLY: one blocked transaction, no automatic deployment.
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 SET LOCAL lock_timeout='5s';
@@ -44,9 +46,13 @@ INSERT INTO server_nonce_review_config VALUES(false);
 DO $review$ BEGIN
  IF current_user<>'postgres' OR NOT (SELECT allow_execution FROM server_nonce_review_config)
  THEN RAISE EXCEPTION 'server_nonce_operator_review_required'; END IF;
-{pins}
+ IF NOT (SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname=current_user)
+ THEN RAISE EXCEPTION 'full_business_preimage_requires_reviewed_bypass_admin'; END IF;
 END $review$;
 LOCK TABLE {lock_tables} IN ACCESS EXCLUSIVE MODE;
+DO $locked_source$ BEGIN
+{pins}
+END $locked_source$;
 CREATE SCHEMA kini_server_nonce_backup_20261214 AUTHORIZATION postgres;
 REVOKE ALL ON SCHEMA kini_server_nonce_backup_20261214 FROM PUBLIC,anon,authenticated,service_role,kini_app,kini_voice_retention;
 CREATE TABLE kini_server_nonce_backup_20261214.preimage(
@@ -80,18 +86,25 @@ def main():
     parser.add_argument('--public-key', type=Path, required=True)
     parser.add_argument('--function-fingerprints', type=Path, required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--include-inventory', action='store_true',
+                        help='Requires the reviewed Vision PC dual capture/request adapter')
     args = parser.parse_args()
     source_path = Path(__file__).resolve().parents[1] / 'app/db/server_nonce_storage.sql'
     source = source_path.read_text(encoding='utf-8-sig')
+    inventory_path = source_path.with_name('inventory_nonce_storage.sql')
     output = build(args.public_key.read_text(encoding='utf-8-sig'),
-                   json.loads(args.function_fingerprints.read_text(encoding='utf-8-sig')), source)
+                   json.loads(args.function_fingerprints.read_text(encoding='utf-8-sig')), source,
+                   inventory_source=inventory_path.read_text(encoding='utf-8-sig') if args.include_inventory else None)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     target = args.output_dir / 'server-nonce-review.sql'
     target.write_text(output, encoding='utf-8', newline='\n')
     manifest = {'execution_ready': False, 'production_execution': False,
+                'inventory_nonce_included': args.include_inventory,
                 'backup_tables': TABLES, 'conversation_backup_tables': 0,
                 'source_sha256': hashlib.sha256(source_path.read_bytes()).hexdigest(),
                 'review_sql_sha256': hashlib.sha256(target.read_bytes()).hexdigest()}
+    if args.include_inventory:
+        manifest['inventory_source_sha256'] = hashlib.sha256(inventory_path.read_bytes()).hexdigest()
     (args.output_dir / 'server-nonce-review.manifest.json').write_text(
         json.dumps(manifest, indent=2), encoding='utf-8', newline='\n')
     print(json.dumps({'execution_ready': False, 'review_sql_sha256': manifest['review_sql_sha256']}))

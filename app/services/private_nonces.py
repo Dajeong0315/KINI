@@ -52,3 +52,16 @@ def server_key(value):
         return None
     text = str(value)
     return server_nonce(text) if _N23.fullmatch(text) or _UUID_TEXT.fullmatch(text) else text
+
+
+def inventory_nonce_storage():
+    """Independent rollout: the actual Vision PC must support text request keys."""
+    value = os.getenv('KINI_INVENTORY_NONCES', 'legacy_uuid')
+    if value not in ('', 'legacy_uuid', 'n23_v1'):
+        raise ValueError('재고 요청 식별자 저장 버전을 확인해 주세요.')
+    return value == 'n23_v1'
+
+
+def inventory_nonce(value):
+    original = nonce_uuid(value)
+    return nonce_storage(original) if inventory_nonce_storage() else original
