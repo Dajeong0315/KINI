@@ -47,7 +47,7 @@ def meal_service_no_cache(response):
 
 
 COOKIE='kini_household_session'
-from .private_ids import uuid_id
+from .private_ids import uuid_id, inventory_item_id, inventory_event_id
 UUIDString=Annotated[str,BeforeValidator(uuid_id)]
 OpaqueId=Annotated[str,Field(pattern=r'^[A-Za-z0-9_:.-]{1,160}$')]
 from .cooking_dialogue import DraftQuantity,DialogueState,DialogueRequest
@@ -701,15 +701,15 @@ def inventory_stock_in(repo, account):
     return jsonify(result)
 
 
-@api.delete('/api/data/inventory/items/<uuid:item_id>')
+@api.delete('/api/data/inventory/items/<item_id>')
 @scoped
 def inventory_remove(repo, account, item_id):
     from .lg_kini_cooking import remove_inventory_item
     remove_inventory_item(repo, item_id)
-    return jsonify(status='removed', inventory_item_id=uid(item_id))
+    return jsonify(status='removed', inventory_item_id=inventory_item_id(item_id))
 
 
-@api.patch('/api/data/inventory/items/<uuid:item_id>')
+@api.patch('/api/data/inventory/items/<item_id>')
 @scoped
 def inventory_quantity_update(repo, account, item_id):
     from .lg_kini_cooking import update_inventory_quantity
@@ -727,7 +727,7 @@ def inventory_quantity_update(repo, account, item_id):
     return jsonify(status='saved', inventory_item_id=result)
 
 
-@api.put('/api/data/inventory/items/<uuid:item_id>/storage-class')
+@api.put('/api/data/inventory/items/<item_id>/storage-class')
 @scoped
 def storage_class(repo,account,item_id):
     data=payload()
@@ -736,11 +736,11 @@ def storage_class(repo,account,item_id):
     # account row lock prevents two simultaneous override edits losing updates.
     with repo.db:
         row=repo.db.execute('SELECT settings FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)).fetchone()
-        item=repo.db.execute('SELECT id FROM kini_private.inventory_items WHERE account_id=? AND id=?',(repo.account_id,uid(item_id))).fetchone()
+        item=repo.db.execute('SELECT id FROM kini_private.inventory_items WHERE account_id=? AND id=?',(repo.account_id,inventory_item_id(item_id))).fetchone()
         if not item: raise PermissionError()
         settings=obj(row['settings']); overrides=obj(settings.get('inventory_storage_classes'))
-        if data['storage_class'] is None: overrides.pop(uid(item_id),None)
-        else: overrides[uid(item_id)]=data['storage_class']
+        if data['storage_class'] is None: overrides.pop(inventory_item_id(item_id),None)
+        else: overrides[inventory_item_id(item_id)]=data['storage_class']
         settings['inventory_storage_classes']=overrides
         repo.db.execute('UPDATE kini_private.accounts SET settings=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=?',
             (json.dumps(settings),repo.account_id))
@@ -1248,22 +1248,22 @@ def event_create(repo,account):
     return jsonify(event_create(repo,payload())),201
 
 
-@api.post('/api/data/inventory/events/<uuid:event_id>/confirm')
+@api.post('/api/data/inventory/events/<event_id>/confirm')
 @scoped
 def event_confirm(repo,account,event_id):
     from .lg_kini_cooking import confirm_event
     return jsonify(confirm_event(repo,event_id,payload()))
 
 
-@api.post('/api/data/inventory/events/<uuid:event_id>/reject')
+@api.post('/api/data/inventory/events/<event_id>/reject')
 @scoped
 def event_reject(repo,account,event_id):
     with repo.db:
-        row=repo.db.execute('SELECT status FROM kini_private.inventory_events WHERE account_id=? AND id=? FOR UPDATE',(repo.account_id,uid(event_id))).fetchone()
+        row=repo.db.execute('SELECT status FROM kini_private.inventory_events WHERE account_id=? AND id=? FOR UPDATE',(repo.account_id,inventory_event_id(event_id))).fetchone()
         if not row: raise PermissionError()
         if row['status']!='pending': raise ValueError('이미 반영된 출고는 취소할 수 없습니다.')
-        repo.db.execute("UPDATE kini_private.inventory_events SET status='rejected' WHERE account_id=? AND id=?",(repo.account_id,uid(event_id)))
-    return jsonify(event_id=uid(event_id),status='rejected')
+        repo.db.execute("UPDATE kini_private.inventory_events SET status='rejected' WHERE account_id=? AND id=?",(repo.account_id,inventory_event_id(event_id)))
+    return jsonify(event_id=inventory_event_id(event_id),status='rejected')
 
 
 @api.get('/api/recipes/<path:recipe_id>/instructions')
@@ -1360,19 +1360,19 @@ def ingredient_nutrition(repo,account):
         source='DB 식재료 영양',match_note='현재 DB의 해당 식재료와 기준량을 조회했습니다. 개별 제품 영양은 확인이 필요합니다.')
 
 
-@api.put('/api/data/inventory/items/<uuid:item_id>/capacity')
+@api.put('/api/data/inventory/items/<item_id>/capacity')
 @scoped
 def capacity(repo,account,item_id):
     from .quantity_models import CapacityConfirmation
     value=CapacityConfirmation.model_validate(payload())
     with repo.db:
         row=repo.db.execute('SELECT weight_info FROM kini_private.inventory_items WHERE account_id=? AND id=? FOR UPDATE',
-            (repo.account_id,uid(item_id))).fetchone()
+            (repo.account_id,inventory_item_id(item_id))).fetchone()
         if not row: raise PermissionError()
         details=obj(row['weight_info']); details['package_capacity']=value.package_capacity.model_dump()
         repo.db.execute('UPDATE kini_private.inventory_items SET weight_info=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?',
-            (json.dumps(details),repo.account_id,uid(item_id)))
-    return jsonify(inventory_item_id=uid(item_id),package_capacity=details['package_capacity'],stock_quantity_unchanged=True)
+            (json.dumps(details),repo.account_id,inventory_item_id(item_id)))
+    return jsonify(inventory_item_id=inventory_item_id(item_id),package_capacity=details['package_capacity'],stock_quantity_unchanged=True)
 
 
 @api.post('/api/inventory/usage-preview')
@@ -1381,7 +1381,7 @@ def usage(repo,account):
     from .quantity_models import QuantityInput
     from .unit_conversion import convert_quantity
     from .lg_kini_repository import nutrients,WEEK_NUTRIENTS
-    data=payload(); item_id=uid(data.pop('inventory_item_id'))
+    data=payload(); item_id=inventory_item_id(data.pop('inventory_item_id'))
     value=QuantityInput.model_validate(data)
     item=next((i for i in repo.inventory() if i['id']==item_id),None)
     if not item: raise PermissionError()

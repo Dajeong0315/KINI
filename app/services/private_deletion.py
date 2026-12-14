@@ -15,7 +15,7 @@ from .lg_kini_ids import entity_id
 from .lg_kini_repository import obj, uid
 from .lg_kini_cooking import lock_account
 from .cooking_storage import compact_storage, decode_row, update_ingredients, UNMEASURED
-from .private_ids import private_id
+from .private_ids import private_id, inventory_event_id
 
 STATE = 'private_deletion_v1'
 TABLES = ('members','meals','recommendations','cooking_sessions','inventory_items',
@@ -485,9 +485,9 @@ def restoration_offers(repo):
                 restored=repo.db.execute('''SELECT id FROM kini_private.inventory_events e WHERE account_id=? AND event_type='restore'
                     AND status='applied' AND EXISTS(SELECT 1 FROM jsonb_array_elements(e.items) x
                         WHERE x->>'original_event_id'=? AND x->>'original_item_id'=?)''',
-                    (repo.account_id,uid(event['id']),line['id'])).fetchone()
+                    (repo.account_id,inventory_event_id(event['id']),line['id'])).fetchone()
                 if not restored:
-                    lines.append({'event_id':uid(event['id']),'item_id':line['id'],
+                    lines.append({'event_id':inventory_event_id(event['id']),'item_id':line['id'],
                         'inventory_item_id':line['inventory_item_id'],'name':line.get('name','차감 재료'),
                         'unit':line['unit'],'quantity':float(-used)})
         offers.append({'cooking_session_id':cid,'items':lines})
@@ -511,7 +511,7 @@ def respond_restoration(repo,cooking_id,data):
             keys=[]
             for choice in choices:
                 if not isinstance(choice,dict) or set(choice)!={'event_id','item_id'}: raise ValueError()
-                keys.append((uid(choice['event_id']),uid(choice['item_id'])))
+                keys.append((inventory_event_id(choice['event_id']),uid(choice['item_id'])))
             if len(set(keys))!=len(keys): raise ValueError()
             by_key={(line['event_id'],line['item_id']):line for line in offer['items']}
             if not set(keys)<=by_key.keys(): raise DeletionError('restore_offer_changed')

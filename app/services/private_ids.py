@@ -26,6 +26,18 @@ def uuid_id(value):
     return str(UUID(str(value)))
 
 
+def inventory_item_id(value):
+    """Current compact lot IDs are I+6 digits; UUID lots remain compatible."""
+    text = str(value)
+    return text if re.fullmatch(r'I[0-9]{6}', text) else uuid_id(value)
+
+
+def inventory_event_id(value):
+    """Journal identities differ from their immutable UUID request/line IDs."""
+    text = str(value)
+    return text if re.fullmatch(r'E[0-9]{6}', text) else uuid_id(value)
+
+
 def recommendation_id(value):
     text = str(value)
     return text if re.fullmatch(r'RC[0-9]{6}', text) else uuid_id(value)

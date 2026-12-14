@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from .lg_kini_repository import uid,obj,number,nutrients,WEEK_NUTRIENTS,meal_snapshot
 from .lg_kini_ids import entity_id
+from .private_ids import inventory_item_id, inventory_event_id
 
 UNMEASURED_KEY = '_unmeasured_recipe_ingredients'
 
@@ -319,22 +320,22 @@ def event_create(repo,data):
             (repo.account_id,key)).fetchone()
         if prior:
             if prior['payload_hash']!=fingerprint: raise ValueError('같은 이벤트 키의 내용이 다릅니다.')
-            return {'event_id':uid(prior['id']),'status':prior['status']}
+            return {'event_id':inventory_event_id(prior['id']),'status':prior['status']}
         cooking_id=uid(data['cooking_session_id']) if data.get('cooking_session_id') else None
         if cooking_id and session(repo,cooking_id)['status']!='active': raise ValueError('진행 중인 조리를 확인해 주세요.')
         lot=repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND id=? AND ingredient_id=? FOR UPDATE',
-            (repo.account_id,uid(data['inventory_item_id']),data['ingredient_id'])).fetchone()
+            (repo.account_id,inventory_item_id(data['inventory_item_id']),data['ingredient_id'])).fetchone()
         if not lot: raise PermissionError()
         delta=-stock_out_amount(lot, data)
         amount = ({'quantity':data['quantity']} if 'quantity' in data else {'quantity_g':data['quantity_g']})
-        details=[{'id':str(uuid4()),'inventory_item_id':uid(lot['id']),
+        details=[{'id':str(uuid4()),'inventory_item_id':inventory_item_id(lot['id']),
                   'ingredient_id':data['ingredient_id'],**amount,'unit':lot['unit'],
                   'delta':float(delta),'name':name}]
-        identifier=str(uuid4())
-        repo.db.execute("""INSERT INTO kini_private.inventory_events
-            (id,account_id,request_key,payload_hash,event_type,source,status,items,cooking_session_id)
-            VALUES (?,?,?,?,?,?,'pending',?::jsonb,?)""",
-            (identifier,repo.account_id,key,fingerprint,'stock_out','manual',json.dumps(details),cooking_id))
+        row=repo.db.execute("""INSERT INTO kini_private.inventory_events
+            (account_id,request_key,payload_hash,event_type,source,status,items,cooking_session_id)
+            VALUES (?,?,?,?,?,'pending',?::jsonb,?) RETURNING id""",
+            (repo.account_id,key,fingerprint,'stock_out','manual',json.dumps(details),cooking_id)).fetchone()
+        identifier=inventory_event_id(row['id'])
     return {'event_id':identifier,'status':'pending','requires_confirmation':True}
 
 
@@ -356,8 +357,8 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
         if prior:
             if (prior['payload_hash'], prior['event_type'], prior['status']) != (fingerprint, 'stock_in', 'applied'):
                 return None
-            item_id = uid(obj(prior['items'], list)[0]['inventory_item_id'])
-            return {'status': 'applied', 'inventory_item_id': item_id, 'event_id': uid(prior['id'])}
+            item_id = inventory_item_id(obj(prior['items'], list)[0]['inventory_item_id'])
+            return {'status': 'applied', 'inventory_item_id': item_id, 'event_id': inventory_event_id(prior['id'])}
 
         ingredient = repo.db.execute('SELECT name FROM public.ingredients WHERE id=?', (ingredient_id,)).fetchone()
         if not ingredient:
@@ -366,13 +367,13 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
             'SELECT id FROM kini_private.fridges WHERE account_id=? LIMIT 2', (repo.account_id,),
         ).fetchall()
         fridge_id = fridges[0]['id'] if len(fridges) == 1 else None
-        item_id = str(uuid4())
-        repo.db.execute(
+        lot = repo.db.execute(
             """INSERT INTO kini_private.inventory_items
-                   (id,account_id,ingredient_id,name,quantity,unit,expires_on,received_at,fridge_id)
-               VALUES (?,?,?,?,0,?,?,CURRENT_TIMESTAMP,?)""",
-            (item_id, repo.account_id, ingredient_id, ingredient['name'], unit, expiry_date, fridge_id),
-        )
+                   (account_id,ingredient_id,name,quantity,unit,expires_on,received_at,fridge_id)
+               VALUES (?,?,?,0,?,?,CURRENT_TIMESTAMP,?) RETURNING id""",
+            (repo.account_id, ingredient_id, ingredient['name'], unit, expiry_date, fridge_id),
+        ).fetchone()
+        item_id = inventory_item_id(lot['id'])
         event = repo.db.execute(
             """SELECT kini_private.apply_inventory_event(
                 ?,?::uuid,?,'stock_in','manual',NULL,
@@ -383,7 +384,7 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
             ) AS event_id""",
             (repo.account_id, request_id, fingerprint, str(uuid4()), item_id, ingredient_id, unit, quantity, quantity),
         ).fetchone()
-        return {'status': 'applied', 'inventory_item_id': item_id, 'event_id': uid(event['event_id'])}
+        return {'status': 'applied', 'inventory_item_id': item_id, 'event_id': inventory_event_id(event['event_id'])}
 
 
 def lock_inventory_item(repo, item_id):
@@ -416,7 +417,7 @@ def adjust_inventory_quantity(repo, item_id, item, after, reason, *, request_id=
 
 
 def remove_inventory_item(repo, identifier):
-    item_id = uid(identifier)
+    item_id = inventory_item_id(identifier)
     with repo.db:
         item = lock_inventory_item(repo, item_id)
         adjust_inventory_quantity(repo, item_id, item, 0, 'inventory_removal')
@@ -424,18 +425,18 @@ def remove_inventory_item(repo, identifier):
 
 def replace_inventory_unit(repo, item_id, item, quantity, unit, request_id, fingerprint):
     # Move the balance to a new lot so applied events keep their original unit.
-    replacement = str(uuid4())
     weight_info = {'status': 'unknown', 'grams': None}
     capacity = obj(item['weight_info']).get('package_capacity')
     if capacity is not None:
         weight_info['package_capacity'] = capacity
-    repo.db.execute('''INSERT INTO kini_private.inventory_items
-            (id,account_id,ingredient_id,name,quantity,unit,weight_info,expires_on,
+    new_lot = repo.db.execute('''INSERT INTO kini_private.inventory_items
+            (account_id,ingredient_id,name,quantity,unit,weight_info,expires_on,
              storage_location,received_at,opened_at,fridge_id)
-        SELECT ?,account_id,ingredient_id,name,0,?,?::jsonb,expires_on,
+        SELECT account_id,ingredient_id,name,0,?,?::jsonb,expires_on,
              storage_location,received_at,opened_at,fridge_id
-        FROM kini_private.inventory_items WHERE account_id=? AND id=?''',
-        (replacement, unit, json.dumps(weight_info), repo.account_id, item_id))
+        FROM kini_private.inventory_items WHERE account_id=? AND id=? RETURNING id''',
+        (unit, json.dumps(weight_info), repo.account_id, item_id)).fetchone()
+    replacement = inventory_item_id(new_lot['id'])
     repo.db.execute(
         """SELECT kini_private.apply_inventory_event(
             ?,?::uuid,?,'adjust','manual',NULL,
@@ -460,7 +461,7 @@ def replace_inventory_unit(repo, item_id, item, quantity, unit, request_id, fing
 
 
 def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_id=None):
-    item_id = uid(identifier)
+    item_id = inventory_item_id(identifier)
     with repo.db:
         item = lock_inventory_item(repo, item_id)
         target_unit = unit or item['unit']
@@ -472,7 +473,7 @@ def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_
                 if (prior['payload_hash'], prior['event_type'], prior['status']) != (fingerprint, 'adjust', 'applied'):
                     return None
                 lines = obj(prior['items'], list)
-                return uid(lines[-1]['inventory_item_id'])
+                return inventory_item_id(lines[-1]['inventory_item_id'])
         if unit is not None and unit != item['unit']:
             key = request_id or str(uuid4())
             if item['quantity'] > 0:
@@ -491,15 +492,15 @@ def confirm_event(repo,identifier,data):
     with repo.db:
         lock_account(repo)
         row=repo.db.execute('SELECT * FROM kini_private.inventory_events WHERE account_id=? AND id=? FOR UPDATE',
-            (repo.account_id,uid(identifier))).fetchone()
+            (repo.account_id,inventory_event_id(identifier))).fetchone()
         if not row: raise PermissionError()
         details=obj(row['items'],list)
         if row['status']=='applied':
             if not details or details[0].get('confirmation_hash')!=fingerprint: raise ValueError('이미 다른 내용으로 확정했습니다.')
-            return {'event_id':uid(row['id']),'status':'applied','requires_confirmation':False}
+            return {'event_id':inventory_event_id(row['id']),'status':'applied','requires_confirmation':False}
         if row['status']!='pending' or row['event_type']!='stock_out' or len(details)!=1: raise ValueError()
         draft=details[0]
-        if (draft['inventory_item_id']!=uid(data['inventory_item_id']) or
+        if (draft['inventory_item_id']!=inventory_item_id(data['inventory_item_id']) or
                 draft['ingredient_id']!=data['ingredient_id'] or
                 any(draft.get(k)!=data.get(k) for k in ('quantity_g','quantity')) or
                 ('quantity' in draft and draft['unit']!=data.get('unit')) or
@@ -507,7 +508,7 @@ def confirm_event(repo,identifier,data):
                 (uid(row['cooking_session_id']) if row['cooking_session_id'] else None)):
             raise ValueError('생성한 출고와 확정 내용이 다릅니다.')
         lot=repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND id=? AND ingredient_id=? FOR UPDATE',
-            (repo.account_id,uid(data['inventory_item_id']),data['ingredient_id'])).fetchone()
+            (repo.account_id,inventory_item_id(data['inventory_item_id']),data['ingredient_id'])).fetchone()
         if not lot: raise PermissionError()
         used=stock_out_amount(lot,data)
         quantity=float(lot['quantity']); after=float(Decimal(str(lot['quantity']))-used)
@@ -515,8 +516,8 @@ def confirm_event(repo,identifier,data):
                   'confirmation_hash':fingerprint}]
         # The database journal trigger applies the balance exactly once.
         repo.db.execute("UPDATE kini_private.inventory_events SET items=?::jsonb,status='applied',applied_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?",
-            (json.dumps(details),repo.account_id,uid(identifier)))
-    return {'event_id':uid(identifier),'status':'applied','requires_confirmation':False}
+            (json.dumps(details),repo.account_id,inventory_event_id(identifier)))
+    return {'event_id':inventory_event_id(identifier),'status':'applied','requires_confirmation':False}
 
 
 def complete(repo,identifier,data):
@@ -526,7 +527,7 @@ def complete(repo,identifier,data):
     day=str(at.astimezone(ZoneInfo('Asia/Seoul')).date())
     items=data['items']; events=data['inventory_event_ids']
     if not isinstance(items,list) or not 1<=len(items)<=8 or not isinstance(events,list) or not 1<=len(events)<=100: raise ValueError()
-    event_ids=[uid(e) for e in events]
+    event_ids=[inventory_event_id(e) for e in events]
     if len(set(event_ids))!=len(event_ids): raise ValueError()
     signature=digest(data)
     with repo.db:

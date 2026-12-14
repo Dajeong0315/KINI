@@ -544,3 +544,17 @@ def test_network_error_discards_connection_and_reconnects_next_time():
 def test_is_uuid():
     assert pg_client.is_uuid(str(uuid.uuid4())) and not pg_client.is_uuid("x") and not pg_client.is_uuid(None)
     assert not pg_client.is_uuid(uuid.uuid4().hex)
+
+
+def test_set_user_note_accepts_canonical_inventory_id_without_relaxing_owner_scope():
+    db = FakeDB()
+    mine=db.add_lot('ingredient:apple',1)
+    db.lot(mine)['id']='I000001'
+    foreign=db.add_lot('ingredient:apple',1,acc=OTHER_ACC,fridge=FOREIGN_FRIDGE)
+    db.lot(foreign)['id']='I000002'
+    repo,db,_=make_repo(db=db)
+    assert repo.set_user_note('I000001','opened') is True
+    assert db.lot('I000001')['user_note']=='opened'
+    assert repo.set_user_note('I000002','foreign') is False
+    for invalid in ['E000001','I1','I000001/extra']:
+        with pytest.raises(R.DbError):repo.set_user_note(invalid,'bad')

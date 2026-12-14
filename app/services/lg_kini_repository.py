@@ -1,7 +1,8 @@
 """LG_KINI's 2026-12-03 contract. No migrations, seed, or implicit writes.
 
 Account, member and meal IDs are opaque text. Other private resources such as
-inventory lots and cooking sessions use UUIDs. Private reads are account scoped.
+inventory lots accept canonical I IDs or original UUIDs; cooking sessions use UUIDs.
+Private reads are account scoped.
 """
 from .recipe_cuisine import cuisine_terms
 from collections import Counter, defaultdict
@@ -11,7 +12,7 @@ import math
 import os
 from typing import Annotated
 from uuid import UUID, uuid4
-from .private_ids import private_id, new_private_id, recommendation_id, uuid_id
+from .private_ids import private_id, new_private_id, recommendation_id, uuid_id, inventory_item_id
 
 from pydantic import BeforeValidator
 
@@ -384,7 +385,7 @@ class Repository:
         overrides = obj(settings.get('inventory_storage_classes'))
         stock = []
         for row in rows:
-            item = dict(row); item['id'] = uid(item['id'])
+            item = dict(row); item['id'] = inventory_item_id(item['id'])
             if ingredient_catalog is None:
                 ingredient = {key.removeprefix('catalog_'): item.pop(key)
                               for key in tuple(item) if key.startswith('catalog_')}

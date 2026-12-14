@@ -61,6 +61,9 @@
       ? typeof value === 'string' && /^(?:(?:H|M|ME|SR|MS|RC|EM)[0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)
       : Number.isSafeInteger(value) && value > 0;
     const conversationUUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+    const validInventoryEventId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
+      ? typeof value === 'string' && (/^E[0-9]{6}$/.test(value) || conversationUUID.test(value))
+      : validPrivateId(value);
     const validConversationId = (value,prefix) => typeof value==='string' &&
       (conversationUUID.test(value) || new RegExp('^'+prefix+'[0-9]{6}$').test(value));
     function conversationIdentityMatches(value,prefix,nonce,echo) {
@@ -1459,7 +1462,7 @@
         !eventIds.length ||
         eventIds.length > 100 ||
         new Set(eventIds).size !== eventIds.length ||
-        eventIds.some((id) => !validPrivateId(id))
+        eventIds.some((id) => !validInventoryEventId(id))
       )
         throw new APIError("확정 출고 ID를 확인해 주세요.", 409, {
           code: "inventory_confirmation_required",
