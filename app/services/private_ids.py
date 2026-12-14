@@ -3,7 +3,7 @@ import re
 import os
 from uuid import UUID, uuid4
 
-SHORT_ID = re.compile(r'(?:H|M|ME|SR|MS|RC|EM)[0-9]{6}')
+SHORT_ID = re.compile(r'(?:H|M|ME|SR|MS|RC|EM|CS|CM|CA|OL)[0-9]{6}')
 
 
 def private_id(value):
@@ -47,3 +47,21 @@ def fridge_id(value):
 def recommendation_id(value):
     text = str(value)
     return text if re.fullmatch(r'RC[0-9]{6}', text) else uuid_id(value)
+
+
+def cooking_id(value):
+    text = str(value)
+    return text if re.fullmatch(r'CS[0-9]{6}', text) else uuid_id(value)
+
+
+def canonical_private_storage():
+    """Opt in only after the separately reviewed identity DDL has committed."""
+    return os.getenv('KINI_PRIVATE_CANONICAL_IDS') == 'short_v1'
+
+
+def new_resource_id(db, prefix):
+    if prefix not in {'CS', 'CM', 'CA', 'OL'}:
+        raise ValueError('지원하는 ID 종류를 확인해 주세요.')
+    if not canonical_private_storage():
+        return str(uuid4())
+    return db.execute('SELECT kini_private.next_resource_id(?) AS id', (prefix,)).fetchone()['id']

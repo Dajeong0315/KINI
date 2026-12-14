@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import UUID
+from .catalog_identities import release_id
 from .integrations.cache import MemoryCache,RedisCache,DisabledCache,CacheUnavailable
 
 SOURCES=frozenset(('mfds_recipe','mfds_nutrition','10000recipe'))
@@ -26,7 +26,7 @@ def cache_key(source,release,version,kind,external_id):
     if source not in SOURCES or kind not in ('food','recipe') or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',external_id):
         raise ValueError('허용된 공개 자료 ID가 필요합니다.')
     if type(version) is not int or version<1: raise ValueError('잘못된 캐시 버전입니다.')
-    release=str(UUID(release))
+    release=release_id(release)
     format_version = 'v2' if kind == 'recipe' else 'v1'
     return f'kini:{format_version}:public:{source}:{release}:cv{version}:{kind}:{external_id}'
 

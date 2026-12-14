@@ -1,0 +1,307 @@
+"""Reviewed catalog DDL in an owned PG17 container: no network/ports/external DSN."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+from uuid import uuid4
+
+import pytest
+
+
+pytestmark = pytest.mark.skipif(os.getenv('KINI_RUN_VOICE_DB_TESTS') != '1', reason='owned network-none PG17 opt-in')
+ROOT = Path(__file__).resolve().parents[1]
+DDL = (ROOT / 'app/db/catalog_short_ids.sql').read_text(encoding='utf-8')
+SCHEMA = (ROOT / 'deploy/lg-kini-greenfield/20261203060210_kini_greenfield.sql').read_text(encoding='utf-8')
+ACCESS = (ROOT / 'deploy/lg-kini-greenfield/20261203120000_kini_app_access.sql').read_text(encoding='utf-8')
+assert len(re.findall(r'^(?:BEGIN|COMMIT);\s*$', ACCESS, re.M)) == 2
+SCHEMA += re.sub(r'^(?:BEGIN|COMMIT);\s*$', '', ACCESS, flags=re.M)
+RUNTIME_ACCESS = (ROOT / 'deploy/lg-kini-greenfield/20261204005957_kini_app_runtime_permissions.sql').read_text(encoding='utf-8')
+assert len(re.findall(r'^(?:BEGIN|COMMIT);\s*$', RUNTIME_ACCESS, re.M)) == 2
+SCHEMA += re.sub(r'^(?:BEGIN|COMMIT);\s*$', '', RUNTIME_ACCESS, flags=re.M)
+OLD_RELEASE = '10000000-0000-4000-8000-000000000001'
+OLD_EVIDENCE = '20000000-0000-4000-8000-000000000001'
+OLD_RECIPE = 'recipe:' + OLD_RELEASE + ':legacy-1'
+
+
+@pytest.fixture(scope='module')
+def owned_pg17():
+    owner = str(uuid4())
+    name = 'kini-catalog-' + owner[:8]
+    cid = subprocess.check_output(['docker', 'run', '--detach', '--rm', '--pull=never',
+        '--network', 'none', '--name', name, '--label', 'kini.catalog-test.owner=' + owner,
+        '--tmpfs', '/var/lib/postgresql/data:rw', '-e', 'POSTGRES_HOST_AUTH_METHOD=trust',
+        'postgres:17-alpine'], text=True).strip()
+    assert re.fullmatch('[0-9a-f]{64}', cid)
+    def guard():
+        item, = json.loads(subprocess.check_output(['docker', 'inspect', cid], text=True))
+        assert item['Id'] == cid and item['Name'] == '/' + name
+        assert item['Config']['Labels']['kini.catalog-test.owner'] == owner
+        assert item['HostConfig']['NetworkMode'] == 'none' and not item['HostConfig']['PortBindings']
+    def sql(text, *, ok=True):
+        guard()
+        p = subprocess.run(['docker', 'exec', '-i', cid, 'psql', '-X', '-U', 'postgres',
+            '-v', 'ON_ERROR_STOP=1', '-qAt'], input=text, text=True, encoding='utf-8', capture_output=True)
+        if ok:
+            assert p.returncode == 0, p.stderr
+        else:
+            assert p.returncode != 0
+        return p.stdout, p.stderr
+    try:
+        for _ in range(60):
+            p = subprocess.run(['docker', 'exec', cid, 'pg_isready', '-U', 'postgres'], capture_output=True)
+            if p.returncode == 0:
+                break
+            time.sleep(.2)
+        else:
+            pytest.fail('owned PG17 unavailable')
+        sql('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE ROLE kini_app;')
+        # Tests that need the actual Python adapter use a read-only helper in
+        # this same network-none namespace, never a host/external DB URL.
+        sql.owned_container = cid
+        sql.owned_guard = guard
+        yield sql
+    finally:
+        guard()
+        subprocess.run(['docker', 'rm', '--force', cid], check=True, capture_output=True)
+
+
+def seed():
+    return f"""
+INSERT INTO sources.registry VALUES ('fixture','fixture','https://synthetic.invalid','approved','fixture');
+INSERT INTO sources.releases(id,source_code,source_revision,status,published_at,import_reference)
+ VALUES ('{OLD_RELEASE}','fixture','v1','published',now(),'immutable-original');
+INSERT INTO sources.active_data_releases(source_code,release_id,cache_version) VALUES ('fixture','{OLD_RELEASE}',7);
+INSERT INTO sources.source_records(release_id,external_id,kind,payload_json,payload_sha256) VALUES
+ ('{OLD_RELEASE}','legacy-1','recipe','{{"release_id":"{OLD_RELEASE}"}}',repeat('a',64)),
+ ('{OLD_RELEASE}','natural-1','recipe','{{}}',repeat('b',64)),
+ ('{OLD_RELEASE}','food-1','food','{{}}',repeat('c',64));
+INSERT INTO public.ingredients(id,name,category,details) VALUES ('ingredient:bean','fixture','test','{{"release_id":"{OLD_RELEASE}"}}');
+INSERT INTO public.recipes(id,name,category,release_id,external_id,nutrition,cooking) VALUES
+ ('{OLD_RECIPE}','legacy','test','{OLD_RELEASE}','legacy-1','{{"fiber_g":0.5}}','{{"recipe_ref":{{"id":"{OLD_RECIPE}","release_id":"{OLD_RELEASE}"}},"plan":{{"release_id":"{OLD_RELEASE}"}}}}'),
+ ('10000recipe:12345','natural','test','{OLD_RELEASE}','natural-1','{{"fiber_g":null}}','{{}}');
+INSERT INTO public.recipe_ingredients(recipe_id,line_no,ingredient_id,quantity_g) VALUES
+ ('{OLD_RECIPE}',1,'ingredient:bean',12.5),('10000recipe:12345',1,'ingredient:bean',null);
+INSERT INTO public.foods(release_id,external_id,name,basis_amount,basis_unit,energy_kcal) VALUES
+ ('{OLD_RELEASE}','food-1','fixture',100,'g',25.5);
+INSERT INTO sources.evidence(id,release_id,external_id,field_name,evidence) VALUES
+ ('{OLD_EVIDENCE}','{OLD_RELEASE}','legacy-1','nutrition','{{"food":{{"release_id":"{OLD_RELEASE}"}},"original_ingredient":{{"details":{{"release_id":"{OLD_RELEASE}"}}}}}}');
+-- Synthetic current F/I/E text boundary. Catalog migration must not touch it.
+DO $$ DECLARE c record; BEGIN
+ FOR c IN SELECT conname FROM pg_constraint WHERE conrelid='kini_private.inventory_items'::regclass
+  AND confrelid='kini_private.fridges'::regclass LOOP
+  EXECUTE format('ALTER TABLE kini_private.inventory_items DROP CONSTRAINT %I',c.conname);
+ END LOOP;
+END $$;
+ALTER TABLE kini_private.fridges ALTER COLUMN id DROP DEFAULT,ALTER COLUMN id TYPE text USING id::text;
+ALTER TABLE kini_private.inventory_items ALTER COLUMN fridge_id TYPE text USING fridge_id::text,
+ ALTER COLUMN id DROP DEFAULT,ALTER COLUMN id TYPE text USING id::text;
+ALTER TABLE kini_private.inventory_events ALTER COLUMN id DROP DEFAULT,ALTER COLUMN id TYPE text USING id::text;
+ALTER TABLE kini_private.inventory_items ADD FOREIGN KEY(account_id,fridge_id) REFERENCES kini_private.fridges(account_id,id);
+INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name)
+ VALUES('40000000-0000-4000-8000-000000000001','fixture',repeat('x',30),'fixture');
+INSERT INTO kini_private.fridges(id,account_id,name) VALUES('F000001','40000000-0000-4000-8000-000000000001','fixture');
+CREATE TEMP TABLE catalog_private_canary AS SELECT to_jsonb(t) body FROM kini_private.fridges t;
+ALTER DEFAULT PRIVILEGES IN SCHEMA sources GRANT EXECUTE ON FUNCTIONS TO kini_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA sources GRANT USAGE ON SEQUENCES TO kini_app;
+CREATE TEMP TABLE catalog_short_ids_review(approved boolean DEFAULT false,private_refs_reviewed boolean DEFAULT false,backup_sha256 text,source_sha256 text);
+INSERT INTO catalog_short_ids_review VALUES(true,true,repeat('d',64),repeat('e',64));
+CREATE TEMP TABLE catalog_short_id_map(kind text,old_id text,new_id text);
+INSERT INTO catalog_short_id_map VALUES
+ ('release','{OLD_RELEASE}','RL000001'),('evidence','{OLD_EVIDENCE}','EV000001'),('recipe','{OLD_RECIPE}','R000001');
+CREATE TEMP TABLE catalog_short_expected_tables(schema_name text,table_name text,row_count bigint,row_sha256 text);
+DO $$ DECLARE r record; n bigint; d text; BEGIN
+ FOR r IN SELECT * FROM (VALUES ('sources','registry'),('sources','releases'),
+  ('sources','active_data_releases'),('sources','source_records'),('sources','evidence'),
+  ('public','foods'),('public','recipes'),('public','recipe_ingredients'),
+  ('public','ingredients'),('public','ingredient_conversions')) v(s,t) LOOP
+  EXECUTE format('SELECT count(*),encode(sha256(convert_to(coalesce(string_agg(
+   encode(sha256(convert_to(to_jsonb(x)::text,''UTF8'')),''hex''),'''' ORDER BY
+   encode(sha256(convert_to(to_jsonb(x)::text,''UTF8'')),''hex'')),''''),''UTF8'')),''hex'') FROM %I.%I x',r.s,r.t) INTO n,d;
+  INSERT INTO catalog_short_expected_tables VALUES(r.s,r.t,n,d);
+ END LOOP;
+END $$;
+UPDATE catalog_short_ids_review SET source_sha256=(SELECT encode(sha256(convert_to(jsonb_agg(
+ jsonb_build_object('schema',schema_name,'table',table_name,'rows',row_count,'sha256',row_sha256)
+ ORDER BY schema_name,table_name)::text,'UTF8')),'hex') FROM catalog_short_expected_tables);
+"""
+
+
+def test_actual_fk_json_source_facts_defaults_and_natural_keys_preserved(owned_pg17):
+    check = f"""
+DO $$ BEGIN
+ IF (SELECT release_id FROM sources.active_data_releases WHERE source_code='fixture')<>'RL000001'
+ OR (SELECT cache_version FROM sources.active_data_releases WHERE source_code='fixture')<>7
+ OR (SELECT status FROM sources.releases WHERE id='RL000001')<>'published'
+ OR (SELECT rights_status FROM sources.registry WHERE code='fixture')<>'approved'
+ OR (SELECT payload_json->>'release_id' FROM sources.source_records WHERE external_id='legacy-1')<>'{OLD_RELEASE}'
+ OR (SELECT payload_sha256 FROM sources.source_records WHERE external_id='legacy-1')<>repeat('a',64)
+ OR (SELECT cooking#>>'{{recipe_ref,id}}' FROM public.recipes WHERE id='R000001')<>'R000001'
+ OR (SELECT cooking#>>'{{plan,release_id}}' FROM public.recipes WHERE id='R000001')<>'{OLD_RELEASE}'
+ OR (SELECT evidence#>>'{{food,release_id}}' FROM sources.evidence WHERE id='EV000001')<>'RL000001'
+ OR (SELECT evidence#>>'{{original_ingredient,details,release_id}}' FROM sources.evidence WHERE id='EV000001')<>'{OLD_RELEASE}'
+ OR (SELECT quantity_g FROM public.recipe_ingredients WHERE recipe_id='R000001')<>12.5
+ OR EXISTS(SELECT to_jsonb(t) FROM kini_private.fridges t EXCEPT SELECT body FROM catalog_private_canary)
+ OR (SELECT atttypid<>'text'::regtype FROM pg_attribute WHERE attrelid='kini_private.fridges'::regclass AND attname='id')
+ OR NOT EXISTS(SELECT 1 FROM public.recipes WHERE id='10000recipe:12345')
+ OR EXISTS(SELECT 1 FROM pg_constraint WHERE contype='f' AND NOT convalidated)
+ OR has_function_privilege('kini_app','sources.next_catalog_id(text)','EXECUTE')
+ OR has_sequence_privilege('kini_app','sources.short_rl_id','USAGE')
+ THEN RAISE EXCEPTION 'catalog_contract_regression'; END IF;
+ IF sources.next_catalog_id('RL')<>'RL000002' OR sources.next_catalog_id('EV')<>'EV000002'
+ OR sources.next_catalog_id('R')<>'R000002' THEN RAISE EXCEPTION 'catalog_sequence_regression'; END IF;
+END $$;
+INSERT INTO sources.releases(source_code,source_revision,status,import_reference)
+ VALUES('fixture','v2','staging','new-reviewed-import');
+INSERT INTO sources.evidence(release_id,external_id,field_name,evidence)
+ VALUES('RL000001','legacy-1','next-proof','{{}}');
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM sources.releases WHERE id='RL000003')
+ OR NOT EXISTS(SELECT 1 FROM sources.evidence WHERE id='EV000003') THEN RAISE EXCEPTION 'catalog_default_regression'; END IF;
+END $$;
+SET LOCAL ROLE kini_app;
+DO $$ BEGIN
+ IF (SELECT count(*) FROM sources.active_data_releases WHERE source_code='fixture')<>1
+ THEN RAISE EXCEPTION 'published_pointer_missing'; END IF;
+END $$;
+RESET ROLE;
+UPDATE sources.registry SET rights_status='review_required' WHERE code='fixture';
+SET LOCAL ROLE kini_app;
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM sources.active_data_releases WHERE source_code='fixture')
+ OR EXISTS(SELECT 1 FROM sources.releases WHERE id='RL000001')
+ OR EXISTS(SELECT 1 FROM sources.source_records WHERE release_id='RL000001')
+ THEN RAISE EXCEPTION 'unapproved_release_visible'; END IF;
+END $$;
+RESET ROLE;
+SELECT 'catalog_verified'; ROLLBACK;
+"""
+    out, _ = owned_pg17('BEGIN;' + SCHEMA + seed() + DDL + check)
+    assert 'catalog_verified' in out
+
+
+def test_archived_recipe_donor_release_segment_is_exact_without_catalog_resurrection(owned_pg17):
+    donor = f'recipe:{OLD_RELEASE}:retired-donor'
+    missing = 'recipe:30000000-0000-4000-8000-000000000001:retired-donor'
+    check = f"""
+DO $$ DECLARE x jsonb; BEGIN
+ x:=pg_temp.catalog_rewrite_refs('{{"dish_reference":"{donor}","recipe_ref":{{"id":"{OLD_RECIPE}"}},"candidate_key":"catalog:{donor}","plan":{{"dish_reference":"{donor}"}},"raw":{{"dish_reference":"{donor}"}}}}');
+ IF x->>'dish_reference'<>'recipe:RL000001:retired-donor'
+ OR x#>>'{{recipe_ref,id}}'<>'R000001'
+ OR x->>'candidate_key'<>'catalog:recipe:RL000001:retired-donor'
+ OR x#>>'{{plan,dish_reference}}'<>'{donor}'
+ OR x#>>'{{raw,dish_reference}}'<>'{donor}'
+ OR pg_temp.catalog_rewrite_refs(to_jsonb('{missing}'::text),'dish_reference')#>>'{{}}'<>'{missing}'
+ OR pg_temp.catalog_rewrite_refs(to_jsonb('food:{OLD_RELEASE}:123'::text),'dish_reference')#>>'{{}}'<>'food:{OLD_RELEASE}:123'
+ OR EXISTS(SELECT 1 FROM public.recipes WHERE id='recipe:RL000001:retired-donor')
+ OR (SELECT payload_json->>'release_id' FROM sources.source_records WHERE external_id='legacy-1')<>'{OLD_RELEASE}'
+ THEN RAISE EXCEPTION 'archived_recipe_release_segment_regression'; END IF;
+END $$;
+SELECT 'archived_donor_verified'; ROLLBACK;
+"""
+    out, _ = owned_pg17('BEGIN;' + SCHEMA + seed() + DDL + check)
+    assert 'archived_donor_verified' in out
+
+
+@pytest.mark.parametrize('change,error', [
+    ('UPDATE catalog_short_ids_review SET approved=false;', 'catalog_short_ids_backup_or_private_contract_pending'),
+    ('UPDATE catalog_short_ids_review SET approved=null;', 'catalog_short_ids_backup_or_private_contract_pending'),
+    ('UPDATE public.ingredients SET nutrition=\'{"fiber_g":1}\';', 'catalog_short_ids_stale_preimage'),
+    ("UPDATE catalog_short_ids_review SET source_sha256=repeat('a',64);", 'catalog_short_ids_source_manifest_mismatch'),
+    ("DELETE FROM catalog_short_id_map WHERE kind='release';", 'catalog_short_ids_incomplete_primary_map'),
+    ("INSERT INTO catalog_short_id_map VALUES('release','30000000-0000-4000-8000-000000000001','RL000001');", 'catalog_short_ids_non_bijective_or_invalid_map'),
+    ("UPDATE catalog_short_id_map SET new_id='EV000002' WHERE kind='release';", 'catalog_short_ids_non_bijective_or_invalid_map'),
+    ("CREATE TABLE public.unreviewed_release_child(release_id uuid);", 'catalog_short_ids_unreviewed_release_column'),
+    ("ALTER TABLE kini_private.fridges ADD COLUMN catalog_release_id uuid REFERENCES sources.releases(id);", 'catalog_short_ids_unreviewed_external_foreign_key'),
+    ("CREATE FUNCTION public.fixture_bad_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.nutrition='{}'; RETURN NEW; END $$; CREATE TRIGGER fixture_bad_update BEFORE UPDATE ON public.recipes FOR EACH ROW EXECUTE FUNCTION public.fixture_bad_update();", 'catalog_short_ids_non_identity_fact_changed'),
+    ("CREATE POLICY fixture_uuid_cast ON sources.releases FOR SELECT TO kini_app USING(id::text::uuid IS NOT NULL);", 'catalog_short_ids_policy_uuid_cast_requires_review'),
+])
+def test_unreviewed_or_incomplete_input_rolls_back_without_partial_schema(owned_pg17, change, error):
+    _, stderr = owned_pg17('BEGIN;' + SCHEMA + seed() + change + DDL + 'COMMIT;', ok=False)
+    assert error in stderr
+    out, _ = owned_pg17("SELECT to_regclass('sources.releases') IS NULL;")
+    assert out.strip() == 't'
+
+
+def test_fragment_cannot_run_without_review_tables(owned_pg17):
+    _, error = owned_pg17('BEGIN;' + SCHEMA + DDL, ok=False)
+    assert 'catalog_short_ids_review_pending' in error
+
+
+def test_existing_bypass_recipe_writer_keeps_only_its_namespace_not_acl_only_actors(owned_pg17):
+    from scripts.build_pasta_recipe_sql import build
+    generated_type = re.search(r'\br ([^;]+); lines jsonb;', build()).group(1)
+    before = """
+ALTER ROLE service_role BYPASSRLS;
+GRANT INSERT ON public.recipes TO service_role,anon,authenticated;
+"""
+    check = """
+DO $$ BEGIN
+ IF NOT has_function_privilege('service_role','sources.next_catalog_id(text)','EXECUTE')
+ OR has_function_privilege('anon','sources.next_catalog_id(text)','EXECUTE')
+ OR has_function_privilege('authenticated','sources.next_catalog_id(text)','EXECUTE')
+ OR has_function_privilege('kini_app','sources.next_catalog_id(text)','EXECUTE')
+ OR has_sequence_privilege('service_role','sources.short_rl_id','USAGE') THEN
+  RAISE EXCEPTION 'allocator_capability_regression'; END IF;
+END $$;
+SET LOCAL ROLE service_role;
+DO $$ BEGIN
+ IF sources.next_catalog_id('R')<>'R000002' THEN RAISE EXCEPTION 'existing_recipe_writer_broken'; END IF;
+ INSERT INTO public.recipes(name,category) VALUES('default-generated','fixture');
+ IF NOT EXISTS(SELECT 1 FROM public.recipes WHERE id='R000003' AND name='default-generated')
+ OR NOT EXISTS(SELECT 1 FROM public.recipes WHERE id='10000recipe:12345') THEN
+  RAISE EXCEPTION 'recipe_default_or_natural_key_regression'; END IF;
+ BEGIN
+  INSERT INTO public.recipes(id,name,category) VALUES('50000000-0000-4000-8000-000000000001','invalid','fixture');
+  RAISE EXCEPTION 'explicit_uuid_reintroduced';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN PERFORM sources.next_catalog_id('RL'); RAISE EXCEPTION 'release_namespace_escalated';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM sources.next_catalog_id('EV'); RAISE EXCEPTION 'evidence_namespace_escalated';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ IF (SELECT last_value FROM sources.short_rl_id)<>1 OR (SELECT last_value FROM sources.short_ev_id)<>1 THEN
+  RAISE EXCEPTION 'denied_namespace_counter_changed'; END IF;
+END $$;
+ROLLBACK;
+"""
+    typed_probe = f"""DO $$ DECLARE r {generated_type}; BEGIN
+ SELECT release_id INTO STRICT r FROM sources.active_data_releases WHERE source_code='fixture';
+ IF r::text<>'RL000001' THEN RAISE EXCEPTION 'source_writer_release_type_regression'; END IF;
+END $$;"""
+    owned_pg17('BEGIN;' + SCHEMA + seed() + before + DDL + typed_probe + check)
+
+
+def test_actual_postgres_writer_defaults_returning_and_outer_rollback(owned_pg17):
+    owned_pg17('BEGIN;' + SCHEMA + seed() + DDL + 'COMMIT;')
+    program = r'''
+import sys
+sys.path.insert(0,'/work')
+import psycopg
+from app.services.postgres_repository import PostgresConnection,hybrid_row
+from app.services.catalog_writes import create_release,add_evidence
+with psycopg.connect('host=127.0.0.1 port=5432 dbname=postgres user=postgres',row_factory=hybrid_row) as raw:
+ db=PostgresConnection(raw)
+ with raw.transaction(force_rollback=True):
+  release=create_release(db,source_code='fixture',source_revision='new-import',import_reference='immutable')
+  assert release=='RL000002'
+  raw.execute("INSERT INTO sources.source_records(release_id,external_id,kind,payload_json,payload_sha256) VALUES(%s,'new-food','food','{}',repeat('a',64))",(release,))
+  evidence=add_evidence(db,release_id=release,external_id='new-food',field_name='new-proof',evidence={'quantity':12.5,'original':'unchanged'})
+  assert evidence=='EV000002'
+ assert raw.execute("SELECT count(*) FROM sources.releases WHERE source_revision='new-import'").fetchone()[0]==0
+ assert raw.execute("SELECT count(*) FROM sources.evidence WHERE field_name='new-proof'").fetchone()[0]==0
+ print('writer_defaults_and_outer_rollback_verified')
+'''
+    try:
+        owned_pg17.owned_guard()
+        result = subprocess.run(['docker', 'run', '--rm', '--pull=never', '--read-only',
+            '--network', 'container:' + owned_pg17.owned_container, '--tmpfs', '/tmp:rw',
+            '-e', 'PYTHONDONTWRITEBYTECODE=1', '--mount', 'type=bind,source=' + str(ROOT) + ',target=/work,readonly',
+            'kini-b-runtime-verify:20261127', 'python', '-c', program], text=True, encoding='utf-8', capture_output=True)
+        assert result.returncode == 0, result.stderr
+        assert 'writer_defaults_and_outer_rollback_verified' in result.stdout
+    finally:
+        owned_pg17('DROP SCHEMA kini_private,sources,public CASCADE; CREATE SCHEMA public;')

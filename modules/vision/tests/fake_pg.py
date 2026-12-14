@@ -139,7 +139,7 @@ class FakeDB:
             return [{"id": x["id"]} for x in sorted(self.ingredients, key=lambda x: x["id"]) if x["name"] == p[0]][:2], 0
         if sql == R.SQL_FRIDGE_OWNED or sql == cs.SQL_FRIDGE:
             name = self.fridges.get((p[0], p[1]))
-            return ([{"name": name}] if name else []), 0
+            return ([{"name": name, "event_request_key_type": "uuid"}] if name else []), 0
         if sql == R.SQL_LOCK_ACCOUNT:
             return ([{"id": p[0]}] if p[0] in self.accounts else []), 0
         if sql == R.SQL_LOCK_LEDGER:

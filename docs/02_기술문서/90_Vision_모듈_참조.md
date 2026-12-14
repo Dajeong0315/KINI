@@ -673,3 +673,12 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 FR canonical 값과 기존 wire UUID는 함께 검증한다. 사진 Storage의 기존 UUID 경로/latest_photo와 디스크 queue 식별 및 hash는 wire UUID를 사용해 기존 데이터 이동이나 재전송 중복을 피한다. 새 FR 설정에서 wire alias가 없거나 소유 행과 다르면 명시 실패한다. 기존 note 수정 권한을 이번 ID 전환의 편의로 확대하지 않는다. 구형 preview 계약을 새로운 운영 표와 섞는 경로는 차단하고 기존 preview 기능을 재설계하지 않는다. 준비·실행·성공/실패 확인의 실제 운영 결과는 109번·69번·deploy 기준 문서로 구분한다.
 
 **API-VISION-F-1214** — 상위 API-FRIDGE-PHOTO-01·ENV-FRIDGE-F-1214. 실제 F/I/E 계약에는 위 wire 뷰가 없다. F+6자리 냉장고 검증은 별도 경계에 한정하며 nonce·lot·event·조리 ID의 UUID 검증을 함께 넓히지 않는다. 직접 Vision SQL은 문자열 매개변수로 기존 UUID/현재 text 타입을 추론하고, F 연결은 transaction-local 가구 scope를 설정한다. F 사진 경로는 canonical F를 사용한다. 보류된 재요청의 기존 namespace를 명시적으로 유지하는 경우에도 사진 위치와 분리하고, 이전 대기열의 삭제·새 UUID 발급·무음 hash 교체는 하지 않는다. 실제 PC 설정과 기존 대응 근거는 운영자가 확인해야 하며 이 코드만으로 PC 업데이트 완료를 주장하지 않는다.
+
+
+## API-VISION-NONCE-COMPAT-1214 · 원장 요청키 타입 호환 준비
+
+상위 TBL-VISION-HANDOFF-001·ENV-VISION-NONCE-COMPAT-1214. 작성 Codex(전다정 작업 지원), 2026-12-14. Vision 직접 DB writer의 prior-event 조회만 UUID 열과 N23 text 열을 모두 읽도록 준비한다. 기존 소유 확인 SELECT에 데이터 0건 하위 조회의 pg_typeof를 넣어 추가 왕복 없이 타입을 얻는다. 이 조회의 원장 관계 AccessShare 잠금은 같은 트랜잭션 끝까지 유지되어 타입 관측 직후 열 DDL이 끼어드는 것을 차단한다. request_key = %s의 bare indexed 비교를 유지하며 열 자체 cast나 OR fallback을 쓰지 않는다. 타입 누락·지원하지 않는 타입은 쓰기 전 fail-closed한다.
+
+`db/request_nonce.py`는 앱/모델 의존성 없는 UUID→N23 순수 인코딩이다. 기존 UUIDv5 생성·EVENT_NAMESPACE·KEY_VERSION·payload_hash·capture_id·RPC p_request_key UUID·오프라인 queue 원문·F/I/E ID·재고량/원장 의미를 바꾸지 않는다. 반환 request_key 역시 기존 UUID 문자열이다. 선택적 short_inventory wire-view 모드에서도 WHERE false의 테이블 식별자가 같은 라우터를 통과하므로 실제 읽는 열의 타입을 관측한다. 신규 테이블·DDL·권한·환경 플래그는 없다.
+
+검수: 소유한 disposable PostgreSQL17의 UUID/text/미지원 타입 세 계약에서 실제 Vision Repository와 UUID RPC fixture를 실행해 재전송의 동일 이벤트/lot 1회, 출고 중복 차감 없음, 같은 촬영의 변경 내용 충돌, 타 가구 냉장고/RLS 거절, bare 비교의 index 경로, 타입 조회 중 DDL 잠금 대기를 확인한다. 이는 실운영 전체 RPC/정책 원문 검증이나 민준님 PC 실기 증거를 대신하지 않는다. 실제 전환 순서는 [66번](../03_실행가이드/66_environment.md#env-vision-nonce-compat-1214--pc-코드-우선-전환-준비)을 따른다. 사람이 결정해야 할 것: [먼저 결정] 검토 후 정확한 main commit/PC 반영 여부를 확인하고 DB 전환을 별도로 승인한다.

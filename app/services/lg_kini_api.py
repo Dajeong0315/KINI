@@ -47,8 +47,9 @@ def meal_service_no_cache(response):
 
 
 COOKIE='kini_household_session'
-from .private_ids import uuid_id, inventory_item_id, inventory_event_id
+from .private_ids import uuid_id, inventory_item_id, inventory_event_id, cooking_id
 UUIDString=Annotated[str,BeforeValidator(uuid_id)]
+CookingID=Annotated[str,BeforeValidator(cooking_id)]
 OpaqueId=Annotated[str,Field(pattern=r'^[A-Za-z0-9_:.-]{1,160}$')]
 from .cooking_dialogue import DraftQuantity,DialogueState,DialogueRequest
 from .substitutions import Pair
@@ -65,7 +66,7 @@ class CookingDraft(DraftQuantity):
 
 
 class CookingState(DialogueState):
-    cooking_session_id: UUIDString
+    cooking_session_id: CookingID
     draft: list[CookingDraft]=Field(default_factory=list,max_length=100)
     pending_ingredient_id: OpaqueId | None=None
     pending_ai_change: CookingDraft | None=None
@@ -105,7 +106,7 @@ class FamilyInput(FamilyMealRequest):
     participant_ids: list[EntityID]=Field(min_length=1,max_length=8)
     recipe_id: None = None
     catalog_recipe_id: OpaqueId | None = None
-    cooking_session_id: UUIDString | None = None
+    cooking_session_id: CookingID | None = None
 
 
 class DiscoveryInput(DiscoveryRequest,FamilyInput):
@@ -113,7 +114,7 @@ class DiscoveryInput(DiscoveryRequest,FamilyInput):
     participant_ids: list[EntityID]=Field(min_length=1,max_length=8)
     recipe_id: None = None
     catalog_recipe_id: OpaqueId | None = None
-    cooking_session_id: UUIDString | None = None
+    cooking_session_id: CookingID | None = None
     source_ingredient_id: OpaqueId | None = None
 
 
@@ -122,7 +123,7 @@ class PreviewInput(DiscoveryPreviewRequest,FamilyInput):
     participant_ids: list[EntityID]=Field(min_length=1,max_length=8)
     recipe_id: None = None
     catalog_recipe_id: OpaqueId | None = None
-    cooking_session_id: UUIDString | None = None
+    cooking_session_id: CookingID | None = None
     source_food_id: OpaqueId | None = None
     target_food_id: OpaqueId | None = None
 
@@ -227,6 +228,8 @@ def scoped(fn):
                 hid=(data or {}).get('household_id',request.args.get('household_id')) if isinstance(data or {},dict) else None
                 if hid is not None and entity_id(hid)!=repo.account_id: raise PermissionError('다른 가구에 접근할 수 없습니다.')
                 if kwargs.get('session_id') is not None and request.path.startswith('/api/cooking-sessions/'):
+                    from .lg_kini_cooking import canonical_cooking_reference
+                    kwargs['session_id']=canonical_cooking_reference(repo,kwargs['session_id'])
                     from .historical_references import archived_cooking, permits_replay
                     archived = archived_cooking(repo, kwargs['session_id'])
                     if archived and request.method != 'GET' and not permits_replay(archived, fn.__name__, data):
@@ -1118,7 +1121,8 @@ def inventory_recipes(repo,account):
     available = defaultdict(Decimal)
     unknown_weight = set()
     today = kst_today()
-    for lot in repo.inventory():
+    stock, release = repo.inventory_recipe_inputs()
+    for lot in stock:
         if lot['storage_type'] not in COLD_STORAGE_TYPES or (
             lot['expires_on'] and date.fromisoformat(str(lot['expires_on'])) < today
         ):
@@ -1131,8 +1135,11 @@ def inventory_recipes(repo,account):
     stock_ids = available.keys() | unknown_weight
 
     ready, review = [], []
-    recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT, stock_ids=sorted(stock_ids), require_stock=True)
-               if recipe_source() == '10000recipe' else repo.recipes())
+    recipes = []
+    if release:
+        recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT, stock_ids=sorted(stock_ids),
+                                require_stock=True, release=release)
+                   if recipe_source() == '10000recipe' else repo.recipes(release=release))
     catalog = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)))
     for recipe in recipes:
         lines = []
@@ -1215,7 +1222,7 @@ def pre_cooking_preparation(repo, account, request_id):
     return jsonify(endpoint(repo, str(request_id), cache=cache if cache is not None else PublicEvidenceCache(), **data))
 
 
-@api.get('/api/cooking-sessions/<uuid:session_id>')
+@api.get('/api/cooking-sessions/<session_id>')
 @scoped
 def cooking_get(repo,account,session_id):
     from .lg_kini_cooking import session
@@ -1226,14 +1233,14 @@ def cooking_get(repo,account,session_id):
     return cooking_response(result)
 
 
-@api.post('/api/cooking-sessions/<uuid:session_id>/ingredients')
+@api.post('/api/cooking-sessions/<session_id>/ingredients')
 @scoped
 def cooking_change(repo,account,session_id):
     from .lg_kini_cooking import change
     return cooking_response(change(repo,session_id,payload()))
 
 
-@api.post('/api/cooking-sessions/<uuid:session_id>/complete')
+@api.post('/api/cooking-sessions/<session_id>/complete')
 @scoped
 def cooking_complete(repo,account,session_id):
     from .lg_kini_cooking import complete
@@ -1276,7 +1283,7 @@ def instructions(repo,account,recipe_id):
         available=bool(r['steps']),source=ref['source'],external_id=r['id'],release_id=ref['release_id'])
 
 
-@api.post('/api/cooking-sessions/<uuid:session_id>/dialogue')
+@api.post('/api/cooking-sessions/<session_id>/dialogue')
 @scoped
 def cooking_dialogue(repo,account,session_id):
     from .lg_kini_cooking import session,dialogue_context
@@ -1402,7 +1409,7 @@ def usage(repo,account):
         message='입력 사용량으로 계산한 영양입니다. 미확인 값은 비워 두었습니다.')
 
 
-@api.post('/api/cooking-sessions/<uuid:session_id>/substitutions')
+@api.post('/api/cooking-sessions/<session_id>/substitutions')
 @scoped
 def cooking_substitutions(repo,account,session_id):
     from .lg_kini_cooking import substitution_candidates
@@ -1413,7 +1420,7 @@ def cooking_substitutions(repo,account,session_id):
     return jsonify(result)
 
 
-@api.post('/api/cooking-sessions/<uuid:session_id>/substitutions/apply')
+@api.post('/api/cooking-sessions/<session_id>/substitutions/apply')
 @scoped
 def apply_substitution(repo,account,session_id):
     from .lg_kini_cooking import substitution_candidates,lock_account,session
@@ -1433,7 +1440,7 @@ def apply_substitution(repo,account,session_id):
     return cooking_response(session(repo,session_id))
 
 
-@api.post('/api/cooking-sessions/<uuid:session_id>/substitutions/evidence')
+@api.post('/api/cooking-sessions/<session_id>/substitutions/evidence')
 @scoped
 def substitution_evidence(repo,account,session_id):
     from .lg_kini_cooking import substitution_candidates
@@ -1455,7 +1462,7 @@ def substitution_evidence(repo,account,session_id):
 from . import lg_kini_external_meals, lg_kini_readiness  # noqa: E402,F401
 
 
-@api.post('/api/cooking-sessions/<uuid:session_id>/review')
+@api.post('/api/cooking-sessions/<session_id>/review')
 @scoped
 def cooking_review_save(repo, account, session_id):
     from .lg_kini_cooking_review import CookingReviewError, save_review
@@ -1465,7 +1472,7 @@ def cooking_review_save(repo, account, session_id):
         return jsonify(error=str(error), code=error.code), error.status
 
 
-@api.post('/api/cooking-sessions/<uuid:session_id>/eat')
+@api.post('/api/cooking-sessions/<session_id>/eat')
 @scoped
 def cooking_review_eat(repo, account, session_id):
     from .lg_kini_cooking_review import eat_review
