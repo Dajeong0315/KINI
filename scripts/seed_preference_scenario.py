@@ -118,6 +118,7 @@ if __name__ == '__main__':
             account_id = str(account[0])
         if not account_id:
             raise SystemExit('--account-id 또는 --login-name 중 하나가 필요합니다.')
+        conn.execute('SELECT set_config(%s,%s,false)', ('kini.account_id', str(account_id)))
         members = dict(args.member_id or [])
         if args.credentials_file and not members:
             participants = payload.get('participant_ids') or []
