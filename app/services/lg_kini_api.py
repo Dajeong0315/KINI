@@ -540,13 +540,16 @@ def conversation_sessions(repo,account):
     limit=30; offset=int(request.args.get('offset',0))
     if offset<0: raise ValueError()
     with repo.db:
-        rows=repo.db.execute('SELECT id,source_recommendation_id,status,current_revision,started_at,last_activity_at '
-            'FROM kini_private.conversation_sessions WHERE account_id=? '
-            'ORDER BY started_at DESC,id LIMIT ? OFFSET ?', (repo.account_id,limit+1,offset)).fetchall()
+        rows=repo.db.execute('SELECT s.id,s.source_recommendation_id,s.status,s.current_revision,s.started_at,s.last_activity_at '
+            'FROM kini_private.conversation_sessions s WHERE s.account_id=? AND ('
+            'EXISTS (SELECT 1 FROM kini_private.conversation_turns t '
+            'WHERE t.account_id=s.account_id AND t.session_id=s.id AND t.expires_at>CURRENT_TIMESTAMP) '
+            "OR (s.status='active' AND s.current_revision=0 AND s.last_activity_at>CURRENT_TIMESTAMP-interval '720 hours')) "
+            'ORDER BY s.started_at DESC,s.id LIMIT ? OFFSET ?', (repo.account_id,limit+1,offset)).fetchall()
     return jsonify(sessions=[dict(r) for r in rows[:limit]],has_more=len(rows)>limit,offset=offset)
 
 
-@api.route('/api/recommendation-conversations/<uuid:session_id>',methods=['GET','DELETE'])
+@api.route('/api/recommendation-conversations/<session_id>',methods=['GET','DELETE'])
 @conversation_route
 @scoped
 def conversation_detail(repo,account,session_id):
@@ -555,14 +558,14 @@ def conversation_detail(repo,account,session_id):
     return jsonify(service.history(session_id,after_revision=int(request.args.get('after_revision',0))))
 
 
-@api.post('/api/recommendation-conversations/<uuid:session_id>/turns')
+@api.post('/api/recommendation-conversations/<session_id>/turns')
 @conversation_route
 @scoped
 def conversation_turn(repo,account,session_id):
     return jsonify(conversations(repo).apply(session_id,payload()))
 
 
-@api.get('/api/recommendation-conversations/<uuid:session_id>/turns/<uuid:turn_id>')
+@api.get('/api/recommendation-conversations/<session_id>/turns/<turn_id>')
 @conversation_route
 @scoped
 def conversation_turn_status(repo,account,session_id,turn_id):

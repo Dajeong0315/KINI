@@ -1034,12 +1034,12 @@ test('nutrition IDs support preview and production opaque IDs while rejecting em
 });
 
 
-async function storedDialogueClient({lose=false,turnResponse,historyResponse}={}) {
+async function storedDialogueClient({lose=false,turnResponse,historyResponse,startResponse,externalDialogue=false,shortIds=false}={}) {
   const household='10000000-0000-4000-8000-000000000001',member='10000000-0000-4000-8000-000000000002';
   const first='10000000-0000-4000-8000-000000000003',second='10000000-0000-4000-8000-000000000004';
   const conditions={household_id:household,participant_ids:[member],meal_type:'dinner',cook_time_limit_minutes:20,
     purchase_allowed:true,required_ingredients:[],featured_ingredients:[],excluded_ingredients:[],nutrition_focus:[]};
-  const turns=new Map();let sid,text='20분으로 해줘',lost=false;
+  const turns=new Map();let sid,sessionNonce,text='20분으로 해줘',lost=false;
   const {api,calls}=client((path,options)=>{
     const body=typeof options.body==='string' ? JSON.parse(options.body):{};
     if(path==='/api/auth/login')return response({access_token:'synthetic-token',household_id:household,role:'owner',expires_at:Date.now()/1000+3600});
@@ -1049,10 +1049,13 @@ async function storedDialogueClient({lose=false,turnResponse,historyResponse}={}
     if(path.startsWith('/api/recommendations/transcribe'))return response({source_request_id:first,transcript:text});
     if(path==='/api/recommendations/speech')return response({source_request_id:first,audio_base64:'UklGRg==',mime_type:'audio/wav'});
     if(path==='/api/recommendation-conversations' && options.method==='POST') {
-      sid=body.session_id;return response({session_id:sid,source_request_id:first,revision:0,status:'active'});
+      sessionNonce=body.session_id;sid=shortIds ? 'CV000001':sessionNonce;
+      const value={session_id:sid,source_request_id:first,revision:0,status:'active',...(shortIds ? {session_request_key:sessionNonce}: {})};
+      return startResponse?.(body,value) || response(value);
     }
     if(path.endsWith('/turns') && options.method==='POST') {
-      const value={session_id:sid,turn_id:body.turn_id,revision:body.base_revision+1,action:body.action,
+      const value={session_id:sid,turn_id:shortIds ? turns.get(body.turn_id)?.turn_id || 'CT'+String(turns.size+1).padStart(6,'0'):body.turn_id,
+        ...(shortIds ? {session_request_key:sessionNonce,turn_request_key:body.turn_id}: {}),revision:body.base_revision+1,action:body.action,
         status:'conditions_proposed',conditions,answer:'20분으로 이해했어요.',execution_status:body.action==='confirm' ? 'succeeded':'not_requested',
         ...(body.action==='confirm' ? {result_request_id:second}:{})};
       const custom=turnResponse?.(body,value);
@@ -1066,19 +1069,20 @@ async function storedDialogueClient({lose=false,turnResponse,historyResponse}={}
     if(options.method==='GET' && path.startsWith('/api/recommendation-conversations') && historyResponse)
       return historyResponse(path);
     if(path==='/api/recommendation-conversations')return response({sessions:[{id:sid}]});
-    if(path===`/api/recommendation-conversations/${sid}`)return response({session_id:sid,turns:[...turns.values()],messages:[]});
+    if(path===`/api/recommendation-conversations/${sid}` || path===`/api/recommendation-conversations/${sessionNonce}`)return response({session_id:sid,...(shortIds ? {session_request_key:sessionNonce}: {}),turns:[...turns.values()],messages:[]});
     throw Error(path);
-  },{KINI_DB_CONTRACT:'lg_kini_v2',KINI_VOICE_TEXT_STORAGE:true});
+  },{KINI_DB_CONTRACT:'lg_kini_v2',KINI_VOICE_TEXT_STORAGE:true,KINI_EXTERNAL_DIALOGUE:externalDialogue});
   await api.login('synthetic','synthetic-password');api.selectMembers([member]);await api.recommend(conditions);
   return {api,calls,conditions,turns,setText:value=>text=value,second};
 }
 
-test('stored text and voice share a server revision only after explicit notice start',async()=>{
+test('first text automatically starts storage and voice shares the server revision',async()=>{
   const {api,calls,conditions}=await storedDialogueClient();
   assert.equal(calls.some(call=>call.path.startsWith('/api/recommendation-conversations')),false);
-  await api.startRecommendationConversation();
-  assert.equal(calls.at(-1).body.storage_notice_version,'voice-text-30d-v1');
   await api.refineRecommendation('20분으로 해줘');
+  const started=calls.find(call=>call.path==='/api/recommendation-conversations' && call.method==='POST');
+  assert.equal(started.body.storage_notice_version,'voice-text-30d-v1');
+  assert.equal(calls.filter(call=>call.path==='/api/recommendation-conversations' && call.method==='POST').length,1);
   assert.equal(calls.at(-1).body.base_revision,0);
   const previous=api.state.result;
   const stages=[];
@@ -1681,4 +1685,143 @@ test('compact RC identities can enter the voice flow without widening session id
   assert.equal(received,'RC000001');
   assert.equal(result.audio.listen,true);
   assert.equal(api.state.result.request_id,'RC000001');
+});
+
+
+test('first recognized voice starts storage after STT and never uses unsaved refinement',async()=>{
+ const {api,calls,conditions}=await storedDialogueClient();
+ await api.recommendByVoice(undefined,conditions,{recording:new Blob(['synthetic']),signal:new AbortController().signal});
+ const stt=calls.findIndex(c=>c.path.startsWith('/api/recommendations/transcribe'));
+ const start=calls.findIndex(c=>c.path==='/api/recommendation-conversations' && c.method==='POST');
+ const turn=calls.findIndex(c=>c.path.endsWith('/turns'));
+ assert(stt>=0 && start>stt && turn>start);
+ assert.equal(calls[turn].body.input_mode,'voice');
+ assert.equal(calls.some(c=>c.path==='/api/recommendations/refine'),false);
+});
+
+test('blank text and invalid STT create no empty stored session',async()=>{
+ const {api,calls,conditions,setText}=await storedDialogueClient();
+ await assert.rejects(api.refineRecommendation('   '));
+ setText('');
+ await assert.rejects(api.recommendByVoice(undefined,conditions,{recording:new Blob(['synthetic']),signal:new AbortController().signal}));
+ assert.equal(calls.some(c=>c.path==='/api/recommendation-conversations'),false);
+});
+
+test('uncertain auto start blocks unsaved fallback and explicit retry reuses the same session ID',async()=>{
+ let attempts=0;
+ const {api,calls}=await storedDialogueClient({startResponse:(body,value)=>++attempts===1 ? response({error:'unavailable'},503):response(value)});
+ await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+ assert.equal(api.state.recommendationConversation.status,'start_unknown');
+ await assert.rejects(api.refineRecommendation('15분으로 해줘'));
+ assert.equal(attempts,1);
+ assert.equal(calls.some(c=>c.path.endsWith('/turns') || c.path==='/api/recommendations/refine'),false);
+ await api.startRecommendationConversation();
+ const starts=calls.filter(c=>c.path==='/api/recommendation-conversations' && c.method==='POST');
+ assert.deepEqual(starts[0].body,starts[1].body);
+ await api.refineRecommendation('15분으로 해줘');
+ assert.equal(calls.filter(c=>c.path.endsWith('/turns')).length,1);
+});
+
+test('concurrent automatic and explicit start share one request and preserve single pending turn',async()=>{
+ let finish;
+ const {api,calls}=await storedDialogueClient({startResponse:(body,value)=>new Promise(resolve=>{finish=()=>resolve(response(value));})});
+ const first=api.refineRecommendation('20분으로 해줘');
+ const second=api.refineRecommendation('15분으로 해줘');
+ const explicit=api.startRecommendationConversation();
+ assert.equal(calls.filter(c=>c.path==='/api/recommendation-conversations' && c.method==='POST').length,1);
+ finish();
+ const results=await Promise.allSettled([first,second,explicit]);
+ assert.equal(results.filter(r=>r.status==='rejected').length,1);
+ assert.equal(calls.filter(c=>c.path.endsWith('/turns')).length,1);
+ assert.equal(api.state.recommendationConversation.revision,1);
+});
+
+test('late automatic starts cannot save an utterance after logout or changed recommendations',async()=>{
+ for(const changed of ['logout','recommendation']) {
+  let finish;
+  const {api,calls,second}=await storedDialogueClient({startResponse:(body,value)=>new Promise(resolve=>{finish=()=>resolve(response(value));})});
+  const pending=api.refineRecommendation('20분으로 해줘');
+  if(changed==='logout')api.clearSession();
+  else api.state.result={...api.state.result,request_id:second};
+  finish();await assert.rejects(pending);
+  assert.equal(calls.some(c=>c.path.endsWith('/turns') || c.path==='/api/recommendations/refine'),false);
+  if(changed==='logout')assert.equal(api.state.recommendationConversation,null);
+ }
+});
+
+test('external model consent remains required before any automatic text or voice session',async()=>{
+ const {api,calls,conditions}=await storedDialogueClient({externalDialogue:true});
+ await assert.rejects(api.refineRecommendation('중식으로 바꿔줘'),e=>e.status===403);
+ await assert.rejects(api.recommendByVoice(undefined,conditions,{recording:new Blob(['synthetic']),signal:new AbortController().signal}),e=>e.status===403);
+ assert.equal(calls.some(c=>c.path==='/api/recommendation-conversations' || c.path.endsWith('/turns') || c.path==='/api/recommendations/refine'),false);
+});
+
+
+test('CV and CT responses adopt canonical IDs while pending requests retain UUID nonces',async()=>{
+ const {api,calls,second}=await storedDialogueClient({shortIds:true});
+ await api.refineRecommendation('중식으로 바꿔줘');
+ const context=api.state.recommendationConversation;
+ assert.equal(context.session_id,'CV000001');assert.match(context.session_request_key,/^[a-f0-9-]{36}$/);
+ assert.equal(context.proposal,'CT000001');
+ const first=calls.find(c=>c.path.endsWith('/turns'));
+ assert.equal(first.path,'/api/recommendation-conversations/CV000001/turns');
+ assert.match(first.body.turn_id,/^[a-f0-9-]{36}$/);
+ await api.confirmRecommendationConversation();
+ const writes=calls.filter(c=>c.path.endsWith('/turns'));
+ assert.equal(writes[1].body.confirmed_turn_id,'CT000001');
+ assert.match(writes[1].body.turn_id,/^[a-f0-9-]{36}$/);
+ assert.equal(api.state.result.request_id,second);
+ await api.conversationHistory(context.session_request_key);
+ assert.equal(api.state.conversationHistory.session_id,'CV000001');
+ await api.conversationHistory('CV000001');
+ await api.deleteRecommendationConversation('CV000001');
+ assert.equal(api.state.recommendationConversation,null);
+});
+
+test('lost CT response recovers by immutable UUID nonce without another turn POST',async()=>{
+ const {api,calls}=await storedDialogueClient({shortIds:true,lose:true});
+ await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+ const context=api.state.recommendationConversation;const original=context.pending;
+ assert.equal(context.session_id,'CV000001');
+ const recovered=await api.recoverRecommendationConversation();
+ assert.equal(recovered.turn_id,'CT000001');
+ assert.equal(recovered.turn_request_key,original.turn_id);
+ assert.equal(calls.at(-1).path,'/api/recommendation-conversations/CV000001/turns/'+original.turn_id);
+ assert.equal(calls.filter(c=>c.path.endsWith('/turns')).length,1);
+ assert.equal(context.proposal,'CT000001');assert.equal(context.pending,null);
+});
+
+test('uncertain CV creation repeats the client session nonce and validates canonical response echo',async()=>{
+ let attempts=0;
+ const {api,calls}=await storedDialogueClient({shortIds:true,startResponse:(body,value)=>++attempts===1 ? response({error:'lost'},503):response(value)});
+ await assert.rejects(api.refineRecommendation('20分으로 해줘'));
+ const nonce=api.state.recommendationConversation.session_request_key;
+ await api.startRecommendationConversation();
+ const starts=calls.filter(c=>c.path==='/api/recommendation-conversations' && c.method==='POST');
+ assert.equal(starts.length,2);assert.equal(starts[0].body.session_id,nonce);assert.deepEqual(starts[0].body,starts[1].body);
+ assert.equal(api.state.recommendationConversation.session_id,'CV000001');
+});
+
+for(const bad of ['missing_nonce','wrong_nonce','wrong_session','wrong_session_nonce']) {
+ test(`short turn response ${bad} fails closed and keeps pending for recovery`,async()=>{
+  const {api,calls}=await storedDialogueClient({shortIds:true,turnResponse:(body,value)=>{
+   if(bad==='missing_nonce')delete value.turn_request_key;
+   if(bad==='wrong_nonce')value.turn_request_key='10000000-0000-4000-8000-000000000088';
+   if(bad==='wrong_session')value.session_id='CV000099';
+   if(bad==='wrong_session_nonce')value.session_request_key='10000000-0000-4000-8000-000000000088';
+   return response(value);
+  }});
+  await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+  assert.equal(api.state.recommendationConversation.revision,0);
+  assert.equal(api.state.recommendationConversation.proposal,null);
+  assert.ok(api.state.recommendationConversation.pending);
+  assert.equal(calls.some(c=>c.path==='/api/recommendations/refine'),false);
+ });
+}
+
+test('CV start response without matching UUID echo cannot send the first utterance',async()=>{
+ const {api,calls}=await storedDialogueClient({shortIds:true,startResponse:(body,value)=>response({...value,session_request_key:undefined})});
+ await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+ assert.equal(api.state.recommendationConversation.status,'start_unknown');
+ assert.equal(calls.some(c=>c.path.endsWith('/turns')),false);
 });
