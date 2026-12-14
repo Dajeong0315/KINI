@@ -92,7 +92,7 @@ def inspect(db, *, mode='retention'):
             memberships = db.execute(
                 "SELECT member,set_option,inherit_option,admin_option FROM pg_auth_members "
                 "WHERE roleid=(SELECT oid FROM pg_roles WHERE rolname=%s)", (ROLE,)).fetchall()
-            executors = [tuple(m) for m in memberships if m[0] != manager_oid]
+            executors = [tuple(m[i] for i in range(4)) for m in memberships if m[0] != manager_oid]
             checks['exclusive_retention_membership'] = executors == [(principal_oid, True, False, False)]
             parents = db.execute(
                 "SELECT member FROM pg_auth_members WHERE roleid=%s", (principal_oid,)).fetchall()

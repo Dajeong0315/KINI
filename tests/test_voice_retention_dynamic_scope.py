@@ -113,10 +113,20 @@ def worker17(pg17):
     return connect
 
 
+@pytest.fixture(params=['tuple', 'hybrid'])
+def checked_row_factory(request):
+    # Use the real factories: CLI purge passes PostgresConnection._connection,
+    # whose HybridRow iterates mapping keys but supports positional indexing.
+    from psycopg.rows import tuple_row
+    from app.services.postgres_repository import hybrid_row
+    return hybrid_row if request.param == 'hybrid' else tuple_row
+
+
 @db_test
-def test_exact_definition_and_worker_access_boundary(worker17, pg17):
+def test_exact_definition_and_worker_access_boundary(worker17, pg17, checked_row_factory):
     import psycopg
     with worker17() as db:
+        db.row_factory = checked_row_factory
         assert inspect(db)['status'] == 'ready'
         for query in ('SELECT * FROM kini_private.voice_retention_accounts()',
                       'SELECT * FROM kini_private.accounts'):
@@ -144,7 +154,7 @@ def test_exact_definition_and_worker_access_boundary(worker17, pg17):
     ("CREATE ROLE worker_parent NOLOGIN; GRANT kini_voice_retention_worker TO worker_parent", 'worker_not_granted_to_other_roles'),
     ("GRANT SELECT(id) ON kini_private.accounts TO kini_voice_retention", 'no_business_access'),
 ])
-def test_definition_acl_overload_membership_or_business_drift_blocks(worker17, pg17, change, expected):
+def test_definition_acl_overload_membership_or_business_drift_blocks(worker17, pg17, change, expected, checked_row_factory):
     import psycopg
     # All drift is rolled back by the admin after probes; no fixture state persists.
     with psycopg.connect(pg17[0], autocommit=True) as admin:
@@ -152,6 +162,7 @@ def test_definition_acl_overload_membership_or_business_drift_blocks(worker17, p
             admin.execute(change, prepare=False)
             # Probe same transaction as worker so uncommitted DDL is visible.
             admin.execute('SET LOCAL SESSION AUTHORIZATION kini_voice_retention_worker')
+            admin.row_factory = checked_row_factory
             result = inspect(admin)
             assert result['status'] == 'blocked' and result['checks'][expected] is False, result
 
@@ -220,7 +231,7 @@ def test_discovered_household_expired_turn_message_cascade_and_live_preservation
 
 @db_test
 @pytest.mark.parametrize('historical_duplicate', [False, True], ids=['native-createrole-admin', 'historical-duplicate-fixture'])
-def test_managed_nonsuper_dba_createrole_worker_admin_is_management_only(worker17, pg17, historical_duplicate):
+def test_managed_nonsuper_dba_createrole_worker_admin_is_management_only(worker17, pg17, historical_duplicate, checked_row_factory):
     """Native creator grant; optional historical duplicate is explicitly seeded."""
     import psycopg
     with psycopg.connect(pg17[0], autocommit=True) as admin:
@@ -255,6 +266,7 @@ def test_managed_nonsuper_dba_createrole_worker_admin_is_management_only(worker1
             # The connection was authenticated as the original DBA before the
             # rollback-only NOSUPER simulation; no real login/role is modified.
             admin.execute('SET LOCAL SESSION AUTHORIZATION kini_voice_retention_worker')
+            admin.row_factory = checked_row_factory
             result = inspect(admin)
             assert result['status'] == 'ready', result
 
@@ -268,11 +280,28 @@ def test_managed_nonsuper_dba_createrole_worker_admin_is_management_only(worker1
     ("ALTER ROLE postgres NOBYPASSRLS; GRANT kini_voice_retention TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET FALSE", 'dynamic_discovery_contract'),
     ("CREATE ROLE fake_scope_owner BYPASSRLS NOLOGIN; ALTER FUNCTION kini_private.voice_retention_accounts() OWNER TO fake_scope_owner; GRANT kini_voice_retention TO fake_scope_owner WITH ADMIN TRUE, INHERIT FALSE, SET FALSE", 'dynamic_discovery_contract'),
 ])
-def test_management_exception_never_accepts_restricted_members_or_unverified_owner(worker17, pg17, change, expected):
+def test_management_exception_never_accepts_restricted_members_or_unverified_owner(worker17, pg17, change, expected, checked_row_factory):
     import psycopg
     with psycopg.connect(pg17[0], autocommit=True) as admin:
         with admin.transaction(force_rollback=True):
             admin.execute(change, prepare=False)
             admin.execute('SET LOCAL SESSION AUTHORIZATION kini_voice_retention_worker')
+            admin.row_factory = checked_row_factory
             result = inspect(admin)
             assert result['status'] == 'blocked' and result['checks'][expected] is False, result
+
+@db_test
+def test_purge_adapter_underlying_hybrid_connection_checks_values_not_mapping_keys(worker17, pg17):
+    """Exercise the same raw connection handed to CLI preflight, without fake TLS."""
+    from app.services.postgres_repository import PostgresConnection, HybridRow, hybrid_row
+    with worker17() as raw:
+        raw.row_factory = hybrid_row
+        adapter = PostgresConnection(raw)
+        row = adapter._connection.execute('SELECT member,set_option,inherit_option,admin_option FROM pg_auth_members WHERE roleid=\'kini_voice_retention\'::regrole AND member=current_user::regrole').fetchone()
+        assert isinstance(row, HybridRow)
+        assert tuple(row) == ('member', 'set_option', 'inherit_option', 'admin_option')
+        assert tuple(row[i] for i in range(1, 4)) == (True, False, False)
+        # End the row-shape probe before inspect() starts its read-only transaction.
+        raw.rollback()
+        result = inspect(adapter._connection)
+        assert result['status'] == 'ready' and result['checks']['exclusive_retention_membership'] is True
