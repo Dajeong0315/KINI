@@ -694,3 +694,6 @@ FR canonical 값과 기존 wire UUID는 함께 검증한다. 사진 Storage의 �
 
 
 **KPI-VISION-CAPTURE-COMPAT-1214 · 후속 실제 PG 검사:** 상위 API-VISION-CAPTURE-COMPAT-1214. 사용자 승인 Docker 복구 후 소유 label·메모리512MiB/CPU0.5·tmpfs256MiB·loopback 전용 PostgreSQL17에서 확장3개 검사가 6.01초에 통과했고 해당 컨테이너는 fixture 종료 시 제거했다. 앞선 엔진 setup ERROR는 실행 이력으로 보존하며 운영 실패로 해석하지 않는다. UUID/text 양쪽의 실제 Repository 사진 쓰기·이전 값 복원·원장 조회·재전송·RPC UUID wire·자연키 보존과 잠금/index 계약을 검수했다. 실제 커서는 `_run`이 psycopg `dict_row`로 만들며, 사진 잠금 조회가 tuple fallback 없이 이 계약을 쓰는 별도 단위 검사도 통과했다. full 운영 RPC/CHECK와 물리 PC는 여전히 별도 확인 대상이다. 통합 담당의 2026-12-14 06:48:49Z 읽기 조사에서 현재 원장/사진의 UUID capture 값은0이므로 이번 capture 호환의 현재 데이터 변환은0이며 미래 typed UUID 입력을 위한 호환 준비다. 자연 capture 값과 사진 경로는 그대로 유지한다.
+
+
+**API-VISION-CAPTURE-STRICT-1214** — 상위 API-VISION-CAPTURE-COMPAT-1214. 촬영값의 typed UUID 판정은 서버와 같은 하이픈 포함36자리 정규식으로 한정한다. Python UUID 생성자가 받아들이는32hex·urn·중괄호 문자열은 자연키로 보존하며 capture_forms/stored_capture도 같은 판정을 쓴다. 정규 N23의 패딩/128비트 확인과 UUID 객체 지원은 유지한다.

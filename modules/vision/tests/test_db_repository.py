@@ -668,3 +668,29 @@ def test_photo_lock_cursor_uses_psycopg_dict_row_contract(monkeypatch):
     photo={'bucket':'fridge-photos','path':FRIDGE+'/capture.jpg','capture_id':'capture-natural','captured_at':'2026-12-14T00:00:00+00:00'}
     assert repo.set_latest_photo(photo)==(True,None)
     assert observed==[dict_row]
+
+
+@pytest.mark.parametrize('value', [
+    '0123456789abcdef0123456789abcdef',
+    'urn:uuid:01234567-89ab-cdef-0123-456789abcdef',
+    '{01234567-89ab-cdef-0123-456789abcdef}',
+    '20261214-120000-123', 'capture-20261214-120000-123',
+    'capture-20261214-120000-123:baseline',
+])
+def test_capture_natural_shapes_never_follow_uuid_constructor_coercion(value):
+    from db.request_nonce import capture_wire,capture_forms,stored_capture
+    assert capture_wire(value)==value and capture_forms(value)==(value,value)
+    assert stored_capture(value,'uuid')==stored_capture(value,'text')==value
+    repo,db,_=make_repo();saved=repo.apply_change(change(cid=value))
+    assert len(repo.get_events(value))==1 and repo.get_events(value)[0]['event_id']==saved['event_id']
+
+
+@pytest.mark.parametrize('as_object', [False,True])
+def test_capture_explicit_uuid36_and_n23_share_exact_128bit_identity(as_object):
+    from db.request_nonce import capture_wire,capture_forms,stored_capture,prior_event_key
+    identifier=uuid.UUID('01234567-89ab-cdef-0123-456789abcdef')
+    value=identifier if as_object else str(identifier).upper()
+    compact=prior_event_key(identifier,'text')
+    assert capture_wire(value)==capture_wire(compact)==str(identifier)
+    assert capture_forms(value)==capture_forms(compact)==(str(identifier),compact)
+    assert stored_capture(value,'uuid')==str(identifier) and stored_capture(value,'text')==compact

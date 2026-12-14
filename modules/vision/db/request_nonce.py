@@ -3,6 +3,8 @@ import base64
 import re
 from uuid import UUID
 
+_UUID_TEXT = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+
 
 def prior_event_key(value, column_type):
     """Bind the observed UUID/text column without casting its indexed key."""
@@ -22,18 +24,12 @@ def capture_wire(value):
         if prior_event_key(identifier, 'text') == text:
             return str(identifier)
         return text
-    try:
-        return str(UUID(text))
-    except ValueError:
-        return text
+    return str(UUID(text)) if _UUID_TEXT.fullmatch(text) else text
 
 
 def capture_forms(value):
     wire = capture_wire(value)
-    try:
-        return wire, prior_event_key(wire, 'text')
-    except ValueError:
-        return wire, wire
+    return (wire, prior_event_key(wire, 'text')) if _UUID_TEXT.fullmatch(wire) else (wire, wire)
 
 
 def stored_capture(value, column_type):

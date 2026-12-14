@@ -122,6 +122,11 @@ else:
  natural={**photo,'capture_id':'capture-20261214-120000-123:baseline','captured_at':'2026-12-14T00:01:00+00:00'}
  changed,previous=repo.set_latest_photo(natural);assert changed and previous==photo
  with psycopg.connect(dsn) as db:assert db.execute("SELECT latest_photo->>'capture_id' FROM kini_private.fridges WHERE id='F000001'").fetchone()[0]==natural['capture_id']
+ for literal in ('0123456789abcdef0123456789abcdef','urn:uuid:01234567-89ab-cdef-0123-456789abcdef','20261214-120000-123','capture-20261214-120000-123:baseline'):
+  natural_change={**change,'capture_id':literal};result=repo.apply_change(natural_change)
+  assert result['ok'] and repo.apply_change(natural_change)['already']
+  found=repo.get_events(literal);assert len(found)==1 and found[0]['event_id']==result['event_id']
+  with psycopg.connect(dsn) as db:assert db.execute("SELECT items->0->>'capture_id' FROM kini_private.inventory_events WHERE id=%s",(result['event_id'],)).fetchone()[0]==literal
  foreign=Repository(clients,log=lambda _:None,account_id='H000001',fridge_id='F000002')
  try:foreign.apply_change(change)
  except DbError as e:assert e.kind=='config'
