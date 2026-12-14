@@ -132,10 +132,13 @@ ALTER TABLE kini_private.conversation_turns ALTER COLUMN request_key TYPE text C
 ALTER TABLE kini_private.operation_logs ALTER COLUMN correlation_id TYPE text COLLATE "C" USING kini_private.server_nonce_key(correlation_id::text);
 ALTER TABLE kini_private.recommendations ALTER COLUMN request_key SET DEFAULT kini_private.private_nonce_storage(gen_random_uuid());
 ALTER TABLE kini_private.operation_logs ALTER COLUMN correlation_id SET DEFAULT kini_private.private_nonce_storage(gen_random_uuid());
-ALTER TABLE kini_private.recommendations ADD CONSTRAINT recommendations_nonce_format CHECK(kini_private.private_nonce_storage(kini_private.private_nonce_uuid(request_key))=request_key);
-ALTER TABLE kini_private.conversation_sessions ADD CONSTRAINT conversation_sessions_nonce_format CHECK(kini_private.private_nonce_storage(kini_private.private_nonce_uuid(request_key))=request_key);
-ALTER TABLE kini_private.conversation_turns ADD CONSTRAINT conversation_turns_nonce_format CHECK(kini_private.private_nonce_storage(kini_private.private_nonce_uuid(request_key))=request_key);
-ALTER TABLE kini_private.operation_logs ADD CONSTRAINT operation_logs_nonce_format CHECK(correlation_id IS NULL OR kini_private.private_nonce_storage(kini_private.private_nonce_uuid(correlation_id))=correlation_id);
+-- The 16-byte base64url encoding has four zero padding bits in its final char.
+-- Inline canonical checks avoid granting codec EXECUTE to the retention worker
+-- when a proposal DELETE performs confirmed_turn_id ON DELETE SET NULL.
+ALTER TABLE kini_private.recommendations ADD CONSTRAINT recommendations_nonce_format CHECK(request_key ~ '^N[A-Za-z0-9_-]{21}[AQgw]$');
+ALTER TABLE kini_private.conversation_sessions ADD CONSTRAINT conversation_sessions_nonce_format CHECK(request_key ~ '^N[A-Za-z0-9_-]{21}[AQgw]$');
+ALTER TABLE kini_private.conversation_turns ADD CONSTRAINT conversation_turns_nonce_format CHECK(request_key ~ '^N[A-Za-z0-9_-]{21}[AQgw]$');
+ALTER TABLE kini_private.operation_logs ADD CONSTRAINT operation_logs_nonce_format CHECK(correlation_id IS NULL OR correlation_id ~ '^N[A-Za-z0-9_-]{21}[AQgw]$');
 
 UPDATE kini_private.meals n SET save_request_key=x.v->>'save_request_key'
  FROM (SELECT row_data b,pg_temp.server_nonce_expected(table_name,row_data) v FROM server_nonce_business_before WHERE table_name='meals') x

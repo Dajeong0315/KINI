@@ -2,11 +2,26 @@
 from copy import deepcopy
 from datetime import datetime, timedelta
 import json
+import re
 from uuid import UUID, uuid4, uuid5
 
 import pytest
 
 from app.services.private_nonces import nonce_storage, nonce_uuid, runtime_key, server_key, server_nonce
+
+
+def test_inline_database_nonce_check_has_exact_128_bit_padding_without_worker_helpers():
+    # Enumerate all possible final base64url chars: only zero padding bits pass.
+    alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+    for suffix in alphabet:
+        value = 'N' + 'A' * 21 + suffix
+        accepted = bool(re.fullmatch(r'N[A-Za-z0-9_-]{21}[AQgw]', value))
+        try:
+            decoded = nonce_uuid(value)
+        except ValueError:
+            assert not accepted
+        else:
+            assert accepted and nonce_storage(decoded) == value
 
 
 def test_default_predeploy_and_lossless_server_storage(monkeypatch):
