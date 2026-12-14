@@ -717,3 +717,30 @@ DB의 짧은 저장 계약과 세 코드 플래그 KINI_CONVERSATION_IDS/KINI_CO
 기존 결손6942600의 정확한 원본은 보호 snapshot의 MFDS 식혜 팥빙수(external1001)로 확인했다. recipe13필드·재료6행·published release/approved registry/source record를 독립 대조했다. 원 external6942600을 부활시키거나 active pointer를 바꾸지 않는다. 복원은 원 release에 신규 R 한 객체와6links만 추가하고, H1 복사본의 명시적인 잘못된 참조 역할만 교정한다. 원 H2·기존 H1 수치와 UNKNOWN은 유지한다. 설치/검수는 [API-OWNED-RECIPE-1214](../docs/02_기술문서/08_음성조리_대화_API_및_팀연결.md#api-owned-recipe-1214--기존-조리의-보존-mfds-참조)를 따른다.
 
 nonce builder는 RC/동일pathUTC와 잠금 후 함수 pin 검사, 알려진7역할의 실효 schema/table/column 거부를 사용하며 ciphertext grant도 하지 않는다. 새 소유 조리 함수는 nonce의 기존33함수 pin 적용 이후 설치한다. 함수 설치 성공을 먼저 확인하고 이를 호출하는 runtime을 배포한다. canonical private/cooking은 short_v1, server/inventory nonce는 n23_v1, inventory IDs는 기존 legacy_uuid 호환 flag를 유지한다. 과거 UUID-only 코드나 snapshot으로 되돌리지 않는다. 사람이 결정해야 할 것: 추가 제품 정책 결정 없음. 운영 적용과 후검수는 완료 후 별도 기록한다.
+
+
+## OPS-CATALOG-SPACE-1214 · 전환 공간 부족 대응과 호환 서비스 재개
+
+상위 OPS-SERVICE-IDENTITY-LIVE-1214·NFR-007·NFR-032. 2026-12-14 실제 운영 로그에서 catalog 실행의 실패를 확인했다. 19:30~31 KST rollback 시도는 statement timeout, 19:42:14 KST 실제 적용 시도는 SQLSTATE53100/No space left on device였다. 후자의 정확한 단계는 `ALTER TABLE sources.evidence ALTER COLUMN release_id TYPE text USING release_id::text`다. UI 연결 오류를 DDL 성공으로 해석하지 않는다. catalog backup schema/allocator 부재·기존UUID physical type·25표count/schema/ACL/sequence 보존을 확인했고 catalog/nonce/H1은 미적용이다. 원본/보호 backup을 삭제하거나 유료 용량을 변경하지 않았다.
+
+장기 정지를 끝내기 위해 이미 커밋된 private/cooking 계약의 두 flag만 short_v1로 설정해 기존 main2592 서비스를 PID422267로 재개했다. server/inventory nonce는 기존 unset, inventory IDs는 legacy_uuid를 유지했다. 다른 환경 값·SQLite3개·양가구 행수 보존과 원래 timer 재활성화를 확인했다. 실제 로그인·대표16GET200, CS/원UUIDalias 동일 조리200, 기존 자동저장 대화200, 타가구HTTP403/양가구RLS와 조회 전후hash동일을 확인했다. 자동 저장 신규 mutation·재고 차감은 이 검수에서 수행하지 않았다.
+
+공간 개선: catalog fragment는 raw 전체행 TEMP와 expected 전체행 TEMP를 중복 보관하지 않고 locked9표 UNION에서 expected를 직접 만든다. evidence의 id/release_id는 한 ALTER에서 변환해 같은 표를 두 번 다시 쓰지 않는다. 원본 영양/재료/시간/권한/원문 보존의9표 EXCEPT ALL, registry/private hash, 암호화10표 backup·CAS·기본 차단 gate는 유지한다. 실제 재시도는 새 source hash와 fresh full-admin metadata, 단일 writer 및 보호 checkpoint로 준비한다. 기존 실패 packet/hash는 보존하고 새 산출물로 구분한다. 공간 최적화가 운영에서 성공했다는 기록은 아직 아니다.
+
+PR256은 main4b92745로 병합했으며 source2,925개를 별도 release로 검증·준비했다. 현재 활성 서비스는 호환 확인한2592이고 새 release는 아직 전환하지 않았다. 추가 설치 함수와 DB 계약 확인을 마친 뒤 운영 배포한다. 사람이 결정해야 할 것: 현재 추가 정책 결정 없음. 공간 최적화로도 필요한 여유 공간을 확보하지 못하면 실제 측정 근거와 대안을 정리하고 범위를 확인한다.
+
+
+## OPS-NONCE-LIVE-1214 · 서버·재고 요청 키 실제 적용
+
+상위 OPS-SERVICE-IDENTITY-LIVE-1214·OPS-CATALOG-SPACE-1214·NFR-007. 카탈로그와 nonce SQL/codec의 의존성이 분리됨을 독립 검토한 뒤, 공간 검증 중인 catalog보다 nonce를 먼저 적용했다. 따라서 기존 catalog metadata packet을 재사용하지 않고 nonce 이후 상태로 full-admin 지문·행수를 다시 캡처해야 한다.
+
+실제 결과: private 함수33개 pin 일치·단일 writer 정지→server/inventory nonce 운영 rollback 리허설 통과→양가구15표 hash/schema 동일·백업 schema rollback 확인→실제 COMMIT→admin-only12표 백업 export/root GPG 복호화·원문 SHA 검증을 완료했다. conversation3표 원문은 백업에서 제외했다. 앱은 PID424367, private/cooking short_v1·server/inventory nonce n23_v1·inventory IDs legacy_uuid로 재개했다. 다른 환경·SQLite3개·scope 행수는 보존했고 runtime의 백업 접근 거부도 확인했다. catalog는 기존 UUID 계약을 유지한다.
+
+실제 후검수: 기존 로그인·CS/원UUID alias 동일 조리200·기존 자동저장 대화200·타가구HTTP403·양가구RLS·조회 전후15표hash동일. 신규 대화/식사/재고 mutation은0이다. nonce 전환 전·후 보호 상태는 `/var/backups/kini-b/identity-live-20261214-v1/`의 별도 receipt와 암호화 백업으로 보존한다.
+
+알림 worker는 같은 project/기존kini_app/TLS·정책·계정·스케줄을 유지하고 앱과 같은 identity flag 파일을 마지막 EnvironmentFile로 추가했다. 기존 compact_v1 분기는 당분간 유지해 가족 설정 시각·끄기 설정을 보존했다. 원 unit 바이트는 보호 백업했다. dry-run은 applied=false/changed=0·scope hash 보존, 다음 실제 timer 실행도 success를 확인했다. 최초 transient dry-run은 EnvironmentFile 목록을 단일 경로로 전달한 실행 설정 오류로 코드 실행 전에 실패했고, 경로별 반복 property로 바로잡은 두 번째 실행을 성공으로 기록한다. 19:00 UUID cast 로그의 현재 worker 귀속은 확인하지 못했으므로 원인으로 단정하지 않는다.
+
+최신 코드의 compact_v2 알림은 일반 조회/평가 두 경로 모두 household_meals를 사용하도록 고친다. 이를 배포한 다음 worker storage flag도 v2로 맞추고 같은 dry-run/설정 보존을 확인한다. API나 사용자 알림 정책 변경은 없다. catalog/H1/최신 main 운영 전환과 최종 Chrome 검수는 아직 남아 있다. 사람이 결정해야 할 것: 추가 정책 결정 없음.
+
+
+**OPS-CATALOG-SPACE-1214-V2** — 상위 OPS-CATALOG-SPACE-1214. 한 표의 expected 전체행만 단일 TEMP heap에 넣고 해당 표 변환·양방향 EXCEPT ALL·작은 count/hash 증빙 기록 뒤 TRUNCATE로 재사용한다. 현재 transaction에서 만든 heap/TOAST filenode가9회 재사용되고 staging heap이0으로 돌아가는지 native로 확인했다. 매 표 직전 초기 원본 digest를 다시 확인해 미래 표의 부작용을 차단하고, 마지막9표 digest로 이미 검증한 표의 후속 변형도 차단한다. 본문·영양·권한·원문 보존을 해시 검사만으로 대체하지 않는다. PG17 native21개와 builder20개 통과, 새 대형 clone의 실제 적용·공간 측정은 진행 중이다. 앞선 첫 최적화의 partial235,938행은 rollback/commit·backup1,850청크를 통과했지만 관측 DB파일 약1.11GB, 공유WAL 포함 약1.75GB였으므로 이를 운영2GB 적합성 보장으로 사용하지 않는다. 원 v1·v2 packet/fixture/측정은 별도로 보존한다.

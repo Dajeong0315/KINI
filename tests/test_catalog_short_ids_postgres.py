@@ -181,6 +181,61 @@ SELECT 'catalog_verified'; ROLLBACK;
     assert 'catalog_verified' in out
 
 
+def test_evidence_columns_rewrite_one_heap_without_second_full_json_temp(owned_pg17):
+    audit = """
+CREATE TEMP TABLE catalog_evidence_alters(id_type oid,release_type oid,heap oid);
+CREATE FUNCTION public.audit_catalog_evidence_alter() RETURNS event_trigger
+ LANGUAGE plpgsql SET search_path=pg_catalog AS $audit$
+BEGIN
+ INSERT INTO pg_temp.catalog_evidence_alters
+ SELECT a.atttypid,b.atttypid,c.relfilenode FROM pg_class c
+ JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='id'
+ JOIN pg_attribute b ON b.attrelid=c.oid AND b.attname='release_id'
+ WHERE c.oid='sources.evidence'::regclass;
+END $audit$;
+CREATE EVENT TRIGGER audit_catalog_evidence_alter ON ddl_command_end
+ WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION public.audit_catalog_evidence_alter();
+INSERT INTO catalog_evidence_alters
+ SELECT 'uuid'::regtype,'uuid'::regtype,relfilenode FROM pg_class WHERE oid='sources.evidence'::regclass;
+"""
+    stage_audit = """
+CREATE TEMP TABLE catalog_stage_truncates(heap oid,heap_bytes bigint,toast_heap oid);
+CREATE FUNCTION public.audit_catalog_stage_truncate() RETURNS trigger
+ LANGUAGE plpgsql SET search_path=pg_catalog AS $stage$
+BEGIN
+ INSERT INTO pg_temp.catalog_stage_truncates
+ SELECT pg_relation_filenode(c.oid),pg_relation_size(c.oid),pg_relation_filenode(c.reltoastrelid)
+ FROM pg_class c WHERE c.oid='pg_temp.catalog_short_ids_expected'::regclass;
+ RETURN NULL;
+END $stage$;
+CREATE TRIGGER audit_catalog_stage_truncate AFTER TRUNCATE ON pg_temp.catalog_short_ids_expected
+ FOR EACH STATEMENT EXECUTE FUNCTION public.audit_catalog_stage_truncate();
+"""
+    proof = """
+DO $proof$ BEGIN
+ IF EXISTS(SELECT 1 FROM catalog_evidence_alters WHERE id_type<>release_type)
+ OR (SELECT count(DISTINCT heap) FROM catalog_evidence_alters)<>2
+ THEN RAISE EXCEPTION 'evidence_requires_exactly_one_atomic_heap_rewrite'; END IF;
+ IF to_regclass('pg_temp.catalog_short_ids_preimage') IS NOT NULL
+ OR EXISTS(SELECT 1 FROM catalog_short_ids_expected)
+ OR (SELECT count(*) FROM catalog_short_ids_proofs)<>9
+ OR (SELECT sum(row_count) FROM catalog_short_ids_proofs)<>(
+  SELECT sum(row_count) FROM catalog_short_expected_tables WHERE (schema_name,table_name)<>('sources','registry'))
+ THEN RAISE EXCEPTION 'expected_full_proof_without_duplicate_raw_temp_required'; END IF;
+ IF (SELECT count(*) FROM catalog_stage_truncates)<>9
+ OR (SELECT count(DISTINCT heap) FROM catalog_stage_truncates)<>1
+ OR (SELECT count(DISTINCT toast_heap) FROM catalog_stage_truncates)<>1
+ OR EXISTS(SELECT 1 FROM catalog_stage_truncates WHERE heap_bytes<>0)
+ THEN RAISE EXCEPTION 'single_temp_heap_must_be_reclaimed_in_place_after_each_exact_proof'; END IF;
+END $proof$;
+DROP EVENT TRIGGER audit_catalog_evidence_alter;
+SELECT 'single_evidence_rewrite_and_full_expected_verified'; ROLLBACK;
+"""
+    split = DDL.index('CREATE TEMP TABLE catalog_short_ids_foreign_keys')
+    out, _ = owned_pg17('BEGIN;' + SCHEMA + seed() + audit + DDL[:split] + stage_audit + DDL[split:] + proof)
+    assert 'single_evidence_rewrite_and_full_expected_verified' in out
+
+
 def test_archived_recipe_donor_release_segment_is_exact_without_catalog_resurrection(owned_pg17):
     donor = f'recipe:{OLD_RELEASE}:retired-donor'
     missing = 'recipe:30000000-0000-4000-8000-000000000001:retired-donor'
@@ -251,15 +306,22 @@ def _materialized_json_matrix_sql():
     """Exercise real three-UPDATE and full-row proof fragments, including SQL NULL."""
     def fragment(start, end):
         return DDL[DDL.index(start):DDL.index(end, DDL.index(start))]
-    rewrite = fragment('CREATE FUNCTION pg_temp.catalog_rewrite_refs(', '-- Full row before/after proof')
+    rewrite = fragment('CREATE FUNCTION pg_temp.catalog_rewrite_refs(', '-- Full row proof')
     expected = fragment('CREATE TEMP TABLE catalog_short_ids_expected', 'CREATE TEMP TABLE catalog_short_ids_foreign_keys')
-    writes = fragment('UPDATE public.ingredients t SET details=', 'ALTER TABLE sources.releases ADD CONSTRAINT')
+    writes = fragment('DO $catalog_relations$', 'ALTER TABLE sources.releases ADD CONSTRAINT')
     proof = fragment('DO $catalog_facts_proof$', '-- Caller still must validate')
     return f"""BEGIN;
 CREATE SCHEMA sources;
 CREATE TABLE public.ingredients(id text PRIMARY KEY,details jsonb,untouched numeric);
 CREATE TABLE public.recipes(id text PRIMARY KEY,cooking jsonb,untouched numeric);
-CREATE TABLE sources.evidence(id text PRIMARY KEY,evidence jsonb,untouched numeric);
+CREATE TABLE sources.evidence(id uuid PRIMARY KEY,release_id uuid,evidence jsonb,untouched numeric);
+-- Empty remaining members of the actual nine-relation expected projection.
+CREATE TABLE sources.releases(id uuid);
+CREATE TABLE sources.active_data_releases(id text);
+CREATE TABLE sources.source_records(id text);
+CREATE TABLE public.foods(id text);
+CREATE TABLE public.recipe_ingredients(recipe_id text);
+CREATE TABLE public.ingredient_conversions(id text);
 CREATE TEMP TABLE catalog_short_id_map(kind text,old_id text,new_id text);
 INSERT INTO catalog_short_id_map VALUES('release','{OLD_RELEASE}','RL000001'),('recipe','{OLD_RECIPE}','R000001'),('evidence','{OLD_EVIDENCE}','EV000001');
 {rewrite}
@@ -267,23 +329,35 @@ INSERT INTO public.ingredients VALUES
  ('ingredient:bean','{{"release_id":"{OLD_RELEASE}","fiber_g":null,"raw":{{"release_id":"{OLD_RELEASE}"}}}}',12.5),
  ('ingredient:sql-null',NULL,1),('ingredient:json-null','null',2);
 INSERT INTO public.recipes VALUES('{OLD_RECIPE}','{{"recipe_ref":{{"id":"{OLD_RECIPE}"}},"quantity_g":5,"plan":{{"release_id":"{OLD_RELEASE}"}}}}',20);
-INSERT INTO sources.evidence VALUES('{OLD_EVIDENCE}','{{"food":{{"release_id":"{OLD_RELEASE}"}},"fiber_g":0.5}}',30);
-CREATE TEMP TABLE catalog_short_ids_preimage AS
- SELECT 'public'::text schema_name,'ingredients'::text table_name,to_jsonb(t) body FROM public.ingredients t
- UNION ALL SELECT 'public','recipes',to_jsonb(t) FROM public.recipes t
- UNION ALL SELECT 'sources','evidence',to_jsonb(t) FROM sources.evidence t;
+INSERT INTO sources.evidence VALUES('{OLD_EVIDENCE}',NULL,'{{"food":{{"release_id":"{OLD_RELEASE}"}},"fiber_g":0.5}}',30);
 -- The former write expressions form the column oracle before PK conversion.
 CREATE TEMP TABLE json_column_oracle AS
  SELECT 'ingredients'::text t,id,pg_temp.catalog_rewrite_refs(details) v FROM public.ingredients
  UNION ALL SELECT 'recipes',id,pg_temp.catalog_rewrite_refs(cooking) FROM public.recipes
- UNION ALL SELECT 'evidence',id,pg_temp.catalog_rewrite_refs(evidence) FROM sources.evidence;
+ UNION ALL SELECT 'evidence',id::text,pg_temp.catalog_rewrite_refs(evidence) FROM sources.evidence;
 {expected}
-UPDATE public.recipes SET id='R000001' WHERE id='{OLD_RECIPE}';
-UPDATE sources.evidence SET id='EV000001' WHERE id='{OLD_EVIDENCE}';
+CREATE TEMP TABLE catalog_short_expected_tables(schema_name text,table_name text,row_count bigint,row_sha256 text);
+INSERT INTO catalog_short_expected_tables SELECT s,t,n FROM (VALUES
+ ('sources','registry',0),('sources','releases',0),('sources','active_data_releases',0),
+ ('sources','source_records',0),('sources','evidence',1),('public','foods',0),
+ ('public','recipes',1),('public','recipe_ingredients',0),('public','ingredients',3),
+ ('public','ingredient_conversions',0)) v(s,t,n);
+DO $initial_hashes$ DECLARE r record; h text; BEGIN
+ FOR r IN SELECT * FROM catalog_short_expected_tables WHERE (schema_name,table_name)<>('sources','registry') LOOP
+  EXECUTE format($raw$
+   SELECT encode(sha256(convert_to(coalesce(string_agg(
+    encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex'),'' ORDER BY
+    encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex')),''),'UTF8')),'hex') FROM %I.%I t
+  $raw$,r.schema_name,r.table_name) INTO h;
+  UPDATE catalog_short_expected_tables e SET row_sha256=h WHERE e.schema_name=r.schema_name AND e.table_name=r.table_name;
+ END LOOP;
+END $initial_hashes$;
 {writes}
 {proof}
 DO $$ BEGIN
- IF (SELECT count(*) FROM catalog_short_ids_expected)<>5
+ IF EXISTS(SELECT 1 FROM catalog_short_ids_expected)
+ OR (SELECT sum(row_count) FROM catalog_short_ids_proofs)<>5
+ OR (SELECT count(*) FROM catalog_short_ids_proofs WHERE full_row_proven)<>9
  OR NOT (SELECT details IS NULL FROM public.ingredients WHERE id='ingredient:sql-null')
  OR NOT (SELECT details IS NOT NULL AND details='null'::jsonb FROM public.ingredients WHERE id='ingredient:json-null')
  OR EXISTS(SELECT 1 FROM json_column_oracle o JOIN public.ingredients i ON o.t='ingredients' AND o.id=i.id WHERE o.v IS DISTINCT FROM i.details)
@@ -310,6 +384,8 @@ def test_materialized_expected_json_updates_match_original_and_preserve_null_sto
     ("CREATE TABLE public.unreviewed_release_child(release_id uuid);", 'catalog_short_ids_unreviewed_release_column'),
     ("ALTER TABLE kini_private.fridges ADD COLUMN catalog_release_id uuid REFERENCES sources.releases(id);", 'catalog_short_ids_unreviewed_external_foreign_key'),
     ("CREATE FUNCTION public.fixture_bad_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.nutrition='{}'; RETURN NEW; END $$; CREATE TRIGGER fixture_bad_update BEFORE UPDATE ON public.recipes FOR EACH ROW EXECUTE FUNCTION public.fixture_bad_update();", 'catalog_short_ids_non_identity_fact_changed'),
+    ("CREATE FUNCTION public.fixture_changes_future() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE public.ingredients SET name='unexpected'; RETURN NULL; END $$; CREATE TRIGGER fixture_changes_future AFTER UPDATE ON sources.releases FOR EACH STATEMENT EXECUTE FUNCTION public.fixture_changes_future();", 'catalog_short_ids_unprocessed_source_changed'),
+    ("CREATE FUNCTION public.fixture_changes_proven() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE public.recipes SET nutrition='{}'; RETURN NULL; END $$; CREATE TRIGGER fixture_changes_proven AFTER UPDATE ON public.ingredients FOR EACH STATEMENT EXECUTE FUNCTION public.fixture_changes_proven();", 'catalog_short_ids_post_proof_fact_changed'),
     ("CREATE POLICY fixture_uuid_cast ON sources.releases FOR SELECT TO kini_app USING(id::text::uuid IS NOT NULL);", 'catalog_short_ids_policy_uuid_cast_requires_review'),
 ])
 def test_unreviewed_or_incomplete_input_rolls_back_without_partial_schema(owned_pg17, change, error):
