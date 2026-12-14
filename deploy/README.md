@@ -619,3 +619,24 @@ systemd의 `EnvironmentFile` 값이 `Environment=`보다 우선하므로 단순 
 ### OPS-CUTOVER-FINAL-1214 · 호환 릴리스 재배포
 
 상위 OPS-CUTOVER-LIVE-1214. PR #237의 main `5cbac1f` 후속 코드를 compact_v2 상태에서 재배포했다. 새 배포 아카이브의 지문, 이전 current 커밋, 실제 MainPID의 릴리스 경로, 유효 모드, ready 응답과 보호 설정 지문을 검사했다. DB는 변경하지 않았다. 이후 기록 문서만 병합한 main도 같은 방식으로 배포한다. 기능 검증 범위와 장치 한계는 [109번](../docs/03_실행가이드/109_로컬_DB_운영전환.md)·[69번](../docs/03_실행가이드/69_시연_및_검수.md), 실제 성능은 [111번 최종 결과](../docs/04_작업기록/111_로컬DB전환_성능검증_2026-12-14.md#kpi-cutover-perf-final-1214--실제-운영-재배포-후-결과)를 따른다. 실패 시 DB를 과거 값으로 덮어쓰지 않고 호환되는 v2 코드로 되돌린다.
+
+
+### OPS-VOICE-AUTO-1214 · 첫 조건 입력부터 대화 자동 저장
+
+상위 API-VOICE-AUTO-1214·KPI-VOICE-RET-TEST-09. 사용자 승인 변경은 저장 gate가 켜진 화면에서 첫 텍스트 조건/성공한 음성 인식부터 기존 대화 API를 자동으로 시작하는 것이다. 화면 조회만으로 세션을 만들지 않고, 미확인 시작/발화는 동일 ID로 복구하며 무음 미저장 fallback을 사용하지 않는다. 외부 AI 전송 동의와 명시 확인 후 1회 재추천은 유지한다.
+
+운영 순서: 이전 main/설정 지문 및 보관 상태 고정 → 코드/API/격리 DB 검증 → 제한 앱 LOGIN과 전용 삭제 LOGIN의 실제 TLS·권한 gate 통과 → 전체 가구 목록·삭제/업무 보존·예약/실패 감시·30일 집계 로그·백업 기준 확인 → 최신 main 코드 배포 → 준비가 확인된 설정에서 두 저장 플래그 활성화 → 실제 버튼 없는 텍스트 조건/확인과 가능한 음성 경로 검수. 각 단계의 미완료를 코드 배포 성공으로 덮지 않는다. 설정은 systemd EnvironmentFile 우선순위를 포함해 실제 MainPID에서 검증한다.
+
+실패 시 새 대화 저장은 두 플래그로 중지할 수 있지만 기존 대화 삭제 작업은 유지한다. 신규 저장 이력이 있으면 DB 전체를 이전 사본으로 덮지 않는다. 보호된 이전 설정/호환 코드로 복구하고 권한 검사 실패를 회피하기 위해 고권한 LOGIN으로 대체하지 않는다. 원문과 자격증명은 로그·Git에서 제외한다. 실제 준비/이력 이관/활성화 결과와 제한은 [110번](../docs/03_실행가이드/110_대화보관_삭제_운영적용.md), 화면 검수는 [69번](../docs/03_실행가이드/69_시연_및_검수.md)을 따른다.
+
+
+### OPS-ID-SHORT-1214 · 저장 식별값 전환 배포 경계
+
+상위 TBL-ID-SHORT-1214·ENV-VISION-ID-1214. 검토된 대화/조리/재고 계약 SQL과 데이터별 조리 연결 전환은 역할/H1 역사 import 뒤 하나의 DBA 트랜잭션으로 적용한다. 실제 row fingerprint·소유권·전체 FK/RLS/트리거·요청 nonce/hash·원장/섭취/사진 보존을 격리 PostgreSQL에서 확인한다. 소스 파일 byte SHA를 고정하고 조리 fresh-row guard는 FR 값 변경 전에 검사한다. 신규 LOGIN의 자격증명은 DB 내부 난수로 만들고 서버 공개키 암호문만 전달하며, 평문을 SQL 결과/로그/Git에 쓰지 않는다.
+
+DB의 짧은 저장 계약과 세 코드 플래그 KINI_CONVERSATION_IDS/KINI_COOKING_LINE_IDS/KINI_INVENTORY_IDS=short_v1를 맞춘다. Vision FR canonical+wire alias도 함께 설정한다. 기존 app runtime/env와 보호된 새 연결·설정의 지문을 구분하고, DB 전환 후 UUID-only 코드/설정으로 복구하지 않는다. 보관 readiness 확인 전 자동 저장 플래그는 꺼 둔다. 실제 활성화와 정리 예약 검수 뒤 최신 main/운영/로컬 조회본을 대조하고 추가 브랜치를 정리한다.
+
+
+**OPS-ID-PHASE1-1214 · 실제 배포 순서** — 상위 OPS-ID-SHORT-1214. 별도 Vision PC는 Git의 실제 시연 기록에서 DB 직접 연결을 사용했으며 현재 기기/실행 상태는 Git에 보관돼 있지 않다. 재고 쓰기 연속성을 위해 1단계는 자동 대화 저장·최소권한 보관·H1 시연 이력·CV/CT·조리 L 및 취향 분석 연결을 배포한다. 이때 KINI_CONVERSATION_IDS=short_v1, KINI_COOKING_LINE_IDS=short_v1, **KINI_INVENTORY_IDS=legacy_uuid**이며 fridges/inventory_items/inventory_events/current_stock의 실제 UUID 계약은 그대로다.
+
+2단계는 Vision PC 동기화를 멈추고 코드·설정을 맞춘 뒤 FR/II/IE를 전환한다. 기존 queue/state/갤러리·촬영 파일은 삭제하지 않는다. 최신 main은 두 계약을 지원하며 실제 ID DDL 전 flag만 short_v1로 바꾸지 않는다. DB 전환 뒤 실제 소유 FR ID와 기존 wire UUID를 함께 설정해 재개하고 읽기 점검·실제 촬영·재전송 중복 차감을 확인한다. PC에 미커밋 변경이 있으면 덮어쓰지 않고 보존한다. 전체 동시 합본 검증은 별도 보관하고 운영 1단계 artifact/지문을 구분한다.

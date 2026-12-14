@@ -328,3 +328,19 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 ### ENV-CUTOVER-LIVE-1214 · 실제 유효 설정 확인
 
 상위 OPS-CUTOVER-LIVE-1214. 실제 확인 2026-12-14. 운영 저장 모드는 compact_v2다. systemd EnvironmentFile 우선순위 때문에 추가 보호 환경 파일을 마지막에 읽도록 구성했고 원래 runtime.env 지문은 보존했다. 설정 파일명만 보고 성공으로 판정하지 않으며 MainPID의 유효 모드·ready·릴리스 경로를 함께 확인한다. 설치와 복구는 [배포 기준](../../deploy/README.md#ops-cutover-live-1214--적용-결과와-환경-우선순위)을 따른다.
+
+
+## ENV-VOICE-AUTO-1214 · 자동 대화 저장 활성화 조건
+
+상위 API-VOICE-AUTO-1214·API-ENV-VOICE-003. 2026-12-14 변경 요청은 사용자 입력마다 시작 버튼을 누르지 않아도 대화를 저장하는 것이다. KINI_DB_CONTRACT=lg_kini_v2 및 KINI_VOICE_TEXT_STORAGE=1·KINI_VOICE_RETENTION_READY=1일 때만 적용한다. 기존 운영 기능 플래그·compact_v2는 유지하고 외부 AI 전송 동의는 별도로 검증한다.
+
+이번 변경 전 실제 운영 PID388730에서는 두 저장 플래그가 없었다. 이전 미저장 검수와 이후 활성화 검수를 구분한다. 앱은 관리자 역할 대신 검증된 제한 직접 LOGIN으로 연결하고, 삭제 worker는 분리한 LOGIN/NOLOGIN 역할과 전용 환경·가구 목록을 사용한다. 접속 문자열·비밀번호는 Git/명령 출력/브라우저 스크립트에 남기지 않는다. 준비·성공 확인·실패 복구와 실제 적용 상태는 [110번](110_대화보관_삭제_운영적용.md) 및 [배포 기준](../../deploy/README.md)을 따른다.
+
+
+**ENV-ID-SHORT-1214** — 상위 TBL-ID-SHORT-1214. 대화의 KINI_CONVERSATION_IDS=short_v1와 조리 재료의 KINI_COOKING_LINE_IDS=short_v1는 검토된 저장 표현 및 호환 어댑터와 함께 전환한다. 사용자 요청 ID 단축과 재시도 UUID nonce·payload_hash의 역할을 구분한다. 준비 전 플래그만 켜거나 기존 권한 검사를 낮추지 않는다. 재고/냉장고의 최종 호환 설정은 검토 구현과 실제 운영 결과를 따른다.
+
+
+**ENV-VISION-ID-1214** — 상위 TBL-ID-SHORT-1214. KINI_INVENTORY_IDS=short_v1는 검토된 FR/II/IE 저장 계약과 wire 뷰2개를 함께 사용한다. 기본 legacy_uuid는 전환 전 계약이다. Vision의 SUPABASE_FRIDGE_ID는 소유 냉장고의 짧은 FR ID로 맞추고, SUPABASE_FRIDGE_WIRE_ID에는 그 행의 변경 불가한 기존 UUID를 설정한다. 후자는 DB가 잠시 끊겨도 기존 capture hash·사진 경로·오프라인 queue의 식별을 유지하는 데 필요하며, 실제 DB 읽기/쓰기 전에 소유 행의 두 값이 일치하는지 다시 검사한다. 누락/불일치에 임의 UUID 생성이나 다른 냉장고 fallback을 하지 않는다. 기존 UUID 설정은 전환 호환으로 지원한다. 실제 접속 비밀값은 예시·문서·Git에 넣지 않는다.
+
+
+**ENV-ID-PHASE1-1214** — 실제 1단계는 대화/조리만 short_v1, 재고는 legacy_uuid로 둔다. fridges 및 Vision 설정의 UUID는2단계까지 유지한다. 별도 Vision PC는 코드·현재동기화·오프라인 queue 상태를 확인한 뒤 맞추며, 연결 정보/비밀번호는 Git에 넣지 않는다. [deploy의 단계별 기준](../../deploy/README.md)을 따른다.
