@@ -558,3 +558,51 @@ def test_set_user_note_accepts_canonical_inventory_id_without_relaxing_owner_sco
     assert repo.set_user_note('I000002','foreign') is False
     for invalid in ['E000001','I1','I000001/extra']:
         with pytest.raises(R.DbError):repo.set_user_note(invalid,'bad')
+
+
+@pytest.mark.parametrize('column_type', [None, '', 'varchar', 'integer', 'uuid[]'])
+def test_unknown_event_request_type_blocks_before_ledger_writes(column_type):
+    repo, db, _ = make_repo()
+    original = db.execute
+    def execute(role, sql, params):
+        rows, count = original(role, sql, params)
+        if sql == R.SQL_FRIDGE_OWNED:
+            rows = [{**row, 'event_request_key_type':column_type} for row in rows]
+        return rows, count
+    db.execute = execute
+    with pytest.raises(R.DbError) as error:
+        repo.apply_change(change())
+    assert error.value.kind == 'config' and error.value.blocks_queue
+    assert not db.items and not db.events
+    assert R.SQL_LOCK_ACCOUNT not in db.sqls()
+
+
+def test_event_type_metadata_reuses_ownership_query_and_leaves_index_and_rpc_bare():
+    assert 'pg_typeof((select request_key from kini_private.inventory_events where false))::text' in R.SQL_FRIDGE_OWNED
+    assert 'request_key = %s' in R.SQL_PRIOR_EVENT and 'request_key::' not in R.SQL_PRIOR_EVENT
+    assert '%s::uuid' in R.SQL_APPLY
+    from db.request_nonce import prior_event_key
+    import base64
+    for number in (0, 1, 2**128-1):
+        key=uuid.UUID(int=number)
+        assert prior_event_key(key, 'uuid')==key
+        assert prior_event_key(key, 'text')=='N'+base64.urlsafe_b64encode(key.bytes).decode().rstrip('=')
+
+
+@pytest.mark.parametrize('number', [0, 1, 2**64, 2**128-1])
+def test_text_event_nonce_keeps_all_128_bits(number):
+    import base64
+    from db.request_nonce import prior_event_key
+    key=uuid.UUID(int=number)
+    encoded=prior_event_key(key,'text')
+    assert re.fullmatch(r'N[A-Za-z0-9_-]{22}', encoded)
+    assert uuid.UUID(bytes=base64.urlsafe_b64decode(encoded[1:]+'=='))==key
+    assert prior_event_key(key,'uuid')==key
+
+
+def test_optional_wire_view_routes_event_metadata_too_without_new_flag(monkeypatch):
+    from db.storage_sql import storage_sql
+    monkeypatch.setenv('KINI_INVENTORY_IDS','short_v1')
+    routed=storage_sql(R.SQL_FRIDGE_OWNED)
+    assert 'from kini_private.inventory_events_wire where false' in routed
+    assert 'from kini_private.fridges where account_id = %s and id = %s' in routed
