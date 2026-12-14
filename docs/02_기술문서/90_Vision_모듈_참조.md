@@ -671,3 +671,14 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 각 원본에 변경 불가 wire_id UUID를 보존해 기존 API/원장 items JSON/상관관계 키/조리 확인 snapshot을 연결한다. inventory_items_wire·inventory_events_wire는 새 원본 테이블이 아닌 동일 행의 호환 뷰이며 security_invoker·기존 계정 RLS/권한 범위를 유지한다. 앱/직접 Vision 연결은 명시 short_v1일 때 실행 SQL의 고정 qualified 테이블 식별자만 이 경계로 보낸다. 문자열·주석·JSON 값·요청 매개변수는 치환하지 않는다. 기존 이벤트 request_key/payload_hash와 capture UUID는 그대로 검증한다.
 
 FR canonical 값과 기존 wire UUID는 함께 검증한다. 사진 Storage의 기존 UUID 경로/latest_photo와 디스크 queue 식별 및 hash는 wire UUID를 사용해 기존 데이터 이동이나 재전송 중복을 피한다. 새 FR 설정에서 wire alias가 없거나 소유 행과 다르면 명시 실패한다. 기존 note 수정 권한을 이번 ID 전환의 편의로 확대하지 않는다. 구형 preview 계약을 새로운 운영 표와 섞는 경로는 차단하고 기존 preview 기능을 재설계하지 않는다. 준비·실행·성공/실패 확인의 실제 운영 결과는 109번·69번·deploy 기준 문서로 구분한다.
+
+
+### TBL-VISION-FR-DRAFT-1214 · 냉장고 FR 전용 경계
+
+상위: TBL-VISION-HANDOFF-001, OPS-FR-ID-DRAFT-1214. 2026-12-14 코드·일회용 PostgreSQL 검증을 기준으로 한 준비안이며 운영 반영 기록이 아니다. [환경·준비·중단 조건](../03_실행가이드/66_environment.md#ops-fr-id-draft-1214--fr-전용-냉장고-id-준비)을 따른다.
+
+`KINI_FRIDGE_IDS`는 재고 ID 저장 플래그와 분리한다. `legacy_uuid` 재고 모드에서 FR만 켜도 SQL 경계는 `inventory_items`·`inventory_events` 원본을 그대로 사용하므로 현재 I/E ID, 기본값, 요청 지문과 원장 행을 보존한다. 냉장고에는 기존 UUID인 `wire_id`만 추가하며 새 서비스 테이블이나 재고 wire 뷰를 만들지 않는다. `current_stock`은 기존 집계 뷰의 정의·열·권한을 보존하고 FR 외래키를 출력한다.
+
+Vision은 가구를 제한한 조회로 FR와 기존 UUID가 같은 냉장고인지 확인한 후 canonical FR를 SQL 파라미터로 사용한다. reader/writer 모두 트랜잭션 안에서 자신의 가구 GUC를 설정한다. 사진 객체 경로, 캡처 지문, 재시도 키, 오프라인 작업은 DB 연결 없이 계산 가능한 기존 UUID 별칭을 계속 사용한다. 사진 파일을 이동하거나 기존 대기열을 다른 냉장고 작업으로 분류하지 않는다. API 사진 응답의 UUID도 해당 불변 별칭을 사용한다.
+
+DBA 초안은 FR PK와 재고의 fridge FK만 바꾸며, 기본 원장 함수·확인 해시·조리 계획 JSON을 다시 쓰지 않는다. 소유 가구·FR·wire UUID 변경은 트리거로 거절한다. 새 ID 기본값은 별도의 제한된 FR 할당기이고 I/E의 시퀀스나 `next_short_id` 허용 목록을 바꾸지 않는다. 원복 리허설은 관련 원본 행·함수·제약·기본값·ACL 지문이 복원됐는지 비교한다. 기존 실운영 전체 메타데이터와 실제 Vision PC의 최종 검수는 별도 단계다.

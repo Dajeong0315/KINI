@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import requests
 
 from .lg_kini_repository import obj, uid
-from modules.vision.db.storage_sql import short_inventory
+from modules.vision.db.storage_sql import short_fridge
 
 TTL = 120
 
@@ -18,7 +18,7 @@ class PhotoUnavailable(Exception):
 
 def latest_photos(repo):
     # Ownership is established by the database, never by a client-supplied path.
-    fields = 'wire_id AS id,latest_photo' if short_inventory() else 'id,latest_photo'
+    fields = 'wire_id AS id,latest_photo' if short_fridge() else 'id,latest_photo'
     rows = repo.db.execute(
         'SELECT ' + fields + ' FROM kini_private.fridges WHERE account_id=? ORDER BY id',
         (repo.account_id,)).fetchall()

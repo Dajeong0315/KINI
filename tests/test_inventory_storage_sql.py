@@ -62,3 +62,26 @@ def test_old_raw_preview_contract_refuses_short_ids_before_connecting(monkeypatc
     with pytest.raises(ScopeError,match='lg_kini_v2') as error:
         with database():pytest.fail('Incompatible preview must not run')
     assert error.value.status==503
+
+
+def test_fr_only_mode_never_routes_canonical_ie_tables(monkeypatch):
+    from modules.vision.db.storage_sql import short_fridge,short_inventory
+    monkeypatch.setenv('KINI_INVENTORY_IDS','legacy_uuid')
+    monkeypatch.setenv('KINI_FRIDGE_IDS','short_v1')
+    assert short_fridge() and not short_inventory()
+    query='SELECT id FROM kini_private.inventory_items UNION SELECT id FROM kini_private.inventory_events'
+    assert storage_sql(query)==query
+
+
+def test_fr_flag_validates_conflicting_old_combined_mode(monkeypatch):
+    from modules.vision.db.storage_sql import short_fridge
+    monkeypatch.setenv('KINI_INVENTORY_IDS','short_v1')
+    monkeypatch.delenv('KINI_FRIDGE_IDS',raising=False)
+    assert short_fridge()  # Existing combined II/IE/FR installations remain explicit opt-in.
+    monkeypatch.setenv('KINI_FRIDGE_IDS','legacy_uuid')
+    with pytest.raises(ValueError,match='requires short fridge'):
+        short_fridge()
+    monkeypatch.setenv('KINI_INVENTORY_IDS','legacy_uuid')
+    monkeypatch.setenv('KINI_FRIDGE_IDS','bad')
+    with pytest.raises(ValueError,match='fridge storage version'):
+        short_fridge()

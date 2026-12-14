@@ -346,3 +346,17 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 **ENV-ID-PHASE1-1214** — 실제 1단계는 대화/조리만 short_v1, 재고는 legacy_uuid로 둔다. fridges 및 Vision 설정의 UUID는2단계까지 유지한다. 별도 Vision PC는 코드·현재동기화·오프라인 queue 상태를 확인한 뒤 맞추며, 연결 정보/비밀번호는 Git에 넣지 않는다. [deploy의 단계별 기준](../../deploy/README.md)을 따른다.
 
 **API-ENV-VOICE-DYNAMIC-01 · 2026-12-14:** 상위 API-VOICE-RET-DYNAMIC-01. 전용 worker는 정적 H1/H2 파일 대신 매 실행 검증된 `voice_retention_accounts()`로 대화 세션 가구를 찾는다. 새 환경 플래그나 관리자 연결을 추가하지 않는다. `KINI_VOICE_RETENTION_READY`는 동적 범위 gate·실제 TLS·OS dry-run까지 통과한 뒤 별도 운영 전환에서만 켠다. 준비와 실패 대응은 [110번](110_대화보관_삭제_운영적용.md), 배포는 [기준 문서](../../deploy/README.md)를 따른다. 코드 작성은 운영 활성화 증거가 아니다.
+
+
+### OPS-FR-ID-DRAFT-1214 · FR 전용 냉장고 ID 준비
+
+상위: TBL-VISION-HANDOFF-001. 대상·관리: API 운영자와 Vision PC 담당자가 함께 검토한다. 2026-12-14 확인 범위는 독립 Docker PostgreSQL의 I/E 계약 모델과 코드 테스트이며, 이 절차로 운영 DB·실제 PC·환경 파일을 변경하지 않았다.
+
+- 준비: 냉장고 UUID와 소유 가구, 현재 `inventory_items.fridge_id` FK, `current_stock` 뷰 정의·ACL·RLS·종속성을 새로 읽고 보호된 전체 백업을 확보한다. 실제 Vision PC의 실행 버전·직접 연결 역할·대기열·사진 업로드 상태를 담당자에게 확인한다.
+- 모드: `KINI_INVENTORY_IDS=legacy_uuid`를 유지하고, FR 전용 전환 후에만 `KINI_FRIDGE_IDS=short_v1`을 API와 직접 연결 Vision에 함께 설정한다. I/E 재고 PK·발급 기본값·원장·수량은 재변환하지 않는다. `SUPABASE_FRIDGE_ID`는 FR canonical, `SUPABASE_FRIDGE_WIRE_ID`는 기존 UUID다. 실제 비밀값은 예시 파일에 넣지 않는다.
+- 호환: `KINI_FRIDGE_IDS` 미설정이면 과거 II/IE/FR 통합 opt-in의 냉장고 동작만 유지한다. 이 통합 옵션과 `KINI_FRIDGE_IDS=legacy_uuid`를 함께 지정하면 오류로 중단한다. FR 전용 준비에서는 기존 [통합 재고 SQL](../../app/db/inventory_short_ids.sql)을 사용하지 않는다.
+- DBA 초안: [읽기 사전 점검](../../app/db/fridge_short_ids_preflight.sql), [FR 전용 초안](../../app/db/fridge_short_ids_draft.sql), [동일 연결 원복 증명 초안](../../app/db/fridge_short_ids_rollback_draft.sql). 모두 자동 실행 대상이 아니다. 전환·원복 초안은 특별히 표시한 일회용 시험 DB에서만 실행되도록 차단돼 있다. 운영 적용본은 새로운 운영 메타데이터·PC 확인·관리자 검토 후 별도로 확정해야 한다.
+- 성공 확인: `fridges.id=FR######`, 불변 `wire_id=기존 UUID`, 재고 FK와 집계 결과의 냉장고 ID가 FR로 연결된다. 사진 경로·이벤트 요청 키·지문·대기열의 UUID는 전환 전과 같다. 소유 가구·별칭 불일치는 읽기·쓰기 전에 거절된다.
+- 실패 대응: 원본 지문 불일치·새 종속성·PC 미확인은 전환 중단 조건이다. 같은 시험 연결의 무쓰기 원복 증명은 전환 후 관련 행이나 스키마가 바뀌면 거절한다. 연결이 사라진 뒤의 운영 복구 수단으로 임시 상태를 쓰면 안 되며, 독립된 보호 백업과 검토한 복구 계획이 필요하다. 실제 적용과 재시작은 이 문서 작성 범위 밖이다.
+
+사람이 결정해야 할 것: **[먼저 결정] Vision PC 담당자의 버전·설정·직접 연결 역할·대기열 확인 완료 여부와 공동 전환 시간**. **[먼저 결정] 새 운영 스키마를 복제한 최종 DBA 리허설 및 보호 백업 복구 검수 승인**. 현재 초안의 로컬 시험 차단을 운영에서 임의 해제하지 않는다.

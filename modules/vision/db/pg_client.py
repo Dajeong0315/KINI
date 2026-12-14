@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from db.storage_sql import short_inventory
+from db.storage_sql import short_fridge
 
 import config
 
@@ -55,7 +55,7 @@ def identity_problems(account_id=None, fridge_id=None, fridge_wire_id=None) -> l
         out.append("SUPABASE_ACCOUNT_ID(ID 형식 아님)")
     if not fridge_id:
         out.append("SUPABASE_FRIDGE_ID(비어 있음)")
-    elif short_inventory() and re.fullmatch(r'FR[0-9]{6}', str(fridge_id)):
+    elif short_fridge() and re.fullmatch(r'FR[0-9]{6}', str(fridge_id)):
         if not is_uuid(fridge_wire_id):
             out.append('SUPABASE_FRIDGE_WIRE_ID(uuid 별칭 필요)')
     elif not is_uuid(fridge_id):

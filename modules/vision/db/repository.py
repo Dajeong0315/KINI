@@ -37,7 +37,7 @@ import config
 from db.ingredient_map import READER_SQL as MAP_READER_SQL
 from db.ingredient_map import NOT_FOUND, IngredientMapper, Mapping
 from db.pg_client import DbConfigError, identity_problems
-from db.storage_sql import storage_sql, short_inventory
+from db.storage_sql import storage_sql, short_inventory, short_fridge
 
 LOC_X = ("L", "R")                 # 2×2 격자: L=왼쪽, R=오른쪽 (가운데 칸 없음)
 LOC_Y = (1, 2)                     # 층 번호: 1=1층(아래), 2=2층(위)
@@ -407,7 +407,7 @@ class Repository:
     # -- 내부 ----------------------------------------------------------------
     @property
     def wire_fridge_id(self) -> str:
-        value = self._fridge_wire_id if short_inventory() and re.fullmatch(r'FR[0-9]{6}', str(self.fridge_id)) else self.fridge_id
+        value = self._fridge_wire_id if short_fridge() and re.fullmatch(r'FR[0-9]{6}', str(self.fridge_id)) else self.fridge_id
         try:
             return str(uuid.UUID(str(value)))
         except (ValueError, TypeError, AttributeError):
@@ -417,7 +417,7 @@ class Repository:
         problems = identity_problems(self.account_id, self.fridge_id, self._fridge_wire_id)
         if problems:
             raise DbError("config", "가구·냉장고 ID 설정 오류 (.env): " + ", ".join(problems))
-        if not short_inventory():
+        if not short_fridge():
             return str(self.account_id), uuid.UUID(str(self.fridge_id))
         def resolve(cur):
             cur.execute(SQL_RESOLVE_FRIDGE, (str(self.account_id), str(self.fridge_id), str(self.fridge_id)))
@@ -440,9 +440,9 @@ class Repository:
             with conn.transaction():
                 cur = conn.cursor(row_factory=dict_row) if dict_row else conn.cursor()
                 try:
-                    if short_inventory():
-                        # The compatibility views enforce the same tenant filter
-                        # even for an existing direct Vision writer connection.
+                    if short_inventory() or short_fridge():
+                        # Apply the same tenant scope to FR base-table reads and
+                        # the earlier combined inventory compatibility views.
                         cur.execute("select set_config('kini.account_id', %s, true)", (str(self.account_id),))
                     return fn(_GuardedCursor(cur, allowed))
                 finally:

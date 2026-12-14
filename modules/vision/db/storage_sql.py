@@ -26,6 +26,22 @@ def short_inventory():
     return value == 'short_v1'
 
 
+def short_fridge():
+    """FR-only storage is independent of canonical I/E inventory identities.
+
+    An unset flag preserves the former combined II/IE/FR opt-in contract.
+    Explicitly disabling FR while that combined contract is enabled is unsafe.
+    """
+    value = os.getenv('KINI_FRIDGE_IDS')
+    if value is None:
+        return short_inventory()
+    if value not in ('', 'legacy_uuid', 'short_v1'):
+        raise ValueError('Unsupported fridge storage version')
+    if short_inventory() and value != 'short_v1':
+        raise ValueError('Combined inventory storage requires short fridge IDs')
+    return value == 'short_v1'
+
+
 def storage_sql(query):
     if not short_inventory() or not isinstance(query, str):
         return query

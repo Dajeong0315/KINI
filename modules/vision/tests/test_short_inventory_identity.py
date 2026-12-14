@@ -13,9 +13,10 @@ from test_db_repository import change
 from test_fridge_photo import FakeStorage,shot,T0
 
 
-@pytest.fixture
-def repo(monkeypatch):
-    monkeypatch.setenv('KINI_INVENTORY_IDS','short_v1')
+@pytest.fixture(params=['combined','fridge_only'])
+def repo(monkeypatch,request):
+    monkeypatch.setenv('KINI_INVENTORY_IDS','short_v1' if request.param=='combined' else 'legacy_uuid')
+    monkeypatch.setenv('KINI_FRIDGE_IDS','short_v1')
     def offline(**kwargs):
         pytest.fail('Offline queue identity must not connect to the DB')
     return ledger.Repository(pg_client.Clients(factory=offline),log=lambda _:None,

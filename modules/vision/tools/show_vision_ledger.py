@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 import config  # noqa: E402
 from db import pg_client  # noqa: E402
 from db.repository import classify, Repository  # noqa: E402
-from db.storage_sql import short_inventory  # noqa: E402
+from db.storage_sql import short_fridge  # noqa: E402
 
 # 고정 SQL (읽기만)
 SQL_RECENT = (
@@ -42,12 +42,12 @@ def main() -> int:
         return 1
     try:
         from psycopg.rows import dict_row
-        if short_inventory():
+        if short_fridge():
             acc, fr = Repository(pg_client.Clients(reader=conn), log=lambda _: None)._ids()
         else:
             fr = uuid.UUID(fr)
         with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-            if short_inventory():
+            if short_fridge():
                 cur.execute("select set_config('kini.account_id',%s,true)",(acc,))
             cur.execute(SQL_RECENT, (acc, limit))
             events = cur.fetchall()

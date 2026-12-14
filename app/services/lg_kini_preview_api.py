@@ -32,8 +32,8 @@ class ScopeError(ValueError):
 
 @contextmanager
 def database():
-    from modules.vision.db.storage_sql import short_inventory
-    if short_inventory():
+    from modules.vision.db.storage_sql import short_inventory, short_fridge
+    if short_inventory() or short_fridge():
         raise ScopeError('단축 재고 ID는 lg_kini_v2 앱에서만 사용할 수 있어요.', 503)
     import psycopg
     from psycopg.rows import dict_row
