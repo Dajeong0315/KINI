@@ -99,6 +99,7 @@
     return reminderVoiceDeviceMuted;
   }
   function featureConsent(scope) {
+    if (scope === 'external_dialogue') return s.externalDialogueConsent === true;
     const value=s.household?.feature_consents?.[scope];
     return value?.granted===true && Date.parse(value.expires_at)>Date.now();
   }
@@ -4781,6 +4782,10 @@
     voice_reminders: ['음성 식사 알림', '식사 기록 안내와 응답을 위해 마이크 음성을 서버의 로컬 음성 인식으로 처리해요. OpenAI로 원음·전사를 보내거나 저장하지 않아요. 안내 뒤 10초 동안만 발화 시작을 기다리고, 조리·다른 대화 중에는 안내하지 않아요.'],
     report_ai: ['보고서 AI 해설', '영양 집계·메뉴·알레르기 및 기피 음식 정보를 OpenAI에 보내 보고서 해설을 만들어요. 이름·ID·질환명·원본 음성은 전송 항목에서 제외해요.'],
   };
+  const managedConsentNotices = window.KINI_EXTERNAL_DIALOGUE ? {
+    ...featureConsentNotices,
+    external_dialogue: ['AI 문맥 해석', '음성 인식 결과의 텍스트만 OpenAI에 보내 조리 조건을 해석합니다. 원본 음성과 가족 프로필은 보내지 않으며, 직접 말한 문장에 개인정보가 들어가면 그 텍스트는 전송될 수 있어요.'],
+  } : featureConsentNotices;
   const featureConsentRenewalNotice = '최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.';
 
   const featureConsentChanges = new WeakMap();
@@ -4794,16 +4799,17 @@
 
   function appendFeatureConsentChoices(root, scopes) {
     for (const scope of scopes) {
-      const [label, notice] = featureConsentNotices[scope];
+      const [label, notice] = managedConsentNotices[scope];
+      const isDialogue = scope === 'external_dialogue';
       const session = s.session;
       const row = node('div');
       row.dataset.featureConsent = scope;
-      const choice = checkbox(`${label} 이용에 동의합니다`);
+      const choice = checkbox(isDialogue ? '대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다' : `${label} 이용에 동의합니다`);
       const status = note('');
       status.setAttribute('role', 'status');
       const alert = node('p', '', 'inline-warning');
       alert.setAttribute('role', 'alert');
-      const renewal = note('');
+      const renewal = isDialogue ? null : note('');
       const sync = () => {
         const change = featureConsentChanges.get(session)?.get(scope);
         const consented = featureConsent(scope);
@@ -4814,10 +4820,12 @@
         status.textContent = change?.pending ? '저장 중…' : change?.message ?? '';
         alert.hidden = !change?.error;
         alert.textContent = change?.error ?? '';
-        renewal.hidden = !value?.renewal_required && !consented;
-        renewal.textContent = value?.renewal_required
-          ? '동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'
-          : consented ? `다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}` : '';
+        if (renewal) {
+          renewal.hidden = !value?.renewal_required && !consented;
+          renewal.textContent = value?.renewal_required
+            ? '동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'
+            : consented ? `다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}` : '';
+        }
       };
       featureConsentRefreshers.set(row, sync);
       choice.input.onchange = async () => {
@@ -4830,7 +4838,8 @@
         changes.set(scope, change);
         refreshFeatureConsentChoices(document, scope);
         try {
-          await api.setFeatureConsent(scope, change.granted);
+          if (isDialogue) await api.setDialogueConsent(change.granted);
+          else await api.setFeatureConsent(scope, change.granted);
           if (s.session !== session) return;
           if (scope === 'voice_reminders' && !change.granted) {
             const voice = reminderVoice;
@@ -4858,7 +4867,10 @@
           }
         }
       };
-      row.append(choice.wrap, status, alert, note(notice), note(featureConsentRenewalNotice), renewal);
+      row.append(choice.wrap, status, alert, note(notice), note(isDialogue
+        ? '한 번 설정하면 추천할 때마다 다시 묻지 않아요. 선택 기능 동의 관리에서 언제든 철회할 수 있어요.'
+        : featureConsentRenewalNotice));
+      if (renewal) row.append(renewal);
       sync();
       root.append(row);
     }
@@ -4866,7 +4878,7 @@
 
   function openFeatureConsentSettings() {
     const content = document.createDocumentFragment();
-    appendFeatureConsentChoices(content, Object.keys(featureConsentNotices));
+    appendFeatureConsentChoices(content, Object.keys(managedConsentNotices));
     openDialog('선택 기능 동의 관리', content);
   }
 
@@ -4874,23 +4886,9 @@
     const add = button("+ 구성원 추가", openMemberForm, "primary");
     add.disabled = busy || active() || s.session.role === "viewer";
     heading(root, "가족 관리", `${s.household.name}의 구성원과 식사 조건을 확인하세요.`, add);
-    const scopes = Object.keys(featureConsentNotices);
+    const scopes = Object.keys(managedConsentNotices);
     const pendingConsents = scopes.filter(scope => !featureConsent(scope));
     if (pendingConsents.length) appendFeatureConsentChoices(panel(root, '선택 기능 이용 동의'), pendingConsents);
-    if (window.KINI_EXTERNAL_DIALOGUE) {
-      const privacy = panel(root, "AI 문맥 해석 동의");
-      privacy.append(note("음성 인식 결과의 텍스트만 OpenAI에 보내 조리 조건을 해석합니다. 원본 음성과 가족 프로필은 보내지 않으며, 직접 말한 문장에 개인정보가 들어가면 그 텍스트는 전송될 수 있어요."));
-      const consent = checkbox("대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다");
-      consent.input.checked = Boolean(s.externalDialogueConsent);
-      consent.input.disabled = busy || active() || s.session.role === "viewer";
-      consent.input.onchange = () => run(async () => {
-        const granted = consent.input.checked;
-        await api.setDialogueConsent(granted);
-        familyMessage = granted ? "AI 문맥 해석 동의를 저장했습니다." : "AI 문맥 해석 동의를 철회했습니다.";
-      });
-      privacy.append(consent.wrap, note("프로필에서 한 번 설정하면 추천할 때마다 다시 묻지 않습니다. 언제든 이 화면에서 철회할 수 있습니다."));
-      root.append(privacy);
-    }
     if (familyMessage) {
       const message = node("p", familyMessage, "inline-success");
       message.setAttribute("role", "status");

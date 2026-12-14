@@ -187,6 +187,42 @@ def inventory_accounts(isolated_accounts):
     return isolated_accounts
 
 
+def test_dialogue_and_report_consent_saves_do_not_overwrite_each_other(inventory_accounts, monkeypatch):
+    from threading import Barrier
+    from flask import request
+    from app.services import lg_kini_api
+
+    _, connect = inventory_accounts
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-consent-test-secret-at-least-32')
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('account_consent'); app.register_blueprint(lg_kini_api.api)
+    client = app.test_client()
+    created = client.post('/api/auth/register', json={'login_name': 'parallel-consents',
+                          'household_name': '합성 가구', 'password': 'isolated-consent-password'})
+    assert created.status_code == 201
+    headers = {'Authorization': 'Bearer ' + created.json['access_token']}
+    barrier = Barrier(2, timeout=5)
+    identity = lg_kini_api.identity
+
+    def read_identity(db, token=None):
+        account = identity(db, token)
+        if request.method == 'PUT':
+            barrier.wait()
+        return account
+
+    monkeypatch.setattr(lg_kini_api, 'identity', read_identity)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        dialogue = threads.submit(app.test_client().put, '/api/account/dialogue-consent',
+                                  headers=headers, json={'granted': True})
+        report = threads.submit(app.test_client().put, '/api/account/feature-consents/report_ai',
+                                headers=headers, json={'granted': True})
+        assert dialogue.result().status_code == report.result().status_code == 200
+
+    household = client.get(f"/api/households/{created.json['household_id']}", headers=headers).json
+    assert household['external_dialogue_consent'] is True
+    assert household['feature_consents']['report_ai']['granted'] is True
+
+
 def test_native_unit_outflow_and_quantity_retries_preserve_actual_balance(inventory_accounts, monkeypatch):
     import psycopg
     from decimal import Decimal
