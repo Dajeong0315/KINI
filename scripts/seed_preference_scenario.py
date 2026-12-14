@@ -86,12 +86,13 @@ def seed(conn, account_id, members, *, apply):
                                                 payload_hash(user_text), stamp, expires))
                 turn_id = conn.execute('SELECT id FROM kini_private.conversation_turns WHERE account_id=%s AND request_key=%s',
                                        (account_id, turn_key)).fetchone()[0]
-                for seq, role, text in ((1, 'user', user_text), (2, 'assistant', assistant_text)):
+                for seq, role, input_mode, text in ((1, 'user', 'text', user_text),
+                                                     (2, 'assistant', 'system', assistant_text)):
                     conn.execute('''INSERT INTO kini_private.conversation_messages
                         (account_id,session_id,turn_id,sequence_no,role,input_mode,content,created_at,expires_at)
-                        VALUES (%s,%s,%s,%s,%s,'text',%s,%s,%s)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         ON CONFLICT (id) DO NOTHING''',
-                        (account_id, session_id, turn_id, seq, role, text,
+                        (account_id, session_id, turn_id, seq, role, input_mode, text,
                          stamp + timedelta(seconds=seq), expires))
         # Durable meal evidence: one confirmed meal per family member per week.
         for member_id in members.values():
