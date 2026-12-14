@@ -10,7 +10,7 @@ def archived_cooking(repo, identifier):
     """Account scope is mandatory; external reviewed recipes keep their own gate."""
     if os.getenv('KINI_PRIVATE_STORAGE_VERSION') != 'compact_v2':
         return None
-    from .lg_kini_cooking import canonical_cooking_reference
+    from .lg_kini_cooking import canonical_cooking_reference, _owned_recipe
     identifier=canonical_cooking_reference(repo,identifier)
     row = repo.db.execute(
         'SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND id=?',
@@ -23,6 +23,8 @@ def archived_cooking(repo, identifier):
                                               or re.fullmatch(r'R[0-9]{6}', identifier)):
         return None
     if repo.recipes(ids=[identifier]):
+        return None
+    if _owned_recipe(repo, dict(row)):
         return None
     return dict(row)
 
