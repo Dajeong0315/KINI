@@ -95,7 +95,10 @@ def seed(conn, account_id, members, *, apply):
                         (account_id, session_id, turn_id, seq, role, input_mode, text,
                          stamp + timedelta(seconds=seq), expires))
         # Durable meal evidence: one confirmed meal per family member per week.
-        for member_id in members.values():
+        # Production app roles may intentionally have no direct meals INSERT
+        # grant; callers can seed retained conversations independently.
+        if os.getenv('KINI_SEED_SKIP_MEALS') != '1':
+          for member_id in members.values():
             for observed in (date(2026, 11, 12), date(2026, 11, 19), date(2026, 11, 26),
                              date(2026, 12, 3), date(2026, 12, 10)):
                 item = {'recipe_id': RECIPE, 'quantity': 1,
