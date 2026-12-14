@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from .lg_kini_repository import uid,obj,number,nutrients,WEEK_NUTRIENTS,meal_snapshot
 from .lg_kini_ids import entity_id
 from .private_ids import inventory_item_id, inventory_event_id, cooking_id, canonical_private_storage
-from .private_nonces import nonce_uuid, nonce_storage, server_key
+from .private_nonces import nonce_uuid, nonce_storage, server_key, inventory_nonce
 
 UNMEASURED_KEY = '_unmeasured_recipe_ingredients'
 
@@ -342,7 +342,7 @@ def event_create(repo,data):
     with repo.db:
         lock_account(repo)
         prior=repo.db.execute('SELECT id,payload_hash,status FROM kini_private.inventory_events WHERE account_id=? AND request_key=?',
-            (repo.account_id,key)).fetchone()
+            (repo.account_id,inventory_nonce(key))).fetchone()
         if prior:
             if prior['payload_hash']!=fingerprint: raise ValueError('같은 이벤트 키의 내용이 다릅니다.')
             return {'event_id':inventory_event_id(prior['id']),'status':prior['status']}
@@ -362,7 +362,7 @@ def event_create(repo,data):
         row=repo.db.execute("""INSERT INTO kini_private.inventory_events
             (account_id,request_key,payload_hash,event_type,source,status,items,cooking_session_id)
             VALUES (?,?,?,?,?,'pending',?::jsonb,?) RETURNING id""",
-            (repo.account_id,key,fingerprint,'stock_out','manual',json.dumps(details),cooking_id)).fetchone()
+            (repo.account_id,inventory_nonce(key),fingerprint,'stock_out','manual',json.dumps(details),cooking_id)).fetchone()
         identifier=inventory_event_id(row['id'])
     return {'event_id':identifier,'status':'pending','requires_confirmation':True}
 
@@ -380,7 +380,7 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
         lock_account(repo)
         prior = repo.db.execute(
             '''SELECT id,payload_hash,event_type,status,items FROM kini_private.inventory_events
-               WHERE account_id=? AND request_key=?''', (repo.account_id, request_id),
+               WHERE account_id=? AND request_key=?''', (repo.account_id, inventory_nonce(request_id)),
         ).fetchone()
         if prior:
             if (prior['payload_hash'], prior['event_type'], prior['status']) != (fingerprint, 'stock_in', 'applied'):
@@ -496,7 +496,7 @@ def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_
         fingerprint = digest({'item': item_id, 'quantity': str(quantity.normalize()), 'unit': target_unit})
         if request_id:
             prior = repo.db.execute('''SELECT payload_hash,event_type,status,items FROM kini_private.inventory_events
-                WHERE account_id=? AND request_key=?''', (repo.account_id, request_id)).fetchone()
+                WHERE account_id=? AND request_key=?''', (repo.account_id, inventory_nonce(request_id))).fetchone()
             if prior:
                 if (prior['payload_hash'], prior['event_type'], prior['status']) != (fingerprint, 'adjust', 'applied'):
                     return None

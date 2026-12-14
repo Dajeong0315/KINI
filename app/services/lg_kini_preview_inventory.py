@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .inventory_events import DetectionEvent
 from .lg_kini_preview_api import ScopeError, api, payload, session_required, uuid_value
 from .meal_reporting import KST
+from .private_nonces import inventory_nonce, runtime_key
 from .unit_conversion import catalog_unit_rules
 
 
@@ -131,7 +132,7 @@ def stage_inventory_event():
         "action": obj.action, "label": obj.detected_label, "request_hash": digest(obj.model_dump(mode="json")),
     }
     account = g.account["id"]
-    key = str(obj.client_event_id)
+    key = inventory_nonce(obj.client_event_id)
     g.db.execute(
         """INSERT INTO operation_logs(account_id,category,event_name,dedupe_key,status,details)
            VALUES (%s,'workflow','inventory_confirmation',%s,'pending',%s)
@@ -207,7 +208,7 @@ def confirm_inventory_event(event_id):
            jsonb_build_array(jsonb_build_object(
             'id',%s::text,'inventory_item_id',%s::text,'unit','g',
             'before',%s::numeric,'after',%s::numeric,'delta',%s::numeric)))""",
-        (account, row["dedupe_key"], fingerprint, info["action"], info["source"],
+        (account, runtime_key(row["dedupe_key"]), fingerprint, info["action"], info["source"],
          str(uuid4()), str(item["id"]), item["quantity"], item["quantity"] + delta, delta),
     )
     confirmed = {**info, "item_id": str(item["id"]), "confirmation_hash": fingerprint}
