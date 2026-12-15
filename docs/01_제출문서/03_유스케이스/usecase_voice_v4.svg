@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1000" viewBox="0 0 1500 1000" role="img" aria-labelledby="title desc">
+<title id="title">KINI 유스케이스 다이어그램</title><desc id="desc">시스템 경계 밖의 식사 담당자와 식사 참여자가 다섯 사용자 목표에 연결된다. 음성 대화 중심의 맞춤 메뉴 추천, 조리 안내, 식사 기록을 강조한다. 추천의 참고 정보는 작은 UML 주석으로 구분한다.</desc>
+<style>text{font-family:'Malgun Gothic',sans-serif;fill:#30292C}.emoji{font-family:'Segoe UI Emoji',sans-serif}.assoc{fill:none;stroke:#978D92;stroke-width:2;stroke-linecap:round}.note{fill:none;stroke:#AA8794;stroke-width:1.6;stroke-dasharray:6 5}.label{font-size:27px;font-weight:600}.small{font-size:18px;fill:#726A6E}</style>
+<rect width="1500" height="1000" fill="white"/>
+<text x="750" y="61" text-anchor="middle" font-size="34" font-weight="700" style="fill:#A50034">KINI 유스케이스 다이어그램</text>
+<text x="550" y="105" font-size="25" class="emoji">🎙️</text><text x="590" y="103" font-size="21">음성 대화 기반 가족 식생활 관리</text>
+<rect x="300" y="145" width="900" height="700" fill="#FEFCFB" stroke="#B9AEB2" stroke-width="1.5"/>
+<text x="325" y="184" font-size="23" font-weight="700">KINI 서비스</text>
+<path id="setup-association" class="assoc" d="M180.44 433 C280 433,295 250,390 250"/>
+<path id="menu-association" class="assoc" d="M198.33 459 C290 459,305 410,390 410"/>
+<path id="cook-association" class="assoc" d="M201.8 485 C290 485,305 570,390 570"/>
+<path id="record-association" class="assoc" d="M164.39 537 C280 537,295 730,390 730"/>
+<path id="manager-review-association" class="assoc" d="M193.69 511 C285 511,305 650,370 650 H805"/>
+<path id="participant-review-association" class="assoc" d="M1298 650 H1145"/>
+<g id="setup" data-parent="UC-01 UC-02"><ellipse cx="580" cy="250" rx="190" ry="46" fill="#F6F1E9" stroke="#BDAA94" stroke-width="1.7"/><text x="580" y="260" text-anchor="middle" class="label">가족·식재료 관리</text></g>
+<g id="menu" data-parent="UC-03"><ellipse cx="580" cy="410" rx="190" ry="54" fill="#FAEDF2" stroke="#B66A86" stroke-width="1.8"/><text x="580" y="420" text-anchor="middle" class="label">맞춤 메뉴 추천</text></g>
+<g id="cook" data-parent="UC-04"><ellipse cx="580" cy="570" rx="190" ry="54" fill="#FAEDF2" stroke="#B66A86" stroke-width="1.8"/><text x="580" y="580" text-anchor="middle" class="label">조리 안내</text></g>
+<g id="record" data-parent="UC-05"><ellipse cx="580" cy="730" rx="190" ry="54" fill="#FAEDF2" stroke="#B66A86" stroke-width="1.8"/><text x="580" y="740" text-anchor="middle" class="label">식사 기록</text></g>
+<g id="review" data-parent="UC-05 UC-06"><ellipse cx="975" cy="650" rx="170" ry="65" fill="#EEF3E8" stroke="#9EAF89" stroke-width="1.7"/><text x="975" y="660" text-anchor="middle" class="label">식사·영양 조회</text></g>
+<path id="context-reference" class="note" d="M770 410 H875"/>
+<g id="recommendation-note" data-kind="uml-note"><path d="M875 260 H1125 L1145 280 V465 H875 Z" fill="#FFFDF9" stroke="#C8B9AA" stroke-width="1.3"/><path d="M1125 260 V280 H1145" fill="none" stroke="#C8B9AA"/>
+<text x="895" y="297" font-size="20" font-weight="700" style="fill:#A50034">다음 추천에 참고</text>
+<text x="895" y="336" class="small">대화 조건·선택 메뉴</text>
+<text x="895" y="368" class="small">식사 기록·평가</text>
+<text x="895" y="400" class="small">개인 건강·영양 목표</text>
+<text x="895" y="439" font-size="18" font-weight="600">가족의 영양 균형 반영</text></g>
+<g id="manager"><circle cx="140" cy="480" r="62" fill="#F6F1EB" stroke="#D8CFC7"/><text x="140" y="516" text-anchor="middle" font-size="81" class="emoji">👩‍🍳</text><text x="140" y="596" text-anchor="middle" font-size="26" font-weight="700">식사 담당자</text></g>
+<g id="participant"><circle cx="1360" cy="650" r="62" fill="#F0F3EB" stroke="#CCD3C2"/><text x="1360" y="680" text-anchor="middle" font-size="73" class="emoji">🧑</text><text x="1400" y="706" text-anchor="middle" font-size="31" class="emoji">🍽️</text><text x="1360" y="766" text-anchor="middle" font-size="26" font-weight="700">식사 참여자</text></g>
+<ellipse cx="463" cy="906" rx="20" ry="11" fill="#FAEDF2" stroke="#B66A86"/><text x="500" y="913" class="small">음성 대화 중심 기능</text>
+<path class="assoc" d="M780 906 H825"/><text x="843" y="913" class="small">이용 관계</text><path class="note" d="M1020 906 H1065"/><text x="1083" y="913" class="small">주석 연결</text>
+<text x="750" y="968" text-anchor="middle" font-size="17" style="fill:#726A6E">세부 기능과 대안 흐름은 명세서에 포함합니다. 선은 실행 순서를 뜻하지 않습니다.</text></svg>

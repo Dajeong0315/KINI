@@ -1,0 +1,356 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1950" height="712" viewBox="0 0 1950 712" role="img" aria-label="KINI 핵심 데이터 관계도">
+<style>
+text{font-family:"Segoe UI","Malgun Gothic",sans-serif;fill:#30353b}
+.title{font-size:38px;font-weight:700;fill:#20252d}
+.area{font-family:"Malgun Gothic",sans-serif;font-size:21px;font-weight:700;fill:#4c545e}
+.panel{fill:#f8f8f9}
+.wire{fill:none;stroke:#717780;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+.card{filter:drop-shadow(0 2px 3px #252d381e)}
+.card-surface{fill:#f0f1f2;stroke:#e0e2e5;stroke-width:1}
+.card-header{fill:#2e648e}
+.card-title{font-size:18px;font-weight:700;fill:#fff}
+.attr{font-size:15px}
+.attr-key{font-weight:650}
+.data-type{font-size:13px;fill:#525a62}
+.key-symbol{color:#555f69}
+</style>
+<defs>
+<g id="pk-symbol" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+<path d="M7.3 6.5A2.9 2.9 0 1 0 5.4 4L1.2 8.2v2h2v-1.6h1.4V7.3l.9-.9a3 3 0 0 0 1.8.1Z"/><circle cx="8" cy="3.7" r=".65" fill="currentColor" stroke="none"/>
+</g>
+<g id="fk-symbol" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5.1 4.2l1.8-1.8a2 2 0 0 1 2.9 2.9L8 7.1M5.9 6.8 4.1 8.6a2 2 0 0 1-2.9-2.9L3 3.9M3.8 7.2l3.4-3.4"/>
+</g>
+</defs>
+<rect width="1950" height="712" fill="#fff"/>
+<text x="975" y="52" text-anchor="middle" class="title">KINI 핵심 데이터 관계도</text>
+<g id="diagram-layout" transform="translate(0 -128)">
+<path class="panel" d="M684 208H1590Q1604 208 1604 222V394Q1604 408 1590 408H1304Q1290 408 1290 416Q1290 422 1282 422H980Q966 422 966 436V446Q966 460 952 460H684Q670 460 670 446V222Q670 208 684 208Z"/><text x="688" y="242" class="area">가구 · 재고</text>
+<rect x="30" y="272" width="625" height="276" rx="14" class="panel"/><text x="52" y="304" class="area">가족 · 식사</text>
+<path class="panel" d="M1634 208H1906Q1920 208 1920 222V561Q1920 575 1906 575H990Q976 575 976 589V604Q976 618 962 618H684Q670 618 670 604V480Q670 466 684 466H966Q980 466 980 452V442Q980 428 994 428H1285Q1294 428 1299 421Q1304 414 1313 414H1606Q1620 414 1620 400V222Q1620 208 1634 208Z"/><text x="1642" y="242" class="area">레시피 카탈로그</text>
+<path class="panel" d="M44 557H641Q655 557 655 571V612Q655 626 669 626H968Q982 626 982 612V598Q982 584 996 584H1906Q1920 584 1920 598V809Q1920 823 1906 823H44Q30 823 30 809V571Q30 557 44 557Z"/><text x="52" y="580" class="area">추천 · 대화 · 조리</text>
+<path id="meal-member-link" class="wire" d="M370 445H312"/>
+<path class="wire" d="M365 450V440M358 450V440"/>
+<path class="wire" d="M313 439L322 445L313 451"/><circle cx="328" cy="445" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path id="member-account-link" class="wire" d="M688 360H669Q661 360 661 368V455Q661 463 653 463H630"/>
+<path class="wire" d="M683 365V355M676 365V355"/>
+<path class="wire" d="M631 457L640 463L631 469"/><circle cx="646" cy="463" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path id="account-fridge-link" class="wire" d="M948 360H1006"/>
+<path class="wire" d="M953 355V365M960 355V365"/>
+<path class="wire" d="M1005 366L996 360L1005 354"/><circle cx="990" cy="360" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path id="fridge-inventory-link" class="wire" d="M1266 342H1324"/>
+<path class="wire" d="M1271 337V347"/><circle cx="1282" cy="342" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M1323 348L1314 342L1323 336"/><circle cx="1308" cy="342" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M948 515H969Q977 515 977 507V482Q977 474 985 474H1006"/>
+<path class="wire" d="M953 510V520M960 510V520"/>
+<path class="wire" d="M1005 480L996 474L1005 468"/><circle cx="990" cy="474" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M1324 476H1316Q1308 476 1308 484V502Q1308 510 1300 510H1266"/>
+<path class="wire" d="M1320 479V473"/><circle cx="1308" cy="488" r="2.5" fill="#f8f8f9" stroke="#717780" stroke-width="1.4"/>
+<path class="wire" d="M1267 505L1276 510L1267 515"/><circle cx="1283" cy="510" r="2.5" fill="#f8f8f9" stroke="#717780" stroke-width="1.4"/>
+<path class="wire" d="M1584 470H1642"/>
+<path class="wire" d="M1589 465V475M1596 465V475"/>
+<path class="wire" d="M1641 476L1632 470L1641 464"/><circle cx="1626" cy="470" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<g id="lower-row-links" transform="translate(0 -70)">
+<path class="wire" d="M370 742L312 742"/>
+<path class="wire" d="M365 747L365 737"/><circle cx="354" cy="742" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M313 736L322 742L313 748"/><circle cx="328" cy="742" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M688 778L630 778"/>
+<path class="wire" d="M683 783L683 773"/><circle cx="672" cy="778" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M631 772L640 778L631 784"/><circle cx="646" cy="778" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M948 771L973.5 771Q977 771 977 774.5L977 774.5Q977 778 980.5 778L1006 778"/>
+<path class="wire" d="M953 766L953 776"/><circle cx="964" cy="771" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M1005 784L996 778L1005 772"/><circle cx="990" cy="778" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M1266 742L1324 742"/>
+<path class="wire" d="M1271 737L1271 747M1278 737L1278 747"/>
+<path class="wire" d="M1323 748L1314 742L1323 736"/><circle cx="1308" cy="742" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M1584 724L1642 724"/>
+<path class="wire" d="M1589 719L1589 729M1596 719L1596 729"/>
+<path class="wire" d="M1641 730L1632 724L1641 718"/><circle cx="1626" cy="724" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+</g>
+<path id="inventory-ingredient-link" class="wire" d="M1324 464H1301Q1293 464 1293 456V368Q1293 360 1301 360H1324"/>
+<path class="wire" d="M1319 467V461"/><circle cx="1310" cy="464" r="2.5" fill="#f8f8f9" stroke="#717780" stroke-width="1.4"/>
+<path class="wire" d="M1323 366L1314 360L1323 354"/><circle cx="1308" cy="360" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<g id="lower-return-links" transform="translate(0 -70)">
+<path class="wire" d="M948 787L968 787Q974 787 974 793L974 855Q974 861 980 861L1288 861Q1294 861 1294 855L1294 766Q1294 760 1300 760L1324 760"/>
+<path class="wire" d="M953 782L953 792"/><circle cx="964" cy="787" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path class="wire" d="M1323 766L1314 760L1323 754"/><circle cx="1308" cy="760" r="3.2" fill="#f8f8f9" stroke="#717780" stroke-width="1.5"/>
+<path id="cooking-origin-link" class="wire" d="M312 587H334Q342 587 342 595V725Q342 733 350 733H369" stroke-dasharray="6 5"/>
+<path class="wire" d="M362 730L369 733L362 736"/>
+</g>
+<g class="card" transform="translate(688 316)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">accounts</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr">login_name</text>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr">household_name</text>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr">settings</text>
+<text x="249" y="104" text-anchor="end" class="data-type">jsonb</text>
+<text x="11" y="122" class="attr">active</text>
+<text x="249" y="122" text-anchor="end" class="data-type">boolean</text>
+</g>
+<g class="card" transform="translate(688 471)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">public.recipes</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr">name</text>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr">servings</text>
+<text x="249" y="86" text-anchor="end" class="data-type">numeric</text>
+<text x="11" y="104" class="attr">cooking_steps</text>
+<text x="249" y="104" text-anchor="end" class="data-type">jsonb</text>
+<text x="11" y="122" class="attr">nutrition</text>
+<text x="249" y="122" text-anchor="end" class="data-type">jsonb</text>
+</g>
+<g class="card" transform="translate(1006 430)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title" style="font-size:16px">public.recipe_ingredients</text>
+<text x="11" y="50" class="attr attr-key">recipe_id</text>
+<use href="#pk-symbol" x="80" y="40" class="key-symbol"/>
+<use href="#fk-symbol" x="95" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">line_no</text>
+<use href="#pk-symbol" x="68" y="58" class="key-symbol"/>
+<text x="249" y="68" text-anchor="end" class="data-type">bigint</text>
+<text x="11" y="86" class="attr attr-key">ingredient_id</text>
+<use href="#fk-symbol" x="111" y="76" class="key-symbol"/>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr">quantity</text>
+<text x="249" y="104" text-anchor="end" class="data-type">numeric</text>
+<text x="11" y="122" class="attr">unit</text>
+<text x="249" y="122" text-anchor="end" class="data-type">text</text>
+</g>
+<g class="card" transform="translate(1324 426)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">public.ingredients</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr">name</text>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr">category</text>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr">storage_type</text>
+<text x="249" y="104" text-anchor="end" class="data-type">text</text>
+<text x="11" y="122" class="attr">nutrition</text>
+<text x="249" y="122" text-anchor="end" class="data-type">jsonb</text>
+</g>
+<g class="card" transform="translate(1006 298)">
+<rect width="260" height="118" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">fridges</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">account_id</text>
+<use href="#fk-symbol" x="93" y="58" class="key-symbol"/>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr">name</text>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr">zones</text>
+<text x="249" y="104" text-anchor="end" class="data-type">jsonb</text>
+</g>
+<g class="card" transform="translate(1324 262)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">inventory_items</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">account_id</text>
+<use href="#fk-symbol" x="93" y="58" class="key-symbol"/>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr attr-key">fridge_id</text>
+<use href="#fk-symbol" x="80" y="76" class="key-symbol"/>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr attr-key">ingredient_id</text>
+<use href="#fk-symbol" x="111" y="94" class="key-symbol"/>
+<text x="249" y="104" text-anchor="end" class="data-type">text</text>
+<text x="11" y="122" class="attr">quantity</text>
+<text x="249" y="122" text-anchor="end" class="data-type">numeric</text>
+</g>
+<g class="card" transform="translate(52 592)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">inventory_events</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">account_id</text>
+<use href="#fk-symbol" x="93" y="58" class="key-symbol"/>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr attr-key">cooking_session_id</text>
+<use href="#fk-symbol" x="150" y="76" class="key-symbol"/>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr">status</text>
+<text x="249" y="104" text-anchor="end" class="data-type">text</text>
+<text x="11" y="122" class="attr">items</text>
+<text x="249" y="122" text-anchor="end" class="data-type">jsonb</text>
+</g>
+<g class="card" transform="translate(370 401)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">members</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">account_id</text>
+<use href="#fk-symbol" x="93" y="58" class="key-symbol"/>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr">name</text>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr">allergies</text>
+<text x="249" y="104" text-anchor="end" class="data-type">jsonb</text>
+<text x="11" y="122" class="attr">nutrition_targets</text>
+<text x="249" y="122" text-anchor="end" class="data-type">jsonb</text>
+</g>
+<g class="card" transform="translate(52 383)">
+<rect width="260" height="156" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">meals</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">account_id + member_id</text>
+<use href="#fk-symbol" x="191" y="58" class="key-symbol"/>
+<text x="11" y="86" class="attr">meal_date</text>
+<text x="249" y="86" text-anchor="end" class="data-type">date</text>
+<text x="11" y="104" class="attr">meal_slot</text>
+<text x="249" y="104" text-anchor="end" class="data-type">text</text>
+<text x="11" y="122" class="attr">items</text>
+<text x="249" y="122" text-anchor="end" class="data-type">jsonb</text>
+<text x="11" y="140" class="attr">cooking_origin</text>
+<text x="249" y="140" text-anchor="end" class="data-type">jsonb</text>
+</g>
+<g class="card" transform="translate(688 664)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">recommendations</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">account_id</text>
+<use href="#fk-symbol" x="93" y="58" class="key-symbol"/>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr">participant_ids</text>
+<text x="249" y="86" text-anchor="end" class="data-type">jsonb</text>
+<text x="11" y="104" class="attr">conditions</text>
+<text x="249" y="104" text-anchor="end" class="data-type">jsonb</text>
+<text x="11" y="122" class="attr">candidates</text>
+<text x="249" y="122" text-anchor="end" class="data-type">jsonb</text>
+</g>
+<g class="card" transform="translate(370 628)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">cooking_sessions</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">account_id</text>
+<use href="#fk-symbol" x="93" y="58" class="key-symbol"/>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr attr-key">recommendation_id</text>
+<use href="#fk-symbol" x="158" y="76" class="key-symbol"/>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr">recipe_ref</text>
+<text x="249" y="104" text-anchor="end" class="data-type">jsonb</text>
+<text x="11" y="122" class="attr">review</text>
+<text x="249" y="122" text-anchor="end" class="data-type">jsonb</text>
+</g>
+<g class="card" transform="translate(1006 628)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">conversation_sessions</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">account_id</text>
+<use href="#fk-symbol" x="93" y="58" class="key-symbol"/>
+<text x="249" y="68" text-anchor="end" class="data-type">text</text>
+<text x="11" y="86" class="attr attr-key">source_recommendation_id</text>
+<use href="#fk-symbol" x="210" y="76" class="key-symbol"/>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr attr-key">speaker_member_id</text>
+<use href="#fk-symbol" x="157" y="94" class="key-symbol"/>
+<text x="249" y="104" text-anchor="end" class="data-type">text</text>
+<text x="11" y="122" class="attr">current_revision</text>
+<text x="249" y="122" text-anchor="end" class="data-type">integer</text>
+</g>
+<g class="card" transform="translate(1324 610)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">conversation_turns</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">account_id + session_id</text>
+<use href="#fk-symbol" x="182" y="58" class="key-symbol"/>
+<text x="11" y="86" class="attr attr-key">result_recommendation_id</text>
+<use href="#fk-symbol" x="204" y="76" class="key-symbol"/>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr">conditions_before</text>
+<text x="249" y="104" text-anchor="end" class="data-type">jsonb</text>
+<text x="11" y="122" class="attr">conditions_after</text>
+<text x="249" y="122" text-anchor="end" class="data-type">jsonb</text>
+</g>
+<g class="card" transform="translate(1642 592)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title">conversation_messages</text>
+<text x="11" y="50" class="attr attr-key">id</text>
+<use href="#pk-symbol" x="31" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key" style="font-size:12px">account_id + session_id + turn_id</text>
+<use href="#fk-symbol" x="204" y="58" class="key-symbol"/>
+<text x="11" y="86" class="attr">role</text>
+<text x="249" y="86" text-anchor="end" class="data-type">text</text>
+<text x="11" y="104" class="attr">content</text>
+<text x="249" y="104" text-anchor="end" class="data-type">text</text>
+<text x="11" y="122" class="attr">expires_at</text>
+<text x="249" y="122" text-anchor="end" class="data-type">timestamptz</text>
+</g>
+<g class="card" transform="translate(1642 426)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title" style="font-size:16px">public.ingredient_conversions</text>
+<text x="11" y="50" class="attr attr-key">ingredient_id</text>
+<use href="#pk-symbol" x="111" y="40" class="key-symbol"/>
+<use href="#fk-symbol" x="126" y="40" class="key-symbol"/>
+<text x="249" y="50" text-anchor="end" class="data-type">text</text>
+<text x="11" y="68" class="attr attr-key">rule_no</text>
+<use href="#pk-symbol" x="69" y="58" class="key-symbol"/>
+<text x="11" y="86" class="attr">unit_name</text>
+<text x="249" y="86" text-anchor="end" class="data-type">단위</text>
+<text x="11" y="104" class="attr">grams</text>
+<text x="249" y="104" text-anchor="end" class="data-type">환산 중량</text>
+<text x="11" y="122" class="attr">source_payload</text>
+<text x="249" y="122" text-anchor="end" class="data-type">출처</text>
+</g>
+<g class="card" transform="translate(1642 262)">
+<rect width="260" height="138" rx="5" class="card-surface"/>
+<path d="M5 0H255Q260 0 260 5V32H0V5Q0 0 5 0Z" class="card-header"/>
+<text x="12" y="22" class="card-title" style="font-size:16px">public.foods</text>
+<text x="11" y="50" class="attr attr-key">release_id</text>
+<use href="#pk-symbol" x="86" y="40" class="key-symbol"/>
+<use href="#fk-symbol" x="101" y="40" class="key-symbol"/>
+<text x="11" y="68" class="attr attr-key">external_id</text>
+<use href="#pk-symbol" x="95" y="58" class="key-symbol"/>
+<use href="#fk-symbol" x="110" y="58" class="key-symbol"/>
+<text x="11" y="86" class="attr">basis_amount</text>
+<text x="249" y="86" text-anchor="end" class="data-type">numeric</text>
+<text x="11" y="104" class="attr">basis_unit</text>
+<text x="249" y="104" text-anchor="end" class="data-type">text</text>
+<text x="11" y="122" class="attr">nutrition</text>
+<text x="249" y="122" text-anchor="end" class="data-type">jsonb</text>
+</g>
+</g>
+</svg>
