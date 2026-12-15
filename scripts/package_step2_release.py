@@ -21,16 +21,16 @@ if __name__=='__main__':
     files={'.env.example': (ROOT / '.env.example').read_bytes()}
     for directory in ('app','deploy','scripts'):
         for path in (ROOT/directory).rglob('*'):
+            if path.relative_to(ROOT).parts[:2] == ('scripts', 'db-explorer'):
+                continue  # Local-only snapshot viewer is never part of an app release.
             if not path.is_file() or '__pycache__' in path.parts or path.suffix not in ALLOWED:
                 continue
             if path.name.startswith('.env') and path.name!='.env.example':
                 raise SystemExit('Refusing environment file')
             files[path.relative_to(ROOT).as_posix()]=path.read_bytes()
     if args.stage == 'step7':
-        path = ROOT / 'modules' / '__init__.py'
-        files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
         for filename in ('__init__.py','kini_inventory_client.py','kini_result_bridge.py'):
-            path = ROOT / 'modules' / 'vision' / filename
+            path = ROOT / 'vision' / filename
             files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
     hashes={name:hashlib.sha256(data).hexdigest() for name,data in sorted(files.items())}
     fingerprint=hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()

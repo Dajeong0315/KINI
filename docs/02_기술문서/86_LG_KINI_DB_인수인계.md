@@ -199,7 +199,7 @@ MCP의 postgres는 kini_app SET ROLE이 거부되어 실제 제한 역할의 조
 
 | 소비 경로 | 실제 대상과 처리 |
 | --- | --- |
-| `tools/db-explorer/collect_catalog.py` | 현재 public/sources의 SELECT-only export. 신규 식별자를 발급하거나 INSERT하지 않는다. |
+| `scripts/db-explorer/collect_catalog.py` | 현재 public/sources의 SELECT-only export. 신규 식별자를 발급하거나 INSERT하지 않는다. |
 | `catalog_repository.stage` | unqualified legacy SQLite `data_releases` 경로. 기본 UUID 생성은 현재 서비스26의 sources가 아니므로 유지한다. 명시 RL 입력 호환만 추가했다. |
 | `data_import/cloud_plan.prepare` | 구형 `public.data_releases`/`public.active_data_releases`용 별도 offline SQL manifest. 현재 sources 릴리스 번호를 오프라인에서 추정하도록 바꾸지 않았다. 현재 서비스에 직접 적용할 import 도구로 안내하지 않는다. |
 | `serve_adaptation_rehearsal.prepare` | loopback·빈 disposable DB만 허용하는 과거 fixture 복제. 원본 릴리스 UUID를 보존하는 격리 초기 스키마 적재이며 현재 운영 source writer가 아니다. |

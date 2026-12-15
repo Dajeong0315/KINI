@@ -27,7 +27,9 @@ SPEECH_AUTH_PATHS = frozenset({'/api/recommendations/transcribe', '/api/recommen
 def accepts(data, *, allow_login=False):
     if not isinstance(data, tuple) or len(data) != 8 or not isinstance(data[1], str):
         return False
-    if allow_login and data[0] == 'POST' and data[1] in {'/api/auth/login', '/api/auth/account-login'}:
+    if allow_login and data[0] == 'POST' and data[1] in {
+        '/api/auth/login', '/api/auth/account-login', '/api/auth/login-name-availability',
+    }:
         return data[2] == '' and isinstance(data[3], bytes) and len(data[3]) <= 16384
     if data[0] == 'speech_authorize':
         # Only the dispatcher can send this internal operation. Public POST

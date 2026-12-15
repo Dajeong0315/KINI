@@ -10,7 +10,7 @@ from flask import Flask
 from test_lg_kini_account_rls_postgres import isolated_accounts
 from app.services.lg_kini_repository import Repository
 from app.services.lg_kini_reminders import ReminderStore, evaluate, active
-from modules.meal_record.meal_reminders import KST, MealKey, respond
+from app.meal_record.meal_reminders import KST, MealKey, respond
 
 
 @pytest.fixture(scope='module')
@@ -310,7 +310,7 @@ def test_verified_completion_and_restore_are_audited_and_revision_guarded(servic
 def test_catalog_slot_and_legacy_unassigned_meals_reach_report_without_guessing(http,services,monkeypatch):
     from uuid import uuid4
     from app.services.lg_kini_period_reports import ReportSource
-    from modules.report.meal_report_service import build_reports
+    from app.report.meal_report_service import build_reports
     monkeypatch.setenv('KINI_PERIOD_REPORTS_ENABLED','1')
     client,headers=http;db,repo=connection(services)
     try:
@@ -332,7 +332,7 @@ def test_catalog_slot_and_legacy_unassigned_meals_reach_report_without_guessing(
 
 
 def test_report_ai_is_requested_only_after_separate_boolean_consent(http,services,monkeypatch):
-    from modules.report.report_ai import DemoReportWriter
+    from app.report.report_ai import DemoReportWriter
     from app.services import period_report_ai
     writer=DemoReportWriter()
     monkeypatch.setattr(period_report_ai,'RuntimeReportWriter',lambda names:writer)

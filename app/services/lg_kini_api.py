@@ -28,7 +28,7 @@ from .recommendation_models import RecommendationRequest, FamilyMealRequest, Dis
 from .recommendation_conditions import compact_conditions
 from .recommendation_repository import open_db
 from .meal_reporting import kst_today
-from .local_identity import AuthenticationError
+from .local_identity import AuthenticationError, MIN_PASSWORD_LENGTH
 from .nutrition_targets import profile_goals
 
 api=Blueprint('lg_kini_v2',__name__)
@@ -36,7 +36,8 @@ api=Blueprint('lg_kini_v2',__name__)
 
 @api.after_request
 def meal_service_no_cache(response):
-    if request.endpoint in {'lg_kini_v2.register_household', 'lg_kini_v2.period_report', 'lg_kini_v2.meal_reminders',
+    if request.endpoint in {'lg_kini_v2.register_household', 'lg_kini_v2.login_name_availability',
+                            'lg_kini_v2.period_report', 'lg_kini_v2.meal_reminders',
                             'lg_kini_v2.meal_reminder_response', 'lg_kini_v2.reminder_voice_claim',
                             'lg_kini_v2.reminder_voice_result', 'lg_kini_v2.reminder_voice_transcribe',
                             'lg_kini_v2.profile_save', 'lg_kini_v2.deletion_preview',
@@ -151,11 +152,14 @@ class HouseholdSetup(BaseModel):
     meal_times: HouseholdMealTimes
 
 
-class HouseholdRegistration(BaseModel):
+class SignupLoginName(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     login_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class HouseholdRegistration(SignupLoginName):
     household_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
-    password: str = Field(min_length=12, max_length=4096)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=4096)
     meal_times: HouseholdMealTimes | None = None
 
 
@@ -285,6 +289,27 @@ def session_response(account, *, household_profile=None):
     return response
 
 
+@api.post('/api/auth/login-name-availability')
+def login_name_availability():
+    from psycopg import Error as PostgresError
+
+    try:
+        name = SignupLoginName.model_validate(payload()).login_name
+        if '\x00' in name:
+            raise ValueError()
+    except ValueError:
+        return jsonify(error='로그인 ID를 확인해 주세요.'), 400
+    try:
+        with closing(open_db()) as db:
+            row = db.scoped_query(
+                'SELECT 1 FROM kini_private.accounts WHERE lower(login_name)=lower(?)',
+                (name,), login_name=name,
+            ).fetchone()
+    except PostgresError:
+        return jsonify(error='로그인 ID를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.'), 503
+    return jsonify(available=row is None)
+
+
 @api.post('/api/auth/register')
 def register_household():
     from psycopg.errors import InsufficientPrivilege, ReadOnlySqlTransaction, UndefinedFunction, UniqueViolation
@@ -312,7 +337,7 @@ def register_household():
             }, members=[])
             response = session_response(account, household_profile=profile)
     except UniqueViolation:
-        return jsonify(error='사용할 수 없는 로그인 ID예요. 다른 ID를 입력해 주세요.'), 409
+        return jsonify(error='사용할 수 없는 로그인 ID예요. 다른 ID를 입력해 주세요.', code='login_name_taken'), 409
     except (UndefinedFunction, InsufficientPrivilege, ReadOnlySqlTransaction):
         return jsonify(error='현재 연결에서는 가구 계정 만들기를 이용할 수 없어요.', code='signup_unavailable'), 503
     return response, 201
@@ -1466,7 +1491,7 @@ def cooking_review_eat(repo, account, session_id):
 @api.route('/api/reports/period/<kind>', methods=['GET','POST'])
 @scoped
 def period_report(repo, account, kind):
-    from modules.report.meal_report_service import build_reports
+    from app.report.meal_report_service import build_reports
     from .lg_kini_period_reports import ReportSource
     if os.getenv('KINI_PERIOD_REPORTS_ENABLED') != '1':
         return jsonify(error='기간 보고서 연결이 아직 활성화되지 않았어요.', code='period_reports_disabled'),503
@@ -1529,7 +1554,7 @@ def meal_reminders(repo, account):
 @scoped
 def meal_reminder_response(repo, account):
     from datetime import datetime, timezone
-    from modules.meal_record.meal_reminders import MealKey, respond
+    from app.meal_record.meal_reminders import MealKey, respond
     from .lg_kini_reminders import configuration, ReminderStore, ReminderStoreError
     from .lg_kini_cooking import lock_account, digest
     config = configuration()
@@ -1542,7 +1567,7 @@ def meal_reminder_response(repo, account):
     mid = entity_id(data['member_id']); repo.members([mid])
     key = MealKey(repo.account_id, mid, date.fromisoformat(data['meal_date']), data['meal_slot'])
     now = datetime.now(timezone.utc)
-    from modules.meal_record.meal_reminders import KST
+    from app.meal_record.meal_reminders import KST
     if key.meal_date != now.astimezone(KST).date():
         return jsonify(error='지난 날짜 알림은 기록 화면에서 확인해 주세요.'),409
     try:

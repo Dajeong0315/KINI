@@ -1,0 +1,56 @@
+.menu-concept { max-width: 940px; margin: 0 auto; padding-bottom: 80px; }
+.concept-heading, .concept-speaker, .concept-menus li, .concept-conditions div {
+  display: flex; align-items: center; gap: 12px;
+}
+.concept-heading { justify-content: space-between; align-items: flex-start; gap: 16px; }
+.concept-heading h1 { margin: 3px 0 6px; font-size: clamp(1.55rem, 3.3vw, 2.25rem); }
+.concept-heading button { flex-shrink: 0; }
+.concept-kicker { color: var(--accent-text); font-size: .81rem; font-weight: 750; }
+.concept-variants { display: inline-flex; gap: 3px; padding: 4px; margin-top: 16px; border-radius: 24px; background: var(--paper); }
+.concept-variants a { padding: 8px 16px; border-radius: 20px; color: var(--accent-text); font-weight: 700; text-decoration: none; }
+.concept-variants a[aria-current="page"] { color: var(--paper); background: var(--accent-text); }
+.concept-stages { display: flex; flex-wrap: wrap; gap: 6px; margin: 20px 0; }
+.concept-stages button { min-height: 40px; border-radius: 30px; background: var(--paper); border: 1px solid var(--line); color: var(--muted); }
+.concept-stages button[aria-pressed="true"] { background: var(--nav-selected); color: var(--ink); border-color: var(--accent-text); }
+.concept-layout, .concept-context { display: grid; align-content: start; gap: 14px; }
+.concept-layout { grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); align-items: start; }
+.concept-panel { min-width: 0; display: grid; gap: 14px; background: var(--paper); border-radius: 16px; padding: clamp(16px, 2.2vw, 24px); }
+.concept-panel h2 { font-size: 1.07rem; margin: 0; }
+.concept-panel h3 { font-size: .8rem; margin: 0 0 5px; color: var(--muted); }
+.concept-speaker { padding-bottom: 15px; border-bottom: 1px solid var(--line); }
+.concept-mic { display: grid; place-items: center; background: var(--accent-text); color: white; width: 43px; height: 43px; border-radius: 50%; }
+#concept-status { color: var(--accent-text); font-size: .84rem; font-weight: 700; }
+.concept-turn, .concept-answer { padding: 14px 16px; line-height: 1.5; border-radius: 13px; overflow-wrap: anywhere; }
+.concept-turn { margin-inline-start: 14%; background: var(--soft); }
+.concept-answer { margin-inline-end: 5%; background: #edf0ff; }
+.concept-answer h3 { color: var(--accent-text); }
+#concept-speak { margin-top: 10px; min-height: 36px; }
+.concept-conditions { margin: 0; display: grid; gap: 10px; }
+.concept-conditions div { justify-content: space-between; }
+.concept-conditions dt, .concept-menus small { color: var(--muted); font-size: .85rem; }
+.concept-conditions dd { margin: 0; color: var(--accent-text); font-weight: 700; }
+.concept-menus { list-style: none; padding: 0; margin: 0; }
+.concept-menus li { padding: 7px 0; font-weight: 650; }
+.concept-menus li + li { border-top: 1px solid var(--line); }
+.concept-menus img { border-radius: 10px; }
+.concept-menus small { margin-inline-start: auto; }
+.concept-original { display: grid; gap: 14px; padding-bottom: 80px; }
+.concept-original-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.concept-original-cards .recipe-option { display: grid; gap: 8px; min-width: 0; justify-items: start; }
+.concept-original-cards img { justify-self: center; max-width: 100%; height: auto; }
+.menu-concept [hidden] { display: none; }
+.menu-preview-shell:not(.menu-preview-original) #voice-nav-reply { width: max-content; max-width: min(265px, 86vw); padding: 8px 14px; }
+.menu-preview-shell:not(.menu-preview-original) #voice-nav-reply strong { display: none; }
+.menu-preview-shell:not(.menu-preview-original) #voice-nav-reply p { color: var(--accent-text); font-weight: 700; font-size: .84rem; }
+.app-shell[data-device="mobile"] .concept-layout { grid-template-columns: 1fr; }
+.app-shell[data-device="mobile"] .concept-context { display: contents; }
+.app-shell[data-device="mobile"] .concept-dialogue { order: 1; }
+.app-shell[data-device="mobile"] .concept-context > section:last-child { order: 2; }
+@media (max-width: 760px) {
+  .concept-layout { grid-template-columns: minmax(0, 1fr); }
+  .concept-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 8px; }
+  .concept-heading > div { display: contents; }
+  .concept-heading .concept-kicker, .concept-heading .data-note { grid-column: 1 / -1; }
+  .concept-heading button { grid-column: 2; grid-row: 2; min-height: 36px; }
+  .concept-stages { margin: 14px 0; }
+}

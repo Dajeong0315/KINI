@@ -8,7 +8,7 @@ from datetime import date, datetime, time
 import json
 import os
 
-from modules.meal_record.meal_reminders import (
+from app.meal_record.meal_reminders import (
     MealKey, ReminderState, ReminderStoreError, KST, evaluate_household,
     list_active, to_kst,
 )

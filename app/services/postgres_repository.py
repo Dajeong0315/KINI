@@ -9,7 +9,7 @@ import os
 import re
 import threading
 from contextlib import contextmanager
-from modules.vision.db.storage_sql import storage_sql, StorageCursor
+from vision.db.storage_sql import storage_sql, StorageCursor
 
 _idle_connection = threading.local()
 
@@ -55,7 +55,7 @@ class PostgresConnection:
         if self._lg_scope_pending:
             self._connection.execute(
                 "SELECT set_config('kini.account_id', %s, true), "
-                "set_config('kini.login_name', %s, true)", self._lg_scope)
+                "set_config('kini.login_name', lower(%s), true)", self._lg_scope)
             self._lg_scope_pending = False
 
     def scoped_query(self, query, params=(), *, account_id=None, login_name=None):

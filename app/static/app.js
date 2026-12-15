@@ -535,16 +535,36 @@
     name.input.autocomplete = "username";
     for (const { input } of [password, repeat]) {
       input.autocomplete = "new-password";
-      input.minLength = 12;
+      input.minLength = 4;
+      // HTML minlength counts UTF-16 units; the API counts Unicode code points.
+      input.pattern = `[\\s\\S]{${input.minLength},}`;
       input.maxLength = 4096;
       input.addEventListener("input", () => repeat.input.setCustomValidity(""));
     }
-    password.input.placeholder = "12자 이상";
+    password.input.placeholder = `${password.input.minLength}자 이상`;
+    const nameError = node("p", undefined, "inline-warning");
+    nameError.id = `${name.input.getAttribute("aria-labelledby")}-error`;
+    nameError.setAttribute("role", "alert");
+    nameError.hidden = true;
+    name.input.setAttribute("aria-describedby", nameError.id);
+    function clearNameError() {
+      nameError.hidden = true;
+      name.input.removeAttribute("aria-invalid");
+    }
+    function showNameError(message, taken) {
+      nameError.textContent = message;
+      nameError.hidden = false;
+      if (taken) {
+        name.input.setAttribute("aria-invalid", "true");
+        name.input.focus();
+      }
+    }
+    name.input.addEventListener("input", clearNameError);
     const next = button("다음", () => {}, "primary");
     next.type = "submit";
     const inputActions = node("div", undefined, "family-setup-actions");
     inputActions.append(button("닫기", closeDialog), next);
-    inputs.append(house.wrap, name.wrap, password.wrap, repeat.wrap,
+    inputs.append(house.wrap, name.wrap, nameError, password.wrap, repeat.wrap,
       note("우리 집 이름과 로그인 ID는 계정에 저장돼요. 비밀번호는 해시로 보관해요."), inputActions);
 
     const schedule = window.KiniFamilySetup.createMealSchedule();
@@ -574,8 +594,10 @@
     function showMealSchedule() {
       showStep(2, "식사 시간", mealForm, mealTitle);
     }
-    inputs.onsubmit = event => {
+    inputs.onsubmit = async event => {
       event.preventDefault();
+      if (next.disabled) return;
+      clearNameError();
       for (const { input } of [house, name]) input.value = input.value.trim();
       if (!inputs.reportValidity()) return;
       if (repeat.input.value !== password.input.value) {
@@ -583,7 +605,22 @@
         repeat.input.reportValidity();
         return;
       }
-      showMealSchedule();
+      next.disabled = true;
+      next.textContent = "로그인 ID 확인 중…";
+      const fields = [house, name, password, repeat];
+      for (const { input } of fields) input.readOnly = true;
+      try {
+        const available = await api.loginNameAvailable(name.input.value);
+        if (!inputs.closest("dialog[open]")) return;
+        if (available) showMealSchedule();
+        else showNameError("이미 사용 중인 로그인 ID예요. 다른 ID를 입력해 주세요.", true);
+      } catch (error) {
+        if (inputs.closest("dialog[open]")) showNameError(error.message, false);
+      } finally {
+        for (const { input } of fields) input.readOnly = false;
+        next.disabled = false;
+        next.textContent = "다음";
+      }
     };
     mealForm.onsubmit = async event => {
       event.preventDefault();
@@ -596,6 +633,11 @@
             password: password.input.value, meal_times: schedule.values(),
           });
         } catch (error) {
+          if (error.code === "login_name_taken") {
+            showAccountDetails();
+            showNameError(error.message, true);
+            return;
+          }
           status.textContent = error.message;
           status.hidden = false;
           return;
@@ -1088,7 +1130,15 @@
   }
 
   function recommendation(root) {
-    heading(root, "메뉴 추천", "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요.");
+    let previewLink;
+    if (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
+      previewLink = node("a", "음성 대화 미리보기");
+      previewLink.href = `/${isMobile() ? "mobile" : "fridge"}?voice_preview=original#recommend`;
+      previewLink.target = "_blank";
+      previewLink.rel = "noopener";
+      previewLink.setAttribute("aria-label", "음성 대화 미리보기 (새 탭)");
+    }
+    heading(root, "메뉴 추천", "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요.", previewLink);
     const picker = panel(root, "식사 대상");
     const pickerHeading = node("div", undefined, "recommendation-picker-heading");
     pickerHeading.append(picker.firstElementChild);

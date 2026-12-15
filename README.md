@@ -23,6 +23,6 @@
 
 ## 코드 위치
 
-app/은 웹/API·서비스와 공용 설정·SQL, modules/는 인식·촬영, deploy/는 배포 자산, scripts/는 준비·점검 도구, tests/는 테스트·fixture입니다. 문서와 운영의 확인 시점은 각 문서 상단을 따릅니다.
+app/은 웹/API와 식사 기록·보고서를 포함한 서비스 코드, vision/은 별도 실행하는 인식·촬영 코드, deploy/는 배포 자산, scripts/는 준비·점검 도구([로컬 DB 조회기](scripts/db-explorer/README.md) 포함), tests/는 통합 테스트와 fixture입니다. app/meal_record·app/report·vision/에는 기능별 테스트도 있습니다. 문서와 운영의 확인 시점은 각 문서 상단을 따릅니다.
 
 키·개인 DB·로컬 모델·원본 보고서는 Git에 포함하지 않습니다. 기여·문의는 담당 영역·작업 PR에서 진행하며 팀 역할·작업 규칙은 AGENTS 한 곳에서 관리합니다.

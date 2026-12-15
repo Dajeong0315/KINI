@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.services import lg_kini_reminders as service
-from modules.meal_record.meal_reminders import (
+from app.meal_record.meal_reminders import (
     KST, MealKey, InMemoryReminderStore, evaluate_household, list_active, respond,
 )
 
@@ -36,7 +36,7 @@ def test_reminder_listing_batches_member_and_meal_status_without_changing_write_
 
 @pytest.mark.parametrize('member_times,expected_lunch', [(None, '12:30'), ('{"lunch":"13:00"}', '13:00')])
 def test_lg_reminder_times_use_household_settings_with_optional_member_overrides(member_times, expected_lunch):
-    from modules.meal_record.meal_reminders import resolve_meal_times
+    from app.meal_record.meal_reminders import resolve_meal_times
 
     calls = []
 
@@ -97,7 +97,7 @@ def test_household_evaluation_reads_today_once_and_keeps_conditional_writes(monk
 
 @pytest.mark.parametrize('storage_version', ['compact_v1', 'compact_v2'])
 def test_compact_member_action_keeps_configured_times_and_disabled_slot(monkeypatch, storage_version):
-    from modules.meal_record.meal_reminders import resolve_meal_times
+    from app.meal_record.meal_reminders import resolve_meal_times
     monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', storage_version)
     calls = []
     def execute(sql, params):

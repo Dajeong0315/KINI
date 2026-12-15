@@ -238,6 +238,12 @@
       if (ticket !== sessionEpoch) throw new APIError("로그인 요청이 변경되었습니다.", 409);
       await acceptSession(v, nextOwner, ticket);
     }
+    async function loginNameAvailable(login_name) {
+      const value = await request('/api/auth/login-name-availability', { login_name }, false);
+      if (typeof value?.available !== 'boolean')
+        throw new APIError('로그인 ID를 확인하지 못했어요. 다시 시도해 주세요.');
+      return value.available;
+    }
     async function registerHousehold(registration) {
       const ticket = ++sessionEpoch;
       const value = await request('/api/auth/register', registration, false);
@@ -1588,6 +1594,7 @@
         return saved;
       },
       login,
+      loginNameAvailable,
       registerHousehold,
       restoreSession,
       clearSession,

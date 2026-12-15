@@ -1,6 +1,6 @@
 """The opt-in boundary changes SQL identifiers, never business values."""
 import pytest
-from modules.vision.db.storage_sql import storage_sql
+from vision.db.storage_sql import storage_sql
 
 
 def test_legacy_inventory_sql_is_exactly_unchanged(monkeypatch):

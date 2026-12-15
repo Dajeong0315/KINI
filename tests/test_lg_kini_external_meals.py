@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from test_lg_kini_contract import db, http, ACCOUNT, OTHER, PERSON
-from modules.meal_record.meal_analysis import FakeMealAnalyzer
+from app.meal_record.meal_analysis import FakeMealAnalyzer
 from app.services import lg_kini_external_meals as module
 
 
@@ -156,7 +156,7 @@ def test_review_ticket_cannot_change_context_or_be_forged(http,db):
 def test_real_analyzer_reserves_budget_before_http_and_fails_closed(monkeypatch):
     from app.services.ai import call_budget
     from app.services.ai.openai_client import OpenAIClientError
-    from modules.meal_record import meal_analysis
+    from app.meal_record import meal_analysis
     calls = []
     for key,value in {'KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED':'1','KINI_B_EXTERNAL_APPROVED':'1',
                       'KINI_B_AI_MODE':'real','OPENAI_API_KEY':'synthetic-test-key',
