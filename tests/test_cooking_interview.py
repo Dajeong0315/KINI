@@ -240,6 +240,29 @@ def test_save_review_then_eat_once_unknown_amount_and_other_household(http,db,mo
     assert client.get(path,headers=headers).status_code==403
 
 
+def test_eat_reports_existing_meal_without_completing_session(http,db):
+    client,headers=http; cooking=seed_cooking(db,client,headers)
+    path=f"/api/cooking-sessions/{cooking['id']}"
+    state=client.post(path+'/dialogue',headers=headers,json={
+        'request_id':'start','purpose':'change_tracking','action':'start'}).json['state']
+    state=client.post(path+'/dialogue',headers=headers,json={
+        'request_id':'end','purpose':'change_tracking','action':'complete','state':state}).json['state']
+    saved=client.post(path+'/review',headers=headers,json={
+        'confirmed':True,'request_id':str(uuid4()),'context_version':state['context_version'],
+        'capture':state['capture']})
+    assert saved.status_code==200, saved.json
+    db.execute("INSERT INTO kini_private.meals(account_id,member_id,meal_date,meal_slot,status,items) "
+               "VALUES (?,?,?,'dinner','confirmed','[]')",(ACCOUNT,PERSON,'2026-12-07'))
+    db.connection.commit()
+    response=client.post(path+'/eat',headers=headers,json={
+        'confirmed':True,'request_id':str(uuid4()),'eaten_at':'2026-12-07T12:00:00+09:00'})
+    assert response.status_code==409
+    assert response.json=={'code':'meal_already_recorded',
+                           'error':'이미 기록한 끼니입니다. 기존 기록을 수정해 주세요.'}
+    assert db.execute('SELECT count(*) FROM kini_private.meals').fetchone()[0]==1
+    assert client.get(path,headers=headers).json['status']=='active'
+
+
 @pytest.mark.parametrize('physical',[{}, {'habitual_servings':None}])
 def test_missing_profile_quantity_uses_one_serving_weight(http,db,physical):
     client,headers=http;cooking=seed_cooking(db,client,headers)

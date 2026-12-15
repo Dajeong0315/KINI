@@ -1513,8 +1513,11 @@ def cooking_review_save(repo, account, session_id):
 @api.post('/api/cooking-sessions/<session_id>/eat')
 @scoped
 def cooking_review_eat(repo, account, session_id):
-    from .lg_kini_cooking_review import eat_review
-    return jsonify(eat_review(repo, session_id, payload())), 201
+    from .lg_kini_cooking_review import CookingReviewError, eat_review
+    try:
+        return jsonify(eat_review(repo, session_id, payload())), 201
+    except CookingReviewError as error:
+        return jsonify(error=str(error), code=error.code), error.status
 
 
 @api.route('/api/reports/period/<kind>', methods=['GET','POST'])
