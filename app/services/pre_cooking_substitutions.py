@@ -756,10 +756,16 @@ def start(repo, data, *, cache=None):
     from uuid import uuid4
     from .lg_kini_cooking import lock_account, lock_profiles, session, digest
     token_field = 'preparation_token' if 'preparation_token' in data else 'confirmation_token'
-    if set(data) != {'recommendation_request_id', 'recipe_id', 'confirmed', token_field} or data['confirmed'] is not True:
+    original_members = data.get('original_member_ids', [])
+    if (set(data) != {'recommendation_request_id', 'recipe_id', 'confirmed', token_field} |
+            ({'original_member_ids'} if 'original_member_ids' in data else set()) or data['confirmed'] is not True
+            or not isinstance(original_members, list) or len(original_members) > 8
+            or any(not isinstance(member, str) or not member for member in original_members)
+            or len(original_members) != len(set(original_members))):
         raise ValueError('대체안을 확인한 뒤 시작해 주세요.')
     token = data[token_field]
     if not isinstance(token, str) or not re.fullmatch('[a-f0-9]{64}', token): raise ValueError('대체안을 다시 확인해 주세요.')
+    confirmation_hash = digest([token, sorted(original_members)]) if original_members else digest(token)
     cache = cache if cache is not None else PublicEvidenceCache()
     with repo.db:
         lock_account(repo)
@@ -769,7 +775,7 @@ def start(repo, data, *, cache=None):
                                (repo.account_id, recommendation['id'])).fetchall()
         for row in rows:
             old = session(repo, row['id']); metadata = stored_plan(old)
-            if metadata and metadata['confirmation_hash'] == digest(token) and old['recipe_id'] == data['recipe_id']:
+            if metadata and metadata['confirmation_hash'] == confirmation_hash and old['recipe_id'] == data['recipe_id']:
                 return old  # Replay after lost response also works after cache expiry.
         if rows: raise ValueError('이 추천에서 이미 시작한 조리를 확인해 주세요.')
         if token_field == 'preparation_token':
@@ -786,13 +792,64 @@ def start(repo, data, *, cache=None):
             confirmed = get(cache, 'confirmation', token)
             ctx, plan, proof = preview(repo, recommendation['id'], data['recipe_id'], token,
                                        servings=confirmed['servings'], cache=cache, confirmation=True)
+        family_changes = []
+        family_plans = []
+        if original_members:
+            if token_field != 'confirmation_token' or not set(original_members) < {p['id'] for p in ctx['people']}:
+                raise ValueError('가족별 원본 재료 대상을 확인해 주세요.')
+            source_id = confirmed['source_id']
+            target_id = confirmed['target_id']
+            source = next((i for i in ctx['recipe']['ingredients'] if i['ingredient_id'] == source_id), None)
+            if source is None or not any(i['ingredient_id'] == target_id for i in plan['ingredients']):
+                raise ValueError('원본과 대체 재료 연결을 확인해 주세요.')
+            selected_people = [p for p in ctx['people'] if p['id'] in original_members]
+            original_ctx = {**ctx, 'people': selected_people, 'servings': len(selected_people)}
+            validate_final(repo, original_ctx, ctx['recipe'])
+            weights = {p['id']: number(p.get('habitual_servings')) for p in ctx['people']}
+            if any(value is None or value <= 0 for value in weights.values()):
+                raise ValueError('가족별 평소 식사량을 먼저 확인해 주세요.')
+            total_weight = sum(weights.values())
+            if not ctx['recommendation']['conditions'].get('purchase_allowed'):
+                combined = deepcopy(plan['ingredients'])
+                share = sum(float(weights[p['id']]) for p in selected_people) / float(total_weight)
+                for line in combined:
+                    if line['ingredient_id'] == target_id:
+                        line['quantity_g'] *= 1 - share
+                combined.append({**source, 'quantity_g':float(source['quantity_g']) *
+                    float(ctx['servings']) / float(ctx['recipe']['servings']) * share})
+                if stock_for({'ingredients':combined, 'servings':ctx['servings']}, ctx['stock'],
+                             ctx['servings'], storage_catalog=ctx['ingredients'])['status'] != 'complete':
+                    raise ValueError('가족별 조리안의 전체 재고 중량을 확인해 주세요.')
+            for person in ctx['people']:
+                original_for_person = person['id'] in original_members
+                recipe = ctx['recipe'] if original_for_person else None
+                family_plans.append({'member_id':person['id'], 'name':person['name'],
+                    'mode':'original' if original_for_person else 'replacement',
+                    'steps':recipe['steps'] if recipe else plan['steps'],
+                    'ingredients':[{ 'ingredient_id':line['ingredient_id'], 'name':line['name'],
+                        'quantity_g':float(line['quantity_g']) * float(ctx['servings']) /
+                            float(recipe['servings'] if recipe else plan['planned_servings']) *
+                            float(weights[person['id']]) / float(total_weight)}
+                        for line in (recipe['ingredients'] if recipe else plan['ingredients'])]})
+            # Persist only the verified original portion for the named eater.
+            # The common recipe remains the safe replacement for everyone else.
+            for person in selected_people:
+                family_changes.extend((
+                    {'ingredient_id': target_id, 'member_id': person['id'], 'operation': 'exclude'},
+                    {'ingredient_id': source_id, 'member_id': person['id'], 'operation': 'add',
+                     'quantity': float(source['quantity_g']) * float(ctx['servings']) /
+                         float(ctx['recipe']['servings']) * float(weights[person['id']]) / float(total_weight), 'unit': 'g'}))
         ingredients = [{**i, 'id': str(uuid4()), 'quantity': i['quantity_g'], 'unit': 'g'} for i in plan['ingredients']]
         facts = [{k: i.get(k) for k in ('ingredient_id', 'name', 'quantity_g')} for i in ingredients]
         ingredients[0][META] = {'steps': plan['steps'], 'ingredients_hash': fingerprint(facts),
                                'planned_servings': plan['planned_servings'], 'nutrition_per_serving': plan['nutrition_per_serving'],
                                'nutrition_catalog':plan['nutrition_catalog'], 'food_catalog_snapshots':plan.get('food_catalog_snapshots',{}),
                                'nutrition_comparison':plan.get('nutrition_comparison'), 'adaptation':plan.get('adaptation'),
-                               'confirmation_hash': digest(token), 'variant_ref': proof['portion_method_evidence']['recipe_ref'], 'evidence':proof}
+                               'confirmation_hash': confirmation_hash, 'variant_ref': proof['portion_method_evidence']['recipe_ref'], 'evidence':proof}
+        if family_changes:
+            ingredients[0][META]['family_changes'] = family_changes
+            ingredients[0][META]['family_original_member_ids'] = original_members
+            ingredients[0][META]['family_plans'] = family_plans
         # A reviewed replacement may originate from a no-safe recommendation.
         # Selection becomes completed only after every final-plan safety check.
         selected = next(c for c in recommendation['candidates'] if c['recipe_id'] == data['recipe_id'])

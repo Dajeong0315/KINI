@@ -2285,6 +2285,22 @@
   function showConfirmedReplacement(candidates,recipe,plan,inDialog) {
               const detail=node("div");
               detail.append(node("h3","변경된 재료와 조리법"),note(`${displayNumber.format(plan.planned_servings)}인분`));
+              const originalMembers=[];
+              const sourceId=s.preCooking?.sourceId;
+              const original=recipe.ingredients?.find(line=>line.ingredient_id===sourceId);
+              if(original && s.selected.length>1) {
+                detail.append(node('h4','가족별 조리안'),note(`기본안: 모두 ${plan.menu_name}. 원본 ${original.name}은 선택한 가족에게만 사용합니다. 조리 도구와 접촉을 분리하고 제품 성분표를 확인해 주세요.`));
+                for(const member of s.household.members.filter(person=>s.selected.includes(person.id))) {
+                  const label=node('label');const choice=node('input');choice.type='checkbox';
+                  choice.setAttribute('aria-label',`${member.name}에게 원본 ${original.name} 사용`);
+                  choice.onchange=()=>{
+                    const index=originalMembers.indexOf(member.id);
+                    if(choice.checked && index<0)originalMembers.push(member.id);
+                    if(!choice.checked && index>=0)originalMembers.splice(index,1);
+                  };
+                  label.append(choice,node('span',`${member.name}: 원본 ${original.name} 사용`));detail.append(label);
+                }
+              }
               for(const row of plan.ingredients) detail.append(note(`${row.name} · ${ingredientAmount(row.quantity_g)}${row.nutrition_reference?.food_form ? ` · ${row.nutrition_reference.food_form}` : ""}${row.preparation ? ` · ${row.preparation}` : ""}`));
               for(const row of plan.ingredients) if(row.nutrition_reference?.source_url) {
                 const source=node('a',row.name+' 영양·성분 출처');source.href=row.nutrition_reference.source_url;source.target='_blank';source.rel='noopener noreferrer';detail.append(source);
@@ -2310,9 +2326,11 @@
               const start=button("조리 시작",()=>run(async()=>{
                 start.disabled=true;
                 try {
-                  const session=await api.startCooking(recipe.recipe_id,true,conditions,plan.confirmation_token);
+                  const session=await api.startCooking(recipe.recipe_id,true,conditions,
+                    originalMembers.length ? {confirmation_token:plan.confirmation_token,original_member_ids:originalMembers} : plan.confirmation_token);
                   if(inDialog) closeDialog();
-                  openCookingGuide({name:session.menu_name,steps:session.steps || [],cookingSessionId:session.id});
+                  openCookingGuide({name:session.menu_name,steps:session.steps || [],
+                    familyPlans:session.family_plans || [],cookingSessionId:session.id});
                 } finally {start.disabled=false;}
               }),"primary");
               start.disabled=false;
@@ -2656,6 +2674,15 @@
   function showCookingGuideSteps(guide) {
     const content = $("#cooking-guide-steps");
     if (!content || cookingGuide !== guide) return;
+    if (guide.familyPlans?.length) {
+      content.replaceChildren();
+      for (const plan of guide.familyPlans) {
+        content.append(node('h3',`${plan.name} · ${plan.mode==='original'?'원본 재료':'대체 재료'}`));
+        for (const line of plan.ingredients) content.append(note(`${line.name} · ${ingredientAmount(line.quantity_g)}`));
+        content.append(recipeStepList(plan.steps));
+      }
+      return;
+    }
     if (guide.steps.length) content.replaceChildren(recipeStepList(guide.steps));
     else content.replaceChildren(note(guide.stepsMessage || "제공된 조리 순서가 없어요."));
   }

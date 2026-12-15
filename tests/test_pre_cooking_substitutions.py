@@ -167,6 +167,59 @@ def test_research_preview_start_and_replay_use_one_consistent_plan(setup,db):
     assert 'evidence' not in loaded.json['ingredients'][0][subject.META]
 
 
+def test_family_original_is_scoped_to_non_allergic_eater(setup, db):
+    client, headers, _, cache, inspector, planner, search = setup
+    mother = str(uuid4())
+    db.execute('INSERT INTO kini_private.members(id,account_id,name,age,allergy_status,allergies,profile) VALUES (?,?,?,?,?,?,?)',
+               (mother, ACCOUNT, '합성 엄마', 35, 'none', '[]', json.dumps({'habitual_servings': 1})))
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',
+               (json.dumps({'habitual_servings': 1}), PERSON))
+    response = client.post('/api/recommendations', json=request_conditions(participant_ids=[PERSON,mother]), headers=headers)
+    assert response.status_code == 201, response.json
+    family_setup = (client, headers, response.json['request_id'], cache, inspector, planner, search)
+    plan = preview(family_setup)
+    body = {'recommendation_request_id':response.json['request_id'], 'recipe_id':'recipe:shrimp',
+            'confirmed':True, 'confirmation_token':plan['confirmation_token']}
+    rejected = client.post('/api/cooking-sessions', json={**body,'original_member_ids':[PERSON]}, headers=headers)
+    assert rejected.status_code == 400, rejected.json
+    malformed = client.post('/api/cooking-sessions', json={**body,'original_member_ids':[{'id':mother}]}, headers=headers)
+    assert malformed.status_code == 400, malformed.json
+    created = client.post('/api/cooking-sessions', json={**body,'original_member_ids':[mother]}, headers=headers)
+    assert created.status_code == 201, created.json
+    assert {row['member_id']:row['mode'] for row in created.json['family_plans']} == {
+        PERSON:'replacement',mother:'original'}
+    changed_selection = client.post('/api/cooking-sessions', json=body, headers=headers)
+    assert changed_selection.status_code == 400, changed_selection.json
+    changes = created.json['ingredients'][0][subject.META]['family_changes']
+    assert {(item['member_id'], item['ingredient_id'], item['operation']) for item in changes} == {
+        (mother,'ingredient:chicken','exclude'),(mother,'ingredient:shrimp','add')}
+    path = '/api/cooking-sessions/' + created.json['id']
+    started = client.post(path+'/dialogue', headers=headers, json={
+        'request_id':'start','purpose':'change_tracking','action':'start'})
+    assert started.status_code == 200, started.json
+    ended = client.post(path+'/dialogue', headers=headers, json={
+        'request_id':'end','purpose':'change_tracking','action':'complete','state':started.json['state']})
+    assert ended.status_code == 200, ended.json
+    saved = client.post(path+'/review', headers=headers, json={
+        'confirmed':True,'request_id':str(uuid4()),'context_version':ended.json['state']['context_version'],
+        'capture':ended.json['state']['capture']})
+    assert saved.status_code == 200, saved.json
+    portions = {row['member_id']:row for row in saved.json['review']['portions']}
+    assert 'ingredient:shrimp' not in {row['ingredient_id'] for row in portions[PERSON]['ingredients']}
+    assert 'ingredient:shrimp' in {row['ingredient_id'] for row in portions[mother]['ingredients']}
+    assert all(row['nutrition']['energy_kcal'] is not None for row in portions.values())
+    eaten = client.post(path+'/eat', headers=headers, json={
+        'request_id':str(uuid4()),'confirmed':True,'eaten_at':'2026-12-15T12:00:00+09:00',
+        'portions':[{'member_id':PERSON,'servings':portions[PERSON]['servings']},
+                    {'member_id':mother,'servings':portions[mother]['servings']}]})
+    assert eaten.status_code == 201, eaten.json
+    meals = db.execute('SELECT member_id,items FROM kini_private.meals WHERE account_id=?', (ACCOUNT,)).fetchall()
+    assert len(meals) == 2
+    food_ids = {row['member_id']:{item['ingredient_id'] for item in json.loads(row['items'])[0]['ingredients']} for row in meals}
+    assert 'ingredient:shrimp' not in food_ids[PERSON]
+    assert 'ingredient:shrimp' in food_ids[mother]
+
+
 def test_confirmed_alternative_nutrition_survives_review_and_meal_save(setup, db):
     client, headers, rid, *_ = setup
     db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',

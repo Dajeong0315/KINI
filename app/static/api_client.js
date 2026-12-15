@@ -894,11 +894,13 @@
     }
     async function startCooking(recipeId, confirmed, c, confirmationOrWeights = null) {
       // Preserve the existing missing-weight object and the new opaque token.
-      const confirmationToken=typeof confirmationOrWeights==='string' ? confirmationOrWeights : null;
+      const familySelection = confirmationOrWeights?.confirmation_token &&
+        Array.isArray(confirmationOrWeights?.original_member_ids) ? confirmationOrWeights : null;
+      const confirmationToken=typeof confirmationOrWeights==='string' ? confirmationOrWeights : familySelection?.confirmation_token;
       if(confirmationOrWeights!=null && !confirmationToken &&
           (typeof confirmationOrWeights!=='object' || Array.isArray(confirmationOrWeights)))
         throw new APIError('조리 확인 정보 또는 입력 중량을 확인해 주세요.');
-      const missingWeights=confirmationOrWeights && typeof confirmationOrWeights==='object' ? confirmationOrWeights : {};
+      const missingWeights=confirmationOrWeights && typeof confirmationOrWeights==='object' && !familySelection ? confirmationOrWeights : {};
       unlocked();
       if (!confirmed) throw new APIError("재료와 데이터 상태를 확인해 주세요.");
       const choices=[...(state.result?.recommendations || []),...(state.result?.allergy_review_candidates || [])];
@@ -930,7 +932,8 @@
           ...(globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' ? {confirmed:true} : {meal_session_id: state.meal.session_id}),
           recommendation_request_id: state.result.request_id,
           recipe_id: recipeId,
-          ...(confirmationToken ? {confirmation_token:confirmationToken} :
+          ...(confirmationToken ? {confirmation_token:confirmationToken,
+            ...(familySelection ? {original_member_ids:familySelection.original_member_ids} : {})} :
             Object.keys(missingWeights).length ? {missing_weights_g:missingWeights} :
             state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken ? {preparation_token:state.preCooking.preparationToken} : {}),
         },

@@ -166,6 +166,14 @@ def materialize(repo, draft, capture):
     if planned is None or planned <= 0:
         raise ValueError('전체 조리 인분을 확인해 주세요.')
     from .pre_cooking_substitutions import effective_catalog, effective_steps, stored_plan
+    family_changes = (stored_plan(draft) or {}).get('family_changes', [])
+    if family_changes:
+        from .cooking_capture import Change
+        prepared = [Change.model_validate(change) for change in family_changes]
+        occupied = {(change.ingredient_id, change.member_id) for change in capture.changes}
+        if any((change.ingredient_id, change.member_id) in occupied for change in prepared):
+            raise ValueError('가족별 확정 재료 변경과 조리 중 변경이 겹칩니다. 조리안을 다시 확인해 주세요.')
+        capture = capture.model_copy(update={'changes': [*prepared, *capture.changes]})
     catalog = effective_catalog(repo, draft)
     lines = cooking_ingredient_lines(draft)
     plan_steps = effective_steps(draft)
