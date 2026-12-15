@@ -513,7 +513,8 @@ def publish_recommendation(repo,conditions, *, request_key=None, result_limit=No
     if chosen:
         report('candidate_revalidation')
         fresh=recommend(repo,conditions,only_recipe_id=[c['catalog_recipe_id'] for c in chosen],
-                        ranker=lambda req,value:value,result_limit=max(4,len(recommendations)))
+                        ranker=lambda req,value:value,result_limit=max(4,len(recommendations)),
+                        revalidate_only=True)
         by_id={c['catalog_recipe_id']:c for c in [*fresh['recommendations'],*fresh.get('allergy_review_candidates',[])]}
         if any(c['catalog_recipe_id'] not in by_id or any(c.get(k)!=by_id[c['catalog_recipe_id']].get(k)
             for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status','can_start_cooking','allergen_conflicts')) for c in chosen):

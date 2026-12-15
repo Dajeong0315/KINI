@@ -336,6 +336,10 @@ def refine(conditions, text, *, prior_turns=(), prior_answers=(), source_conditi
                 'question':'말씀하신 조건을 끝까지 확인하지 못했어요. 기존 변경안은 유지했어요. 바꿀 부분을 한 번 더 말씀해 주세요.'}
     intent=RefinementIntent.model_validate(parsed)
     patch=intent.model_dump(exclude={'clarification','action','time_change','time_minutes','unhandled_clauses'},exclude_none=True)
+    if isinstance(patch.get('desired_menu'), str):
+        # The dialogue model can echo the Korean request particle as part of
+        # the dish name ("볶음우동 메뉴로"). The catalog stores only the dish.
+        patch['desired_menu']=re.sub(r'\s*(?:메뉴|요리)(?:로|으로)$','',patch['desired_menu']).strip()
     if intent.unhandled_clauses:
         if audit is not None: audit['reason_code']='unsupported'
         return {'status':'clarification_required','conditions':base,'changed_fields':[],

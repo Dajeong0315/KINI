@@ -200,7 +200,8 @@ def expand_recommendations(result, candidates, limit):
     return result
 
 
-def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_review=False, result_limit=None):
+def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_review=False,
+              result_limit=None, revalidate_only=False):
     from .ai.private_ranking import profile_goal_codes
     from .recommendation_progress import report
     # Revalidation has its own stage; it must not look like an initial search.
@@ -213,7 +214,12 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     stock_ids = sorted({item['ingredient_id'] for item in stock if item.get('ingredient_id') is not None})
     recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id)
     ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)))
-    memory=weekly_memory(repo,people)
+    # Revalidation compares current safety, stock, recipe and nutrition facts.
+    # Meal-history scores only affect ranking and were already calculated for
+    # the selected candidates; loading the full history twice can exhaust the
+    # request deadline without changing any compared field.
+    memory=({'directions':[], 'recent_recipe_counts':{}, 'ingredient_counts':{},
+             'learned':[], 'participants':[]} if revalidate_only else weekly_memory(repo,people))
     candidates,excluded=[],[]
     if ranker is None: report('candidate_filtering')
     for recipe in recipes:

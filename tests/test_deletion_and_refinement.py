@@ -3,6 +3,7 @@ from uuid import uuid4
 import pytest
 
 from app.services.recommendation_refinement import refine,fast_intent
+from app.services.recommendation_context import missing_required
 from app.services import private_deletion as deletion
 
 
@@ -41,6 +42,18 @@ def test_no_shopping_keeps_other_conditions():
     result=refine(conditions(required_ingredients=['두부'],purchase_allowed=True),'사지 말고 집에 있는 재료만으로 추천해줘')
     assert result['conditions']['purchase_allowed'] is False
     assert result['conditions']['required_ingredients']==['두부']
+
+
+def test_requested_menu_suffix_does_not_become_part_of_recipe_name():
+    result=refine(conditions(),'땅콩버터 볶음우동으로 추천해줘',parser=lambda *_:{
+        'clarification':'none','desired_menu':'땅콩버터 볶음우동 메뉴로'})
+    assert result['status']=='conditions_proposed'
+    assert result['conditions']['desired_menu']=='땅콩버터 볶음우동'
+
+
+def test_peanut_condition_recognizes_peanut_butter_without_general_substrings():
+    assert missing_required(['땅콩'], ['땅콩버터'])==[]
+    assert missing_required(['고추'], ['고추장'])==['고추']
 
 
 def test_member_scrub_keeps_shared_ingredients_and_other_person():
