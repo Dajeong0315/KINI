@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1900" height="1450" viewBox="0 0 1900 1450" role="img" aria-labelledby="title desc">
+<title id="title">KINI 사용자 관점 유스케이스 다이어그램</title><desc id="desc">가족 식사 담당자의 일곱 핵심 목표를 가족·재고 관리, 메뉴 선택·조리 지원, 식사 기록·영양 관리 영역에 배치했다. 조건 조정과 알레르기 대체 검토는 메뉴 선택의 조건부 확장이고 종료 요약과 섭취 기록 확인은 각각 조리와 기록의 포함 행동이다.</desc>
+<metadata>UC-VISUAL-V2-1214; parents UC-01..07, REQ-01..26; existing UC IDs retained; user perspective; no database structure.</metadata>
+<style>text{font-family:'Malgun Gothic','Noto Sans KR',sans-serif;fill:#242424} .emoji{font-family:'Segoe UI Emoji','Apple Color Emoji',sans-serif} .small{font-size:18px;fill:#73716f}.label{font-size:19px;fill:#817775}.rel{fill:none;stroke:#9A9193;stroke-width:2.1}.ext{fill:none;stroke:#A56E80;stroke-width:2;stroke-dasharray:7 6}.inc{fill:none;stroke:#7B8A7D;stroke-width:2;stroke-dasharray:7 6}</style>
+<defs><marker id="ext-arrow" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto"><path d="M1 1 L10 5.5 L1 10" fill="none" stroke="#A56E80" stroke-width="1.5"/></marker><marker id="inc-arrow" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto"><path d="M1 1 L10 5.5 L1 10" fill="none" stroke="#7B8A7D" stroke-width="1.5"/></marker></defs>
+<rect width="1900" height="1450" fill="white"/>
+<text x="74" y="72" font-size="34" font-weight="700" style="fill:#A50034">KINI 유스케이스 다이어그램</text>
+<line x1="74" y1="94" x2="1826" y2="94" stroke="#B8B3B1"/>
+<circle cx="950" cy="160" r="46" fill="#F6F2EF"/>
+<text x="950" y="188" text-anchor="middle" font-size="63" class="emoji">👩‍🍳</text>
+<text x="950" y="238" text-anchor="middle" font-size="24" font-weight="700">가족 식사 준비·기록 담당자</text>
+<rect x="246" y="292" width="1454" height="1030" rx="18" fill="#FCFBFA" stroke="#CFC8C5" stroke-width="1.8"/>
+<text x="280" y="337" font-size="23" font-weight="700">KINI 서비스</text>
+
+
+
+
+
+
+
+
+<rect x="316" y="374" width="396" height="884" rx="14" fill="#F5F1EB"/>
+<text x="514" y="417" text-anchor="middle" font-size="24" font-weight="700">👪 가족·재고 관리</text>
+<rect x="776" y="374" width="396" height="884" rx="14" fill="#FAEFF2"/>
+<text x="974" y="417" text-anchor="middle" font-size="24" font-weight="700">🍳 메뉴 선택·조리 지원</text>
+<rect x="1236" y="374" width="396" height="884" rx="14" fill="#EFF2EA"/>
+<text x="1434" y="417" text-anchor="middle" font-size="24" font-weight="700">📊 식사 기록·영양 관리</text>
+<path class="rel" d="M 896 254 C 896 275,282 267,282 360 L 282 452 Q 282 480,340 480"/>
+<path class="rel" d="M 914 254 C 914 275,300 267,300 360 L 300 842 Q 300 870,340 870"/>
+<path class="rel" d="M 932 254 C 932 275,744 267,744 360 L 744 452 Q 744 480,800 480"/>
+<path class="rel" d="M 950 254 C 950 275,762 267,762 360 L 762 882 Q 762 910,800 910"/>
+<path class="rel" d="M 968 254 C 968 275,1204 267,1204 360 L 1204 452 Q 1204 480,1260 480"/>
+<path class="rel" d="M 986 254 C 986 275,1222 267,1222 360 L 1222 842 Q 1222 870,1260 870"/>
+<path class="rel" d="M 1004 254 C 1110 260,1740 264,1740 366 L 1740 1120 Q 1740 1140,1610 1140"/>
+<g id="UC-01"><ellipse cx="515" cy="480" rx="175" ry="43" fill="white" stroke="#BBAA98" stroke-width="2"/><text x="515" y="470" text-anchor="middle" font-size="16" font-weight="700" style="fill:#A50034">UC-01</text><text x="515" y="500" text-anchor="middle" font-size="24" font-weight="700">가족 정보·목표 관리</text></g>
+<text x="515" y="553" text-anchor="middle" class="small">건강 목표 · 알레르기 · 취향</text>
+<text x="515" y="582" text-anchor="middle" class="small">구성원 정보 등록·수정</text>
+<g id="UC-02"><ellipse cx="515" cy="870" rx="175" ry="43" fill="white" stroke="#BBAA98" stroke-width="2"/><text x="515" y="860" text-anchor="middle" font-size="16" font-weight="700" style="fill:#A50034">UC-02</text><text x="515" y="890" text-anchor="middle" font-size="24" font-weight="700">식재료 재고 관리</text></g>
+<text x="515" y="945" text-anchor="middle" class="small">영상 인식 후보 확인·정정</text>
+<text x="515" y="974" text-anchor="middle" class="small">보유 재료 확인 · 선택 복구</text>
+<g id="UC-03"><ellipse cx="975" cy="480" rx="175" ry="43" fill="white" stroke="#C58A9D" stroke-width="2"/><text x="975" y="470" text-anchor="middle" font-size="16" font-weight="700" style="fill:#A50034">UC-03</text><text x="975" y="500" text-anchor="middle" font-size="24" font-weight="700">가족 맞춤 메뉴 선택</text></g>
+<g id="UC-04"><ellipse cx="975" cy="910" rx="175" ry="43" fill="white" stroke="#C58A9D" stroke-width="2"/><text x="975" y="900" text-anchor="middle" font-size="16" font-weight="700" style="fill:#A50034">UC-04</text><text x="975" y="930" text-anchor="middle" font-size="24" font-weight="700">음성으로 조리 도움받기</text></g>
+<g id="UC-05"><ellipse cx="1435" cy="480" rx="175" ry="43" fill="white" stroke="#9CAE95" stroke-width="2"/><text x="1435" y="470" text-anchor="middle" font-size="16" font-weight="700" style="fill:#A50034">UC-05</text><text x="1435" y="500" text-anchor="middle" font-size="24" font-weight="700">식사·섭취량 기록</text></g>
+<g id="UC-06"><ellipse cx="1435" cy="870" rx="175" ry="43" fill="white" stroke="#9CAE95" stroke-width="2"/><text x="1435" y="860" text-anchor="middle" font-size="16" font-weight="700" style="fill:#A50034">UC-06</text><text x="1435" y="890" text-anchor="middle" font-size="24" font-weight="700">영양 균형 확인</text></g>
+<text x="1435" y="944" text-anchor="middle" class="small">개인별 영양 현황 · 기간 보고서</text>
+<text x="1435" y="973" text-anchor="middle" class="small">다음 식사 메뉴 제안</text>
+<g id="UC-07"><ellipse cx="1435" cy="1140" rx="175" ry="43" fill="white" stroke="#9CAE95" stroke-width="2"/><text x="1435" y="1130" text-anchor="middle" font-size="16" font-weight="700" style="fill:#A50034">UC-07</text><text x="1435" y="1160" text-anchor="middle" font-size="24" font-weight="700">미기록 식사 안내받기</text></g>
+<text x="1435" y="1210" text-anchor="middle" class="small">기록하기 · 미루기 · 거절</text>
+<ellipse cx="1008" cy="647" rx="158" ry="33" fill="#FFF8FA" stroke="#CFABB7" stroke-width="1.5"/><text x="1008" y="655" text-anchor="middle" font-size="21">조건 조정 후 재추천</text>
+<path class="ext" marker-end="url(#ext-arrow)" d="M 853 647 C 811 647,816 558,882 514"/>
+<text x="1008" y="586" text-anchor="middle" font-size="17" style="fill:#926474">«extend»</text><text x="1008" y="607" text-anchor="middle" font-size="15" style="fill:#926474">[메뉴가 마음에 들지 않을 때]</text>
+<ellipse cx="1008" cy="785" rx="158" ry="33" fill="#FFF8FA" stroke="#CFABB7" stroke-width="1.5"/><text x="1008" y="793" text-anchor="middle" font-size="21">알레르기 대체안 검토</text>
+<path class="ext" marker-end="url(#ext-arrow)" d="M 853 785 C 811 785,816 558,882 514"/>
+<text x="1008" y="724" text-anchor="middle" font-size="17" style="fill:#926474">«extend»</text><text x="1008" y="745" text-anchor="middle" font-size="15" style="fill:#926474">[대체 검토가 필요할 때]</text>
+<path class="inc" marker-end="url(#inc-arrow)" d="M 975 953 L 975 1071"/>
+<rect x="989" y="1011" width="105" height="24" fill="#FCFBFA"/><text x="993" y="1029" font-size="17" style="fill:#6D806D">«include»</text>
+<ellipse cx="975" cy="1105" rx="160" ry="33" fill="#FAFCF8" stroke="#A9B7A2" stroke-width="1.5"/><text x="975" y="1113" text-anchor="middle" font-size="21">종료 요약·변경 확인</text>
+<path class="inc" marker-end="url(#inc-arrow)" d="M 1435 523 L 1435 646"/>
+<rect x="1449" y="583" width="105" height="24" fill="#FCFBFA"/><text x="1453" y="601" font-size="17" style="fill:#6D806D">«include»</text>
+<ellipse cx="1435" cy="680" rx="160" ry="33" fill="#FAFCF8" stroke="#A9B7A2" stroke-width="1.5"/><text x="1435" y="688" text-anchor="middle" font-size="21">섭취 기록 확인</text>
+<text x="1435" y="747" text-anchor="middle" class="small">집밥 · 외식 기록 / 수정·삭제</text>
+
+<g font-size="17"><path class="rel" d="M 295 1365 L 345 1365"/><text x="360" y="1371">사용자 참여</text><path class="inc" marker-end="url(#inc-arrow)" d="M 585 1365 L 635 1365"/><text x="650" y="1371">필수 포함 행동</text><path class="ext" marker-end="url(#ext-arrow)" d="M 925 1365 L 975 1365"/><text x="990" y="1371">조건부 확장</text></g>
+<text x="976" y="1420" text-anchor="middle" font-size="17" style="fill:#77716F">사용자 목표와 기능의 관계를 표현하며, 선은 서비스 실행 순서를 의미하지 않습니다.</text>
+</svg>

@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="980" viewBox="0 0 1400 980" role="img" aria-labelledby="title desc"><title id="title">KINI 핵심 유스케이스 다이어그램</title><desc id="desc">전체 배치를 압축하고 공통 영양 확인 기능을 오른쪽 아래에 배치했다. 두 역할의 이용 관계, 포함·확장 관계, 식사·영양 결과의 다음 추천 반영 관계를 유지한다.</desc><metadata>UC-VISUAL-V9-1214. Parents UC-03..06 and UC-VISUAL-V8-1214. 2026-12-14. Codex supporting Dajeong. Layout only; no specification changes.</metadata>
+<defs><marker id="open-arrow" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L11 6 L1 11" fill="none" stroke="#A5657E" stroke-width="1.8"/></marker>
+<marker id="feedback-arrow" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L11 6 L1 11 Z" fill="#708B59"/></marker></defs>
+<style>text{font-family:'Malgun Gothic',sans-serif;fill:#30292C}.emoji{font-family:'Segoe UI Emoji',sans-serif}.assoc{fill:none;stroke:#9B9196;stroke-width:2;stroke-linecap:round}.relation{fill:none;stroke:#A5657E;stroke-width:1.8;stroke-dasharray:6 5;marker-end:url(#open-arrow)}.note-line{fill:none;stroke:#B5A698;stroke-width:1.5;stroke-dasharray:5 5}.rel-label{font-size:16px;fill:#99536D}.condition{font-size:14px;fill:#7B7176}.name{font-size:23px;font-weight:600}.subname{font-size:20px;font-weight:500}.feedback{fill:none;stroke:#708B59;stroke-width:2.4;stroke-linecap:round;marker-end:url(#feedback-arrow)}.feedback-label{font-size:16px;fill:#597643;font-weight:600}</style>
+<rect width="1400" height="980" fill="white"/>
+<text x="700" y="47" text-anchor="middle" font-size="30" font-weight="700" style="fill:#A50034">KINI 핵심 유스케이스 다이어그램</text>
+<text x="700" y="83" text-anchor="middle" font-size="19" style="fill:#63595E">대화로 준비한 식사와 영양 확인 결과를 다음 메뉴 추천에 반영합니다</text>
+<rect x="220" y="115" width="1000" height="715" rx="8" fill="#FEFCFB" stroke="#C9BEC2" stroke-width="1.5"/>
+<text x="242" y="147" font-size="21" font-weight="700">KINI 서비스</text>
+<path id="a-menu" class="assoc" d="M135 408 C210 408,200 250,260 250"/>
+<path id="a-cook" class="assoc" d="M155 450 C195 450,220 435,260 435"/>
+<path id="a-record" class="assoc" d="M150 473 C215 473,200 620,260 620"/>
+<path id="a-review" class="assoc" d="M120 501 C200 501,185 740,260 740 H910"/>
+<path id="a-participant" class="assoc" d="M1190 740 H1265"/>
+<path id="r-conditions" class="relation" d="M508 222 C552 208,560 185,600 185"/>
+<text x="552" y="175" text-anchor="middle" class="rel-label">«include»</text>
+<path id="r-personalization" class="relation" d="M540 250 H1015 Q1050 250,1050 285 V360"/>
+<text x="935" y="233" text-anchor="middle" class="rel-label">«include»</text>
+<text x="1067" y="307" class="condition">다음 추천에 포함</text>
+<path id="r-rerank" class="relation" d="M600 320 C553 320,550 292,508 278"/>
+<text x="550" y="338" text-anchor="middle" class="rel-label">«extend»</text>
+<text x="735" y="376" text-anchor="middle" class="condition">[조건을 바꿀 때]</text>
+<path id="r-question" class="relation" d="M600 420 L537 426"/>
+<text x="569" y="402" text-anchor="middle" class="rel-label">«extend»</text>
+<text x="735" y="480" text-anchor="middle" class="condition">[질문할 때]</text>
+<path id="r-substitution" class="relation" d="M600 535 C552 535,550 477,508 463"/>
+<text x="552" y="556" text-anchor="middle" class="rel-label">«extend»</text>
+<text x="735" y="586" text-anchor="middle" class="condition">[재료를 바꿀 때]</text>
+<path id="r-intake-edit" class="relation" d="M600 665 C567 665,558 650,525 639"/>
+<text x="562" y="690" text-anchor="middle" class="rel-label">«extend»</text>
+<text x="735" y="722" text-anchor="middle" class="condition">[섭취 내용을 고칠 때]</text>
+<path id="f-confirmed-meals" class="feedback" d="M540 620 H940 Q980 620,980 580 V473"/>
+<text x="1070" y="550" class="feedback-label">확정 식사·섭취량</text>
+<path id="f-nutrition-result" class="feedback" d="M1050 693 V480"/>
+<text x="1070" y="650" class="feedback-label">목표 대비 영양 상태</text>
+
+<g id="menu" data-parent="UC-03" data-usecase="true"><ellipse cx="400" cy="250" rx="140" ry="44" fill="#FAEDF2" stroke="#B66A86" stroke-width="1.6"/>
+<text x="400" y="258" text-anchor="middle" class="name">메뉴 추천받기</text>
+</g>
+<g id="conditions" data-parent="UC-03.B1 UC-03.A4" data-usecase="true"><ellipse cx="735" cy="185" rx="135" ry="35" fill="#FFF8FA" stroke="#D3A3B4" stroke-width="1.6"/>
+<text x="623" y="192" font-size="20" class="emoji">🎙️</text>
+<text x="747" y="193" text-anchor="middle" class="subname">대화로 조건 확인</text>
+</g>
+<g id="rerank" data-parent="UC-03.A1 UC-03.A2 UC-03.A4" data-usecase="true"><ellipse cx="735" cy="320" rx="135" ry="35" fill="#FFF8FA" stroke="#D3A3B4" stroke-width="1.6"/>
+<text x="735" y="328" text-anchor="middle" class="subname">조건 바꿔 재추천</text>
+</g>
+<g id="cook" data-parent="UC-04" data-usecase="true"><ellipse cx="400" cy="435" rx="140" ry="44" fill="#FAEDF2" stroke="#B66A86" stroke-width="1.6"/>
+<text x="400" y="443" text-anchor="middle" class="name">조리 도움받기</text>
+</g>
+<g id="question" data-parent="UC-04.B2 UC-04.B3" data-usecase="true"><ellipse cx="735" cy="420" rx="135" ry="35" fill="#FFF8FA" stroke="#D3A3B4" stroke-width="1.6"/>
+<text x="623" y="427" font-size="20" class="emoji">🎙️</text>
+<text x="747" y="428" text-anchor="middle" class="subname">조리 질문·답변</text>
+</g>
+<g id="substitution" data-parent="UC-04.A3" data-usecase="true"><ellipse cx="735" cy="535" rx="135" ry="35" fill="#FFF8FA" stroke="#D3A3B4" stroke-width="1.6"/>
+<text x="735" y="543" text-anchor="middle" class="subname">대체 재료 안내</text>
+</g>
+<g id="record" data-parent="UC-05" data-usecase="true"><ellipse cx="400" cy="620" rx="140" ry="44" fill="#FAEDF2" stroke="#B66A86" stroke-width="1.6"/>
+<text x="400" y="619" text-anchor="middle" class="name">식사 기록하기</text>
+<text x="400" y="643" text-anchor="middle" font-size="14" style="fill:#7B6570">음성으로 초안 확인·완료</text>
+</g>
+<g id="intake-edit" data-parent="UC-05 UC-04" data-usecase="true"><ellipse cx="735" cy="665" rx="135" ry="35" fill="#FFF8FA" stroke="#D3A3B4" stroke-width="1.6"/>
+<text x="623" y="672" font-size="20" class="emoji">🎙️</text>
+<text x="747" y="673" text-anchor="middle" class="subname">섭취 내용 수정</text>
+</g>
+<g id="review" data-parent="UC-05 UC-06" data-usecase="true"><ellipse cx="1050" cy="740" rx="140" ry="47" fill="#EEF3E8" stroke="#9EAF89" stroke-width="1.6"/>
+<text x="1050" y="748" text-anchor="middle" class="name">식사·영양 확인</text>
+</g>
+<g id="memory" data-parent="UC-03 UC-06.B4" data-usecase="true"><ellipse cx="1050" cy="420" rx="150" ry="60" fill="#F6F1E9" stroke="#BDAA94" stroke-width="1.7"/>
+<text x="1050" y="406" text-anchor="middle" font-size="21" font-weight="600">다음 추천 조건 반영</text>
+<text x="1050" y="434" text-anchor="middle" font-size="14">대화·추천 이력 / 건강 목표</text>
+<text x="1050" y="460" text-anchor="middle" font-size="14">식사 기록 / 영양 확인 결과</text></g>
+<g id="manager"><circle cx="100" cy="450" r="55" fill="#F6F1EB" stroke="#D8CFC7"/><text x="100" y="480" text-anchor="middle" font-size="72" class="emoji">👩‍🍳</text><text x="100" y="548" text-anchor="middle" font-size="23" font-weight="700">식사 담당자</text></g>
+<g id="participant"><circle cx="1320" cy="740" r="55" fill="#F0F3EB" stroke="#CCD3C2"/><text x="1320" y="767" text-anchor="middle" font-size="65" class="emoji">🧑</text><text x="1354" y="790" text-anchor="middle" font-size="28" class="emoji">🍽️</text><text x="1320" y="838" text-anchor="middle" font-size="23" font-weight="700">식사 참여자</text></g>
+<path class="assoc" d="M255 873 H295"/><text x="309" y="880" font-size="16" style="fill:#72666D">이용 관계</text>
+<text x="470" y="880" class="rel-label">«include»</text><text x="560" y="880" font-size="16" style="fill:#72666D">기본 이용에 포함</text>
+<text x="770" y="880" class="rel-label">«extend»</text><text x="855" y="880" font-size="16" style="fill:#72666D">조건에 따라 추가</text>
+<path class="feedback" d="M1070 873 H1110"/><text x="1126" y="880" class="feedback-label">추천에 쓰는 정보</text>
+<text x="700" y="927" text-anchor="middle" font-size="15" style="fill:#72666D">음성 중심 기본 경로 · 녹색 화살표는 추천에 쓰는 정보 연결이며 실행 순서가 아닙니다.</text>
+<text x="700" y="953" text-anchor="middle" font-size="14" style="fill:#81767C">확인된 정보와 이용 가능한 이력 기준</text></svg>
