@@ -15,8 +15,8 @@ from flask import current_app, jsonify, request
 from itsdangerous import BadData, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
-from modules.meal_record import meal_analysis as analysis_domain
-from modules.meal_record import meal_intake as intake
+from app.meal_record import meal_analysis as analysis_domain
+from app.meal_record import meal_intake as intake
 
 from .lg_kini_api import api, scoped, payload
 from . import lg_kini_catalog_meals as catalog

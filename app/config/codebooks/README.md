@@ -18,8 +18,8 @@
 
 ## 로컬 사본 적용·검증
 
-`python tools/db-explorer/apply_members_codebook_local.py`는 기존 변경본을 백업한 후 한 번만 이관한다. 이미 diet_goal이 있으면 중단하므로 반복 실행·원본 재생성으로 후속 변경을 덮어쓰지 않는다.
+`python scripts/db-explorer/apply_members_codebook_local.py`는 기존 변경본을 백업한 후 한 번만 이관한다. 이미 diet_goal이 있으면 중단하므로 반복 실행·원본 재생성으로 후속 변경을 덮어쓰지 않는다.
 
-검증: `python tools/db-explorer/test_members_codebook_local.py`. 코드·기본값·이관 후 행·원문 보존·타 테이블 보존·수집 원본 해시·조회 전용 API를 확인한다. 코드표는 조회기의 ‘컬럼’ 탭에서 확인한다.
+검증: `python scripts/db-explorer/test_members_codebook_local.py`. 코드·기본값·이관 후 행·원문 보존·타 테이블 보존·수집 원본 해시·조회 전용 API를 확인한다. 코드표는 조회기의 ‘컬럼’ 탭에서 확인한다.
 
 **사람이 결정해야 할 것:** 초기 이관에서 보류했던 네 구성원의 목표는 2026-12-09 사용자 확인 후 반영했다. 현재 목표 재선택 대기는 없다. 자동 알림 시점 보정·대리 동의·실서비스 연결은 아직 구현하지 않았다.

@@ -1,6 +1,6 @@
 -- 원격 보기: 냉장고마다 '최근 문 닫힘 이후 내부 사진'(Vision 모듈이 분석한 원본 사진)의 위치를 둔다.
 -- 사진 파일은 Storage 비공개 버킷 fridge-photos 에 두고(<fridge_id>/<capture_id>.jpg), 이 컬럼에는 위치만 적는다.
--- Vision(modules/vision/supabase_sync.py)이 문 닫힘 분석 때마다 갱신하고 이전 사진은 지운다.
+-- Vision(vision/supabase_sync.py)이 문 닫힘 분석 때마다 갱신하고 이전 사진은 지운다.
 -- 앱은 기존 kini_app 의 fridges 조회 권한·가구 정책으로 이 컬럼을 읽고, 서버에서 서명 URL 을 만들어 보여 준다.
 -- 기존 행은 바꾸지 않는다(NULL = 아직 사진 없음). 원복: 20261210072407_kini_fridge_latest_photo_rollback.sql
 BEGIN;

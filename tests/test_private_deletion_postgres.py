@@ -149,7 +149,7 @@ def test_shared_external_meal_deletes_only_selected_member(setup,storage):
 def test_enrichment_cleanup_failure_rolls_back_and_deleted_slot_does_not_realert(setup,storage):
     import psycopg
     from datetime import date,datetime
-    from modules.meal_record.meal_reminders import MealKey,KST,decide
+    from app.meal_record.meal_reminders import MealKey,KST,decide
     from app.services.lg_kini_reminders import ReminderStore
     _,client,headers,account,people=setup
     with psycopg.connect(storage[2]) as db:

@@ -31,7 +31,7 @@ def reminder_voice_claim(repo, account):
         return jsonify(claimed=False)
     try:
         from .local_tts import synthesize_speech_bytes
-        from modules.meal_record.meal_reminders import SLOT_LABELS
+        from app.meal_record.meal_reminders import SLOT_LABELS
         person=repo.members([data['member_id']])[0]
         text = (f"{person['name']}님의 {SLOT_LABELS[data['meal_slot']]} 기록이 비어 있어요. 기록할까요? "
                 '나중에나 알림 그만이라고 말씀하셔도 돼요.')

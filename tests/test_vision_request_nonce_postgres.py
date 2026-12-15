@@ -148,7 +148,7 @@ else:
 clients.close()
 print(json.dumps({'type':kind,'passed':True,'rpc_uuid_wire':True,'production_actions':0}))
 '''
- env={**os.environ,'VISION_SOURCE':str(Path(__file__).resolve().parents[1]/'modules/vision'),'OWNED_DSN':dsn,'OWNED_KIND':kind,'KINI_INVENTORY_IDS':'legacy_uuid'}
+ env={**os.environ,'VISION_SOURCE':str(Path(__file__).resolve().parents[1]/'vision'),'OWNED_DSN':dsn,'OWNED_KIND':kind,'KINI_INVENTORY_IDS':'legacy_uuid'}
  result=subprocess.run([sys.executable,'-B','-c',script],env=env,capture_output=True,text=True,encoding='utf-8',timeout=25)
  assert result.returncode==0,result.stderr
  assert json.loads(result.stdout)['passed']

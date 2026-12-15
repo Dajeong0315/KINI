@@ -10,8 +10,8 @@ from urllib.parse import quote
 class WorkflowChecks:
     def __init__(self):
         from app.services.local_speech_worker import SpeechWorker
-        from modules.report.sample_data import sample_household,SAMPLE_ACCOUNT_ID
-        from modules.report.sources import JsonReportSource
+        from app.report.sample_data import sample_household,SAMPLE_ACCOUNT_ID
+        from app.report.sources import JsonReportSource
         from app.services.ai import call_budget
         self.speech_worker=SpeechWorker();self.source=JsonReportSource(sample_household())
         self.account=SAMPLE_ACCOUNT_ID;self.member=self.source.members(self.account)[0]['id']
@@ -49,7 +49,7 @@ class WorkflowChecks:
             'ms':round((time.perf_counter()-started)*1000,1)}
 
     def report(self,kind,paid=False):
-        from modules.report.meal_report_service import build_reports
+        from app.report.meal_report_service import build_reports
         writer=self.report_module.RuntimeReportWriter() if paid else None
         started=time.perf_counter();result=build_reports(kind,self.source,self.account,self.member,
             today=date(2026,12,10),writer=writer)

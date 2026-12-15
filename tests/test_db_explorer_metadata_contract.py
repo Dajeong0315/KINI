@@ -13,7 +13,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def viewer(tmp_path,monkeypatch):
-    spec=importlib.util.spec_from_file_location('db_explorer_test_server',ROOT/'tools/db-explorer/server.py')
+    spec=importlib.util.spec_from_file_location('db_explorer_test_server',ROOT/'scripts/db-explorer/server.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     monkeypatch.setattr(module,'OUT',tmp_path)
     old={'project_ref':'rgmtyjsmojsfqzdzawvu','checked_at':'2026-12-14T00:00:00Z',

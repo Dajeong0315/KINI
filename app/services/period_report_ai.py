@@ -2,7 +2,7 @@
 import json
 import os
 
-from modules.report.report_ai import OpenAIReportWriter, ReportAIError
+from app.report.report_ai import OpenAIReportWriter, ReportAIError
 from .ai.call_budget import reserve
 from .ai.openai_client import OpenAIClientError
 from .ai.dialogue_privacy import sanitize

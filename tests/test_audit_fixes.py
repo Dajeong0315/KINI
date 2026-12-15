@@ -6,7 +6,7 @@ import pytest
 
 from app.b_runtime import failure, operation_failure
 from app.services.lg_kini_reminders import EvaluationStore
-from modules.meal_record.meal_reminders import KST
+from app.meal_record.meal_reminders import KST
 
 
 @pytest.mark.parametrize('code', ['worker_failed', 'dependency_unavailable', 'deadline_exceeded'])

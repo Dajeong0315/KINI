@@ -9,7 +9,7 @@ import os
 import re
 import threading
 from contextlib import contextmanager
-from modules.vision.db.storage_sql import storage_sql, StorageCursor
+from vision.db.storage_sql import storage_sql, StorageCursor
 
 _idle_connection = threading.local()
 
