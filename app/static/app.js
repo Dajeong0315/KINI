@@ -1169,16 +1169,20 @@
     optionsTitle.id = "recommendation-conditions-title";
     options.setAttribute("aria-labelledby", optionsTitle.id);
     const controls = node("div", undefined, "recommendation-controls");
+    const meal = field("식사 끼니", { value: conditions.meal_type, options: [
+      ["breakfast", "아침"], ["lunch", "점심"], ["dinner", "저녁"],
+    ] });
     const time = field("조리 제한 시간 (분)", { type: "number", value: conditions.cook_time_limit_minutes, min: 1, max: 240 });
     const purchase = checkbox("부족한 재료 구매 가능");
     purchase.input.checked = conditions.purchase_allowed;
     const required = field("반드시 포함할 재료 (쉼표로 구분)", { value: conditions.required_ingredients.join(", ") });
     const featured = field("주재료로 원하는 재료 (쉼표로 구분)", { value: (conditions.featured_ingredients || []).join(", ") });
     const results = node("div", undefined, "recommendation-results");
-    for (const f of [time, purchase, required, featured]) {
+    for (const f of [meal, time, purchase, required, featured]) {
       f.input.disabled = busy || active();
       f.input.oninput = () => {
         stopMenuVoice();
+        conditions.meal_type = meal.input.value;
         conditions.cook_time_limit_minutes = Number(time.input.value);
         conditions.purchase_allowed = purchase.input.checked;
         conditions.required_ingredients = required.input.value.split(",").map(value => value.trim()).filter(Boolean);

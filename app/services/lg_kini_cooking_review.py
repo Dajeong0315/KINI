@@ -422,7 +422,8 @@ def eat_review(repo, identifier, data):
                 continue
             if repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND member_id=? AND meal_date=? AND meal_slot=?',
                                (repo.account_id, mid, day, slot)).fetchone():
-                raise ValueError('이미 기록한 끼니입니다. 기존 기록을 수정해 주세요.')
+                raise CookingReviewError('meal_already_recorded',
+                                         '이미 기록한 끼니입니다. 기존 기록을 수정해 주세요.', 409)
             source = portion.get('nutrition_source')
             scale=actual/portion['servings']
             nutrition={k:v*scale if v is not None else None for k,v in portion['nutrition'].items()}
