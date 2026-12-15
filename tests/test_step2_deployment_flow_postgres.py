@@ -38,7 +38,7 @@ def test_reference_setup_login_recommendation_and_saved_provenance(monkeypatch):
             db.execute(f'ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY')
         db.execute(build())
         root = Path(__file__).resolve().parents[1]
-        db.execute((root/'deploy/step2_demo_references.sql').read_text(encoding='utf-8'))
+        db.execute((root/'tests/sql/step2_demo_references.sql').read_text(encoding='utf-8'))
         alias_query = "SELECT ingredient_id FROM kini_private.ingredient_aliases WHERE alias='당근'"
         assert db.execute(alias_query).fetchall() == [(900003,)]
         db.execute("DELETE FROM kini_private.ingredient_aliases WHERE alias='당근'")

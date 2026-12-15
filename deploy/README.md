@@ -194,7 +194,9 @@
 
 승인된 Linux 서버·검토한 release·Python 환경·DB·모델을 확인한다. 배포 자산은 deploy/api/다. 기존 서비스명 kini-b와 /opt/kini-b·/etc/kini-b·/var/lib/kini-b 경로를 유지한다. 실제 환경 파일을 저장소로 가져오지 않는다.
 
-DB 변경·마이그레이션·실데이터 이전은 별도 검토한 작업으로 실행한다. installer가 이를 자동 수행하지 않는다. 운영 DB에서 TRUNCATE 통합 테스트를 실행하지 않는다. 로컬 Flask·일반 deploy/kini.service 준비 구성을 API 실행기와 혼용하지 않는다.
+DB 변경·마이그레이션·실데이터 이전은 별도 검토한 작업으로 실행한다. installer가 이를 자동 수행하지 않는다. 운영 DB에서 TRUNCATE 통합 테스트를 실행하지 않는다.
+
+**API-DEPLOY-ROOT-1215 · 상위 API-DEPLOY-GUIDE-001.** 배포 루트에는 이 안내 문서만 둔다. 운영 API 실행 자산은 `deploy/api/`, LG_KINI DB 변경 SQL은 `deploy/lg-kini-greenfield/`, 네트워크 설정은 `deploy/network/`을 따른다. 선택적 로컬 Redis 설정은 `deploy/local/compose.redis.yaml`에 있다. 이전 A/단계별 구성인 `kini.service`, 루트 `requirements.txt`, `kini_private_setup.sql`, `step3_app_grant.sql`, `step6_app_migration.sql`은 현재 배포 경로에서 참조되지 않아 제거했다. 시연 참조 SQL은 운영 설치물이 아닌 테스트 입력으로 `tests/sql/step2_demo_references.sql`에 보관한다. 과거 적용 사실과 명령은 작업 기록의 당시 조건으로 읽고, 현재 서버에 재실행하지 않는다.
 
 **API-DEPLOY-GUIDE-002 · LG_KINI 새 계약 전환** — 상위: API-DEPLOY-GUIDE-001, [환경 설정](../docs/03_실행가이드/66_environment.md)의 API-ENV-002, [검증 기록](../docs/02_기술문서/50_실제_DB_가족맞춤추천_연결_2026-12-01.md)의 API-REC-05~06·KPI-REC-07. 새 프로젝트 rgmtyjsmojsfqzdzawvu는 `KINI_DB_CONTRACT=lg_kini_v2`를 명시해야 한다. 제한된 기존 앱 역할·`verify-full` TLS와 CA·`KINI_DB_SCHEMA=kini_private`·seed 비활성을 준비하고 `python scripts/check_server_db.py`의 읽기 전용 검사를 먼저 통과한다. 구 계약 마이그레이션을 새 DB에 실행하거나 관리자 역할로 권한 검사를 우회하지 않는다. `KINI_SESSION_SECRET`은 보호된 서버 환경에서 32자 이상으로 준비한다. 실제 추천은 승인된 real 모드와 LangChain·로컬 Ollama·외부 호출 예산을 요구하며 기존 절차의 외부 AI 승인 범위를 유지한다.
 
