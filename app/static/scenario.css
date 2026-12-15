@@ -927,9 +927,10 @@
 @container nutrition-overview (max-width: 275px) {
   .nutrition-metric-grid { grid-template-columns: minmax(0, 1fr); }
 }
+.nutrition-bottom { align-items: stretch; }
 .nutrition-bottom h2 { scroll-margin-top: 80px; }
 .nutrition-bottom .receipts { margin: 0; }
-.nutrition-bottom .recommendation-pager { margin-top: 12px; }
+.nutrition-bottom .recommendation-pager { align-self: center; margin-top: 2px; }
 .report-controls {
   display: flex;
   flex-wrap: wrap;
@@ -955,9 +956,16 @@
 .family-balance-scroll {
   width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--control-line) var(--soft);
   border: 1px solid var(--line);
   border-radius: 11px;
+  container: family-table / inline-size;
 }
+.family-balance-scroll::-webkit-scrollbar { height: 6px; }
+.family-balance-scroll::-webkit-scrollbar-track { background: var(--soft); }
+.family-balance-scroll::-webkit-scrollbar-thumb { background: var(--control-line); border-radius: 6px; }
 .family-balance {
   --family-nutrient-width: clamp(4.75rem, 12vw, 6.75rem);
   --family-member-width: 7.25rem;
@@ -1010,17 +1018,41 @@
 .family-balance td .badge { width: 100%; min-width: 86px; justify-content: center; }
 .family-balance td .data-note { margin-top: 3px; font-size: .8rem; }
 .family-balance tbody tr:last-child > * { border-bottom: 0; }
-.family-meals { padding: 0; list-style: none; }
+@container family-table (max-width: 37rem) {
+  .family-balance {
+    --family-nutrient-width: 4.75rem;
+    --family-member-width: 5.9rem;
+  }
+  .family-balance :is(th, td) { padding: 7px 4px; }
+  .family-balance th:first-child { padding-inline: 6px; font-size: .84rem; }
+  .family-balance-member { padding: 6px; gap: 3px; font-size: .9rem; }
+  .family-balance-member-count { font-size: .75rem; }
+  .family-balance td .badge { min-width: 0; padding-inline: 3px; }
+  .family-balance td .data-note { font-size: .76rem; font-variant-numeric: tabular-nums; }
+}
+.family-meals { width: 100%; padding: 0; list-style: none; }
 .family-meals li + li { border-top: 1px solid var(--line); }
 .family-meal-button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   width: 100%;
-  justify-content: space-between;
   text-align: left;
-  padding: 10px 8px;
+  padding: 13px 5px;
   gap: 12px;
 }
-.family-meal-copy { display: grid; gap: 4px; }
-.family-meal-arrow { font-size: 1.4rem; }
+.family-meal-copy { display: grid; gap: 6px; min-width: 0; }
+.family-meal-copy strong { color: var(--ink); line-height: 1.45; overflow-wrap: anywhere; }
+.family-meal-copy .data-note { font-weight: 500; }
+.family-meal-arrow {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  background: var(--soft);
+  border-radius: 50%;
+  font-size: 1.25rem;
+  line-height: 1;
+}
 .scenario-dialog {
   padding: 0;
   width: min(600px, calc(100% - 28px));
@@ -1146,6 +1178,7 @@
   .dialog-body { padding: 16px; }
   #dialog-error { margin-inline: 16px; }
 }
+.external-meal-photo-status:empty { display: none; }
 .external-meal-nutrition, .external-meal-amounts {
   display: grid;
   gap: 8px;

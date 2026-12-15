@@ -20,6 +20,8 @@ from .services.ingredient_images import ingredient_images
 from .thinq_demo import thinq_demo
 
 MODES = {'synthetic-fake', 'synthetic-ollama', 'real', 'rules-only'}
+READY_TIMEOUT_SECONDS = 30
+INSPECTOR_SETUP_SECONDS = 25
 VOICE_TRANSCRIBE_PATH = '/api/recommendations/transcribe'
 VOICE_SPEECH_PATH = '/api/recommendations/speech'
 VOICE_MAX_BYTES = 2*1024*1024
@@ -161,9 +163,10 @@ def prime_inspector_at_startup():
     """Run before Gunicorn accepts work; no profiles or external model calls."""
     mode, _, _ = settings()
     if mode == 'real' and os.getenv('KINI_RECOMMENDATION_PIPELINE','legacy') == 'langchain':
-        from app.services.ai.runtime_inspector import OllamaPrivacyInspector
+        # Warm the exact synthetic frame used by Ready. Subsequent probes still
+        # require a fresh decision, but can reuse the model's public prefix.
         try:
-            OllamaPrivacyInspector(timeout=15).prime()
+            inspect_readiness()
         except Exception:
             raise RuntimeError('recommendation_inspector_startup_failed') from None
 
@@ -181,6 +184,21 @@ def warm_speech_at_startup():
 
 def inspect_readiness():
     from app.services.ai.runtime_inspector import OllamaPrivacyInspector
+    if os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') == 'langchain':
+        # Inspect one synthetic frame using the production encoder. Its public
+        # policy/schema prefix is also the one the next ranking request needs.
+        from app.services.ai.private_ranking import prepare_payload
+        prepare_payload(
+            {'meal_type': 'dinner', 'cook_time_limit_minutes': 20, 'purchase_allowed': False},
+            {'recommendations': [{
+                'cook_time_minutes': 20, 'stock_status': 'complete',
+                'nutrition_per_serving': {'energy_kcal': 500, 'protein_g': 20,
+                                          'carbohydrate_g': 60, 'fat_g': 20, 'sodium_mg': 300},
+                'ranking_facts': {'disliked_matches': 0, 'recent_meals_7d': 0},
+            }]},
+            OllamaPrivacyInspector(timeout=INSPECTOR_SETUP_SECONDS),
+        )
+        return
     # Probe the real wire contract. An arbitrary health-labelled
     # object is not a valid AI request and can be rightly rejected.
     probe = {'schema_version': 'ai-recommendation-v1', 'participant_count': 1,
@@ -192,12 +210,8 @@ def inspect_readiness():
     from app.services.ai.wire_schema import OutboundRecommendation
     OutboundRecommendation.model_validate(probe)
     inspector=OllamaPrivacyInspector(timeout=10)
-    if not inspector.inspect(probe):
+    if inspector.inspect(probe) is not True:
         raise RuntimeError('inspector not ready')
-    if os.getenv('KINI_RECOMMENDATION_PIPELINE','legacy') == 'langchain':
-        # Readiness must leave the same public prefix ready for the next user.
-        # This never approves any subsequent request's actual data.
-        inspector.prime()
 
 
 def warm_recommendation_dialogue_at_startup():
@@ -332,47 +346,63 @@ def internal_app(mode, *, authorize_speech=False):
     return app
 
 
+def database_ready(storage):
+    from app.services.lg_kini_repository import enabled, recipe_source
+    from app.services.recommendation_repository import connect
+    if storage == 'synthetic-sqlite':
+        db = sqlite3.connect(Path(os.environ['KINI_DB_PATH']).as_uri() + '?mode=ro', uri=True)
+    else:
+        db = connect()
+    with closing(db):
+        lg_enabled = enabled()
+        if feedback_enabled() and not lg_enabled:
+            options_path = os.getenv('KINI_MEAL_FEEDBACK_OPTIONS_FILE')
+            if options_path:
+                from app.meal_feedback_app import load_feedback_options
+                load_feedback_options(options_path)
+            db.execute('SELECT record_id,member_id,status,taste,seasoning,difficulty,revision,updated_at FROM meal_feedback LIMIT 0')
+            if storage == 'postgres':
+                allowed = all(db.execute("SELECT has_table_privilege(current_user,'meal_feedback',?)", (privilege,)).fetchone()[0]
+                              for privilege in ('SELECT', 'INSERT', 'UPDATE'))
+                if not allowed:
+                    raise RuntimeError('Feedback runtime grants missing')
+        tables=('kini_private.accounts','kini_private.members','kini_private.recommendations','kini_private.cooking_sessions','public.recipes') if lg_enabled else (
+            'local_accounts','auth_sessions','account_households','members','recipes','recommendation_requests','cooking_sessions')
+        for table in tables:
+            db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
+        if lg_enabled and recipe_source() == '10000recipe':
+            source = '10000recipe'
+            from app.services.lg_kini_catalog import LGPublicCatalog
+            release = LGPublicCatalog().pointer(db, source)
+            return bool(release and db.execute(
+                'SELECT 1 FROM public.recipes WHERE release_id=? LIMIT 1',
+                (release['release_id'],),
+            ).fetchone())
+    return True
+
+
+def dependencies_ready(mode, storage):
+    if mode in {'synthetic-fake', 'rules-only'}:
+        return database_ready(storage)
+    # These probes share no data. Keep the DB connection on its creating
+    # thread and both checks inside the same bounded worker and admission gate.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        inspection = executor.submit(inspect_readiness)
+        available = database_ready(storage)
+        inspection.result()
+        return available
+
+
 def child(pipe, operation, args):
     # Suppress third-party/Flask traceback, body, token and exception logging.
     logging.disable(logging.CRITICAL)
     try:
         mode, storage, _ = settings()
         if operation == 'ready':
-            from app.services.lg_kini_repository import enabled as lg_enabled
-            from app.services.recommendation_repository import connect
-            if storage == 'synthetic-sqlite':
-                db = sqlite3.connect(Path(os.environ['KINI_DB_PATH']).as_uri() + '?mode=ro', uri=True)
-            else:
-                db = connect()
-            with closing(db):
-                if feedback_enabled() and not lg_enabled():
-                    options_path = os.getenv('KINI_MEAL_FEEDBACK_OPTIONS_FILE')
-                    if options_path:
-                        from app.meal_feedback_app import load_feedback_options
-                        load_feedback_options(options_path)
-                    db.execute('SELECT record_id,member_id,status,taste,seasoning,difficulty,revision,updated_at FROM meal_feedback LIMIT 0')
-                    if storage == 'postgres':
-                        allowed = all(db.execute("SELECT has_table_privilege(current_user,'meal_feedback',?)", (privilege,)).fetchone()[0]
-                                      for privilege in ('SELECT', 'INSERT', 'UPDATE'))
-                        if not allowed:
-                            raise RuntimeError('Feedback runtime grants missing')
-                from app.services.lg_kini_repository import enabled
-                tables=('kini_private.accounts','kini_private.members','kini_private.recommendations','kini_private.cooking_sessions','public.recipes') if enabled() else (
-                    'local_accounts','auth_sessions','account_households','members','recipes','recommendation_requests','cooking_sessions')
-                for table in tables:
-                    db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
-                if enabled():
-                    from app.services.lg_kini_repository import recipe_source
-                    source = recipe_source()
-                    if source == '10000recipe':
-                        from app.services.lg_kini_catalog import LGPublicCatalog
-                        release = LGPublicCatalog().pointer(db, source)
-                        if not release or not db.execute('SELECT 1 FROM public.recipes WHERE release_id=? LIMIT 1',
-                                                        (release['release_id'],)).fetchone():
-                            pipe.send((failure('recipe_catalog_unavailable'), 503))
-                            return
-            if mode not in {'synthetic-fake', 'rules-only'}:
-                inspect_readiness()
+            if not dependencies_ready(mode, storage):
+                pipe.send((failure('recipe_catalog_unavailable'), 503))
+                return
             pipe.send(({'status': 'ready', 'storage': storage, 'ai_mode': mode,
                         'required_inspector': 'disabled' if mode == 'rules-only' else 'fake' if mode == 'synthetic-fake' else 'ollama',
                         'external_ai': 'disabled' if mode == 'rules-only' else 'openai' if mode == 'real' else 'fake',
@@ -472,7 +502,7 @@ def create_app():
         if not gate.acquire(blocking=False):
             return jsonify(failure('busy')), 503
         try:
-            body, status = bounded('ready', None, 12)
+            body, status = bounded('ready', None, READY_TIMEOUT_SECONDS)
             return jsonify(body), status
         finally:
             gate.release()

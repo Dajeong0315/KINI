@@ -1399,6 +1399,13 @@ def test_family_report_rounds_displayed_portions_and_nutrition(live, browser_pag
             meals = [dict(entry, record_id=f'ME{i:06}', recipe_name=f'메뉴 {i}') for i in range(1, 5)]
             route.fulfill(json=dict(weekly, history=dict(weekly['history'], records=meals, total=len(meals))))
             return
+        if path == 'reports/nutrition' and device == 'mobile':
+            weekly = responses[path]
+            others = [dict(member_id=f'M{i:06}', member_name=name, meal_record_count=48,
+                           nutrition_balance={}, nutrition_totals={'energy_kcal': 15567.6, 'sodium_mg': 22404})
+                      for i, name in enumerate(('아들', '아빠', '할머니'), 1)]
+            route.fulfill(json=dict(weekly, members=weekly['members'] + others))
+            return
         route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
 
     page.route('**/api/**', synthetic_api)
@@ -1411,6 +1418,15 @@ def test_family_report_rounds_displayed_portions_and_nutrition(live, browser_pag
         expect(balance.get_by_text(amount, exact=True)).to_be_visible()
     member_heading = balance.get_by_role('button', name='엄마', exact=True)
     expect(member_heading).to_have_accessible_description('1끼 기록')
+    if device == 'mobile':
+        assert balance.evaluate('el => el.scrollWidth > el.clientWidth')
+        label = balance.locator('thead th').first
+        before = label.bounding_box()['x']
+        balance.evaluate('el => el.scrollLeft = el.scrollWidth')
+        assert abs(label.bounding_box()['x'] - before) < 2
+        page.set_viewport_size({'width': 548, 'height': 900})
+        assert balance.evaluate('el => el.scrollWidth <= el.clientWidth')
+        page.set_viewport_size({'width': 390, 'height': 900})
 
     page.get_by_role('button', name='수삼당근정과').click()
     detail = page.get_by_role('dialog')
@@ -2564,8 +2580,15 @@ def test_member_meals_page_by_three(live, browser_page, device, width):
     rows = card.locator('.receipts h3')
     previous = card.get_by_role('button', name='이전 식사 기록')
     following = card.get_by_role('button', name='다음 식사 기록')
+
+    def assert_centered_pager():
+        parent = card.bounding_box()
+        left, right = previous.bounding_box(), following.bounding_box()
+        assert abs(left['x'] + right['x'] + right['width'] - 2 * parent['x'] - parent['width']) < 3
+
     expect(rows).to_have_text(['식사 1', '식사 2', '식사 3'])
     expect(previous).to_be_disabled()
+    assert_centered_pager()
     expect(page.get_by_text('보완이 필요한 영양소', exact=True)).to_have_count(0)
     following.click()
     expect(rows).to_have_text(['식사 4', '식사 5', '식사 6'])
@@ -2601,6 +2624,8 @@ def test_member_meals_page_by_three(live, browser_page, device, width):
     following.click()
     expect(names).to_have_text(['식사 4', '식사 5', '식사 6'])
     expect(card.get_by_text('2 / 8', exact=True)).to_be_visible()
+    assert_centered_pager()
+    assert card.locator('.family-meal-button').first.bounding_box()['width'] > card.bounding_box()['width'] - 60
     names.first.click()
     expect(page.get_by_role('dialog')).to_contain_text('식사 4')
     page.keyboard.press('Escape')
@@ -2688,7 +2713,8 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
                'nutrition_totals': {}, 'members': []}
     replies = {
         'auth/login': {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800},
-        f'households/{account}': {'id': account, 'name': '합성 가구', 'members': []},
+        f'households/{account}': {'id': account, 'name': '합성 가구', 'members': [{'id': 'M000001', 'name': '아들'}]},
+        'external-meals/catalog/nutrition': {'foods': [], 'nutrition_storage_available': True},
         'data/inventory': {'items': []},
         'meal-records': history,
         'reports/nutrition': {**summary, **({'history': history} if mode == 'lg_kini_v2' else {})},
@@ -2705,6 +2731,35 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
     sign_in(page)
     add = page.get_by_role('button', name='외식 기록', exact=True)
     add.wait_for()
+    if mode == 'lg_kini_v2':
+        from base64 import b64decode
+        from playwright.sync_api import expect
+        page.route('**/api/external-meals/catalog/identify', lambda route: route.fulfill(
+            status=503, json={'error': '사진 인식 연결이 준비되지 않았어요. 메뉴 이름을 직접 입력해 주세요.'}))
+        add.click()
+        page.get_by_role('button', name='카메라로 찍기').click()
+        dialog = page.get_by_role('dialog')
+        menu = dialog.get_by_label('메뉴 이름', exact=True)
+        menu.fill('돈가스')
+        pixel = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6F0AAAAASUVORK5CYII=')
+        dialog.get_by_label('음식 사진', exact=True).set_input_files(
+            {'name': 'photo.png', 'mimeType': 'image/png', 'buffer': pixel})
+        dialog.get_by_role('button', name='사진으로 메뉴 찾기').click()
+        expect(dialog.get_by_text('지금은 사진 인식을 사용할 수 없어요.', exact=False)).to_be_visible()
+        expect(menu).to_have_value('돈가스')
+        expect(menu).to_be_focused()
+        expect(page.locator('#dialog-error')).to_be_hidden()
+        dialog.get_by_label('식사 끼니', exact=True).select_option('lunch')
+        dialog.get_by_role('checkbox', name='아들').check()
+        dialog.get_by_role('spinbutton', name='아들 · 먹은 인분 (필수)', exact=True).fill('1')
+        page.route('**/api/external-meals/catalog/records', lambda route: route.fulfill(
+            status=400, json={'error': '테스트 저장 중단'}))
+        with page.expect_request('**/api/external-meals/catalog/records') as saved:
+            dialog.get_by_role('button', name='외식 기록 저장').click()
+        assert saved.value.post_data_json['input_method'] == 'text'
+        assert saved.value.post_data_json['menu_name'] == '돈가스'
+        page.locator('body[aria-busy=false]').wait_for()
+        page.keyboard.press('Escape')
     page.goto(base + '/fridge#report')
     add.wait_for(state='hidden')
     assert page.url.endswith('/fridge#report')

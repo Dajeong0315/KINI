@@ -132,13 +132,15 @@ def test_startup_hook_only_primes_real_ranking(monkeypatch,mode,pipeline,expecte
     monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE',pipeline)
     class Inspector:
         def __init__(self,timeout):calls.append(('init',timeout))
-        def prime(self):calls.append(('prime',))
-        def inspect(self,*args):pytest.fail('startup must not inspect user data')
+        def inspect(self, probe):
+            assert probe['participant_rows'] == []
+            calls.append(('inspect', probe['candidate_count']))
+            return True
     monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector',Inspector)
     config=runpy.run_path('deploy/api/gunicorn.conf.py')
     assert calls==[]
     config['post_worker_init'](object())
-    assert calls==([('init',15),('prime',)] if expected else [])
+    assert calls==([('init',25),('inspect',1)] if expected else [])
 
 
 def test_startup_preparation_failure_aborts_boot_without_provider_details(monkeypatch):
@@ -147,40 +149,101 @@ def test_startup_preparation_failure_aborts_boot_without_provider_details(monkey
     monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE','langchain')
     class Inspector:
         def __init__(self,timeout):pass
-        def prime(self):raise RuntimeError('synthetic-secret-provider-detail')
+        def inspect(self, probe):raise RuntimeError('synthetic-secret-provider-detail')
     monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector',Inspector)
     with pytest.raises(RuntimeError,match='^recommendation_inspector_startup_failed$'):
         runtime.prime_inspector_at_startup()
 
 
-@pytest.mark.parametrize('accepted',[True,False])
-def test_readiness_checks_wire_before_restoring_public_prefix(monkeypatch,accepted):
+@pytest.mark.parametrize('pipeline', ['legacy', 'langchain'])
+@pytest.mark.parametrize('accepted', [True, False, None, 'true'])
+def test_readiness_inspects_one_fresh_wire_request(monkeypatch, pipeline, accepted):
     import app.b_runtime as runtime
-    events=[]
-    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE','langchain')
+    from app.services.ai.private_ranking import valid_inspection_frame
+    from app.services.ai.wire_schema import OutboundRecommendation
+    events = []
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE', pipeline)
+
     class Inspector:
-        def __init__(self,timeout):assert timeout==10
-        def inspect(self,probe):
-            from app.services.ai.wire_schema import OutboundRecommendation
-            OutboundRecommendation.model_validate(probe)
-            events.append('inspect');return accepted
-        def prime(self):events.append('prime')
-    monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector',Inspector)
-    if accepted:runtime.inspect_readiness()
+        def __init__(self, timeout):
+            assert timeout == (25 if pipeline == 'langchain' else 10)
+
+        def inspect(self, probe):
+            if pipeline == 'langchain':
+                assert valid_inspection_frame(probe)
+                assert probe['participant_rows'] == []
+                assert probe['candidate_count'] == 1
+            else:
+                OutboundRecommendation.model_validate(probe)
+            events.append('inspect')
+            return accepted
+
+        def prime(self):
+            pytest.fail('the ranking frame already contains the policy prefix')
+
+    monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector', Inspector)
+    for _ in range(2):
+        if accepted is True:
+            runtime.inspect_readiness()
+        else:
+            with pytest.raises((RuntimeError, ValueError)):
+                runtime.inspect_readiness()
+    assert events == ['inspect', 'inspect']
+
+
+def test_readiness_timeout_cannot_approve_ranking(monkeypatch):
+    import app.b_runtime as runtime
+    from app.services.ai.private_ranking import InspectionUnavailable
+    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE', 'langchain')
+
+    class Inspector:
+        def __init__(self, timeout): pass
+        def inspect(self, probe): raise TimeoutError('unavailable')
+
+    monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector', Inspector)
+    with pytest.raises(InspectionUnavailable):
+        runtime.inspect_readiness()
+
+
+@pytest.mark.parametrize('db_ok,inspector_ok', [(True, True), (True, False), (False, True)])
+def test_ready_overlaps_independent_probes_and_requires_both(monkeypatch, db_ok, inspector_ok):
+    from threading import Event
+    from app import b_runtime as runtime
+    started, db_checked = Event(), Event()
+
+    def inspect():
+        started.set()
+        assert db_checked.wait(3)
+        if not inspector_ok:
+            raise RuntimeError('inspector unavailable')
+
+    def database(storage):
+        assert storage == 'postgres' and started.wait(3)
+        db_checked.set()
+        return db_ok
+
+    monkeypatch.setattr(runtime, 'database_ready', database)
+    monkeypatch.setattr(runtime, 'inspect_readiness', inspect)
+    if inspector_ok:
+        assert runtime.dependencies_ready('real', 'postgres') is db_ok
     else:
-        with pytest.raises(RuntimeError,match='inspector not ready'):runtime.inspect_readiness()
-    assert events==(['inspect','prime'] if accepted else ['inspect'])
+        with pytest.raises(RuntimeError, match='inspector unavailable'):
+            runtime.dependencies_ready('real', 'postgres')
 
 
-def test_readiness_restoration_failure_is_not_ready(monkeypatch):
+def test_ready_has_its_own_bounded_deadline(monkeypatch):
     import app.b_runtime as runtime
-    monkeypatch.setenv('KINI_RECOMMENDATION_PIPELINE','langchain')
-    class Inspector:
-        def __init__(self,timeout):pass
-        def inspect(self,probe):return True
-        def prime(self):raise RuntimeError('synthetic-prime-failed')
-    monkeypatch.setattr('app.services.ai.runtime_inspector.OllamaPrivacyInspector',Inspector)
-    with pytest.raises(RuntimeError):runtime.inspect_readiness()
+    calls = []
+    monkeypatch.setattr(runtime, 'settings', lambda: ('synthetic-ollama', 'synthetic-sqlite', 12))
+
+    def timeout(operation, args, budget):
+        calls.append((operation, budget))
+        return runtime.failure('deadline_exceeded'), 504
+
+    monkeypatch.setattr(runtime, 'bounded', timeout)
+    client = runtime.create_app().test_client()
+    assert client.get('/health/ready').status_code == 504
+    assert calls == [('ready', 30)]
 
 
 @pytest.mark.parametrize('context,restore',[(2048,False),(None,False),(4096,True)])

@@ -20,7 +20,7 @@ def smoke(url):
     http.trust_env = False
 
     def call(method, path, body=None, expected=(200,)):
-        response = http.request(method, url + path, json=body, timeout=20)
+        response = http.request(method, url + path, json=body, timeout=35 if path == '/health/ready' else 20)
         assert response.status_code in expected, (method, path.split('?')[0], response.status_code)
         return response.json()
 
