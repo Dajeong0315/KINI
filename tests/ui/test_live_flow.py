@@ -763,7 +763,9 @@ def test_family_card_shows_profile_summary_in_header(live, browser_page, device,
             name='시연 첫째', age=39, reference_sex='male', height_cm=177, weight_kg=74,
             activity_level='active', allergies=['새우', '게', '우유'],
             constraints=[{'kind': 'excluded_ingredient', 'value': '버섯'}],
-            preferences=[{'kind': 'dislike', 'value': '향신료와 여러 가지 양념이 들어간 고기와 채소 반찬'}],
+            preferences=[{'kind': 'nutrition_goal', 'value': 'sodium_management' if device == 'mobile' else '나트륨 줄이기'},
+                         {'kind': 'like', 'value': '두부'},
+                         {'kind': 'dislike', 'value': '향신료와 여러 가지 양념이 들어간 고기와 채소 반찬'}],
         )
         household['members'][1].update(name='시연 둘째', age=67, reference_sex=None, height_cm=None, weight_kg=None)
         route.fulfill(response=response, json=household)
@@ -784,10 +786,10 @@ def test_family_card_shows_profile_summary_in_header(live, browser_page, device,
         assert max(values) - min(values) <= 1
     first = cards.locator('.family-card').filter(has=page.get_by_role('heading', name='시연 첫째', exact=True))
     readout = first.locator('.family-card-detail')
-    expect(readout.locator('dt')).to_have_text(['키·몸무게', '활동량', '알레르기', '건강 및 식단', '음식 취향'])
+    expect(readout.locator('dt')).to_have_text(['키·몸무게', '활동량', '알레르기', '건강 및 식단', '식습관 목표', '음식 취향'])
     expect(readout.locator('dd')).to_have_text([
         '177 cm · 74 kg', '활동적', '새우, 게, 우유', '제외 재료 버섯',
-        '비선호 향신료와 여러 가지 양념이 들어간 고기와 채소 반찬',
+        '나트륨 섭취 관리', '두부 · 비선호 향신료와 여러 가지 양념이 들어간 고기와 채소 반찬',
     ])
     expect(cards.get_by_role('button', name='정보 수정')).to_have_count(0)
     cards.get_by_role('button', name='시연 첫째 상세 보기').click()
@@ -969,6 +971,9 @@ def test_household_signup_finishes_from_meal_time_without_consent(live, browser_
             member = {**route.request.post_data_json, 'id': 'synthetic-member'}
             household['members'].append(member)
             route.fulfill(status=201, json=member)
+        elif path == f'households/{account}/members/synthetic-member' and route.request.method == 'PATCH':
+            household['members'][0].update(route.request.post_data_json)
+            route.fulfill(json=household['members'][0])
         elif path == f'households/{account}':
             route.fulfill(json=household)
         else:
@@ -1022,19 +1027,57 @@ def test_household_signup_finishes_from_meal_time_without_consent(live, browser_
     next_step = member_form.get_by_role('button', name='다음', exact=True)
     next_step.click()
     next_step.click()
+    expect(member_form.get_by_role('heading', name='현재 건강 상태를 알려주세요')).to_be_visible()
+    health_choices = member_form.get_by_role('group', name='건강 상태 선택').locator('.family-setup-chips')
+    assert health_choices.evaluate('''group => {
+        const left = group.getBoundingClientRect().left;
+        const buttons = [...group.children].map(button => button.getBoundingClientRect());
+        return buttons.every((box, index) => index > 0 && box.top === buttons[index - 1].top
+            || Math.abs(box.left - left) < 1);
+    }''')
+    member_form.get_by_role('button', name='고혈압', exact=True).click()
+    member_form.get_by_role('button', name='당뇨병', exact=True).click()
+    member_form.get_by_label('기타 건강 상태', exact=True).fill('테스트 메모')
     next_step.click()
+    expect(member_form.get_by_role('button', name='영양 균형 개선')).to_have_css('justify-items', 'center')
     member_form.get_by_role('button', name='영양 균형 개선').click()
     member_form.get_by_role('button', name='단백질 섭취 관리').click()
     expect(member_form.get_by_label('직접 입력한 영양 목표')).to_have_count(0)
     member_form.locator('summary').filter(has_text='식이섬유 목표 (선택)').click()
     member_form.get_by_label('하루 식이섬유 목표 (g)').fill('18')
     next_step.click()
+    member_form.get_by_role('button', name='순한 맛', exact=True).click()
+    member_form.get_by_role('button', name='채소 중심', exact=True).click()
+    member_form.get_by_role('button', name='밥 중심', exact=True).click()
+    member_form.get_by_role('group', name='간의 정도').get_by_role('button', name='보통').click()
+    member_form.get_by_role('group', name='단맛', exact=True).get_by_role('button', name='보통').click()
     with page.expect_request(f'**/api/households/{account}/members') as created:
         member_form.get_by_role('button', name='구성원 추가', exact=True).click()
     assert created.value.post_data_json['nutrition_goals'] == ['단백질 관리']
+    assert created.value.post_data_json['spiciness'] == 'mild'
+    assert created.value.post_data_json['saltiness'] == created.value.post_data_json['sweetness'] == 'normal'
+    assert created.value.post_data_json['meal_styles'] == ['vegetable_based', 'rice_based']
+    assert created.value.post_data_json['health_status'] == 'declared'
+    assert created.value.post_data_json['health_conditions'] == [
+        {'condition_code': 'hypertension'}, {'condition_code': 'diabetes'},
+        {'condition_code': 'other', 'other_text': '테스트 메모'}]
     assert created.value.post_data_json['nutrition_targets'] == {'fiber_g': 18}
     assert 'allergies' not in created.value.post_data_json
     expect(page.get_by_role('heading', name='서연', exact=True)).to_be_visible()
+    page.get_by_role('button', name='서연 상세 보기').click()
+    editor = page.get_by_role('dialog', name='가족 정보 수정')
+    editor.locator('summary').filter(has_text='맛 취향·식사 스타일').click()
+    expect(editor.get_by_role('button', name='순한 맛', exact=True)).to_have_attribute('aria-pressed', 'true')
+    expect(editor.get_by_role('button', name='밥 중심')).to_have_attribute('aria-pressed', 'true')
+    editor.get_by_role('button', name='밥 중심').click()
+    editor.locator('summary').filter(has_text='건강 상태').click()
+    expect(editor.get_by_role('button', name='당뇨병')).to_have_attribute('aria-pressed', 'true')
+    editor.get_by_role('button', name='해당 없음', exact=True).click()
+    expect(editor.get_by_label('기타 건강 상태', exact=True)).to_have_value('')
+    with page.expect_request(f'**/api/households/{account}/members/synthetic-member') as changed:
+        editor.get_by_role('button', name='저장', exact=True).click()
+    assert changed.value.post_data_json == {'health_status': 'none', 'health_conditions': [],
+                                            'meal_styles': ['vegetable_based']}
 
 
 @pytest.mark.parametrize('device,width', [('mobile', 390), ('fridge', 1280)])

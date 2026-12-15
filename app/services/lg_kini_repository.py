@@ -98,11 +98,12 @@ def nutrients(payload, *, basis_amount=None, basis_unit=None):
 
 
 def profile(row, *, include_feature_consents=False):
+    from .member_tastes import taste_view
     raw = dict(row)
     physical, preferences, targets = obj(raw.get('profile')), obj(raw.get('preferences')), obj(raw.get('nutrition_targets'))
     result = {'id':entity_id(raw['id']), 'household_id':entity_id(raw['account_id']),
         'name':raw['name'], 'age':raw['age'], 'allergy_status':raw['allergy_status'],
-        'allergies':obj(raw.get('allergies'), list),
+        'allergies':obj(raw.get('allergies'), list), **taste_view(preferences),
         'preferences':obj(preferences.get('food'), list) or [
             {'kind':kind,'value':value}
             for kind,key in (('like','likes'),('dislike','dislikes'))

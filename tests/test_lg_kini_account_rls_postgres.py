@@ -192,6 +192,68 @@ def inventory_accounts(isolated_accounts):
     return isolated_accounts
 
 
+@pytest.mark.parametrize('storage', ['legacy', 'compact_v2'])
+def test_health_round_trip_and_household_scope(isolated_accounts, monkeypatch, storage):
+    import psycopg
+    from app.services import lg_kini_api
+
+    ids, connect = isolated_accounts
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
+        admin.execute((Path(__file__).resolve().parents[1] / 'app/db/lg_kini_member_health.sql').read_text(encoding='utf-8'))
+        admin.execute('ALTER TABLE kini_private.members ADD COLUMN IF NOT EXISTS diet_goal text')
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-health-test-secret-at-least-32')
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', storage)
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('health'); app.register_blueprint(lg_kini_api.api)
+    client = app.test_client()
+    token = client.post('/api/auth/login', json={'login_name': 'rls-family-0', 'password': 'isolated-only-password'}).json['access_token']
+    headers = {'Authorization': 'Bearer ' + token}
+    path = f'/api/households/{ids[0]}/members'
+    health = {'health_status': 'declared', 'health_conditions': [
+        {'condition_code': 'diabetes'}, {'condition_code': 'other', 'other_text': '  예시 메모  '}]}
+    tastes = {'saltiness':'normal', 'spiciness':'mild', 'sweetness':'normal',
+              'meal_styles':['vegetable_based','light_meal','rice_based']}
+    foods = {'likes':['닭가슴살','달걀'], 'dislikes':['애호박']}
+    created = client.post(path, headers=headers, json={'name':'테스트', 'age':30, **health, **tastes, **foods})
+    assert created.status_code == 201, created.json
+    member_id = created.json['id']
+    resource = f'{path}/{member_id}'
+    saved = [{'condition_code': 'diabetes', 'condition_name': '당뇨병', 'other_text': None},
+             {'condition_code': 'other', 'condition_name': '기타', 'other_text': '예시 메모'}]
+    assert created.json['health_conditions'] == saved
+    assert {key: created.json[key] for key in tastes} == tastes
+    updated = client.patch(resource, headers=headers, json={'age':31})
+    assert updated.json['health_conditions'] == saved
+    restored = next(row for row in client.get(path, headers=headers).json['members'] if row['id'] == member_id)
+    assert restored['health_conditions'] == saved
+    assert {key: restored[key] for key in tastes} == tastes
+    for invalid in ({'spiciness':'unknown'}, {'sweetness':[]}, {'saltiness':1},
+                    {'meal_styles':'rice_based'}, {'meal_styles':['other']}, {'meal_styles':['rice_based']*2}):
+        assert client.patch(resource, headers=headers, json=invalid).status_code == 400
+    changes = {'spiciness':None, 'meal_styles':[]}
+    assert client.patch(resource, headers=headers, json=changes).status_code == 200
+    for invalid in ({'health_status':'unknown', 'health_conditions':saved},
+                    {'health_status':'declared', 'health_conditions':[]}, {'health_conditions': []},
+                    {'health_status':'declared', 'health_conditions':[{'condition_code':'other'}]},
+                    {'health_status':'declared', 'health_conditions':[saved[0], saved[0]]}):
+        assert client.patch(resource, headers=headers, json=invalid).status_code == 400
+    clear = {'health_status':'none', 'health_conditions':[]}
+    assert client.patch(f'/api/households/{ids[1]}/members/{member_id}', headers=headers, json=clear).status_code == 403
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
+        assert admin.execute('SELECT health_status,health_conditions FROM kini_private.members WHERE id=%s',
+                             (member_id,)).fetchone() == ('declared', saved)
+        raw = admin.execute('SELECT preferences FROM kini_private.members WHERE id=%s', (member_id,)).fetchone()[0]
+        assert {key: raw[key] for key in tastes} == {**tastes, **changes}
+        if storage == 'compact_v2':
+            assert raw['food_preferences'] == foods
+        else:
+            assert {pref['value'] for pref in raw['food']} == set(foods['likes'] + foods['dislikes'])
+    for status in ('none', 'unknown'):
+        response = client.patch(resource, headers=headers, json={**clear, 'health_status':status})
+        assert response.status_code == 200 and response.json['health_status'] == status
+        assert response.json['health_conditions'] == []
+
+
 def test_concurrent_member_consent_changes_preserve_both_scopes(inventory_accounts, monkeypatch):
     from threading import Barrier
     from flask import request

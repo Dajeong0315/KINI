@@ -56,6 +56,13 @@ nutrient_support는 goal_codes가 있거나 weekly_nutrition_directions가 있�
 시간 미확인 후보를 지정 시간 충족으로, 미검증 재고를 완전 충족으로 표현하지 않는다.
 설명 생성과 최종 안전·영양 검증은 로컬 시스템이 담당한다.
 
+Declared taste policy: taste_fit_score summarizes the
+selected participants' declared tastes and meal styles on a scale from -1 to 1.
+Prefer higher taste fit among otherwise comparable candidates after dietary
+constraints and nutrition goals. Zero is neutral. Do not infer individual
+preferences or assert a dish's exact seasoning. A negative taste fit does not
+support preference_fit as a reason.
+
 Weekly preference policy: learned_preference_score is a local bounded ranking
 adjustment, not a confidence probability. recurring_weekly means actual intake
 of the same menu in each of the two previous completed KST Monday-Sunday weeks.
