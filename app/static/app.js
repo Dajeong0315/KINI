@@ -1663,8 +1663,9 @@
       pagedRecommendation = s.result;
       recommendationPage = 0;
     }
-    const recommendations = s.result?.status === "recommendations_available"
-      ? (s.result.recommendations || []).filter(r => r.can_start_cooking !== false)
+    const recommendations = ["recommendations_available", "no_safe_recommendation"].includes(s.result?.status)
+      ? [...(s.result.recommendations || []).filter(r => r.can_start_cooking !== false),
+        ...(s.result.allergy_review_candidates || []).filter(r => r.can_start_cooking === false)]
       : [];
     const hasRecommendations = recommendations.length > 0;
     const notice = node("div", undefined, "recommendation-notice");
@@ -1684,39 +1685,32 @@
       Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "" });
       return;
     }
-    const review = s.result.allergy_review_candidates;
-    const hasReview = ["recommendations_available","no_safe_recommendation"].includes(s.result.status) && Array.isArray(review) && review.length > 0;
-    if (!hasRecommendations && !hasReview) {
+    if (!hasRecommendations) {
       status.append(button("다시 요청", () => requestRecommendation(false)));
       recommendationRefinement(root);
       return;
     }
     const names = s.household.members.filter(member => s.selected.includes(member.id)).map(member => member.name);
-    const title = hasRecommendations
-      ? node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title")
-      : node("h2", "원본 조리 가능한 메뉴가 없어요");
-    const resultSection = hasRecommendations ? root : node("section", undefined, "card scenario-section");
+    const title = node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title");
+    const resultSection = root;
     const voiceStatus = node("p", undefined, "inline-warning");
     voiceStatus.id = "menu-voice-status";
     voiceStatus.setAttribute("role", "status");
     voiceStatus.hidden = true;
     resultSection.append(title, voiceStatus);
     if (showVoiceTranscript) resultSection.append(voiceTranscriptBox("menu-voice-transcript"));
-    if (!hasRecommendations) root.append(resultSection);
     updateMenuVoice();
     const layout = node("div", undefined, "recommendation-card-grid");
-    const reviewSection = node("section", undefined, "card scenario-section");
-    reviewSection.dataset.testid = "allergy-review-section";
-    reviewSection.append(node("h2", "대체 검토용 메뉴", "section-title"),
-      note("알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요."));
-    const reviewLayout = node("div", undefined, "recommendation-card-grid");
-    reviewSection.append(reviewLayout);
     const recipeCard = r => {
       const card = node("article", undefined, "card recipe-option");
       const cardHeading = node("div", undefined, "recommendation-card-heading");
       cardHeading.append(node("h3", r.name),
         badge(r.cook_time_minutes == null ? "조리 시간 확인 필요" : `${r.cook_time_status === "estimated" ? "약 " : ""}${r.cook_time_minutes}분`,
           r.cook_time_minutes == null ? "warning" : "positive"));
+      if (r.can_start_cooking === false) {
+        card.dataset.testid = "allergy-warning-card";
+        cardHeading.append(badge("알레르기 주의 · 원본 조리 불가", "warning"));
+      }
       card.append(cardHeading);
       appendRecipePhoto(card, r, true);
       const portion = node("div", undefined, "recommendation-card-portion");
@@ -1784,10 +1778,6 @@
         more.disabled = busy || active();
         root.append(more);
       }
-    }
-    if (hasReview) {
-      reviewLayout.append(...review.map(recipeCard));
-      root.append(reviewSection);
     }
     recommendationRefinement(root);
   }

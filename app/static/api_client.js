@@ -726,7 +726,8 @@
       const result=await request(`/api/recommendations/${reply.result_request_id}`,undefined,true,undefined,{signal});
       if (state.result!==previous || epoch!==sessionEpoch || signal?.aborted)
         throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
-      if (result.status!=='recommendations_available' || !result.recommendations?.length)
+      if (!['recommendations_available','no_safe_recommendation'].includes(result.status) ||
+          !(result.recommendations?.length || result.allergy_review_candidates?.length))
         throw new APIError('조건을 충족한 추천이 없습니다. 기존 메뉴와 마지막 변경안을 유지합니다.');
       if (!validPrivateId(result.request_id) || !Array.isArray(result.participant_ids) ||
           result.participant_ids.length!==state.selected.length || !state.selected.every(id=>result.participant_ids.includes(id)))
