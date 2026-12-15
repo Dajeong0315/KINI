@@ -28,8 +28,107 @@ def test_stored_goal_codes_and_legacy_labels(value, expected):
     assert profile_goal_codes({'diet_goal':value,'preferences':[]}) == {expected}
 
 
+def test_member_tastes_rank_only_for_selected_participants(db, monkeypatch):
+    add = seed_manre(db, monkeypatch)
+    spicy, mild, plain = ('10000recipe:100010', '10000recipe:100020', '10000recipe:100030')
+    for key, name in [(spicy, '매운 콩 파스타'), (mild, '순한 채소 덮밥'), (plain, '콩 한 접시')]:
+        add(key, name, '일품')
+    repo = Repository(db, ACCOUNT)
+    req = request_conditions()
+    monkeypatch.setenv('KINI_B_AI_MODE', 'rules-only')
+    def ids(result):
+        return [row['recipe_id'] for row in result['recommendations']]
+    assert ids(recommend(repo, req)) == [spicy, mild, plain]
+    sample = {'spiciness':'mild', 'saltiness':'normal', 'sweetness':'normal',
+              'meal_styles':['vegetable_based', 'light_meal', 'rice_based']}
+    db.execute('UPDATE kini_private.members SET preferences=? WHERE id=?', (json.dumps(sample), PERSON))
+    assert ids(recommend(repo, req)) == [mild, plain, spicy]
+    from uuid import uuid4
+    sibling = str(uuid4())
+    db.execute('INSERT INTO kini_private.members(id,account_id,name,age,preferences) VALUES (?,?,?,?,?)',
+               (sibling, ACCOUNT, '테스트', 30, json.dumps({'spiciness':'hot', 'meal_styles':['bread_noodle_based']})))
+    assert ids(recommend(repo, request_conditions(participant_ids=[sibling]))) == [spicy, plain, mild]
+    assert ids(recommend(repo, request_conditions(required_ingredients=['새우']))) == []
+    db.execute("UPDATE kini_private.members SET allergies=?,allergy_status='declared' WHERE id=?", (json.dumps(['콩']), PERSON))
+    assert ids(recommend(repo, req)) == []
+    db.execute("UPDATE kini_private.members SET allergies='[]',allergy_status='none' WHERE id=?", (PERSON,))
+
+    def inspect_ranker(request, result):
+        wire = prepare_payload(request, result, type('Inspector', (), {'inspect': lambda *_: True})())
+        assert [row['taste_fit_score'] for row in wire['candidates']] == [0.5, 0., -0.25]
+        assert all(key not in json.dumps(wire) for key in (*sample, 'vegetable_based', 'rice_based'))
+        return result
+    monkeypatch.setenv('KINI_B_AI_MODE', 'real')
+    monkeypatch.setattr('app.services.ai.recommendation_chain._rank_with_langchain', inspect_ranker)
+    assert ids(recommend(repo, req)) == [mild, plain, spicy]
+
+
+def test_taste_fit_uses_supported_evidence_and_balances_participants():
+    from app.services.recipe_taste_fit import recipe_taste_score
+    recipe = {'name':'안 매운 저염 달콤 두부', 'category':'일품', 'role_ingredients':[
+        {'name':'양파', 'ingredient_id':'onion', 'source_role':'auxiliary'}]}
+    catalog = {'onion':{'category':'채소류'}}
+    def score(*people):
+        return recipe_taste_score(recipe, catalog, people)
+    assert score({'saltiness':'light', 'sweetness':'sweet', 'spiciness':'mild'}) == 1
+    assert score({'saltiness':'salty', 'sweetness':'low', 'spiciness':'hot'}) == -1
+    assert score({'spiciness':'mild'}, {'spiciness':'hot'}) == 0
+    assert score({'meal_styles':['vegetable_based']}) == 0
+    recipe['role_ingredients'][0]['source_role'] = 'main'
+    assert score({'meal_styles':['vegetable_based']}) == 1
+    recipe['name'] = '단순한 두부 요리'
+    assert score({'spiciness':'mild', 'sweetness':'low', 'saltiness':'normal'}) == 0
+    recipe['role_ingredients'] = [{'name':'현미', 'source_role':'main'}]
+    assert score({'meal_styles':['rice_based']}) == 1
+
+
 def test_unknown_goal_is_not_transmitted_or_given_a_prescription():
     assert profile_goal_codes({'diet_goal':'unreviewed_goal','preferences':[]}) == set()
+    assert profile_goal_codes({'health_status': 'declared', 'health_conditions': [
+        {'condition_code': 'other', 'other_text': '당뇨'}, {'condition_code': 'gout'}]}) == set()
+    assert profile_goal_codes({'health_status': 'none', 'health_conditions': [],
+                               'preferences': [{'kind': 'health_condition', 'value': '당뇨'}]}) == set()
+
+
+@pytest.mark.parametrize(('code', 'nutrient', 'goal'), [
+    ('diabetes', '탄수화물_g', 'carbohydrate_awareness'),
+    ('hypertension', '나트륨_mg', 'sodium_awareness'),
+])
+def test_member_health_affects_only_participants_and_sends_only_comparison_goal(db, monkeypatch, code, nutrient, goal):
+    add = seed_manre(db, monkeypatch)
+    first, second = '10000recipe:100010', '10000recipe:100020'
+    for key, amount in [(first, 40), (second, 10)]:
+        add(key, '콩 덮밥', '밥/죽/떡')
+        nutrition = json.loads(db.execute('SELECT nutrition FROM public.recipes WHERE id=?', (key,)).fetchone()[0])
+        nutrition[nutrient] = amount
+        db.execute('UPDATE public.recipes SET nutrition=? WHERE id=?', (json.dumps(nutrition), key))
+    db.execute("ALTER TABLE kini_private.members ADD COLUMN health_status TEXT DEFAULT 'unknown'")
+    db.execute("ALTER TABLE kini_private.members ADD COLUMN health_conditions TEXT DEFAULT '[]'")
+    req = request_conditions()
+    repo = Repository(db, ACCOUNT)
+    def ranked():
+        return recommend(repo, req, ranker=lambda _, result: result)
+    assert ranked()['recommendations'][0]['recipe_id'] == first
+    items = [{'condition_code': code}, {'condition_code': 'other', 'other_text': '합성 메모'}]
+    db.execute("UPDATE kini_private.members SET health_status='declared',health_conditions=? WHERE id=?",
+               (json.dumps(items), PERSON))
+    result = ranked()
+    assert [r['recipe_id'] for r in result['recommendations']] == [second, first]
+    def inspect_ranking(request, local_result):
+        outgoing = prepare_payload(request, local_result, type('Inspector', (), {'inspect': lambda *_: True})())
+        assert outgoing['participant_context'][0]['goal_codes'] == [goal]
+        assert all(value not in json.dumps(outgoing, ensure_ascii=False) for value in (code, '합성 메모', 'health_conditions'))
+        return local_result
+    monkeypatch.setenv('KINI_B_AI_MODE', 'real')
+    monkeypatch.setattr('app.services.ai.recommendation_chain._rank_with_langchain', inspect_ranking)
+    assert recommend(repo, req)['recommendations'][0]['recipe_id'] == second
+    from uuid import uuid4
+    sibling = str(uuid4())
+    db.execute("INSERT INTO kini_private.members(id,account_id,name,age) VALUES (?,?,?,?)", (sibling, ACCOUNT, '테스트', 30))
+    result = recommend(repo, request_conditions(participant_ids=[sibling]), ranker=lambda _, result: result)
+    assert result['recommendations'][0]['recipe_id'] == first
+    db.execute("UPDATE kini_private.members SET health_status='none',health_conditions='[]' WHERE id=?", (PERSON,))
+    assert ranked()['recommendations'][0]['recipe_id'] == first
 
 
 @pytest.mark.parametrize('category,role', [

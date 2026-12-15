@@ -1,5 +1,13 @@
 # A 데이터 플랫폼 API 명세서
 
+**API-LGK-MEMBER-TASTE-1215 · 구성원 맛 취향과 식사 스타일** — 상위 SCR-FAMILY-01, CODEBOOK-MEMBERS-01. LG_KINI 구성원 추가·수정·조회 API는 `spiciness`, `saltiness`, `sweetness`, `meal_styles`를 구성원 객체의 필드로 주고받는다. DB는 `kini_private.members.preferences` JSONB에 같은 키로 보관한다. 매운맛은 `mild/medium/hot`, 간은 `light/normal/salty`, 단맛은 `low/normal/sweet` 중 하나를 선택한다. 식사 스타일은 구성원 코드북의 여덟 코드 중 여러 개를 선택할 수 있다. PATCH에서 생략한 값은 유지하며 맛은 null, 스타일은 빈 배열로 해제한다. 잘못된 코드나 중복 스타일은 400을 반환한다. 좋아하는 음식과 비선호 음식은 기존 `likes`와 `dislikes`로 주고받으며 compact DB에서는 같은 JSONB의 `food_preferences`에 저장한다.
+
+맞춤 메뉴는 알레르기·요청 조건을 통과한 후보에서 선택한 참여자의 취향을 비교한다. 메뉴명의 맛 표현, 음식 분류, 재료의 분류와 주재료·제목 근거를 사용한다. 맛을 판단할 단서가 없으면 해당 항목 점수는 0이다. 식사 스타일은 선택한 스타일 중 하나 이상에 맞을 때 한 번 가점한다. 참여자별로 선택한 항목의 점수를 평균한 다음, 취향을 설정한 참여자끼리 평균한다. 로컬 정렬에서는 영양 목표·주간 영양 적합도를 먼저 비교하며, 외부 순위 요청에는 이 취향 비교의 후보별 합산 점수 `taste_fit_score`만 추가한다.
+
+**API-LGK-MEMBER-HEALTH-1215 · 구성원 건강 상태** — 상위 SCR-FAMILY-01, CODEBOOK-MEMBERS-01. 구성원 추가(POST)·수정(PATCH)에서 건강 상태를 변경할 때 `health_status`와 `health_conditions`를 함께 보낸다. 미선택은 `unknown`, ‘해당 없음’은 `none`이며 두 경우 모두 빈 배열이다. `declared`에는 하나 이상의 항목이 필요하다. 서버는 구성원 코드북의 `condition_code`에 맞춰 `condition_name`을 저장한다. `other`는 직접 입력한 `other_text`를 포함하며 다른 항목에서는 이 값이 null이다. 구성원 수정 시 두 필드를 생략하면 기존 값을 보존한다. 이전 스키마에 두 컬럼이 없다면 [호환 SQL](../../app/db/lg_kini_member_health.sql)을 적용한다.
+
+추천은 참여자의 `diabetes`를 탄수화물 비교, `hypertension`을 나트륨 비교에 연결한다. 비교는 같은 열량에서의 영양소 양을 기준으로 후보 순서에 반영한다. 질환별 섭취 상한은 설정하지 않는다. 그 밖의 코드와 직접 입력한 문구에는 별도 비교 규칙이 없다. 외부 순위 요청에는 기존의 비교 관심 코드만 전달한다.
+
 **API-LGK-LOGIN-ID-1215 · 가구 가입 ID 중복 확인** — 상위 SCR-FAMILY-SIGNUP-1214, API-LGK-SIGNUP-1214. 가입 첫 화면에서 **다음**을 누르면 LG_KINI의 `POST /api/auth/login-name-availability`에 `{"login_name":"입력한 ID"}`를 보낸다. 앞뒤 공백을 제거한 1~100자 ID를 대소문자 구분 없이 조회해 `200`과 `{"available":true}` 또는 `{"available":false}`를 반환한다. 이 확인은 계정을 생성하거나 ID를 예약하지 않는다. 확인 이후 다른 가입이 먼저 완료되면 최종 가입 API는 `409`와 `code: login_name_taken`을 반환한다.
 
 **API-REC-MEAL-1215 · 식사 목적에 맞는 후보** — 상위 FR-032-MEAL-01·API-RECOMMEND-PAGE-1211. `POST /api/recommendations`의 요청 형식과 `result_limit` 3~30 계약은 유지한다. 저장된 가족 목표를 현재 추천 코드에 연결하고, 일반 식사는 적격 주식·메인 요리를 먼저 추천한다. 해당 후보가 없으면 국·반찬, 다음으로 미분류 후보를 검토하며 디저트·과자·음료·양념으로 일반 식사 개수를 채우지 않는다. 간식·아침 빵·명시 메뉴·개별 레시피 선택의 의도를 구분하되 모든 안전·재고·시간 조건과 개인정보 검사는 유지한다. 식사 후보가 없으면 `no_safe_recommendation`과 조건 확인 안내를 반환한다. 활성 릴리스 전체 검색 자료에서 후보를 평가하며 외부 익명 AI 후보 전송량은 기존 4개다. 내부 `menu_role`은 `main/side/soup/other/dessert/bread/drink/condiment`를 구분한다. 구현 근거는 [50번](50_실제_DB_가족맞춤추천_연결_2026-12-01.md#ai-rec-meal-1215--가족-목표식사-분류전체-후보-검색), 검증 범위는 [69번](../03_실행가이드/69_시연_및_검수.md#kpi-rec-meal-1215--가족-목표식사-우선-추천-검수)을 따른다. 운영 반영은 아직 [확인 필요]다.
