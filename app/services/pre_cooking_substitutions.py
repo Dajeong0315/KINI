@@ -191,7 +191,15 @@ def validate_final(repo, ctx, recipe, *, family_source_id=None):
     original_only = original_only_requirements(ctx, family_source_id) if family_source_id else set()
     required = [term for term in conditions.get('required_ingredients', []) if canonical(term) not in original_only]
     featured = [term for term in conditions.get('featured_ingredients', []) if canonical(term) not in original_only]
-    if missing_required(required, names):
+    required_names = list(names)
+    if recipe is ctx['recipe'] and ctx.get('preparation_token'):
+        # Preparation may display the same linked food under its catalog name
+        # (e.g. 참치 -> 참치통조림). Keep the source identity only when its
+        # ingredient ID is unchanged; a replacement cannot inherit it.
+        for source, confirmed in zip(ctx['raw_recipe']['ingredients'], recipe['ingredients']):
+            if source.get('ingredient_id') and source['ingredient_id'] == confirmed.get('ingredient_id'):
+                required_names.append(source['name'])
+    if missing_required(required, required_names):
         raise ValueError('필수 재료 조건과 충돌합니다. 추천 조건을 먼저 변경해 주세요.')
     if featured and not featured_ingredient_evidence(
         recipe['name'], recipe.get('role_ingredients', recipe['ingredients']), featured):

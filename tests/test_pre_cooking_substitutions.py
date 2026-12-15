@@ -773,6 +773,34 @@ def test_prepared_conflict_free_original_starts_once_and_keeps_food_snapshot(set
     assert again.json['id']==created.json['id']
 
 
+def test_prepared_tuna_keeps_required_identity_when_catalog_name_is_canned(setup,db,monkeypatch):
+    client,headers,_,*_=setup
+    monkeypatch.setenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION','1')
+    db.execute("UPDATE public.ingredients SET name='참치통조림' WHERE id='ingredient:chicken'")
+    recipe=db.execute("SELECT ingredients FROM public.recipes WHERE id='recipe:chicken'").fetchone()
+    lines=json.loads(recipe['ingredients'])
+    lines[0]['이름']='참치'
+    db.execute("UPDATE public.recipes SET name='참치볶음밥',ingredients=?,ingredients_text='참치 100g, 쌀 200g' WHERE id='recipe:chicken'",
+               (json.dumps(lines),))
+    result=client.post('/api/recommendations',json=request_conditions(required_ingredients=['참치']),headers=headers)
+    assert result.status_code==201 and result.json['recommendations'],result.json
+    rid=result.json['request_id']
+    route='/api/recommendations/'+rid+'/preparation'
+    response=client.post(route,json={'recipe_id':'recipe:chicken','action':'inspect'},headers=headers)
+    assert response.status_code==200,response.json
+    form=response.json['preparation']
+    assert form['lines'][0]['name']=='참치'
+    assert form['lines'][0]['ingredient_options'][0]['name']=='참치통조림'
+    confirmation={'confirmed':True,'snapshot':form['snapshot'],'recipe_servings':1.,'planned_servings':1.,
+                  'lines':[{'line_index':row['line_index'],'ingredient_id':row['ingredient_id'],
+                            'quantity_g':float(row['quantity_g'])} for row in form['lines']]}
+    prepared=client.post(route,json={'recipe_id':'recipe:chicken','action':'confirm','confirmation':confirmation},headers=headers)
+    assert prepared.status_code==200,prepared.json
+    started=client.post('/api/cooking-sessions',json={'recommendation_request_id':rid,'recipe_id':'recipe:chicken',
+        'confirmed':True,'preparation_token':prepared.json['preparation_token']},headers=headers)
+    assert started.status_code==201,started.json
+
+
 def test_public_source_cleaning_does_not_bypass_guard_or_invent_evidence():
     from app.services.public_recipe_evidence import clean_text
     raw='작성자 김가나\n연락처 010-1234-5678\n새우 대신 닭고기를 사용합니다.\n메일 foo@example.com'
