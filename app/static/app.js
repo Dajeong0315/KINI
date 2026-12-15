@@ -223,17 +223,13 @@
     nutrition_focus: [],
   };
   const recommendationConversation = { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "", awaitingClarification:false };
-  const preferenceLabels = {
-    protein_management: "단백질 관리",
-    vegetable_intake: "채소 섭취 늘리기",
-    weight_energy_management: "체중·열량 관리",
-    balanced_nutrition: "균형 잡힌 식사",
+  const goalLabels = {
+    ...window.KiniFamilySetup.goalLabels,
     weight_management: "체중 관리",
     inventory_efficiency: "재고 우선",
     nutrition_balance: "영양 균형",
     child_custom_diet: "어린이 식사",
     senior_healthy_diet: "어르신 식사",
-    sodium_management: "나트륨 관리",
   };
   const messages = {
     no_safe_recommendation:
@@ -4615,6 +4611,8 @@
     const dislikes = field("비선호 음식 (쉼표 구분)", { value: savedDislikes.join(", ") });
     const physical = physicalProfileFields(member, editing);
     const revised=window.KINI_DB_CONTRACT === 'lg_kini_v2';
+    const health = revised && editing ? window.KiniFamilySetup.healthDraft(member) : null;
+    const taste = revised && editing ? window.KiniFamilySetup.tasteValues(member) : null;
     const usual = field('평소 식사량 (인분)', {type:'number', min:0, max:10, step:'any', value:member.habitual_servings ?? 1});
     usual.input.required = revised;
     usual.input.addEventListener('input', () => {
@@ -4669,6 +4667,11 @@
       );
       editor.append(basic, physicalInfo.section, food.section);
       if (revised) {
+        const healthInfo = profileDisclosure("건강 상태", window.KiniFamilySetup.healthFields(health),
+          () => window.KiniFamilySetup.healthSummary(window.KiniFamilySetup.healthValues(health)));
+        editor.append(healthInfo.section);
+        editor.append(profileDisclosure("맛 취향·식사 스타일", window.KiniFamilySetup.tasteFields(taste),
+          () => window.KiniFamilySetup.tasteSummary(taste) || "미설정").section);
         const nutrition = profileDisclosure("식사량·영양 목표", [usual.wrap, goals.wrap, fiber.wrap], () => {
           const servings = usual.input.value === "" ? null : formatAmount(usual.input.valueAsNumber, "인분");
           const count = foodValues(goals.input).length;
@@ -4690,6 +4693,8 @@
       values: () => ({
         name: familyTitle.input.value.trim(),
         age: age.input.valueAsNumber,
+        ...(health && window.KiniFamilySetup.healthValues(health)),
+        ...(taste && window.KiniFamilySetup.tasteValues(taste)),
         ...(!confirmNoAllergies || confirmNoAllergies.input.checked || foodValues(allergies.input).length
           ? { allergies: foodValues(allergies.input) } : {}),
         dislikes: foodValues(dislikes.input),
@@ -4834,14 +4839,22 @@
     const constraints = (member.constraints || []).map(condition => condition.kind === "meal_sodium_max_mg"
       ? `한 끼 나트륨 최대 ${formatAmount(condition.value, "mg")}`
       : condition.kind === "excluded_ingredient" ? `제외 재료 ${condition.value}` : "설정 있음");
-    const preferences = (member.preferences || []).map(option =>
-      `${option.kind === "dislike" ? "비선호 " : ""}${preferenceLabels[option.value] || (option.kind === "nutrition_goal" ? "기타 식사 관리 목표" : option.value)}`);
+    if (member.health_status === "declared" || member.health_status === "none")
+      constraints.unshift(window.KiniFamilySetup.healthSummary(member));
+    const preferences = member.preferences || [];
+    const goals = preferences.filter(option => option.kind === "nutrition_goal")
+      .map(option => Object.hasOwn(goalLabels, option.value) ? goalLabels[option.value] : "기타 식사 관리 목표");
+    const foods = preferences.filter(option => option.kind === "like" || option.kind === "dislike")
+      .map(option => option.kind === "like" ? option.value : `비선호 ${option.value}`);
     const rows = [
       ["키·몸무게", measurements || "미설정"],
       ["알레르기", allergies],
       ["건강 및 식단", constraints.join(" · ") || "미설정"],
-      ["음식 취향", [...new Set(preferences)].join(" · ") || "미설정"],
+      ["식습관 목표", [...new Set(goals)].join(" · ") || "미설정"],
+      ["음식 취향", [...new Set(foods)].join(" · ") || "미설정"],
     ];
+    const tasteSummary = window.KiniFamilySetup?.tasteSummary(member);
+    if (tasteSummary) rows.push(["맛·식사 스타일", tasteSummary]);
     if (s.household.activity_level_supported === true) {
       rows.splice(1, 0, ["활동량", activityLevels[member.activity_level]?.[0] || "미설정"]);
     }
@@ -4865,8 +4878,13 @@
     if (consent) $(".member-edit-actions", form).before(consent.section);
     const original = values();
     const changes = () => {
-      const fields = Object.fromEntries(Object.entries(values())
+      const current = values();
+      const fields = Object.fromEntries(Object.entries(current)
         .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(original[key])));
+      if ("health_status" in fields || "health_conditions" in fields) {
+        fields.health_status = current.health_status;
+        fields.health_conditions = current.health_conditions;
+      }
       const choices = consent?.changes();
       if (choices && Object.keys(choices).length) fields.feature_consents = choices;
       return fields;
