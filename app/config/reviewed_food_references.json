@@ -379,6 +379,144 @@
         "source_url": "https://www.clearspring.co.uk/products/organic-instant-brown-rice-miso-soup-paste",
         "source_sha256": "a5083b9b6d262d5dd611d968c129193b245ed480925da46d61db710594d99ea8"
       }
+    },
+    {
+      "code": "sajo-hot-tuna-100g-20261215",
+      "name": "사조 고추참치 안심따개 100g",
+      "ingredient_labels": [
+        "고추참치",
+        "고추참치통조림"
+      ],
+      "source": "retailer_package_label",
+      "external_id": "8801075011654",
+      "source_revision": "2026-12-15",
+      "source_url": "https://emile.emarteveryday.co.kr/product/ProductView?skuCode=8801075011654&strCode=4006",
+      "source_snapshot_kind": "structured_package_label_transcription",
+      "checked_on": "2026-12-15",
+      "nutrition": {
+        "energy_kcal": 140,
+        "protein_g": 15,
+        "carbohydrate_g": 12,
+        "sugar_g": 1,
+        "fat_g": 3.5,
+        "sodium_mg": 580,
+        "basis_amount": 100,
+        "basis_unit": "g",
+        "기준형태": "사조 고추참치 안심따개 100g 포장 표시"
+      },
+      "limits": "사조 안심따개 100g 포장 이미지의 표시입니다. 공개 레시피의 1캔=140g은 추정치이므로 실제 140g을 사용할 때는 100g 캔 2개가 필요합니다. 다른 용량·제조 시기·브랜드에 적용하지 않습니다. 실제 사용할 캔의 원재료·알레르기·제조시설 표시를 확인해야 합니다. 땅콩이 공유시설 목록에 없다는 사실은 임상적 무위험 증명이 아닙니다.",
+      "composition": {
+        "status": "complete",
+        "scope": "retailer_package_label_transcription",
+        "product_name": "사조 고추참치 안심따개 100g",
+        "ingredients": [
+          "가다랑어",
+          "고추소스SJ",
+          "D-소비톨혼합제제",
+          "D-소비톨액",
+          "말티톨시럽",
+          "양파",
+          "마늘",
+          "토마토페이스트",
+          "고추장",
+          "고추양념",
+          "고춧가루",
+          "감자",
+          "당근",
+          "카놀라유",
+          "정제수"
+        ],
+        "declared_allergens": [
+          "토마토",
+          "밀",
+          "대두"
+        ],
+        "may_contain": [
+          "닭고기",
+          "쇠고기",
+          "우유",
+          "조개류(홍합)"
+        ],
+        "may_contain_status": "same_facility_list_on_100g_package",
+        "unresolved_components": [],
+        "source_url": "https://emile.emarteveryday.co.kr/product/ProductView?skuCode=8801075011654&strCode=4006",
+        "source_sha256": "f43ebea9b755bab446481dfa021e96569c96f5a2c3bf6b31d237744c6c7fa368"
+      },
+      "source_sha256": "f43ebea9b755bab446481dfa021e96569c96f5a2c3bf6b31d237744c6c7fa368"
+    },
+    {
+      "code": "dongwon-hot-tuna-150g-20261215",
+      "name": "동원 고추참치 150g",
+      "ingredient_labels": [
+        "고추참치",
+        "고추참치통조림"
+      ],
+      "source": "manufacturer_product_page",
+      "external_id": "dongwon-000002179",
+      "source_revision": "2026-12-15",
+      "source_url": "https://m.dongwonmall.com/product/detail.do?productId=000002179",
+      "source_snapshot_kind": "structured_manufacturer_label_fields",
+      "checked_on": "2026-12-15",
+      "nutrition": {
+        "energy_kcal": 140,
+        "protein_g": 10,
+        "carbohydrate_g": 12,
+        "sugar_g": 9,
+        "fat_g": 6,
+        "sodium_mg": 720,
+        "basis_amount": 100,
+        "basis_unit": "g",
+        "기준형태": "동원 고추참치 150g 제품의 100g 표시"
+      },
+      "limits": "동원 고추참치 150g 제품 페이지 기준입니다. 땅콩 사용 제품과 같은 제조시설 표시가 있어 땅콩 알레르기 가족의 변경안으로 승인하지 않습니다. 다른 제품·용량에 적용하지 않습니다.",
+      "composition": {
+        "status": "complete",
+        "scope": "manufacturer_product_page_label",
+        "product_name": "동원 고추참치 150g",
+        "ingredients": [
+          "가다랑어",
+          "고추소스",
+          "D-소비톨액",
+          "토마토페이스트",
+          "설탕",
+          "마늘",
+          "고춧가루",
+          "정제수",
+          "감자",
+          "당근",
+          "카놀라유",
+          "양파"
+        ],
+        "declared_allergens": [
+          "토마토",
+          "대두",
+          "밀",
+          "조개류(굴)"
+        ],
+        "may_contain": [
+          "알류",
+          "우유",
+          "메밀",
+          "땅콩",
+          "고등어",
+          "새우",
+          "게",
+          "쇠고기",
+          "돼지고기",
+          "닭고기",
+          "복숭아",
+          "아황산류",
+          "오징어",
+          "잣",
+          "호두",
+          "조개류"
+        ],
+        "may_contain_status": "same_facility_list_on_manufacturer_page",
+        "unresolved_components": [],
+        "source_url": "https://m.dongwonmall.com/product/detail.do?productId=000002179",
+        "source_sha256": "5336419d26bec5940509f2ab93daed603c3b98b37d9ec5d28ad2c4d94c326576"
+      },
+      "source_sha256": "5336419d26bec5940509f2ab93daed603c3b98b37d9ec5d28ad2c4d94c326576"
     }
   ]
 }

@@ -301,13 +301,21 @@ def variants(repo, ctx, source_id, target_term=None):
                 continue
             ids={i['ingredient_id'] for i in raw['ingredients']}
             if source_id in ids or not noodles or not noodles <= ids:continue
-            try:validate_final(repo,ctx,raw)
-            except ValueError:continue
             added=next((i for i in raw['ingredients'] if i['ingredient_id'] not in original_ids),None)
-            if added:
-                results.append({'target_id':added['ingredient_id'],'target_name':'메뉴 변경: '+raw['name'],
-                                'variant':raw,'menu_alternative':True})
+            if not added or canonical_food(added['name'])!=canonical_food('고추참치'):continue
+            from .reviewed_food_references import options, selected
+            row=ctx['ingredients'][added['ingredient_id']]
+            for reference in options(row):
+                checked=deepcopy(raw)
+                checked['_nutrition_overrides']={added['ingredient_id']:selected(row,reference['code'])}
+                try:validate_final(repo,ctx,checked)
+                except ValueError:continue
                 break
+            else:continue
+            results.append({'target_id':added['ingredient_id'],
+                            'target_name':'메뉴 변경: '+raw['name']+' (제품 확인 필요)',
+                            'variant':raw,'menu_alternative':True})
+            break
     return results
 
 
@@ -713,9 +721,30 @@ def preview(repo, request_id, recipe_id, selection_token, *, servings=None, cach
             data={**data,'generated_item':item,'variant_id':item['variant']['id']}
     from .pre_cooking_preparation import needed, form, apply_token
     alternative = item['variant']
+    if item.get('menu_alternative'):
+        from .reviewed_food_references import options, question, selected
+        row=ctx['ingredients'][item['target_id']]
+        choices=options(row)
+        code=ctx['food_choices'].get(item['target_id'])
+        if code is None:
+            return {'status':'food_identity_required','clarifications':[question(row,choices)]}
+        product=selected(row,code)
+        alternative=deepcopy(alternative)
+        alternative['_nutrition_overrides']={item['target_id']:product}
+        for line in alternative['ingredients']:
+            if line['ingredient_id']==item['target_id']:
+                line['nutrition_reference']=deepcopy(product['_food_reference'])
+                break
+        data={**data,'food_choices':ctx['food_choices']}
     if alternative_preparation_token:
         alternative = apply_token(repo, ctx, alternative, alternative_preparation_token, cache)
         if alternative['_planned_servings'] != ctx['servings']: raise ValueError('조리 인분을 동일하게 확인해 주세요.')
+        if item.get('menu_alternative'):
+            alternative['_nutrition_overrides'][item['target_id']]=product
+            for line in alternative['ingredients']:
+                if line['ingredient_id']==item['target_id']:
+                    line['nutrition_reference']=deepcopy(product['_food_reference'])
+                    break
     pending = {}
     if not alternative.get('_ai_adaptation') and needed(ctx['recipe'], ctx['ingredients']): pending['source_preparation'] = form(repo, ctx, ctx['recipe'])
     if needed(alternative, ctx['ingredients']): pending['alternative_preparation'] = form(repo, ctx, alternative, selected=True)
