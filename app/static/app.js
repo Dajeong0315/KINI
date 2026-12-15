@@ -1796,7 +1796,9 @@
       if (r.nutrition_status === "unconfirmed_reference_scenario") notices.append(note(unconfirmedRecipeNutrition));
       if (r.nutrition_status === "estimated") notices.append(note("레시피 영양은 재료와 분량을 바탕으로 추정한 참고값입니다."));
       if (notices.childElementCount) card.append(notices);
-      if (!lgKini && r.requires_confirmation) card.append(badge("확인 필요", "warning"));
+      if (!lgKini && r.requires_confirmation &&
+          !(globalThis.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION && r.can_start_cooking !== false))
+        card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
         stopMenuVoice();
         if (r.catalog_recipe_id && globalThis.KINI_DB_CONTRACT !== "lg_kini_v2") {
