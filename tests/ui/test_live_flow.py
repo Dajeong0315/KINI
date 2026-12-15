@@ -2400,18 +2400,23 @@ def test_terminal_states_never_show_previous_candidates(live, browser_page):
     open_recommend(page,base)
     request_recommend(page)
     controls = page.get_by_role('region', name='추천 조건', exact=True)
-    meal = controls.get_by_label('식사 끼니')
+    meal = controls.get_by_role('group', name='식사 끼니')
     limit = controls.get_by_label('조리 제한 시간 (분)')
     purchase = controls.get_by_role('checkbox', name='부족한 재료 구매 가능', exact=True)
-    assert meal.input_value() == 'dinner' and limit.is_visible() and purchase.is_visible()
+    assert meal.get_by_role('radio', name='저녁').is_checked()
+    assert limit.is_visible() and purchase.is_visible()
     assert controls.get_by_label('반드시 포함할 재료 (쉼표로 구분)').is_visible()
     assert controls.get_by_label('주재료로 원하는 재료 (쉼표로 구분)').is_visible()
-    assert controls.locator('input, select, textarea').count() == 5
+    assert meal.get_by_role('radio').count() == 3
     limit.fill('241')
     request_recommend(page)
     assert page.get_by_role('alert').inner_text() == '조리 제한 시간은 1~240분으로 입력해 주세요.'
     limit.fill('1')
-    meal.select_option('lunch')
+    breakfast = meal.get_by_role('radio', name='아침')
+    breakfast.check()
+    breakfast.press('ArrowRight')
+    assert meal.get_by_role('radio', name='점심').is_checked()
+    assert not meal.get_by_role('radio', name='저녁').is_checked()
     purchase.uncheck()
     with page.expect_request(lambda request: request.method == 'POST' and request.url.endswith('/api/recommendations')) as recommendation:
         request_recommend(page)

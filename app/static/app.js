@@ -1162,40 +1162,58 @@
     submit.disabled = busy || active() || !s.selected.length;
     actions.append(submit, note(`${s.selected.length}명 선택`));
     if (active() || hasStandaloneGuide()) actions.append(button("진행 중인 조리 보기", () => go("cook")));
-    picker.append(pickerHeading, memberChoices, actions);
+    picker.append(pickerHeading, memberChoices);
 
     const options = node("section", undefined, "recommendation-conditions");
     const optionsTitle = node("h3", "추천 조건");
     optionsTitle.id = "recommendation-conditions-title";
     options.setAttribute("aria-labelledby", optionsTitle.id);
     const controls = node("div", undefined, "recommendation-controls");
-    const meal = field("식사 끼니", { value: conditions.meal_type, options: [
-      ["breakfast", "아침"], ["lunch", "점심"], ["dinner", "저녁"],
-    ] });
+    const meal = node("fieldset", undefined, "recommendation-meal");
+    meal.append(node("legend", "식사 끼니"));
+    const mealChoices = node("div", undefined, "meal-choices");
+    meal.append(mealChoices);
+    meal.disabled = busy || active();
+    for (const value of ["breakfast", "lunch", "dinner"]) {
+      const choice = node("label");
+      const radio = node("input");
+      radio.type = "radio";
+      radio.name = "recommendation-meal";
+      radio.value = value;
+      radio.checked = conditions.meal_type === value;
+      radio.onchange = () => {
+        conditions.meal_type = value;
+        updateConditions();
+      };
+      choice.append(radio, node("span", mealLabels[value]));
+      mealChoices.append(choice);
+    }
     const time = field("조리 제한 시간 (분)", { type: "number", value: conditions.cook_time_limit_minutes, min: 1, max: 240 });
     const purchase = checkbox("부족한 재료 구매 가능");
     purchase.input.checked = conditions.purchase_allowed;
     const required = field("반드시 포함할 재료 (쉼표로 구분)", { value: conditions.required_ingredients.join(", ") });
     const featured = field("주재료로 원하는 재료 (쉼표로 구분)", { value: (conditions.featured_ingredients || []).join(", ") });
     const results = node("div", undefined, "recommendation-results");
-    for (const f of [meal, time, purchase, required, featured]) {
-      f.input.disabled = busy || active();
-      f.input.oninput = () => {
-        stopMenuVoice();
-        conditions.meal_type = meal.input.value;
-        conditions.cook_time_limit_minutes = Number(time.input.value);
-        conditions.purchase_allowed = purchase.input.checked;
-        conditions.required_ingredients = required.input.value.split(",").map(value => value.trim()).filter(Boolean);
-        conditions.featured_ingredients = featured.input.value.split(",").map(value => value.trim()).filter(Boolean);
-        if (!s.result) return;
-        api.invalidate();
-        submit.textContent = "맞춤 메뉴 추천받기";
-        recommendationResult(results);
-      };
-      controls.append(f.wrap);
+    function updateConditions() {
+      stopMenuVoice();
+      conditions.cook_time_limit_minutes = Number(time.input.value);
+      conditions.purchase_allowed = purchase.input.checked;
+      conditions.required_ingredients = required.input.value.split(",").map(value => value.trim()).filter(Boolean);
+      conditions.featured_ingredients = featured.input.value.split(",").map(value => value.trim()).filter(Boolean);
+      if (!s.result) return;
+      api.invalidate();
+      submit.textContent = "맞춤 메뉴 추천받기";
+      recommendationResult(results);
     }
-    options.append(optionsTitle, controls);
-    picker.append(options);
+    for (const f of [time, purchase, required, featured]) {
+      f.input.disabled = busy || active();
+      f.input.oninput = updateConditions;
+    }
+    const optionsHeading = node("div", undefined, "recommendation-options-heading");
+    optionsHeading.append(optionsTitle, purchase.wrap);
+    controls.append(meal, time.wrap, required.wrap, featured.wrap);
+    options.append(optionsHeading, controls);
+    picker.append(options, actions);
     root.append(results);
     recommendationResult(results);
     for (const [group, { title }] of Object.entries(inventoryRecipeGroups))
