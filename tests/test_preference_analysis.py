@@ -106,6 +106,10 @@ def test_conflicting_profile_taste_is_not_promoted_to_long_term():
 
 
 def test_canonical_conversation_message_id_can_support_direct_taste():
+    valid = ['CM000143', 'abcdef01-1111-4222-8333-000000000000', 'ABCDEF01-1111-4222-8333-000000000000']
+    invalid = ['M000143', 'CM00014', 'bad-id', '00000000-1111-4222-000000000000',
+               '00000000-1111-4222-8333-00000000000z']
+
     class Db:
         is_postgres = True
 
@@ -113,15 +117,12 @@ def test_canonical_conversation_message_id_can_support_direct_taste():
             if 'to_regclass' in query:
                 return SimpleNamespace(fetchone=lambda: {'relation': 'kini_private.conversation_messages'})
             return SimpleNamespace(fetchall=lambda: [
-                {'id': 'CM000143', 'content': '브로콜리 들어간 요리가 좋아.',
-                 'created_at': '2026-12-01T00:00:00+00:00'},
-                {'id': 'bad-id', 'content': '브로콜리 좋아.',
-                 'created_at': '2026-12-01T00:00:00+00:00'}])
+                {'id': key, 'content': '브로콜리 들어간 요리가 좋아.',
+                 'created_at': '2026-12-01T00:00:00+00:00'} for key in valid + invalid])
 
     facts = pa.conversation_facts(SimpleNamespace(db=Db(), account_id=ACCOUNT), MID,
                                   start=NOW, end=NOW)
-    assert len(facts) == 1
-    assert facts[0]['source_id'] == 'CM000143'
+    assert [fact['source_id'] for fact in facts] == valid
 
 
 def test_source_hash_changes_for_edits_deletes_release_and_policy_week():
