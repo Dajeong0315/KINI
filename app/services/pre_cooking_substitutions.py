@@ -120,7 +120,8 @@ def outcome(status, reason, candidates=None, **extra):
 def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, preparation_token=None, cache=None,
             include_recipe_candidates=True):
     recommendation = repo.recommendation(request_id)
-    if recommendation['status'] != 'completed': raise ValueError('추천을 다시 확인해 주세요.')
+    if recommendation['status'] not in {'completed', 'no_safe_recommendation'}:
+        raise ValueError('추천을 다시 확인해 주세요.')
     candidate = next((c for c in recommendation['candidates'] if c['recipe_id'] == recipe_id), None)
     from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, recipe_source
     recipe = next(iter(repo.recipes(ids=[recipe_id])), None)

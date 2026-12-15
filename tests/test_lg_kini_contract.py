@@ -487,6 +487,10 @@ def test_review_only_is_persisted_and_restored_without_ranking_or_original_start
     assert stored['status']=='completed' and len(stored['candidates'])==1
     from app.services.pre_cooking_substitutions import context
     assert context(Repository(db,ACCOUNT),saved['request_id'],'recipe:beans',allow_pending=True)['recipe']['id']=='recipe:beans'
+    compact_repo=Repository(db,ACCOUNT)
+    loaded=compact_repo.recommendation
+    compact_repo.recommendation=lambda request_id:{**loaded(request_id),'status':'no_safe_recommendation'}
+    assert context(compact_repo,saved['request_id'],'recipe:beans',allow_pending=True)['recipe']['id']=='recipe:beans'
     denied=client.post('/api/cooking-sessions',json={'recommendation_request_id':saved['request_id'],
         'recipe_id':'recipe:beans','confirmed':True},headers=headers)
     assert denied.status_code==400
