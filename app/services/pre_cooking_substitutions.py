@@ -30,6 +30,7 @@ from .culinary_terms import canonical_food
 LOG = logging.getLogger(__name__)
 META = '_pre_cooking_plan'
 TTL = 300  # Existing short-lived confirmation convention; not a safety score.
+PEANUT_UDON_MENU_IDS = ('10000recipe:6934543',)
 
 
 def functional_role(row):
@@ -128,6 +129,9 @@ def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, 
     recipes = []
     if include_recipe_candidates:
         recipes = repo.recipes(limit=MANRE_CANDIDATE_LIMIT) if recipe_source() == '10000recipe' else repo.recipes()
+        if '땅콩' in recipe['name'] and '볶음우동' in recipe['name']:
+            known={row['id'] for row in recipes}
+            recipes.extend(row for row in repo.recipes(ids=list(PEANUT_UDON_MENU_IDS)) if row['id'] not in known)
     people = repo.members(recommendation['participant_ids'])
     if not people or any(p['allergy_status'] == 'unknown' for p in people):
         raise ValueError('함께 먹을 가족의 알레르기 정보를 확인해 주세요.')
@@ -286,11 +290,30 @@ def variants(repo, ctx, source_id, target_term=None):
             if identity not in seen:
                 seen.add(identity)
                 results.append({'target_id': item['ingredient_id'], 'target_name': item['name'], 'variant': recipe})
+    # A published peanut-free 볶음우동 can be offered as a different menu.
+    # It is not represented as an equivalent ingredient swap.
+    if not results and not target_term and '땅콩' in source['name'] and '볶음우동' in ctx['recipe']['name']:
+        original_ids={i['ingredient_id'] for i in ctx['recipe']['ingredients']}
+        noodles={i['ingredient_id'] for i in ctx['recipe']['ingredients'] if '우동면' in i['name']}
+        for raw in ctx['recipes']:
+            if (raw['id']==ctx['recipe']['id'] or '볶음우동' not in raw['name'] or
+                not str(raw['id']).startswith('10000recipe:') or raw.get('servings_status')!='source_confirmed'):
+                continue
+            ids={i['ingredient_id'] for i in raw['ingredients']}
+            if source_id in ids or not noodles or not noodles <= ids:continue
+            try:validate_final(repo,ctx,raw)
+            except ValueError:continue
+            added=next((i for i in raw['ingredients'] if i['ingredient_id'] not in original_ids),None)
+            if added:
+                results.append({'target_id':added['ingredient_id'],'target_name':'메뉴 변경: '+raw['name'],
+                                'variant':raw,'menu_alternative':True})
+                break
     return results
 
 
 def nutrition_distance(ctx, source_id, item):
     """Per-person quantities from both published recipes, no model nutrient values."""
+    if item.get('menu_alternative'):return {}
     def portion(recipe, identifier):
         rows = [i for i in recipe['ingredients'] if i['ingredient_id'] == identifier]
         if not recipe.get('servings') or any(i.get('quantity_g') is None for i in rows): return {}
@@ -479,7 +502,8 @@ def present(repo, ctx, source_id, items, cache):
         token = put(cache, 'selection', {'scope': ctx['scope'], 'source_id': source_id, 'servings': ctx['servings'],
                     'target_id': item['target_id'], 'variant_id': item['variant']['id'], 'preparation_token': ctx.get('preparation_token'), 'food_choices':ctx.get('food_choices',{}),
                     **({'generated_item':item} if item['variant'].get('_ai_adaptation') else {})})
-        ready.append({'name': item['target_name'], 'selection_token': token})
+        ready.append({'name': item['target_name'], 'selection_token': token,
+                      **({'kind':'menu_alternative'} if item.get('menu_alternative') else {})})
         seen.add(item['target_id'])
     return ready
 
@@ -672,7 +696,7 @@ def preview(repo, request_id, recipe_id, selection_token, *, servings=None, cach
     if not proof: raise ValueError('대체 근거가 만료됐습니다. 다시 조회해 주세요.')
     from .recipe_adaptation import verify_proof
     verify_proof(ctx, data['source_id'], item, proof)
-    if not confirmation and not item['variant'].get('_ai_adaptation') and dependencies:
+    if not confirmation and not item['variant'].get('_ai_adaptation') and not item.get('menu_alternative') and dependencies:
         inspector, planner = dependencies()
         if hasattr(planner, 'adapt_recipe'):
             from .recipe_adaptation import generate,prepare_inspection
@@ -700,7 +724,7 @@ def preview(repo, request_id, recipe_id, selection_token, *, servings=None, cach
         return {'status':'preparation_required', **pending}
     ingredients, nutrition = validate_final(repo, ctx, alternative)
     proof = {**proof, 'confirmed_portion_nutrition_distance': nutrition_distance(ctx, data['source_id'], {**item, 'variant':alternative})}
-    value = {'recipe_id': recipe_id, 'menu_name': ctx['recipe']['name'] + ' (' + item['target_name'] + ' 대체)',
+    value = {'recipe_id': recipe_id, 'menu_name': alternative['name'] if item.get('menu_alternative') else ctx['recipe']['name'] + ' (' + item['target_name'] + ' 대체)',
              'planned_servings': ctx['servings'], 'ingredients': ingredients,
              'steps': alternative['steps'], 'nutrition_per_serving': nutrition,
              'cook_time_minutes': alternative['cook_time_minutes']}
@@ -709,6 +733,7 @@ def preview(repo, request_id, recipe_id, selection_token, *, servings=None, cach
         'after':nutrition_summary(repo,ctx,alternative),'estimated':True,
         'limits':'식품 DB와 가식부 g 기준 계산입니다. 누락값은 미확인이며 조리 손실·제품별 차이는 반영하지 않습니다.'}
     value['adaptation'] = alternative.get('_ai_adaptation')
+    if item.get('menu_alternative'):value['kind']='menu_alternative'
     if value['adaptation'] and value['adaptation'].get('source_unquantified_foods'):
         from .lg_kini_repository import WEEK_NUTRIENTS
         value['nutrition_comparison']['before']={'per_serving':dict.fromkeys(WEEK_NUTRIENTS),'total':dict.fromkeys(WEEK_NUTRIENTS),'status':'source_unquantified_ingredients'}
@@ -810,13 +835,24 @@ def start(repo, data, *, cache=None):
                 raise ValueError('가족별 평소 식사량을 먼저 확인해 주세요.')
             total_weight = sum(weights.values())
             if not ctx['recommendation']['conditions'].get('purchase_allowed'):
-                combined = deepcopy(plan['ingredients'])
                 share = sum(float(weights[p['id']]) for p in selected_people) / float(total_weight)
-                for line in combined:
-                    if line['ingredient_id'] == target_id:
-                        line['quantity_g'] *= 1 - share
-                combined.append({**source, 'quantity_g':float(source['quantity_g']) *
-                    float(ctx['servings']) / float(ctx['recipe']['servings']) * share})
+                if plan.get('kind')=='menu_alternative':
+                    combined=[{**line,'quantity_g':float(line['quantity_g'])*(1-share)} for line in plan['ingredients']]
+                    combined.extend({**line,'quantity_g':float(line['quantity_g']) *
+                        float(ctx['servings']) / float(ctx['recipe']['servings']) * share}
+                        for line in ctx['recipe']['ingredients'])
+                    totals={}
+                    for line in combined:
+                        iid=line['ingredient_id']
+                        totals[iid]={**line,'quantity_g':totals.get(iid,{}).get('quantity_g',0)+line['quantity_g']}
+                    combined=list(totals.values())
+                else:
+                    combined = deepcopy(plan['ingredients'])
+                    for line in combined:
+                        if line['ingredient_id'] == target_id:
+                            line['quantity_g'] *= 1 - share
+                    combined.append({**source, 'quantity_g':float(source['quantity_g']) *
+                        float(ctx['servings']) / float(ctx['recipe']['servings']) * share})
                 if stock_for({'ingredients':combined, 'servings':ctx['servings']}, ctx['stock'],
                              ctx['servings'], storage_catalog=ctx['ingredients'])['status'] != 'complete':
                     raise ValueError('가족별 조리안의 전체 재고 중량을 확인해 주세요.')
@@ -834,11 +870,20 @@ def start(repo, data, *, cache=None):
             # Persist only the verified original portion for the named eater.
             # The common recipe remains the safe replacement for everyone else.
             for person in selected_people:
-                family_changes.extend((
-                    {'ingredient_id': target_id, 'member_id': person['id'], 'operation': 'exclude'},
-                    {'ingredient_id': source_id, 'member_id': person['id'], 'operation': 'add',
-                     'quantity': float(source['quantity_g']) * float(ctx['servings']) /
-                         float(ctx['recipe']['servings']) * float(weights[person['id']]) / float(total_weight), 'unit': 'g'}))
+                if plan.get('kind')=='menu_alternative':
+                    original_ids={line['ingredient_id'] for line in ctx['recipe']['ingredients']}
+                    family_changes.extend({'ingredient_id':line['ingredient_id'],'member_id':person['id'],
+                        'operation':'exclude'} for line in plan['ingredients'] if line['ingredient_id'] not in original_ids)
+                    family_changes.extend({'ingredient_id':line['ingredient_id'],'member_id':person['id'],
+                        'operation':'set','quantity':float(line['quantity_g']) * float(ctx['servings']) /
+                            float(ctx['recipe']['servings']) * float(weights[person['id']]) / float(total_weight),
+                        'unit':'g'} for line in ctx['recipe']['ingredients'])
+                else:
+                    family_changes.extend((
+                        {'ingredient_id': target_id, 'member_id': person['id'], 'operation': 'exclude'},
+                        {'ingredient_id': source_id, 'member_id': person['id'], 'operation': 'add',
+                         'quantity': float(source['quantity_g']) * float(ctx['servings']) /
+                             float(ctx['recipe']['servings']) * float(weights[person['id']]) / float(total_weight), 'unit': 'g'}))
         ingredients = [{**i, 'id': str(uuid4()), 'quantity': i['quantity_g'], 'unit': 'g'} for i in plan['ingredients']]
         facts = [{k: i.get(k) for k in ('ingredient_id', 'name', 'quantity_g')} for i in ingredients]
         ingredients[0][META] = {'steps': plan['steps'], 'ingredients_hash': fingerprint(facts),

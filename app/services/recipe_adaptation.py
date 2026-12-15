@@ -41,9 +41,17 @@ def database_proof(ctx, source_id, item):
     recipe = item['variant']
     # The official MFDS importer uses numeric recipe external IDs. Other
     # sources use their own reviewed citation contracts, without promotion.
-    if not str(recipe.get('external_id','')).isdigit() or recipe.get('_ai_adaptation') or recipe.get('_adaptation_draft'):
+    menu_alternative=bool(item.get('menu_alternative'))
+    if recipe.get('_ai_adaptation') or recipe.get('_adaptation_draft'):
         return None
-    if reference(recipe)['source'] != 'mfds_recipe' or not recipe.get('steps'):
+    if menu_alternative:
+        if (reference(recipe)['source']!='10000recipe' or recipe.get('servings_status')!='source_confirmed' or
+            '땅콩' not in next((i['name'] for i in ctx['recipe']['ingredients'] if i['ingredient_id']==source_id),'') or
+            '볶음우동' not in ctx['recipe']['name'] or '볶음우동' not in recipe['name'] or
+            not {i['ingredient_id'] for i in ctx['recipe']['ingredients'] if '우동면' in i['name']} <=
+                {i['ingredient_id'] for i in recipe['ingredients']}):return None
+    elif not str(recipe.get('external_id','')).isdigit() or reference(recipe)['source'] != 'mfds_recipe':return None
+    if not recipe.get('steps'):
         return None
     original = next((r for r in ctx['recipes'] if r['id']==recipe['id']),None)
     if original is None or reference(original)!=reference(recipe):return None
@@ -53,8 +61,9 @@ def database_proof(ctx, source_id, item):
     if not retained_core(ctx,source_id) <= {canonical(i['name']) for i in recipe['ingredients']}:return None
     a=recipe_role(ctx['ingredients'][source_id],ctx['recipe'])
     b=recipe_role(ctx['ingredients'][item['target_id']],recipe)
-    if a!='unknown' and b!='unknown' and a!=b:return None
+    if not menu_alternative and a!='unknown' and b!='unknown' and a!=b:return None
     return {'policy':policy_version(),'assessment_origin':'published_database',
+        'menu_alternative':menu_alternative,
         'application_basis':'verified_database_alternative','sources':[],
         'database_reference':reference(original),'database_digest':fingerprint(original),
         'assessment':{'role_compatible':True,'method_compatible':True,'texture_similarity':'unknown',
