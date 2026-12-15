@@ -93,6 +93,23 @@ def repo(schema):
         raw.rollback(); raw.close()
 
 
+@pytest.mark.parametrize('kind,prefix,other', [('member_profile', 'M', 'CM'), ('conversation_message', 'CM', 'M')])
+def test_evidence_id_formats(repo, kind, prefix, other):
+    ref = {'source_type': kind}
+    item = dict(feature_type='ingredient', value='synthetic', signal='prefer', confidence='high',
+                support_count=1, contradiction_count=0, context={}, evidence_refs=[ref],
+                last_observed_at='2026-12-01T00:00:00Z', expires_at='2027-02-01T00:00:00Z')
+    payload = dict(schema_version='member-preference-v1', long_term=[item], contextual=[])
+    uuid = 'abcdef01-1111-4222-8333-000000000000'
+    valid = [prefix + '000001', uuid, uuid.upper()]
+    invalid = [other + '000001', prefix + '00001', 'abcdef01-1111-4222-000000000000', uuid[:-1] + 'z']
+    for key in valid + invalid:
+        ref['source_id'] = key
+        result = repo.db.execute('SELECT kini_private.member_ai_preference_valid(?::jsonb) AS valid',
+                                 (json.dumps(payload),)).fetchone()
+        assert result['valid'] is (key in valid), key
+
+
 def test_real_refresh_validator_revision_and_idempotent_noop(repo):
     person, = repo.members()
     result = pa.refresh_member(repo,person,today=date(2026,12,3),apply=True)
