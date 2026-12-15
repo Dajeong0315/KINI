@@ -5,6 +5,8 @@ import time
 import uuid
 from werkzeug.security import generate_password_hash, check_password_hash
 
+MIN_PASSWORD_LENGTH = 4
+
 
 class AuthenticationError(PermissionError):
     pass
@@ -15,8 +17,8 @@ class AuthorizationError(PermissionError):
 
 
 def create_account(db, login_name, password, household_id=None):
-    if not login_name.strip() or len(password) < 12:
-        raise ValueError('로그인 ID와 12자 이상 비밀번호가 필요합니다.')
+    if not login_name.strip() or len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f'로그인 ID와 {MIN_PASSWORD_LENGTH}자 이상 비밀번호가 필요합니다.')
     account_id = str(uuid.uuid4())
     with db:
         db.execute('INSERT INTO local_accounts(id,login_name,password_hash) VALUES (?,?,?)',

@@ -120,15 +120,26 @@ def test_household_signup_saves_meal_times_without_member_consents(isolated_acco
     client = app.test_client()
     login = f'new-family-{storage}'
     registration = {'login_name': f' {login.upper()} ', 'household_name': '시연 가구',
-                    'password': 'isolated-signup-password'}
+                    'password': '1234'}
     meal_times = {'breakfast': {'enabled': True, 'time': '08:20'},
                   'lunch': {'enabled': False, 'time': None},
                   'dinner': {'enabled': True, 'time': '19:30'}}
     path = '/api/auth/register'
     assert lg_kini_api.permitted_route('POST', path)
+    check = '/api/auth/login-name-availability'
+    assert lg_kini_api.permitted_route('POST', check)
+    assert client.post(check, json={'login_name': registration['login_name']}).json == {'available': True}
+    for taken in (' RLS-FAMILY-0 ', 'rls-family-2'):
+        unavailable = client.post(check, json={'login_name': taken})
+        assert unavailable.json == {'available': False}
+        assert unavailable.headers['Cache-Control'] == 'no-store'
+        assert 'Set-Cookie' not in unavailable.headers
+    for invalid in ({'login_name': ' '}, {'login_name': 'x' * 101}, {'login_name': 'x\x00'},
+                    {'login_name': login, 'password': '1234'}):
+        assert client.post(check, json=invalid).status_code == 400
     assert client.post(path, json={**registration, 'feature_consents': {'report_ai': True}}).status_code == 400
     assert client.post(path, json={**registration, 'feature_consents': {'unknown': True}}).status_code == 400
-    assert client.post(path, json={**registration, 'password': 'short'}).status_code == 400
+    assert client.post(path, json={**registration, 'password': '123'}).status_code == 400
     assert client.post(path, json={**registration, 'meal_times': {'breakfast': meal_times['breakfast']}}).status_code == 400
     without_time = {**meal_times, 'dinner': {'enabled': True, 'time': None}}
     assert client.post(path, json={**registration, 'meal_times': without_time}).status_code == 400
@@ -148,7 +159,9 @@ def test_household_signup_saves_meal_times_without_member_consents(isolated_acco
     assert created.json['household']['members'] == []
     assert 'feature_consents' not in created.json['household']
     assert created.json['household']['meal_times'] == meal_times
-    assert client.post(path, json={**registration, 'login_name': login}).status_code == 409
+    assert client.post(check, json={'login_name': login}).json == {'available': False}
+    duplicate = client.post(path, json={**registration, 'login_name': login})
+    assert duplicate.status_code == 409 and duplicate.json['code'] == 'login_name_taken'
     headers = {'Authorization': 'Bearer ' + created.json['access_token']}
     assert client.get('/api/households/' + str(ids[0]), headers=headers).status_code == 403
     restored = client.get('/api/auth/session?include_household=1').json['household']
