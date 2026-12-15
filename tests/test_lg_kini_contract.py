@@ -974,6 +974,7 @@ def test_bundled_history_matches_separate_queries_and_uses_batch(http, db, membe
     bundled = client.get('/api/reports/nutrition?' + query + '&include_history=1', headers=headers)
     assert bundled.status_code == 200
     value = bundled.json
+    assert (date.fromisoformat(value['end_date']) - date.fromisoformat(value['start_date'])).days == 29
     assert value.pop('history') == history
     assert value == report
     assert len(batches) == 3 and all(len(batch) == 3 for batch in batches)

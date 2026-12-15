@@ -93,7 +93,7 @@ def test_authentication_household_and_member_boundary(http,rule_db,path):
 
 
 @pytest.mark.parametrize('query',[
-    '?period=month','?period=custom','?start_date=2026-11-27&end_date=2026-11-26',
+    '?period=year','?period=custom','?start_date=2026-11-27&end_date=2026-11-26',
     '?start_date=2026-02-30&end_date=2026-11-26','?start_date=2025-01-01&end_date=2026-11-26',
     '?period=today&start_date=2026-11-26','?limit=0','?limit=101','?offset=-1',
     '?member_id=0','?household_id=1&household_id=2','?unknown=1',

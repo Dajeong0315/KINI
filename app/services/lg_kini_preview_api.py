@@ -329,10 +329,10 @@ def report_scope():
         if not family:
             raise ScopeError("가구 구성원을 확인해 주세요.", 403)
     period = request.args.get("period", "week")
-    if period not in {"today", "week"}:
+    if period not in reporting.PERIOD_DAYS:
         raise ScopeError("조회 기간을 확인해 주세요.")
     last_day = reporting.kst_today()
-    first_day = last_day - timedelta(days=6 if period == "week" else 0)
+    first_day = last_day - timedelta(days=reporting.PERIOD_DAYS[period] - 1)
     return family, member_id, period, first_day, last_day
 
 
@@ -402,7 +402,7 @@ def recent_meals():
     records.sort(key=lambda item: (reporting.eaten_time(item["eaten_at"]), item["record_id"]), reverse=True)
     return jsonify(
         **common_report(member_id, period, first_day, last_day), offset=offset, limit=limit,
-        records=records[offset:offset + limit], has_more=offset + limit < len(records),
+        records=records[offset:offset + limit], total=len(records), has_more=offset + limit < len(records),
     )
 
 
