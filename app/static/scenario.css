@@ -927,7 +927,9 @@
 @container nutrition-overview (max-width: 275px) {
   .nutrition-metric-grid { grid-template-columns: minmax(0, 1fr); }
 }
-.nutrition-bottom { align-items: start; }
+.nutrition-bottom h2 { scroll-margin-top: 80px; }
+.nutrition-bottom .receipts { margin: 0; }
+.nutrition-bottom .recommendation-pager { margin-top: 12px; }
 .report-controls {
   display: flex;
   flex-wrap: wrap;

@@ -1334,7 +1334,7 @@ def test_reports_failure_retry_and_expired_session_do_not_show_old_totals(live,b
     assert page.locator('[data-view=report] [data-status=empty]').first.is_visible()
     assert page.get_by_role('button',name='기록 다시 조회',exact=True).count()==0
     page.route('**/api/reports/nutrition?**',lambda route:route.fulfill(status=503,json={'error':'합성 조회 실패'}))
-    page.get_by_role('button',name='오늘',exact=True).click()
+    page.get_by_role('button',name='최근 한 달',exact=True).click()
     page.locator('[data-view=report] [data-status=error]').wait_for()
     assert page.locator('[data-view=report] .nutrient-grid').count()==0
     assert page.locator('[data-view=report] [data-status=empty]').count()==0
@@ -1385,14 +1385,19 @@ def test_family_report_rounds_displayed_portions_and_nutrition(live, browser_pag
 
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
-        if path == 'reports/nutrition' and 'period=today' in route.request.url:
+        if path == 'reports/nutrition' and 'period=month' in route.request.url:
             weekly = responses[path]
-            empty = dict(weekly, period='today', start_date=weekly['end_date'],
+            empty = dict(weekly, period='month', start_date='2026-11-10',
                          meal_record_count=0, nutrition_totals={},
-                         history=dict(weekly['history'], records=[]))
+                         history=dict(weekly['history'], records=[], total=0))
             empty['members'] = [dict(weekly['members'][0], meal_record_count=0,
                                      meal_comparison={'meal_count': 0, 'targets': {}, 'nutrition_totals': {}})]
             route.fulfill(json=empty)
+            return
+        if path == 'reports/nutrition' and 'member_id=' in route.request.url:
+            weekly = responses[path]
+            meals = [dict(entry, record_id=f'ME{i:06}', recipe_name=f'메뉴 {i}') for i in range(1, 5)]
+            route.fulfill(json=dict(weekly, history=dict(weekly['history'], records=meals, total=len(meals))))
             return
         route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
 
@@ -1419,9 +1424,15 @@ def test_family_report_rounds_displayed_portions_and_nutrition(live, browser_pag
     expect(overview.locator('.nutrition-metric')).to_have_count(5)
     expect(overview.get_by_text('범위 초과', exact=True)).to_be_visible()
     expect(overview.get_by_text('비교 기준 없음', exact=True)).to_be_visible()
+    saved = page.locator('.nutrition-bottom')
+    expect(saved.locator('.receipts h3')).to_have_text(['메뉴 1', '메뉴 2', '메뉴 3'])
+    saved.get_by_role('button', name='다음 식사 기록').click()
+    expect(saved.locator('.receipts h3')).to_have_text(['메뉴 4'])
+    expect(overview.locator('.energy-report').get_by_text('93.3 kcal', exact=True)).to_be_visible()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
-    page.get_by_role('group', name='영양 조회 기간').get_by_role('button', name='오늘').click()
+    page.get_by_role('group', name='영양 조회 기간').get_by_role('button', name='최근 한 달').click()
+    expect(saved.get_by_text('최근 30일간 저장된 식사 기록이 없어요.', exact=True)).to_be_visible()
     expect(overview.get_by_text('저장된 식사 없음', exact=True)).to_be_visible()
     expect(overview.locator('.nutrition-track')).to_have_count(0)
     expect(overview.locator('.nutrition-metric')).to_have_count(0)
@@ -2507,19 +2518,11 @@ def test_legacy_queries_data_state_and_stale_start(live,browser_page):
     legacy_nutrition = page.request.get(base + '/api/nutrition', params={'food_name': '두부'})
     assert legacy_nutrition.status == 200 and legacy_nutrition.json()['source'] == '테스트 영양 응답'
     page.get_by_role('button',name='닫기',exact=True).click()
-    page.get_by_text('기타 식재료 도구', exact=True).click()
-    page.get_by_role('button',name='재고에 대해 질문',exact=True).click()
-    page.get_by_label('질문',exact=True).fill('재고 보관일')
-    with page.expect_response(lambda response: response.url.endswith('/api/inventory/questions')) as stock_question:
-        page.get_by_role('button',name='질문 보내기',exact=True).click()
-    assert stock_question.value.status == 200
-    assert stock_question.value.json()['answer_source'] == 'household_inventory'
-    assert '보관일 미확인' in stock_question.value.json()['answer']
-    page.get_by_role('dialog').get_by_text('보관일 미확인',exact=False).wait_for()
+    assert not page.get_by_text('기타 식재료 도구', exact=True).count()
+    assert not page.get_by_role('button', name='재고에 대해 질문', exact=True).count()
     # The separate local general-chat API remains backward compatible.
     legacy = page.request.post(base + '/api/chat', data={'question': '테스트 질문'})
     assert legacy.status == 200 and legacy.json()['answer'] == '로컬 채팅 테스트 응답'
-    page.get_by_role('button',name='닫기',exact=True).click()
     page.locator('[data-view-link=profile]:visible').first.click()
     page.get_by_text('가구 계정 및 데이터 출처', exact=True).click()
     page.locator('[data-view=profile]').get_by_text('/api/data-quality/summary', exact=False).wait_for()
@@ -2529,6 +2532,91 @@ def test_legacy_queries_data_state_and_stale_start(live,browser_page):
     page.screenshot(path='output/ui/live-desktop-data.png',full_page=True)
 
 
+@pytest.mark.parametrize('device,width', [('mobile', 390), ('fridge', 1280)])
+def test_member_meals_page_by_three(live, browser_page, device, width):
+    from urllib.parse import parse_qs, urlsplit
+    from playwright.sync_api import expect
+
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width': width, 'height': 844})
+    page.goto(f'{base}/{device}')
+    sign_in(page)
+    page.locator('[data-view-link=report]:visible').first.click()
+    page.locator('.family-balance thead th button').first.wait_for()
+    offsets = []
+
+    def records(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        offset, limit = int(query['offset'][0]), int(query['limit'][0])
+        offsets.append(offset)
+        total = 3 if query['period'][0] == 'month' else 22
+        rows = [dict(record_id=i, recipe_name=f'식사 {i}', meal_type='lunch', meal_date='2026-12-15',
+                     items=[dict(member_name='엄마', servings=1)], nutrition_totals={'energy_kcal': 100 + i})
+                for i in range(offset + 1, min(offset + limit, total) + 1)]
+        route.fulfill(json=dict(household_id=1, records=rows, offset=offset, limit=limit, total=total,
+                                has_more=offset + limit < total))
+
+    page.route('**/api/meal-records?**', records)
+    page.route('**/api/meal-records/4/feedback**', lambda route: route.fulfill(json={'feedback': None}))
+    page.locator('.family-balance thead th button').first.click()
+    card = page.locator('.nutrition-bottom')
+    rows = card.locator('.receipts h3')
+    previous = card.get_by_role('button', name='이전 식사 기록')
+    following = card.get_by_role('button', name='다음 식사 기록')
+    expect(rows).to_have_text(['식사 1', '식사 2', '식사 3'])
+    expect(previous).to_be_disabled()
+    expect(page.get_by_text('보완이 필요한 영양소', exact=True)).to_have_count(0)
+    following.click()
+    expect(rows).to_have_text(['식사 4', '식사 5', '식사 6'])
+    expect(card.get_by_text('2 / 8', exact=True)).to_be_visible()
+    assert offsets == [0]
+    card.get_by_role('button', name='식후 평가').first.click()
+    expect(page.get_by_role('dialog')).to_contain_text('평가 대상 · 식사 4')
+    page.keyboard.press('Escape')
+    expect(rows.first).to_have_text('식사 4')
+    for _ in range(6):
+        following.click()
+    expect(rows).to_have_text(['식사 22'])
+    expect(following).to_be_disabled()
+    previous.click()
+    expect(rows).to_have_text(['식사 19', '식사 20', '식사 21'])
+    assert offsets == [0, 21, 0]
+    page.get_by_role('group', name='영양 조회 기간').get_by_role('button', name='최근 한 달').click()
+    expect(rows).to_have_text(['식사 1', '식사 2', '식사 3'])
+    expect(card.locator('nav')).to_have_count(0)
+
+    periods = page.get_by_role('group', name='영양 조회 기간')
+    expect(periods.get_by_role('button')).to_have_text(['최근 7일', '최근 한 달'])
+    page.get_by_role('group', name='영양 현황 대상').get_by_role('button', name='우리 가족').click()
+    names = card.locator('.family-meals strong')
+    expect(names).to_have_text(['식사 1', '식사 2', '식사 3'])
+    expect(card.locator('nav')).to_have_count(0)
+    with page.expect_response(lambda r: '/api/reports/nutrition?' in r.url and 'period=week' in r.url) as week:
+        periods.get_by_role('button', name='최근 7일').click()
+    from datetime import date
+    report = week.value.json()
+    assert (date.fromisoformat(report['end_date']) - date.fromisoformat(report['start_date'])).days == 6
+    expect(previous).to_be_disabled()
+    following.click()
+    expect(names).to_have_text(['식사 4', '식사 5', '식사 6'])
+    expect(card.get_by_text('2 / 8', exact=True)).to_be_visible()
+    names.first.click()
+    expect(page.get_by_role('dialog')).to_contain_text('식사 4')
+    page.keyboard.press('Escape')
+    expect(names.first).to_have_text('식사 4')
+    previous.click()
+    expect(names.first).to_have_text('식사 1')
+    following.click()
+    with page.expect_response(lambda r: '/api/reports/nutrition?' in r.url and 'period=month' in r.url) as month:
+        periods.get_by_role('button', name='최근 한 달').click()
+    report = month.value.json()
+    assert (date.fromisoformat(report['end_date']) - date.fromisoformat(report['start_date'])).days == 29
+    expect(names).to_have_text(['식사 1', '식사 2', '식사 3'])
+    expect(card.locator('nav')).to_have_count(0)
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
 def test_daily_needs_keep_profile_targets_and_inventory_menu(live, browser_page):
     from app.services.recommendation_repository import open_db
     with open_db() as db:
@@ -2536,19 +2624,21 @@ def test_daily_needs_keep_profile_targets_and_inventory_menu(live, browser_page)
     base, _ = live
     page = browser_page
     page.goto(base + '/mobile')
-    sign_in(page)
+    token = sign_in(page)
     page.locator('[data-view-link=report]:visible').first.click()
     page.locator('body[aria-busy=false]').wait_for()
     page.locator('.family-balance thead th button').first.click()
     page.locator('body[aria-busy=false]').wait_for()
-    with page.expect_response(lambda response: '/api/reports/nutrition/needs?' in response.url) as needs:
-        page.get_by_role('button', name='오늘 기록 기준 확인', exact=True).click()
-    assert needs.value.status == 200
-    facts = needs.value.json()['members'][0]['nutrients']
+    page.get_by_role('heading', name='식사 기록 저장 확인').wait_for()
+    assert not page.get_by_role('button', name='오늘 기록 기준 확인').count()
+    needs = page.request.get(base + '/api/reports/nutrition/needs?period=today&household_id=1&member_id=1',
+                             headers={'Authorization': f'Bearer {token}'})
+    assert needs.status == 200
+    facts = needs.json()['members'][0]['nutrients']
     assert facts['energy_kcal']['target_source'] == 'kdri_formula'
     assert facts['fat_g']['target_range']['min'] > 0
     assert facts['fat_g']['remaining_range'] is None
-    page.get_by_role('button', name='이 구성원 메뉴 추천', exact=True).wait_for()
+    assert not page.get_by_role('button', name='이 구성원 메뉴 추천', exact=True).count()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.locator('[data-view-link=recommend]:visible').first.click()
     page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).wait_for()

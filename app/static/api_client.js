@@ -406,7 +406,7 @@
       };
       return state.data;
     }
-    async function loadReports({ period = "week", member_id = null, offset = 0, start_date, end_date } = {}) {
+    async function loadReports({ period = "week", member_id = null, offset = 0, limit = 20, start_date, end_date } = {}) {
       state.dailyNeeds = null;
       const id = ++reportEpoch;
       state.history = state.nutritionReport = state.recordDetail = null;
@@ -421,11 +421,11 @@
       try {
         let history, report;
         if (globalThis.KINI_DB_CONTRACT === 'lg_kini_v2') {
-          const bundled = await request(`/api/reports/nutrition?${params}&include_history=1&limit=20&offset=${offset}`, undefined, true);
+          const bundled = await request(`/api/reports/nutrition?${params}&include_history=1&limit=${limit}&offset=${offset}`, undefined, true);
           ({history, ...report} = bundled);
         } else {
           [history, report] = await Promise.all([
-            request(`/api/meal-records?${params}&limit=20&offset=${offset}`, undefined, true),
+            request(`/api/meal-records?${params}&limit=${limit}&offset=${offset}`, undefined, true),
             request(`/api/reports/nutrition?${params}`, undefined, true),
           ]);
         }

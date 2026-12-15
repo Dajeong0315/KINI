@@ -206,6 +206,7 @@
     familyMessage = "",
     reportMember = "all",
     reportPeriod = "week",
+    reportMealOffset = 0,
     profileOptionsOpen = false,
     dialogTrigger = null,
     cookingGuide = null,
@@ -3191,17 +3192,6 @@
     };
     openDialog("식재료 수정", form);
   }
-  function showStockQuestion() {
-    const q = field("질문"), form = node("form"), answer = node("p", "", "data-note");
-    const send = button("질문 보내기", () => {}, "primary");
-    send.type = "submit";
-    form.append(q.wrap, send);
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      run(async () => { answer.textContent = (await api.chat(q.input.value)).answer; });
-    };
-    openDialog("재고 질문", note("로그인한 가구의 등록된 재고 수량과 보관일을 조회합니다."), form, answer);
-  }
   function openInventoryForm() {
     const operating = window.KINI_DB_CONTRACT === "lg_kini_v2";
     const units = operating ? inventoryUnits : ['g', 'kg'];
@@ -3603,13 +3593,6 @@
     card.append(list);
     stockRows(list);
     inventoryResizeObserver.observe(list);
-    if (!lgKini) {
-      const actions = node("div", undefined, "button-row");
-      const tools = node("details", undefined, "options");
-      tools.append(node("summary", "기타 식재료 도구"), button("재고에 대해 질문", showStockQuestion));
-      actions.append(tools);
-      card.append(actions);
-    }
     if (s.inventoryStatus === 'ready') pendingVision(root);
   }
   function showNutrition(item) {
@@ -3755,9 +3738,7 @@
         : `${Math.round((energy / target) * 100)}%`, over ? "warning" : "neutral"));
       section.append(bar);
     } else if (hasEnergy && hasTarget) section.append(note("일부 열량 미제공"));
-    if (!stored) section.append(note(summary.period === "today"
-      ? "오늘 저장한 식사가 있으면 이곳에서 열량을 확인할 수 있어요."
-      : "최근 7일간 저장된 식사 기록이 없어요."));
+    if (!stored) section.append(note(`${reportRangeLabel()}간 저장된 식사 기록이 없어요.`));
     root.append(section);
   }
   function reportNutritionRows(root, totals, person, targetShare, today, comparison) {
@@ -3987,32 +3968,24 @@
         chart.append(note(`날짜를 확인할 수 없는 식사 ${summary.excluded_invalid_timestamp_count}건은 집계에서 제외했어요.`));
     }
     familyMenu(root);
-    const meals = panel(root, "최근 가족 식사 기록");
-    if (status !== "ready") {
-      meals.append(connectionState("loading", "저장된 식사 기록을 불러오고 있어요."));
-    } else if (!history) {
-      meals.append(connectionState("error", "저장된 식사 기록을 불러오지 못했어요."),
-        button("식사 기록 다시 불러오기", refreshNutritionReport));
-    } else if (!history.records.length) {
-      meals.append(connectionState("empty", reportPeriod === "today" ? "오늘 저장된 식사 기록이 없어요." : "최근 7일간 저장된 식사 기록이 없어요."));
-    } else {
-      const list = node("ul", undefined, "family-meals");
-      for (const record of history.records) {
-        const row = node("li");
-        const action = button(undefined, () => showFamilyMeal(record), "text-button family-meal-button");
-        const text = node("span", undefined, "family-meal-copy");
-        const arrow = node("span", "›", "family-meal-arrow");
-        arrow.setAttribute("aria-hidden", "true");
-        action.dataset.recordId = String(record.record_id);
-        action.setAttribute("aria-haspopup", "dialog");
-        text.append(node("strong", record.recipe_name || "식사"), node("span", familyMealCaption(record), "data-note"));
-        action.append(text, arrow);
-        row.append(action);
-        list.append(row);
-      }
-      meals.append(list);
-      if (history.has_more) meals.append(note(`최근 식사 ${history.records.length}건을 표시해요.`));
+    reportMeals(root, status, history, true);
+  }
+  function familyMealList(root, records) {
+    const list = node("ul", undefined, "family-meals");
+    for (const record of records) {
+      const row = node("li");
+      const action = button(undefined, () => showFamilyMeal(record), "text-button family-meal-button");
+      const text = node("span", undefined, "family-meal-copy");
+      const arrow = node("span", "›", "family-meal-arrow");
+      arrow.setAttribute("aria-hidden", "true");
+      action.dataset.recordId = String(record.record_id);
+      action.setAttribute("aria-haspopup", "dialog");
+      text.append(node("strong", record.recipe_name || "식사"), node("span", familyMealCaption(record), "data-note"));
+      action.append(text, arrow);
+      row.append(action);
+      list.append(row);
     }
+    root.append(list);
   }
   function feedbackWindow(title, ...children) {
     openDialog(title, ...children);
@@ -4065,7 +4038,7 @@
       const result = await api.saveFeedback(receipt.record_id, Number(respondent.input.value), {
         status: "submitted", expected_revision: existing.revision, ratings,
       });
-      if (current === "report") await reloadReports();
+      if (current === "report") await reloadReports(reportMealOffset);
       feedbackWindow("평가 저장 완료", note("이 식사의 평가를 저장했습니다. 다음 추천부터 반영하며 수정·재시도로 평가 횟수가 늘어나지 않습니다."),
         note(`평가 버전 ${result.revision}`), button("닫기", closeDialog));
     }), "primary");
@@ -4073,13 +4046,26 @@
       button("최신 평가 다시 불러오기", () => feedbackDialog(receipt)));
     feedbackWindow(existing.status === "submitted" ? "식후 평가 수정" : "식후 평가", panel);
   }
-  function reportParams(offset = 0) {
-    return { period: reportPeriod, member_id: reportMember === "all" ? null : reportMember, offset };
-  }
+  const mealPageSize = 3;
+  const historyBatchSize = 7 * mealPageSize;
   async function reloadReports(offset = 0) {
-    const pending = api.loadReports(reportParams(offset));
+    const family = reportMember === "all";
+    reportMealOffset = offset;
+    const pending = api.loadReports({
+      period: reportPeriod,
+      member_id: family ? null : reportMember,
+      limit: historyBatchSize,
+      offset: offset - offset % historyBatchSize,
+    });
     render();
-    return pending;
+    const history = await pending;
+    if (history === s.history && offset > 0 && offset >= history.total) {
+      // A record may have been removed since the previous page was loaded.
+      const last = Math.max(0, Math.ceil(history.total / mealPageSize) - 1) * mealPageSize;
+      if (last < history.offset) return reloadReports(last);
+      reportMealOffset = last;
+    }
+    return history;
   }
 
   function openExternalMeal() {
@@ -4425,9 +4411,10 @@
     const period = node("div", undefined, "button-row report-period");
     period.setAttribute("role", "group");
     period.setAttribute("aria-label", "영양 조회 기간");
-    for (const [key, label] of [["today", "오늘"], ["week", "최근 7일"]]) {
+    for (const [key, label] of [["week", "최근 7일"], ["month", "최근 한 달"]]) {
       const choice = button(label, () => loadViewData(() => { reportPeriod = key; return reloadReports(); }), "filter");
       choice.setAttribute("aria-pressed", String(reportPeriod === key));
+      if (key === "month") choice.title = "오늘을 포함한 최근 30일";
       period.append(choice);
     }
     controls.append(period);
@@ -4445,7 +4432,6 @@
     const status = s.reportsStatus, summary = storedReport, history = s.history;
     if (!person) {
       familyReport(root, status, summary, history);
-      if (history.offset > 0 || history.has_more) appendHistoryPages(root, history);
       return;
     }
     const chart = panel(root, `${person.name}의 최근 영양 현황`);
@@ -4474,7 +4460,7 @@
     reportNutritionRows(chart, totals, person, targetShare, today, comparison);
     if (totals || mealCount) {
       if (comparison) chart.append(note("외식을 포함해 기록한 한 끼마다 하루 기준의 1/3을 적용해요."));
-      else if (!today) chart.append(note("최근 7일 중 식사를 기록한 날만 목표에 포함돼요."));
+      else if (!today) chart.append(note(`${reportRangeLabel()} 중 식사를 기록한 날만 목표에 포함돼요.`));
       if (summary.external_nutrition_count) chart.append(note("외식에서 환산한 영양값을 포함한 기록 기준 합계예요."));
       if (totals && Object.values(totals).includes(null))
         chart.append(note("일부 기록의 영양 정보가 누락되어 해당 합계를 표시할 수 없어요."));
@@ -4482,53 +4468,69 @@
     if (summary.excluded_invalid_timestamp_count)
       chart.append(note(`날짜를 확인할 수 없는 식사 ${summary.excluded_invalid_timestamp_count}건은 집계에서 제외했어요.`));
 
-    const bottom = node("div", undefined, "grid-two nutrition-bottom");
-    root.append(bottom);
-    const supplement = panel(bottom, "보완이 필요한 영양소");
-    const needs = s.dailyNeeds?.members.find(member => member.member_id === person.id);
-    supplement.append(note(comparison ? "오늘 기록한 끼니에 해당하는 영양 기준과 섭취량을 비교해요."
-      : "개인별 적용 목표와 오늘 기록된 섭취량을 비교합니다. 목표의 근거와 계획 범위를 함께 확인해 주세요."));
-    if (!lgKini) supplement.append(button("오늘 기록 기준 확인", () => run(() => api.nutritionNeeds(person.id))));
-    if (needs) {
-      supplement.append(note(`${s.dailyNeeds.date} · ${s.dailyNeeds.notice}`));
-      for (const [key, label, unit] of reportNutrients) {
-        const item = needs.nutrients[key];
-        if (!item) continue;
-        const source = { kdri_table: "연령·성별 기준표", kdri_formula: "개인 프로필 계산", configured: "설정된 목표", demo: "데모값", kini_amdr_planning: "개인 목표에 따른 계획 범위" }[item.target_source] || "근거 미확인";
-        const amount = item.remaining_range ? `${displayNumber.format(item.remaining_range.min)}~${formatAmount(item.remaining_range.max, unit)}` :
-          item.remaining == null ? "확인할 기록 또는 목표가 부족해요" : formatAmount(item.remaining, unit);
-        const kind = key === 'sodium_mg' ? '남은 관리 예산' : item.target_range ? '기록 기준 남은 계획 범위' : '기록 기준 보완 필요량';
-        supplement.append(note(`${label} ${kind}: ${amount} · ${source}`));
-      }
-      const suggestion = button("이 구성원 메뉴 추천", () => {
-        api.selectMembers([person.id]);
-        go("recommend");
-        requestRecommendation(false);
-      });
-      suggestion.disabled = busy || active();
-      supplement.append(suggestion, note("선택한 구성원의 목표·알레르기·재고 제한을 적용한 메뉴를 확인할 수 있어요."));
-    }
-
-    const meals = panel(bottom, "식사 기록 저장 확인");
+    reportMeals(root, status, history, false);
+  }
+  function reportRangeLabel() {
+    return reportPeriod === "month" ? "최근 30일" : "최근 7일";
+  }
+  function reportMeals(root, status, history, family) {
+    const meals = panel(root, family ? "최근 가족 식사 기록" : "식사 기록 저장 확인");
+    meals.classList.add("nutrition-bottom");
     if (status !== "ready") {
       meals.append(connectionState("loading", "저장된 식사 기록을 불러오고 있어요."));
     } else if (!history) {
       meals.append(connectionState("error", "저장된 식사 기록을 불러오지 못했어요."),
         button("식사 기록 다시 불러오기", refreshNutritionReport));
     } else if (!history.records.length) {
-      meals.append(connectionState("empty", summary.period === "today"
-        ? "오늘 저장된 식사 기록이 없어요." : "최근 7일간 저장된 식사 기록이 없어요."));
+      meals.append(connectionState("empty", `${reportRangeLabel()}간 저장된 식사 기록이 없어요.`));
     } else {
-      if (history.has_more) meals.append(note(`최근 식사 ${history.records.length}건을 표시해요.`));
-      mealList(meals, history.records, true);
+      mealHistoryPages(meals, history, family);
     }
-    if (history.offset > 0 || history.has_more) appendHistoryPages(meals, history);
   }
-  function appendHistoryPages(root, history) {
-    const pages = node("div", undefined, "button-row");
-    if (history.offset > 0) pages.append(button("이전 기록", () => loadViewData(() => reloadReports(Math.max(0, history.offset - 20)))));
-    if (history.has_more) pages.append(button("다음 기록", () => loadViewData(() => reloadReports(history.offset + 20))));
-    root.append(pages);
+  function mealHistoryPages(meals, history, family) {
+    const start = history.offset ?? 0;
+    const total = history.total ?? start + history.records.length;
+    const pages = Math.ceil(total / mealPageSize);
+    const records = node("div");
+    const pager = node("nav", undefined, "recommendation-pager");
+    pager.setAttribute("aria-label", "식사 기록 페이지");
+    const previous = button("←", () => move(-1));
+    const next = button("→", () => move(1));
+    previous.setAttribute("aria-label", "이전 식사 기록");
+    next.setAttribute("aria-label", "다음 식사 기록");
+    const pageNumber = note("");
+    pageNumber.setAttribute("aria-live", "polite");
+    pager.append(previous, pageNumber, next);
+    meals.append(records);
+    if (pages > 1) meals.append(pager);
+
+    function showPage() {
+      const index = reportMealOffset - start;
+      records.replaceChildren();
+      const page = history.records.slice(index, index + mealPageSize);
+      if (family) familyMealList(records, page);
+      else mealList(records, page, true);
+      pageNumber.textContent = `${reportMealOffset / mealPageSize + 1} / ${pages}`;
+      previous.disabled = busy || reportMealOffset === 0;
+      next.disabled = busy || reportMealOffset + mealPageSize >= total;
+    }
+
+    async function move(direction) {
+      const offset = reportMealOffset + direction * mealPageSize;
+      if (offset < start || offset >= start + history.records.length) {
+        await loadViewData(() => reloadReports(offset));
+      } else {
+        reportMealOffset = offset;
+        showPage();
+      }
+      const heading = $(".nutrition-bottom h2");
+      if (heading && reportMealOffset === offset) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+        heading.scrollIntoView({ block: "start" });
+      }
+    }
+    showPage();
   }
   const { activityLevels, activityHint } = window.KiniFamilySetup;
   function activityRadioField(selected) {
@@ -5117,6 +5119,7 @@
     recommendationPage = 0;
     reportMember = "all";
     reportPeriod = "week";
+    reportMealOffset = 0;
     Object.assign(inventoryView, inventoryDefaults);
   }
 
