@@ -60,7 +60,11 @@
     interrupted = true;
     status = error?.name === 'RecordingTooLongError'
       ? '말씀이 길어 음성 입력을 멈췄어요. 잘린 내용은 반영하지 않았어요. 짧게 나눠 다시 말씀해 주세요.'
-      : '음성 수신이 중단됐어요. 기존 기록은 유지했어요. 연결·권한을 확인해 주세요.';
+      : error?.name === 'NotFoundError'
+        ? '사용할 수 있는 마이크가 없어요. 마이크를 연결한 뒤 다시 시도하거나 화면의 조리 순서를 이용해 주세요.'
+        : error?.name === 'NotAllowedError' || error?.name === 'SecurityError'
+          ? '마이크 권한이 허용되지 않았어요. 이 사이트의 마이크 권한을 확인하거나 화면의 조리 순서를 이용해 주세요.'
+          : '음성 수신이 중단됐어요. 기존 기록은 유지했어요. 연결·권한을 확인해 주세요.';
     reply = ''; tone(); draw();
   }
   async function act(work) {
