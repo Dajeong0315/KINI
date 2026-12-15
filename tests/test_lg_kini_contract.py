@@ -180,6 +180,33 @@ def request_conditions(**changes):
         'meal_type':'dinner','purchase_allowed':True,**changes}).model_dump(mode='json')
 
 
+def test_inventory_normalize_prefers_exact_catalog_name_over_preparation_alias(http, db):
+    client, headers = http
+    for ingredient_id, name in (
+        ('ingredient:onion', '양파'),
+        ('ingredient:onion-dried', '양파 (건조)'),
+        ('ingredient:pasta', '파스타면'),
+        ('ingredient:spaghetti', '스파게티'),
+    ):
+        db.execute('INSERT INTO public.ingredients(id,name) VALUES (?,?)', (ingredient_id, name))
+
+    for name, expected in (
+        ('양파', 'ingredient:onion'),
+        ('양파 (건조)', 'ingredient:onion-dried'),
+        ('파스타면', 'ingredient:pasta'),
+        ('스파게티', 'ingredient:spaghetti'),
+    ):
+        response = client.post('/api/inventory/normalize', headers=headers,
+                               json={'name': name, 'quantity': 40, 'unit': 'g'})
+        assert response.status_code == 200
+        assert response.json['ingredient']['ingredient_id'] == expected
+
+    ambiguous = client.post('/api/inventory/normalize', headers=headers,
+                            json={'name': '양파 (미확인)', 'quantity': 40, 'unit': 'g'})
+    assert ambiguous.status_code == 200
+    assert ambiguous.json['ingredient']['ingredient_id'] is None
+
+
 def rules(req,result):
     result['recommendations']=result['recommendations'][:3]
     return result
