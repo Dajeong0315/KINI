@@ -1668,7 +1668,8 @@ def test_featured_draft_survives_text_refinement_and_explicit_request(live,brows
     # silently relax the main-ingredient condition to return another dish.
     assert changed.value.json()['status']=='no_safe_recommendation'
     assert page.get_by_label('주재료로 원하는 재료 (쉼표로 구분)').input_value()=='브로콜리'
-    feedback.get_by_text('브로콜리 중심 메뉴로 바꿨어요.', exact=True).wait_for()
+    page.locator('.recommendation-change-feedback.inline-warning').get_by_text('시도한 변경 조건: 브로콜리 중심 메뉴로', exact=True).wait_for()
+    page.get_by_text('변경한 조건에 맞는 메뉴를 찾지 못했어요. 조건을 조정해 다시 요청할 수 있어요.', exact=True).wait_for()
 
 
 def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,browser_page,monkeypatch):
@@ -1687,6 +1688,7 @@ def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,bro
     page.on('request',lambda r:posts.append(r.post_data_json) if r.method=='POST' and r.url.endswith('/api/recommendations') else None)
     def check_stage(route, label):
         assert mic.get_attribute('title') == f'{label} · 중지'
+        assert page.locator('#menu-voice-status').inner_text() == label
         route.continue_()
     page.route('**/api/recommendations/transcribe?*', lambda route: check_stage(route, '음성 인식 중'))
     page.route('**/api/recommendations/refine', lambda route: check_stage(route, '조건 확인 중'))
@@ -1694,6 +1696,7 @@ def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,bro
     open_recommend(page,base,from_home=True)
     mic.click()
     expect(mic).to_have_attribute('title', '듣는 중 · 중지')
+    expect(page.locator('#menu-voice-status')).to_have_text('듣는 중')
     page.evaluate('''() => {window.testCookingVoice.speaking=true;
       setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
     page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).wait_for()
@@ -1712,6 +1715,34 @@ def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,bro
     assert posts[-1]['nutrition_focus']==['higher_fiber'] and posts[-1]['excluded_recipe_ids']==[]
     assert page.get_by_label('조리 제한 시간 (분)').input_value()=='20'
     assert page.evaluate('window.testCookingVoice.stopped')==1
+
+
+def test_menu_voice_empty_result_speaks_and_shows_attempted_conditions(live,browser_page,monkeypatch):
+    from playwright.sync_api import expect
+    import app.main as main
+    utterance={'text':'없는재료를 꼭 넣어줘'}
+    spoken=[]
+    monkeypatch.setitem(main.app.config,'B_STT_TRANSCRIBER',lambda _:utterance['text'])
+    monkeypatch.setitem(main.app.config,'B_REFINEMENT_PARSER',lambda *_:dict(
+        clarification='none',required_ingredients=['없는재료']))
+    monkeypatch.setitem(main.app.config,'B_TTS_SYNTHESIZER',lambda text:spoken.append(text) or b'synthetic audio')
+    base,_=live;page=browser_page
+    install_test_voice_capture(page)
+    open_recommend(page,base,from_home=True)
+    mic=page.get_by_role('button',name='음성 서비스',exact=True)
+    mic.click()
+    page.evaluate('''() => {window.testCookingVoice.speaking=true;
+      setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
+    page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).wait_for()
+    utterance['text']='좋아'
+    with page.expect_response(lambda r:r.url.endswith('/api/recommendations') and r.request.method=='POST') as changed:
+        page.evaluate('''() => {window.testCookingVoice.speaking=true;
+          setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
+    assert changed.value.json()['status']=='no_safe_recommendation'
+    expect(page.locator('#recommendation-status')).to_be_visible()
+    page.get_by_text('시도한 변경 조건: 없는재료 필수 포함으로',exact=True).wait_for()
+    page.get_by_text('변경한 조건에 맞는 메뉴를 찾지 못했어요. 조건을 조정해 다시 요청할 수 있어요.',exact=True).wait_for()
+    assert any('메뉴를 찾지 못했어요' in text for text in spoken)
 
 
 def test_menu_voice_failures_keep_visible_recommendations_and_draft(live, browser_page):

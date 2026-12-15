@@ -855,6 +855,31 @@ test("failed voice confirmation preserves prior menus and does not retry automat
   assert.equal(api.state.result,previous);
   assert.equal(posts,2); // initial recommendation and one confirmed request
 });
+test('unsaved voice confirmation announces empty recommendations as a result',async()=>{
+  const household='10000000-0000-4000-8000-000000000001';
+  const member='10000000-0000-4000-8000-000000000002';
+  const first='10000000-0000-4000-8000-000000000003';
+  const second='10000000-0000-4000-8000-000000000004';
+  let count=0;
+  const conditions={household_id:household,participant_ids:[member],meal_type:'dinner',cook_time_limit_minutes:20,purchase_allowed:true};
+  const {api}=client((path)=>{
+    if(path==='/api/auth/login')return response({access_token:'synthetic-token',household_id:household,role:'owner',expires_at:Date.now()/1000+3600});
+    if(path===`/api/households/${household}`)return response({id:household,members:[{id:member}]});
+    if(path.startsWith('/api/recommendations/transcribe'))return response({source_request_id:first,transcript:'좋아'});
+    if(path==='/api/recommendations/speech')return response({source_request_id:first,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    if(path==='/api/recommendations')return response(count++===0
+      ? {request_id:first,participant_ids:[member],status:'recommendations_available',recommendations:[{recipe_id:'old'}]}
+      : {request_id:second,participant_ids:[member],status:'no_safe_recommendation',recommendations:[]});
+    throw Error(path);
+  },{KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password');api.selectMembers([member]);await api.recommend(conditions);
+  const reply=await api.recommendByVoice(undefined,conditions,{
+    recording:new Blob(['audio']),signal:new AbortController().signal,
+    state:{source_request_id:first,pending_conditions:conditions,prior_turns:[],confirmation_offered:true}});
+  assert.equal(api.state.result.status,'no_safe_recommendation');
+  assert.match(reply.answer,/메뉴를 찾지 못했어요/);
+  assert.ok(reply.speech);
+});
 test("stale revalidation prevents meal and cooking writes", async () => {
   const { api, calls } = await signedInClient(() =>
     response({ ...success, status: "stale_unvalidated" }),
@@ -1034,7 +1059,7 @@ test('nutrition IDs support preview and production opaque IDs while rejecting em
 });
 
 
-async function storedDialogueClient({lose=false,turnResponse,historyResponse,startResponse,externalDialogue=false,shortIds=false}={}) {
+async function storedDialogueClient({lose=false,turnResponse,historyResponse,startResponse,resultResponse,externalDialogue=false,shortIds=false}={}) {
   const household='10000000-0000-4000-8000-000000000001',member='10000000-0000-4000-8000-000000000002';
   const first='10000000-0000-4000-8000-000000000003',second='10000000-0000-4000-8000-000000000004';
   const conditions={household_id:household,participant_ids:[member],meal_type:'dinner',cook_time_limit_minutes:20,
@@ -1045,7 +1070,7 @@ async function storedDialogueClient({lose=false,turnResponse,historyResponse,sta
     if(path==='/api/auth/login')return response({access_token:'synthetic-token',household_id:household,role:'owner',expires_at:Date.now()/1000+3600});
     if(path===`/api/households/${household}`)return response({id:household,members:[{id:member}]});
     if(path==='/api/recommendations')return response({request_id:first,participant_ids:[member],status:'recommendations_available',recommendations:[{catalog_recipe_id:'recipe:old',name:'old'}]});
-    if(path===`/api/recommendations/${second}`)return response({request_id:second,participant_ids:[member],status:'recommendations_available',recommendations:[{catalog_recipe_id:'recipe:new',name:'new'}]});
+    if(path===`/api/recommendations/${second}`)return response(resultResponse || {request_id:second,participant_ids:[member],status:'recommendations_available',recommendations:[{catalog_recipe_id:'recipe:new',name:'new'}]});
     if(path.startsWith('/api/recommendations/transcribe'))return response({source_request_id:first,transcript:text});
     if(path==='/api/recommendations/speech')return response({source_request_id:first,audio_base64:'UklGRg==',mime_type:'audio/wav'});
     if(path==='/api/recommendation-conversations' && options.method==='POST') {
@@ -1128,6 +1153,23 @@ test(`stored voice confirmation is durable for ${phrase}`,async()=>{
   assert.equal(calls.at(-1).method,'GET');
 });
 }
+
+test('stored voice confirmation speaks a valid empty result and keeps attempted conditions',async()=>{
+  const second='10000000-0000-4000-8000-000000000004';
+  const member='10000000-0000-4000-8000-000000000002';
+  const {api,conditions,setText,calls}=await storedDialogueClient({resultResponse:{
+    request_id:second,participant_ids:[member],status:'no_safe_recommendation',recommendations:[]}});
+  await api.startRecommendationConversation();await api.refineRecommendation('20분으로 해줘');
+  setText('좋아');
+  const reply=await api.recommendByVoice(undefined,conditions,{
+    recording:new Blob(['synthetic']),signal:new AbortController().signal});
+  assert.equal(api.state.result.status,'no_safe_recommendation');
+  assert.equal(api.state.result.request_id,second);
+  assert.equal(reply.conditions.cook_time_limit_minutes,20);
+  assert.match(reply.answer,/메뉴를 찾지 못했어요/);
+  assert.ok(reply.speech);
+  assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,2);
+});
 
 test('deleting stored history keeps the recommendation and account clear drops all dialogue memory',async()=>{
   const {api,calls}=await storedDialogueClient();
