@@ -149,6 +149,8 @@ def test_soft_preferences_stay_local_at_real_ranking_boundary(db, monkeypatch):
     seen = []
     def rank(request, result):
         assert 'ingredient_preferences' not in request
+        assert 'desired_menu' not in request
+        assert all('콩' in candidate['name'] for candidate in result['recommendations'])
         inspector = type('Inspector', (), {'inspect':lambda self, frame: True})()
         payload = prepare_payload(request, result, inspector)
         assert 'ingredient:bean' not in str(payload)
@@ -156,11 +158,12 @@ def test_soft_preferences_stay_local_at_real_ranking_boundary(db, monkeypatch):
         seen.append(request)
         return result
     monkeypatch.setattr(recommendation_chain,'_rank_with_langchain',rank)
-    request = request_conditions(ingredient_preferences=[{
+    request = request_conditions(desired_menu='콩', ingredient_preferences=[{
         'ingredient_id':'ingredient:bean','name':'콩','role':'optional',
         'priority':{'reason':'user_priority','use_within_days':2}}])
     recommend(Repository(db, ACCOUNT), request)
     assert len(seen) == 1
+    assert request['desired_menu'] == '콩'
 
 
 

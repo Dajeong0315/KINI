@@ -389,10 +389,10 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
             message='새 DB의 AI 실행 모드를 확인해 주세요. 기존 메뉴는 유지됩니다.')
         return result
     from .ai.recommendation_chain import _rank_with_langchain
-    # Catalog selectors and ingredient preferences are consumed locally above.
-    # Ingredient names/IDs in preferences never cross the AI boundary. As in the legacy
-    # inventory route. Never send it to the privacy gate or external ranker.
-    ranking_request={k:v for k,v in req.items() if k not in {'inventory_recipe_external_id','ingredient_preferences'}}
+    # Catalog selectors, ingredient preferences and menu text are consumed locally above.
+    # Keep user-entered menu text out of the privacy gate and external ranker.
+    ranking_request={k:v for k,v in req.items() if k not in
+                     {'inventory_recipe_external_id','ingredient_preferences','desired_menu'}}
     ranked=_rank_with_langchain(ranking_request,result)
     ranked['allergy_review_candidates']=review
     return expand_recommendations(ranked,candidates,result_limit)
