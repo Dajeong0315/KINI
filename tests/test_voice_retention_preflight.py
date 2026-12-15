@@ -78,7 +78,7 @@ def worker(rehearsal):
     from app.services.postgres_repository import hybrid_row
     root = Path(__file__).resolve().parents[1]
     with psycopg.connect(rehearsal[0], autocommit=True) as admin:
-        admin.execute((root/'deploy/lg-kini-greenfield/provision_voice_retention_worker.sql').read_text(), prepare=False)
+        admin.execute((root/'deploy/lg-kini-greenfield/manual/provision_voice_retention_worker.sql').read_text(), prepare=False)
         admin.execute((root/'app/db/voice_retention_scope.sql').read_text(), prepare=False)
     def connect():
         return psycopg.connect(make_conninfo(rehearsal[0], user='kini_voice_retention_worker'), row_factory=hybrid_row)
@@ -133,7 +133,7 @@ def test_runtime_hardening_removes_admin_flags_and_preserves_app_access(rehearsa
         admin.execute('GRANT kini_app TO synthetic_app_worker')
         before = admin.execute("SELECT has_table_privilege('synthetic_app_worker','kini_private.members','SELECT,INSERT,UPDATE')").fetchone()
         admin.execute("SELECT set_config('kini.reviewed_runtime_login','synthetic_app_worker',false)")
-        admin.execute((root/'deploy/lg-kini-greenfield/harden_voice_runtime_login.sql').read_text(), prepare=False)
+        admin.execute((root/'deploy/lg-kini-greenfield/manual/harden_voice_runtime_login.sql').read_text(), prepare=False)
         assert admin.execute("SELECT has_table_privilege('synthetic_app_worker','kini_private.members','SELECT,INSERT,UPDATE')").fetchone() == before
     with psycopg.connect(make_conninfo(rehearsal[0], user='synthetic_app_worker')) as db:
         result = inspect(db, mode='app')

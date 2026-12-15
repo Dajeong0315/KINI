@@ -19,9 +19,9 @@ def services(isolated_accounts):
     ids, connect = isolated_accounts
     root = Path(__file__).resolve().parents[1]
     with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL'], autocommit=True) as db:
-        for filename in ('20261204005957_kini_app_runtime_permissions.sql','meal_reminder_access.candidate.sql',
+        for filename in ('20261204005957_kini_app_runtime_permissions.sql','candidate/meal_reminder_access.candidate.sql',
                          '20261204120000_kini_external_meals.sql','20261204173000_kini_external_meal_nutrition.sql',
-                         'meal_completion_access.candidate.sql'):
+                         'candidate/meal_completion_access.candidate.sql'):
             db.execute((root/'deploy/lg-kini-greenfield'/filename).read_text(encoding='utf-8'))
     return ids, connect
 

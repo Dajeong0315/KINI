@@ -265,7 +265,7 @@ def owned_pg():
                    f"CREATE POLICY app_scope ON kini_private.{table} TO kini_app "
                    f"USING({col}=nullif(current_setting('kini.account_id',true),'')) "
                    f"WITH CHECK({col}=nullif(current_setting('kini.account_id',true),''));")
-        pg.run((ROOT / "deploy/lg-kini-greenfield/provision_voice_retention_worker.sql").read_text(encoding="utf-8"))
+        pg.run((ROOT / "deploy/lg-kini-greenfield/manual/provision_voice_retention_worker.sql").read_text(encoding="utf-8"))
         pg.original_definitions = definition_hashes(pg)
         pg.run((ROOT / "app/db/retention_invalidation.sql").read_text(encoding="utf-8"))
         yield pg
