@@ -1370,7 +1370,11 @@ def normalize(repo,account):
     value=InventoryNormalizeRequest.model_validate(payload())
     ingredients=repo.db.execute('SELECT id,name FROM public.ingredients ORDER BY id').fetchall()
     name=canonical(value.name)
-    rows=[r for r in ingredients if name==canonical(r['name'])]
+    # Preparation labels can share a canonical name (e.g. 양파 and 양파 (건조)).
+    # A user-entered catalog name must select its own ingredient before aliases.
+    rows=[r for r in ingredients if value.name.strip()==r['name']]
+    if not rows:
+        rows=[r for r in ingredients if name==canonical(r['name'])]
     if not rows and name=='계란':
         rows=[r for r in ingredients if r['name']=='달걀']
     row=rows[0] if len(rows)==1 else None

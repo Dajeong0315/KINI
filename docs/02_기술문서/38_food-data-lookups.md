@@ -33,6 +33,8 @@ LG_KINI의 인증된 레시피 목록·상세와 추천 후보는 기존 필드�
 
 **API-LGK-INGREDIENT-EGRESS-01 · 식재료 조회 범위** — 상위 근거는 SCR-INVENTORY-01, SCR-RECOMMEND-01, SCR-COOK-01입니다. 추천·재고 메뉴·식사 저장·조리 영양 문맥·데이터 준비도는 레시피에 연결된 ID와 각 기능에 필요한 재고 ID의 식재료를 조회합니다. 재고 사용량 미리보기는 선택한 식재료의 영양만 읽습니다. 재료명 정규화와 조리 중 재료 변경은 전체 이름 검색을 위해 ID와 이름만 읽습니다. 조리 안내의 허용 단위는 해당 가구의 조리 재료에 연결된 양수 재고에서 조회합니다.
 
+**API-LGK-INGREDIENT-NAME-1215 · 정확한 재료명 우선** — 상위 SCR-INVENTORY-01, API-LGK-INGREDIENT-EGRESS-01. 2026-12-15 Codex. `POST /api/inventory/normalize`는 입력한 이름이 카탈로그 원본 이름과 정확히 하나 일치하면 해당 ID를 선택한다. 정확한 이름이 없을 때만 기존 정규화 이름으로 찾고, 여러 ID가 일치하면 자동 선택하지 않는다. `양파`와 `양파 (건조)`처럼 조리 상태가 다른 품목을 합치지 않으며 기존 수량 환산·입고 확인 조건을 유지한다. 실제 운영 DB에서 이름 충돌을 확인했으나 수정 코드의 운영 배포·실제 입고 재검수는 [확인 필요]다.
+
 ## 적용과 확인
 
 기존 Supabase 식약처 데이터와 `kini_private`, `kini_app` 설정을 전제로 합니다. 새 환경에서는 DB 관리자 역할로 [USDA 적재 SQL](../../app/db/supabase_usda_portions.sql)을 먼저 실행하고, [조회 SQL](../../app/db/supabase_food_lookups.sql)을 한 번 적용합니다. 운영 프로젝트에는 두 단계가 적용되어 있습니다. 뷰는 서버의 제한된 DB 역할에서 조회합니다.
