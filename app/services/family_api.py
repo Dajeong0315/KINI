@@ -26,7 +26,7 @@ class Credentials(BaseModel):
 
 
 class Registration(Credentials):
-    password: str = Field(min_length=12, max_length=4096)
+    password: str = Field(min_length=local_identity.MIN_PASSWORD_LENGTH, max_length=4096)
 
 
 class HouseholdInput(BaseModel):

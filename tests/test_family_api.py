@@ -97,6 +97,12 @@ def test_first_account_family_and_four_members(client, monkeypatch, caplog):
     assert bool(account_headers['Authorization'] not in caplog.text)
 
 
+def test_four_digit_password_can_register_and_log_in(client):
+    credentials = {'login_name': 'synthetic-four', 'password': f'{secrets.randbelow(10000):04d}'}
+    assert client.post('/api/auth/register', json=credentials).status_code == 201
+    assert client.post('/api/auth/account-login', json=credentials).status_code == 200
+
+
 def test_duplicate_registration_is_case_insensitive_and_atomic(client):
     credentials, _, _ = _account(client)
     response = client.post('/api/auth/register', json={**credentials, 'login_name': ' SYNTHETIC-OWNER '})
@@ -109,7 +115,7 @@ def test_duplicate_registration_is_case_insensitive_and_atomic(client):
 
 @pytest.mark.parametrize('changes', [
     {'login_name': ''}, {'login_name': ' '}, {'login_name': 1}, {'login_name': 'a' * 257},
-    {'password': 'short'}, {'password': []}, {'password': 'x' * 4097},
+    {'password': '123'}, {'password': []}, {'password': 'x' * 4097},
     {'household_id': 1}, {'role': 'owner'}, {'account_id': 'spoof'},
 ])
 def test_invalid_registration_does_not_write(client, changes):

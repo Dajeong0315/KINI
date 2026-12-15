@@ -282,13 +282,12 @@ def test_mobile_hides_household_navigation_until_sign_in(live, browser_page):
     expect(login).to_be_visible()
     expect(family).to_be_hidden()
     expect(navigation).to_be_hidden()
-    fridge_switch = page.get_by_role('button', name='냉장고 버전', exact=True)
-    expect(fridge_switch).to_be_visible()
-    expect(fridge_switch).to_be_enabled()
+    expect(page.locator('#device-switcher')).to_be_hidden()
 
     sign_in(page)
     expect(family).to_be_visible()
     expect(navigation).to_be_visible()
+    expect(page.locator('#device-switcher')).to_be_hidden()
     mic = navigation.get_by_role('button', name='음성 서비스', exact=True)
     expect(mic).to_be_visible()
     expect(mic).to_be_enabled()
@@ -344,11 +343,12 @@ def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
     detail.get_by_role('button', name='닫기').click()
     expect(detail).to_be_hidden()
     assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
-    page.get_by_role('button', name='냉장고 버전').click()
+    page.goto(base + '/fridge#recommend')
     expect(page).to_have_url(base + '/fridge#recommend')
     expect(navigation.locator('[data-view-link]')).to_have_text(['홈', '식재료', '메뉴 추천', '영양 관리'])
     expect(page.get_by_role('button', name='메뉴', exact=True)).to_have_count(0)
     expect(page.get_by_label('조리 제한 시간 (분)')).to_be_visible()
+    page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).click()
     expect(page.get_by_role('button', name='토마토 수프 조리법 보기')).to_be_visible()
     assert catalog_requests == []
     navigation.get_by_role('button', name='홈', exact=True).click()
@@ -450,7 +450,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     page.route('**/api/**', synthetic_api)
     page.route('https://www.foodsafetykorea.go.kr/upload/recipe-*.png', lambda route:
                route.fulfill(path=str(Path('app/static/images/kini-logo.png').resolve()), content_type='image/png'))
-    page.goto(base + '/fridge#recommend')
+    page.goto(f'{base}/{detail_device}#recommend')
     sign_in(page)
     page.get_by_role('checkbox', name='전체 선택').check()
     expect(page.locator('.picker-actions > button + .data-note')).to_have_text('1명 선택')
@@ -470,11 +470,14 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(last_card.locator('.nutrient-grid dd')).to_have_text(['1,250.5', '3.6', '12,345.6'])
     assert grid.locator('article').evaluate_all(
         '(cards) => new Set(cards.map(card => card.offsetTop)).size') == 1
-    page.wait_for_function('''() => {
+    page.wait_for_function('''device => {
       const photos = [...document.querySelectorAll('.recommendation-card-grid img')];
-      return photos.length === 3 && photos.every(img => img.naturalWidth > 0 &&
-        img.previousElementSibling.querySelector('h3').getBoundingClientRect().bottom <= img.getBoundingClientRect().top);
-    }''')
+      return photos.length === 3 && photos.every(img => {
+        const heading = img.closest('article').querySelector('h3').getBoundingClientRect();
+        const photo = img.getBoundingClientRect();
+        return img.naturalWidth > 0 && (device === 'mobile' ? photo.bottom <= heading.top : heading.bottom <= photo.top);
+      });
+    }''', arg=detail_device)
     for text in (result['message'], warning, '추천 근거와 제외된 후보', '공개 DB 레시피'):
         expect(page.get_by_text(text, exact=False)).to_have_count(0)
     pager = page.get_by_role('navigation', name='맞춤 메뉴 페이지')
@@ -503,16 +506,13 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         previous.click()
     expect(grid.get_by_role('heading')).to_have_text(menu[:3])
     assert len(recommendation_requests) == 1 and recommendation_requests[0]['result_limit'] == 30
-    for device, width, rows in [('fridge', 1060, 1), ('fridge', 820, 1), ('fridge', 740, 1),
-                                ('fridge', 700, 1), ('fridge', 320, 3), ('fridge', 390, 3),
-                                ('mobile', 390, 2), ('mobile', 550, 2), ('mobile', 740, 1),
-                                ('mobile', 820, 1)]:
+    layouts = {'fridge': [(1060, 1), (820, 1), (740, 1), (700, 1), (320, 3), (390, 3)],
+               'mobile': [(390, 2), (550, 2), (740, 1), (820, 1)]}
+    for width, rows in layouts[detail_device]:
         page.set_viewport_size({'width': width, 'height': 844})
-        if page.locator('#app-shell').get_attribute('data-device') != device:
-            page.locator(f'[data-device-choice={device}]').click()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         assert grid.locator('article').evaluate_all(
-            '(cards) => new Set(cards.map(card => card.offsetTop)).size') == rows, (device, width)
+            '(cards) => new Set(cards.map(card => card.offsetTop)).size') == rows, (detail_device, width)
         overflowing = grid.locator('.nutrient-grid :is(dt, dd)').evaluate_all('''values => values.flatMap(value => {
           const range = document.createRange();
           range.selectNodeContents(value);
@@ -542,7 +542,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
               [{selector, top, expected: positions.get(key), rows: getComputedStyle(card).gridTemplateRows}] : [];
           }));
         }''')
-        assert not misaligned, (device, width, misaligned)
+        assert not misaligned, (detail_device, width, misaligned)
         if width == 1060:
             assert metric_rows == [1, 1, 1]
             headings = grid.get_by_role('heading').all()
@@ -554,9 +554,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(detail.locator('.recipe-nutrition dt')).to_have_text(nutrition_labels)
     assert detail.evaluate('(dialog) => dialog.scrollWidth <= dialog.clientWidth')
     page.keyboard.press('Escape')
-    if detail_device == 'fridge':
-        page.locator('[data-device-choice=fridge]').click()
-    else:
+    if detail_device == 'mobile':
         page.set_viewport_size({'width': 390, 'height': 844})
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
     nutrition = detail.locator('.recipe-nutrition')
@@ -955,7 +953,16 @@ def test_household_signup_finishes_from_meal_time_without_consent(live, browser_
 
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
-        if path == 'auth/register':
+        if path == 'auth/login-name-availability':
+            login = route.request.post_data_json['login_name']
+            assert route.request.post_data_json == {'login_name': login}
+            if login == 'retry-signup':
+                route.fulfill(status=503, json={'error': '로그인 ID 확인을 다시 시도해 주세요.'})
+            else:
+                route.fulfill(json={'available': login != 'taken-signup'})
+        elif path == 'auth/register' and route.request.post_data_json['login_name'] == 'claimed-during-signup':
+            route.fulfill(status=409, json={'error': '다른 로그인 ID를 입력해 주세요.', 'code': 'login_name_taken'})
+        elif path == 'auth/register':
             route.fulfill(status=201, json={'access_token': 'synthetic-token', 'household_id': account,
                                            'expires_at': 4102444800, 'role': 'owner', 'household': household})
         elif path == f'households/{account}/members':
@@ -973,8 +980,29 @@ def test_household_signup_finishes_from_meal_time_without_consent(live, browser_
     dialog = page.get_by_role('dialog', name='가구 계정 회원가입')
     dialog.get_by_label('우리 집 이름', exact=True).fill('합성 가구')
     dialog.get_by_label('로그인 ID', exact=True).fill('synthetic-signup')
-    dialog.get_by_label('비밀번호', exact=True).fill('synthetic-signup-password')
-    dialog.get_by_label('비밀번호 확인', exact=True).fill('synthetic-signup-password')
+    password = dialog.get_by_label('비밀번호', exact=True)
+    confirm = dialog.get_by_label('비밀번호 확인', exact=True)
+    expect(password).to_have_attribute('placeholder', '4자 이상')
+    for short in ('123', '🍎🍎🍎'):
+        password.fill(short)
+        confirm.fill(short)
+        dialog.get_by_role('button', name='다음', exact=True).click()
+        expect(dialog.get_by_text('가구 계정 정보 · 1 / 2', exact=True)).to_be_visible()
+    password.fill('1234')
+    confirm.fill('1234')
+    login = dialog.get_by_label('로그인 ID', exact=True)
+    for value, message in [('taken-signup', '이미 사용 중인 로그인 ID예요.'), ('retry-signup', '다시 시도해 주세요.')]:
+        login.fill(value)
+        dialog.get_by_role('button', name='다음', exact=True).click()
+        expect(dialog.get_by_role('alert').filter(has_text=message)).to_be_visible()
+        expect(dialog.get_by_text('가구 계정 정보 · 1 / 2', exact=True)).to_be_visible()
+    login.fill('claimed-during-signup')
+    dialog.get_by_role('button', name='다음', exact=True).click()
+    dialog.get_by_role('button', name='가구 계정 만들기', exact=True).click()
+    expect(login).to_be_focused()
+    expect(dialog.get_by_role('alert').filter(has_text='다른 로그인 ID를 입력해 주세요.')).to_be_visible()
+    expect(password).to_have_value('1234')
+    login.fill('synthetic-signup')
     dialog.get_by_role('button', name='다음', exact=True).click()
     expect(dialog.get_by_text('식사 시간 · 2 / 2', exact=True)).to_be_visible()
     expect(dialog.get_by_text('선택 기능 이용 동의', exact=True)).to_have_count(0)
@@ -2510,6 +2538,7 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
             route.fulfill(response=response, body=response.text().replace(
                 'data-db-layout="legacy"', 'data-db-layout="lg_kini"'))
         page.route('**/mobile', preview_screen)
+        page.route('**/fridge', preview_screen)
 
     account = '10000000-0000-4000-8000-000000000001'
     history = {'household_id': account, 'records': [
@@ -2527,14 +2556,16 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
 
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
-        route.fulfill(status=401 if path == 'auth/session' else 200, json=replies.get(path, {}))
+        if path == 'auth/login':
+            replies['auth/session'] = replies['auth/login']
+        route.fulfill(status=401 if path == 'auth/session' and path not in replies else 200, json=replies.get(path, {}))
 
     page.route('**/api/**', synthetic_api)
     page.goto(base + '/mobile#report')
     sign_in(page)
     add = page.get_by_role('button', name='외식 기록', exact=True)
     add.wait_for()
-    page.get_by_role('button', name='냉장고 버전', exact=True).click()
+    page.goto(base + '/fridge#report')
     add.wait_for(state='hidden')
     assert page.url.endswith('/fridge#report')
 
@@ -2846,26 +2877,26 @@ def test_explicit_surfaces_keep_mode_across_resize_refresh_and_switch(live,brows
     page.reload()
     home_entry.wait_for()
     assert page.locator('#app-shell').get_attribute('data-device')==device
-    # Switching layouts retains the in-memory household selection and active workflow.
+    # Each surface has its own direct URL and shares the signed-in session.
     home_entry.click()
     page.locator('[data-view=recommend] .member').first.click()
     selected=page.locator('[data-view=recommend] .member[aria-pressed=true]').count()
     assert selected == 1
     other='mobile' if device=='fridge' else 'fridge'
     page.set_viewport_size({'width':1280,'height':960})
-    switcher = page.get_by_role('group', name='화면 버전')
-    assert switcher.locator(f'[data-device-choice={device}]').get_attribute('aria-pressed') == 'true'
-    switcher.get_by_role('button', name='앱 버전' if other=='mobile' else '냉장고 버전', exact=True).click()
+    assert not page.locator('#device-switcher').is_visible()
+    page.goto(f'{base}/{other}#recommend')
+    page.locator('[data-view=recommend] .member').first.wait_for()
     assert page.locator('#app-shell').get_attribute('data-device')==other
     assert page.url.endswith(f'/{other}#recommend')
     assert header.bounding_box()['width'] == pytest.approx(600 if other == 'mobile' else shell.bounding_box()['width'])
     assert header.bounding_box()['x'] == pytest.approx(layout.bounding_box()['x'])
-    assert page.locator('[data-view=recommend] .member[aria-pressed=true]').count() == selected
+    assert not page.locator('#device-switcher').is_visible()
     page.go_back()
-    switcher.locator(f'[data-device-choice={device}][aria-pressed="true"]').wait_for(state='attached')
+    page.locator(f'#app-shell[data-device={device}]').wait_for()
     assert page.url.endswith(f'/{device}#recommend')
     page.go_forward()
-    switcher.locator(f'[data-device-choice={other}][aria-pressed="true"]').wait_for(state='attached')
+    page.locator(f'#app-shell[data-device={other}]').wait_for()
     assert page.url.endswith(f'/{other}#recommend')
     page.locator('#household-settings').click()
     logout = page.get_by_role('button', name='로그아웃', exact=True)
