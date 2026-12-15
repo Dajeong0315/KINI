@@ -198,7 +198,7 @@ if __name__ == '__main__':
     payload = json.dumps(rows, ensure_ascii=False, separators=(',', ':'))
     if '$reference_batch$' in payload:
         raise ValueError('SQL literal collision')
-    template = Path(__file__).resolve().parents[1] / 'deploy/lg-kini-greenfield/ingredient_reference_expansion.sql'
+    template = Path(__file__).resolve().parents[1] / 'deploy/lg-kini-greenfield/manual/ingredient_reference_expansion.sql'
     args.output.write_text(template.read_text(encoding='utf8').replace(
         '/* reviewed reference JSON */', '$reference_batch$'+payload+'$reference_batch$'), encoding='utf8')
     print(f'{len(rows)} reviewed measures for {len({r["name"] for r in rows})} ingredients')

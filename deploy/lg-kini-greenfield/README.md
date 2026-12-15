@@ -1,16 +1,72 @@
-# LG_KINI 초기 구축 SQL
+# LG_KINI DB 배포 SQL
 
-**TBL-LGK-014-REF-20261208 · 상위 TBL-LGK-014.** 2026-12-08 식자재 환산 참고 규칙 105건을 직접 SQL 트랜잭션으로 보완했다(DDL·마이그레이션 이력 변경 없음). [계획 생성기](../../scripts/build_ingredient_conversions.py)는 읽기 전용 카탈로그 스냅샷과 공식 USDA ZIP으로 적용 SQL을 생성하며 DB에 직접 연결하지 않는다. [배치 전용 보상 원복](ingredient_conversion_rollback.sql)은 자동 실행 대상이 아니다. 실제 적용·원복 시험과 미해결 범위는 [작업 기록](../../docs/team-logs/2026-12-08/김재웅.md)을 따른다.
+**TBL-LGK-DEPLOY-1215 · 상위 TBL-LGK-014, API-DEPLOY-GUIDE-001.** 대상: LG_KINI DB 담당자. 관리: DB 변경 PR 작성자. 구조 확인: 2026-12-15 저장소와 당시 운영 기록 기준이며, 폴더 정리 자체는 DB 적용이나 운영 재검증이 아니다.
 
-**TBL-LGK-014-GRAM-DISPLAY · 상위 TBL-LGK-014.** 후속 [대표 환산·레시피 g 표시 SQL](ingredient_grams_display.sql)과 [원복 SQL](ingredient_grams_display_rollback.sql)은 LG_KINI용 명시 실행 파일이다. 105건 보완 배치를 되돌릴 때는 먼저 후속 정리를 원복해야 이전 형태의 120행과 식자재 JSON을 복원할 수 있다. [적용·복구 검증](../../docs/team-logs/2026-12-08/김재웅.md#log-conversion-007--환산-중복과-레시피-g-표시)을 따른다.
+| 위치 | 상태와 실행 조건 |
+| --- | --- |
+| 이 폴더의 날짜·버전명 SQL | 초기 구축·후속 마이그레이션의 보관본이다. 새 DB 또는 누락된 버전만 DB 담당자가 적용 이력·현재 스키마·선행 버전을 확인한 뒤 승인된 마이그레이션 역할로 실행한다. 현재 DB에 일괄 재실행하지 않는다. |
+| [manual/](manual/) | 자동 실행 대상이 아닌 데이터 보완·전용 역할 준비·재계산 SQL이다. 파일별 전제 조건, 기존 적용 기록, 대상 데이터와 원복 계획을 확인한다. |
+| [rollback/](rollback/) | 해당 변경의 보상 원복 자료다. 대상 변경이 실제 적용됐고 이후 수정과 참조를 검토했을 때만 사용한다. 배포 시 자동 실행하지 않는다. |
+| [candidate/](candidate/) | 이전 검토안이다. 운영 DB에 파일 전체를 그대로 실행하지 않는다. 아래 적용 현황과 남은 결정을 먼저 확인한다. |
+| [history/](history/) | 이미 실행된 시연 재고 초기화 SQL과 fixture다. 재실행 금지; [101번 기록](../../docs/03_실행가이드/101_시연_재고_초기화.md)을 따른다. |
+
+## 파일별 위치와 실행 상태
+
+이 표는 파일의 운영 재실행 허가가 아니다. 버전 SQL의 실제 이력과 수동 SQL의 후속 수정 여부는 실행 시점에 다시 확인한다.
+
+| 파일 | 현재 취급 |
+| --- | --- |
+| [20261203060210_kini_greenfield.sql](20261203060210_kini_greenfield.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261203063927_kini_nutrition_fiber_jsonb.sql](20261203063927_kini_nutrition_fiber_jsonb.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261203080228_kini_recipe_time_details.sql](20261203080228_kini_recipe_time_details.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261203083039_kini_recipe_practical_time.sql](20261203083039_kini_recipe_practical_time.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261203120000_kini_app_access.sql](20261203120000_kini_app_access.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261204005957_kini_app_runtime_permissions.sql](20261204005957_kini_app_runtime_permissions.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261204080908_kini_ingredient_images.sql](20261204080908_kini_ingredient_images.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261204081120_kini_stock_ingredient_images.sql](20261204081120_kini_stock_ingredient_images.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261204120000_kini_external_meals.sql](20261204120000_kini_external_meals.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261204173000_kini_external_meal_nutrition.sql](20261204173000_kini_external_meal_nutrition.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261208010449_kini_ingredient_conversion_name.sql](20261208010449_kini_ingredient_conversion_name.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261210072407_kini_fridge_latest_photo.sql](20261210072407_kini_fridge_latest_photo.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261211130000_app_write_access.sql](20261211130000_app_write_access.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261211131000_restore_stock_out.sql](20261211131000_restore_stock_out.sql) | 버전 SQL · 적용 이력·선행 버전 확인 |
+| [20261215090000_kini_recipe_cuisine.sql](20261215090000_kini_recipe_cuisine.sql) | 운영 스키마 확인 · 마이그레이션 이력은 권한상 미확인 |
+| [manual/harden_voice_runtime_login.sql](manual/harden_voice_runtime_login.sql) | 수동 실행 · 전제 조건·백업 확인 |
+| [manual/ingredient_grams_display.sql](manual/ingredient_grams_display.sql) | 수동 실행 · 전제 조건·백업 확인 |
+| [manual/ingredient_reference_expansion.sql](manual/ingredient_reference_expansion.sql) | 수동 실행 · 전제 조건·백업 확인 |
+| [manual/provision_voice_retention_worker.sql](manual/provision_voice_retention_worker.sql) | 수동 실행 · 전제 조건·백업 확인 |
+| [manual/recipe_time_practical_v3_backfill.sql](manual/recipe_time_practical_v3_backfill.sql) | 수동 실행 · 전제 조건·백업 확인 |
+| [rollback/20261210072407_kini_fridge_latest_photo_rollback.sql](rollback/20261210072407_kini_fridge_latest_photo_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/20261211130000_app_write_access_rollback.sql](rollback/20261211130000_app_write_access_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/20261211131000_restore_stock_out_rollback.sql](rollback/20261211131000_restore_stock_out_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/20261215090000_kini_recipe_cuisine_rollback.sql](rollback/20261215090000_kini_recipe_cuisine_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/ingredient_conversion_rollback.sql](rollback/ingredient_conversion_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/ingredient_grams_display_rollback.sql](rollback/ingredient_grams_display_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/ingredient_reference_expansion_rollback.sql](rollback/ingredient_reference_expansion_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/recipe_portion_weight_rollback.sql](rollback/recipe_portion_weight_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/recipe_servings_estimate_rollback.sql](rollback/recipe_servings_estimate_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/recipe_servings_original_review_rollback.sql](rollback/recipe_servings_original_review_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [rollback/recipe_time_practical_v3_rollback.sql](rollback/recipe_time_practical_v3_rollback.sql) | 보상 원복 · 대상 변경·후속 수정 확인 |
+| [candidate/meal_completion_access.candidate.sql](candidate/meal_completion_access.candidate.sql) | 일부 적용·감사 정책 제외 · 전체 실행 금지 |
+| [candidate/meal_reminder_access.candidate.sql](candidate/meal_reminder_access.candidate.sql) | 알림 정책 적용 확인 · 재실행 금지 |
+| [history/reset_demo_inventory_20261207.sql](history/reset_demo_inventory_20261207.sql) | 과거 시연 · 재실행 금지 |
+| [history/reset_demo_inventory_20261207.sql.fixture.json](history/reset_demo_inventory_20261207.sql.fixture.json) | 과거 시연 · 재실행 금지 |
+
+**TBL-LGK-DEPLOY-CANDIDATE-1215 · 상위 TBL-LGK-DEPLOY-1215.** `candidate/meal_reminder_access.candidate.sql`의 `lg_kini_meal_reminders` 정책은 2026-12-15 운영 DB 읽기 전용 조회에서 확인됐고 알림 timer도 활성 상태였다. `candidate/meal_completion_access.candidate.sql`의 `meal_slot` 컬럼·UPDATE 권한·`external_meals_assign_slot` 정책도 확인됐다. 같은 파일의 `nutrition_completion_audit` 정책은 없으며 [12월 10일 제외 결정](../../docs/03_실행가이드/105_식사알림_보고서_연결_검수.md)에 따라 영양 보완 예약도 운영하지 않는다. 두 후보 파일은 기존 정책 생성문을 포함하므로 현재 DB에 통째로 실행하지 않는다. 새 환경에는 필요한 변경만 새 마이그레이션으로 분리해 검토한다.
+
+**TBL-LGK-DEPLOY-MANUAL-1215 · 상위 TBL-LGK-DEPLOY-1215.** `manual/ingredient_grams_display.sql`과 `manual/ingredient_reference_expansion.sql`은 식재료 환산 보완, `manual/recipe_time_practical_v3_backfill.sql`은 현행 시간 모델의 명시적 재계산, `manual/provision_voice_retention_worker.sql`과 `manual/harden_voice_runtime_login.sql`은 대화 보관용 권한 준비다. 대화 보관 작업은 [운영 적용 기록](../../docs/03_실행가이드/110_대화보관_삭제_운영적용.md)을 먼저 대조한다. 같은 이름의 파일이 있다는 사실만으로 현재 DB에 재적용하지 않는다.
+
+**TBL-LGK-014-REF-20261208 · 상위 TBL-LGK-014.** 2026-12-08 식자재 환산 참고 규칙 105건을 직접 SQL 트랜잭션으로 보완했다(DDL·마이그레이션 이력 변경 없음). [계획 생성기](../../scripts/build_ingredient_conversions.py)는 읽기 전용 카탈로그 스냅샷과 공식 USDA ZIP으로 적용 SQL을 생성하며 DB에 직접 연결하지 않는다. [배치 전용 보상 원복](rollback/ingredient_conversion_rollback.sql)은 자동 실행 대상이 아니다. 실제 적용·원복 시험과 미해결 범위는 [작업 기록](../../docs/team-logs/2026-12-08/김재웅.md)을 따른다.
+
+**TBL-LGK-014-GRAM-DISPLAY · 상위 TBL-LGK-014.** 후속 [대표 환산·레시피 g 표시 SQL](manual/ingredient_grams_display.sql)과 [원복 SQL](rollback/ingredient_grams_display_rollback.sql)은 LG_KINI용 명시 실행 파일이다. 105건 보완 배치를 되돌릴 때는 먼저 후속 정리를 원복해야 이전 형태의 120행과 식자재 JSON을 복원할 수 있다. [적용·복구 검증](../../docs/team-logs/2026-12-08/김재웅.md#log-conversion-007--환산-중복과-레시피-g-표시)을 따른다.
 
 **TBL-LGK-014-NAME-01 · 상위 TBL-LGK-014.** [식재료 이름 열 추가](20261208010449_kini_ingredient_conversion_name.sql)는 실제 LG_KINI 마이그레이션 `20261208010449`의 보관본이다. `public.ingredients.name`을 환산표 이름 열에 자동 동기화한다. 마이그레이션 적용 후 추가 적재와 기존 배치 원복은 명시한 열 목록을 사용하며 표시명은 DB에서 채운다.
 
-**TBL-LGK-014-REF-02 · 상위 TBL-LGK-014.** [생성기](../../scripts/ingredient_reference_expansion.py)에 공식 USDA ZIP과 출력 SQL 경로를 줘 [확장 템플릿](ingredient_reference_expansion.sql)의 실행본을 만든다. 이전에 단위 기준을 식자재별 한 행으로 정리한 LG_KINI 데이터를 대상으로 하고, 추가 이후 원복이 필요하면 [확장분 원복](ingredient_reference_expansion_rollback.sql)부터 검토한다. 적용 및 원복 시험 결과는 [작업 기록](../../docs/team-logs/2026-12-08/김재웅.md#log-conversion-009--공식-근거가-있는-환산-기준-추가)에 있다.
+**TBL-LGK-014-REF-02 · 상위 TBL-LGK-014.** [생성기](../../scripts/ingredient_reference_expansion.py)에 공식 USDA ZIP과 출력 SQL 경로를 줘 [확장 템플릿](manual/ingredient_reference_expansion.sql)의 실행본을 만든다. 이전에 단위 기준을 식자재별 한 행으로 정리한 LG_KINI 데이터를 대상으로 하고, 추가 이후 원복이 필요하면 [확장분 원복](rollback/ingredient_reference_expansion_rollback.sql)부터 검토한다. 적용 및 원복 시험 결과는 [작업 기록](../../docs/team-logs/2026-12-08/김재웅.md#log-conversion-009--공식-근거가-있는-환산-기준-추가)에 있다.
 
 **TBL-VOICE-REF-02 · 추천 음성 대화 후속 설계(2026-12-04)** — 상위 USER-85, FR-166·FR-191. [96 설계·SQL·검증](../../docs/02_기술문서/96_추천_음성대화_DB_설계.md)은 3개 대화 테이블·가구 RLS·30일 보관을 정의한 미적용 참조다. 아래 적용 이력과 구분한다. 운영 적용자는 새 migration을 생성·검토하고 정리 작업을 준비한 뒤 별도 적용하며, 기존 앱 실행기나 installer가 자동 실행하지 않는다.
 
-이 디렉터리는 새 Supabase 프로젝트 `LG_KINI`에 적용된 SQL의 보관본이다. 기존 팀 앱은 `scripts/run_migrations.py`에서 `app/db/migrations/*.sql`을 읽는다. 새 프로젝트용 파일은 그 경로와 Supabase CLI 기본 마이그레이션 경로 밖에 둔다.
+이 디렉터리는 새 Supabase 프로젝트 `LG_KINI`의 배포 SQL과 검토·원복 자료를 구분해 보관한다. 기존 팀 앱은 `scripts/run_migrations.py`에서 `app/db/migrations/*.sql`을 읽는다. 새 프로젝트용 파일은 그 경로와 Supabase CLI 기본 마이그레이션 경로 밖에 둔다.
 
 | 적용 순서 | 파일 | 내용 |
 | --- | --- | --- |
@@ -31,7 +87,7 @@
 
 ## 현재 시간 모델 (4번 후속 적용)
 
-[20261203083039_kini_recipe_practical_time.sql](20261203083039_kini_recipe_practical_time.sql)을 적용해 레시피 시간은 estimated_cook_time_minutes 하나다. 이전 v2 보완 컬럼은 제거됐으며 v2 전용 재계산/검증 파일은 현재 DB에 실행하지 않는다. 현재용 파일은 [v3 재계산 계획](recipe_time_practical_v3_backfill.sql)과 [v3 보상 원복 템플릿](recipe_time_practical_v3_rollback.sql)이다. 반드시 한 트랜잭션에서 실행하며 실제 적용 이력은 별도 앱 접근 작업의 마이그레이션과 함께 확인한다.
+[20261203083039_kini_recipe_practical_time.sql](20261203083039_kini_recipe_practical_time.sql)을 적용해 레시피 시간은 estimated_cook_time_minutes 하나다. 이전 v2 보완 컬럼은 제거됐으며 v2 전용 재계산/검증 파일은 현재 DB에 실행하지 않는다. 현재용 파일은 [v3 재계산 계획](manual/recipe_time_practical_v3_backfill.sql)과 [v3 보상 원복 템플릿](rollback/recipe_time_practical_v3_rollback.sql)이다. 반드시 한 트랜잭션에서 실행하며 실제 적용 이력은 별도 앱 접근 작업의 마이그레이션과 함께 확인한다.
 
 ## 로컬 미리보기 접속 권한
 
@@ -69,10 +125,10 @@ INSERT는 어댑터가 명시하는 컬럼만 허용한다. 기존 검증 트리
 
 실제 DB는 적용 이력·권한·정책·보안 advisor를 확인했다. 연결된 관리자 `postgres`가 `kini_app`으로
 SET ROLE할 권한은 없어 실제 제한 역할 gate를 대신 통과했다고 보고하지 않는다.
-준비·실행·성공 확인·실패 대응은 [배포 기준](../README.md#api-deploy-lg-002--권한-반영-후-읽기-전용-gate)을 따른다.
+당시 준비·실행·성공 확인·실패 대응은 [배포 운영 이력](../../docs/04_작업기록/112_배포_운영_이력.md#api-deploy-lg-002--권한-반영-후-읽기-전용-gate)을 따른다. 현재 배포 gate는 [배포 안내](../README.md#준비-조건)를 따른다.
 
 ## TBL-LGK-FRIDGE-PHOTO-01 · 냉장고 최근 내부 사진 (원격 보기, 2026-12-10)
 
 [최근 사진 위치 마이그레이션](20261210072407_kini_fridge_latest_photo.sql)은 `kini_private.fridges`에 NULL 허용 `latest_photo` jsonb 열(`{bucket, path, capture_id, captured_at}`, CHECK로 네 키 필수)을 추가하고, Storage 비공개 버킷 `fridge-photos`(JPEG만, 5MB 이하)를 만든다. 기존 행은 바꾸지 않는다. Vision 모듈이 문 닫힘 분석 때마다 원본 사진을 `<fridge_id>/<capture_id>.jpg`로 올리고 이 열을 갱신하며, 이전 사진 파일은 지운다. 상세는 [Vision 모듈 참조 6장](../../docs/02_기술문서/90_Vision_모듈_참조.md#6-고내-재고-db-연동-lg_kini--kini_private-재고-원장).
 
-2026-12-10 조민준이 LG_KINI에 Vision 연결(Session pooler)로 한 트랜잭션에 적용하고 마이그레이션 이력 `20261210072407 kini_fridge_latest_photo`로 등록했다. 정보 스키마로 열·CHECK·버킷(비공개)·이력을 확인했고, `kini_app`은 이 열을 SELECT만 할 수 있다(UPDATE 없음). 앱은 기존 가구 정책으로 열을 읽고, 버킷이 비공개이므로 서버가 Secret 키로 짧은 만료의 서명 URL을 만들어 화면에 준다. [원복 SQL](20261210072407_kini_fridge_latest_photo_rollback.sql)은 열만 지우며, 버킷과 사진은 Storage에서 먼저 비운 뒤 따로 지운다.
+2026-12-10 조민준이 LG_KINI에 Vision 연결(Session pooler)로 한 트랜잭션에 적용하고 마이그레이션 이력 `20261210072407 kini_fridge_latest_photo`로 등록했다. 정보 스키마로 열·CHECK·버킷(비공개)·이력을 확인했고, `kini_app`은 이 열을 SELECT만 할 수 있다(UPDATE 없음). 앱은 기존 가구 정책으로 열을 읽고, 버킷이 비공개이므로 서버가 Secret 키로 짧은 만료의 서명 URL을 만들어 화면에 준다. [원복 SQL](rollback/20261210072407_kini_fridge_latest_photo_rollback.sql)은 열만 지우며, 버킷과 사진은 Storage에서 먼저 비운 뒤 따로 지운다.
