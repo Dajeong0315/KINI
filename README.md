@@ -19,7 +19,7 @@
 | Vision 설정·모델·제약 | [Vision 참조](docs/02_기술문서/90_Vision_모듈_참조.md) |
 | 촬영 화면·옵션·제약 | [촬영 참조](docs/02_기술문서/91_촬영서버_모듈_참조.md) |
 | 운영 서버 팀원 접속 | [97 팀원 접속 안내](docs/03_실행가이드/97_운영서버_팀원접속안내.md) |
-| 날짜별 개인·팀 기록 | [팀 기록 안내](docs/team-logs/README.md) |
+| 날짜별 개인·팀 기록과 누락 현황 | [팀 기록 안내](docs/team-logs/README.md) · [2026-12-15 재점검](docs/team-logs/README.md#log-teamlog-1215--개인팀-기록-재점검) |
 
 ## 코드 위치
 
