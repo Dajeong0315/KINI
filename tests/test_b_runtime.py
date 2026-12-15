@@ -41,6 +41,16 @@ def payload(**changes):
     return {'household_id': 1, 'participant_ids': [1, 3], 'meal_type': 'dinner', **changes}
 
 
+def test_demo_composition_flag_reaches_screen_only_when_enabled(store, monkeypatch):
+    monkeypatch.setenv('KINI_DB_CONTRACT', 'lg_kini_v2')
+    app = create_app()
+    client = app.test_client()
+    monkeypatch.setenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION', '1')
+    assert b'window.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION=true' in client.get('/').data
+    monkeypatch.delenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION')
+    assert b'window.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION=true' not in client.get('/').data
+
+
 def test_ingredient_images_serve_catalog_bytes_at_existing_inventory_urls(store, monkeypatch):
     from app.services import ingredient_images
 

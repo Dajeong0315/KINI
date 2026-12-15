@@ -41,7 +41,8 @@ def create_app():
     @app.get("/mobile")
     def screen():
         device = request.path.strip("/") or "auto"
-        return render_template("index.html", device_mode=device, db_layout="lg_kini")
+        return render_template("index.html", device_mode=device, db_layout="lg_kini",
+                               demo_allow_unverified_composition=os.getenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION') == '1')
 
     @app.after_request
     def protect_private_response(response):
