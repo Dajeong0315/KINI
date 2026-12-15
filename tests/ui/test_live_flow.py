@@ -339,6 +339,7 @@ def test_mobile_and_fridge_share_recommendation_features(live, browser_page):
     detail = page.get_by_role('dialog', name='토마토 수프')
     expect(detail.get_by_text('토마토 80g')).to_be_visible()
     assert detail.evaluate('(dialog) => dialog.clientWidth === innerWidth && dialog.clientHeight === innerHeight')
+    detail.locator('.recipe-steps > summary').click()
     expect(detail.get_by_role('listitem')).to_have_text(['토마토를 썰어요.', '재료를 끓여요.'])
     detail.get_by_role('button', name='닫기').click()
     expect(detail).to_be_hidden()
@@ -396,6 +397,10 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         f'households/{account}': {'id': account, 'name': '합성 가구', 'members': [{'id': member, 'name': '엄마'}]},
         'recommendations': result,
         f'recommendations/{request_id}': result,
+        'data/inventory/recipes': {'catalog_available': True, 'needs_review': [], 'ready': [
+            {'external_id': 'R1', 'name': menu[0], 'matched': [], 'missing': [], 'unverified': []}]},
+        'data/catalog/recipes/R1': {'cooking_available': True, 'item': {
+            'source': '10000recipe', 'name': menu[0], 'steps': ['팥을 삶는다.']}},
         'recipes/recipe:0/instructions': {'status': 'linked', 'steps': ['1. 팥을 삶는다.', '2) 팥을 으깬다.']},
         'cooking-sessions': {'id': 'synthetic-cooking', 'status': 'active', 'menu_name': menu[0], 'planned_servings': 3},
     }
@@ -449,7 +454,14 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     sign_in(page)
     page.get_by_role('checkbox', name='전체 선택').check()
     expect(page.locator('.picker-actions > button + .data-note')).to_have_text('1명 선택')
+    required = page.get_by_label('반드시 포함할 재료 (쉼표로 구분)')
+    featured = page.get_by_label('주재료로 원하는 재료 (쉼표로 구분)')
+    required.press_sequentially('달걀,두부')
+    featured.press_sequentially('닭가슴살')
+    expect(required).to_have_value('달걀,두부')
     request_recommend(page)
+    assert recommendation_requests[0]['required_ingredients'] == ['달걀', '두부', '닭가슴살']
+    assert recommendation_requests[0]['featured_ingredients'] == ['닭가슴살']
     grid = page.locator('.recommendation-card-grid')
     expect(grid.get_by_role('heading')).to_have_text(menu[:3])
     expect(grid.locator('.recommendation-card-nutrition > p')).to_have_text(['1인분 영양'] * 3)
@@ -578,6 +590,10 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(steps).to_be_hidden()
 
     prepare = detail.get_by_role('button', name='재료·인분 확인하기')
+    if detail_device == 'mobile':
+        page.keyboard.press('Escape')
+        page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).click()
+        page.get_by_role('button', name=f'{menu[0]} 조리법 보기').click()
     prepare.click()
     expect(detail.get_by_role('heading', name='실제 사용할 재료와 인분 확인')).to_be_visible()
     assert detail.evaluate('(dialog) => dialog.scrollWidth <= dialog.clientWidth')
@@ -837,6 +853,7 @@ def test_header_groups_meal_reminders_without_requiring_microphone(live, browser
     responses = {'auth/login': {'access_token': 'synthetic-token', 'household_id': account,
                                 'role': 'owner', 'expires_at': 4102444800}, f'households/{account}': profile}
     manual_requests = []
+    records = []
     defer_reminders = False
 
     def synthetic_api(route):
@@ -848,10 +865,21 @@ def test_header_groups_meal_reminders_without_requiring_microphone(live, browser
                 route.fulfill(json=reminders)
         elif path == 'meal-reminders/respond':
             answer = route.request.post_data_json
-            assert answer['action'] == 'not_eaten'
-            assert answer['member_id'] == mother and answer['meal_slot'] == 'breakfast'
-            reminders['reminders'].pop(0)
+            if answer['action'] == 'not_eaten':
+                assert answer['member_id'] == mother and answer['meal_slot'] == 'breakfast'
+                reminders['reminders'].pop(0)
+            else:
+                assert (answer['action'], answer['member_id'], answer['meal_slot']) == ('record', father, 'lunch')
             route.fulfill(json={'status': 'resolved'})
+        elif path == 'meal-records':
+            if route.request.method == 'POST':
+                meal = route.request.post_data_json
+                assert meal['member_id'] == father and meal['meal_slot'] == 'lunch'
+                records.append({'recipe_name': meal['items'][0]['name'], 'meal_date': meal['meal_date'],
+                                'meal_type': 'lunch', 'items': [{'member_name': '아빠', 'servings': 1}]})
+                route.fulfill(status=201, json={'status': 'saved'})
+            else:
+                route.fulfill(json={'household_id': account, 'records': records})
         else:
             route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
 
@@ -907,6 +935,14 @@ def test_header_groups_meal_reminders_without_requiring_microphone(live, browser
     enable.click()
     expect(popup.get_by_role('button', name='이 기기 음성 알림 끄기', exact=True)).to_be_visible()
 
+    groups.last.get_by_role('button', name='기록하기', exact=True).click()
+    form = page.get_by_role('dialog', name='식사 기록 확인')
+    form.get_by_label('먹은 메뉴').fill('양파볶음밥')
+    form.get_by_role('button', name='식사 기록 저장').click()
+    expect(form).to_have_count(0)
+    expect(page.get_by_role('heading', name='양파볶음밥')).to_be_visible()
+    expect(bell.locator('#meal-reminder-count')).to_have_text('1')
+
 
 def test_household_signup_finishes_from_meal_time_without_consent(live, browser_page):
     from playwright.sync_api import expect
@@ -922,6 +958,10 @@ def test_household_signup_finishes_from_meal_time_without_consent(live, browser_
         if path == 'auth/register':
             route.fulfill(status=201, json={'access_token': 'synthetic-token', 'household_id': account,
                                            'expires_at': 4102444800, 'role': 'owner', 'household': household})
+        elif path == f'households/{account}/members':
+            member = {**route.request.post_data_json, 'id': 'synthetic-member'}
+            household['members'].append(member)
+            route.fulfill(status=201, json=member)
         elif path == f'households/{account}':
             route.fulfill(json=household)
         else:
@@ -944,6 +984,29 @@ def test_household_signup_finishes_from_meal_time_without_consent(live, browser_
     assert 'feature_consents' not in body
     assert body['meal_times']['breakfast'] == {'enabled': True, 'time': '08:00'}
     expect(page.get_by_role('dialog', name='가구 계정을 만들었어요')).to_be_visible()
+    page.get_by_role('button', name='홈으로', exact=True).click()
+    page.locator('#household-settings').click()
+    page.get_by_role('button', name='+ 구성원 추가', exact=True).click()
+    member_form = page.get_by_role('dialog', name='가족 구성원 추가')
+    member_form.get_by_label('가족 호칭 또는 이름').fill('서연')
+    member_form.get_by_label('나이', exact=True).fill('30')
+    member_form.get_by_label('성별 (필수)').select_option('female')
+    next_step = member_form.get_by_role('button', name='다음', exact=True)
+    next_step.click()
+    next_step.click()
+    next_step.click()
+    member_form.get_by_role('button', name='영양 균형 개선').click()
+    member_form.get_by_role('button', name='단백질 섭취 관리').click()
+    expect(member_form.get_by_label('직접 입력한 영양 목표')).to_have_count(0)
+    member_form.locator('summary').filter(has_text='식이섬유 목표 (선택)').click()
+    member_form.get_by_label('하루 식이섬유 목표 (g)').fill('18')
+    next_step.click()
+    with page.expect_request(f'**/api/households/{account}/members') as created:
+        member_form.get_by_role('button', name='구성원 추가', exact=True).click()
+    assert created.value.post_data_json['nutrition_goals'] == ['단백질 관리']
+    assert created.value.post_data_json['nutrition_targets'] == {'fiber_g': 18}
+    assert 'allergies' not in created.value.post_data_json
+    expect(page.get_by_role('heading', name='서연', exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize('device,width', [('mobile', 390), ('fridge', 1280)])
@@ -961,7 +1024,7 @@ def test_family_profile_saves_each_members_consents_in_the_editor(live, browser_
     members = [
         {'id': mother, 'name': '엄마', 'age': 38, 'allergy_status': 'none',
          'feature_consents': {'voice_reminders': granted, 'report_ai': {'granted': False, 'renewal_required': True}}},
-        {'id': father, 'name': '아빠', 'age': 40, 'allergy_status': 'none', 'feature_consents': {}},
+        {'id': father, 'name': '아빠', 'age': 40, 'allergy_status': 'unknown', 'feature_consents': {}},
     ]
     profile = {'id': account, 'name': '합성 가구', 'members': members, 'period_reports_enabled': True}
     session = {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800}
@@ -970,13 +1033,18 @@ def test_family_profile_saves_each_members_consents_in_the_editor(live, browser_
                  'reports/nutrition': {'household_id': account, 'members': [], 'nutrition_totals': {}},
                  'reports/period/weekly': {'reports': [{'title': '합성 주간 보고서',
                      'period': {'start': '2026-12-07', 'end': '2026-12-13'},
-                     'sections': {}, 'notices': [], 'analysis': {}}]}}
+                     'sections': {'tips': ['섭취량 (AI 추정 포함)']},
+                     'notices': ['일부 영양값은 AI가 추정한 값이에요.'], 'analysis': {}}]}}
     writes = []
     fail = True
 
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
-        if path == f'households/{account}/members/{mother}':
+        if path == f'households/{account}/members/{father}':
+            assert route.request.post_data_json == {'allergies': []}
+            members[1].update(allergy_status='none', allergies=[])
+            route.fulfill(json=members[1])
+        elif path == f'households/{account}/members/{mother}':
             assert route.request.method == 'PATCH'
             changes = route.request.post_data_json
             writes.append(changes)
@@ -1026,7 +1094,11 @@ def test_family_profile_saves_each_members_consents_in_the_editor(live, browser_
     section.click()
     expect(voice).not_to_be_checked()
     expect(report).not_to_be_checked()
-    dialog.get_by_role('button', name='닫기', exact=True).last.click()
+    dialog.locator('summary').filter(has_text='알레르기·음식 취향').click()
+    dialog.get_by_label('알레르기 없음으로 확인').check()
+    save.click()
+    expect(dialog).to_be_hidden()
+    assert members[1]['allergy_status'] == 'none'
     page.get_by_role('button', name='영양 관리', exact=True).click()
     picker = page.get_by_role('group', name='영양 현황 대상')
     manage = page.get_by_role('button', name='보고서 AI 동의 관리', exact=True)
@@ -1041,6 +1113,8 @@ def test_family_profile_saves_each_members_consents_in_the_editor(live, browser_
         else:
             assert sent.value.url.endswith(f'?member_id={member}')
         expect(page.get_by_role('dialog', name='합성 주간 보고서')).to_be_visible()
+        expect(page.get_by_text('섭취량 (AI 추정 포함)', exact=True)).to_be_visible()
+        expect(page.get_by_text('일부 영양값은 AI가 추정한 값이에요.', exact=True)).to_be_visible()
         page.keyboard.press('Escape')
 
 
@@ -1374,6 +1448,7 @@ def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, bro
     dialog = page.get_by_role('dialog')
     dialog.get_by_text('두부 100g', exact=True).wait_for()
     assert dialog.get_by_text(estimate_label, exact=True).is_visible()
+    dialog.locator('.recipe-steps > summary').click()
     assert dialog.get_by_text('두부를 찐다.', exact=True).is_visible()
     assert dialog.get_by_text('식약처 제공 · 1인분 기준', exact=True).is_visible()
     assert dialog.get_by_text('110 kcal', exact=True).is_visible()
@@ -1391,6 +1466,8 @@ def test_recipe_browsing_is_hidden_and_inventory_lists_open_on_request(live, bro
         payload['item'].update(source='10000recipe', nutrition_status='estimated')
         route.fulfill(response=response, json=payload)
     page.route('**/api/data/catalog/recipes/R1', estimated_recipe)
+    assert 'recipe=R1' in page.url
+    page.reload()
     page.get_by_role('button', name='공유받은 레시피 보기', exact=True).click()
     dialog.get_by_text('재료·분량 기반 추정 영양 · 1인분 기준', exact=True).wait_for()
     assert dialog.get_by_text('식약처 제공 · 1인분 기준', exact=True).count() == 0

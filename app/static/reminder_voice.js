@@ -3,7 +3,7 @@
   window.createReminderVoice = ({api, eligible, onAction, onStatus}) => {
     let context, stream, source, recorder, timer, controller, stopped=false, current=null, finishPlayback;
     const seen = new Set();
-    const live = () => !stopped && eligible(current?.member_id);
+    const live = () => !stopped && !controller?.signal.aborted && eligible(current?.member_id);
     const identity = r => `${r.member_id}/${r.meal_date}/${r.meal_slot}/${r.attempt}`;
     function release() {
       clearInterval(timer); timer=null;
@@ -15,8 +15,12 @@
     async function result(status) {
       if (current?.claim_id) try { await api.reminderVoiceResult(current,status); } catch {}
     }
+    function interrupt() {
+      controller?.abort();
+      release();
+    }
     async function cancel() {
-      stopped=true; controller?.abort(); release();
+      stopped=true; interrupt();
       await result('suppressed'); current=null;
       if (context?.state !== 'closed') await context?.close();
     }
@@ -81,10 +85,11 @@
         if(live() && value.action) onAction(reminder,value.action);
         else if(live()) onStatus('응답을 확인하지 못했어요. 화면에서 식사 알림을 선택해 주세요.');
       } catch(error) {
-        await result('failed');
-        if(!stopped) onStatus('음성 알림을 사용할 수 없어요. 화면의 식사 알림을 확인해 주세요.');
+        const interrupted = controller.signal.aborted;
+        await result(interrupted ? 'suppressed' : 'failed');
+        if(!stopped && !interrupted) onStatus('음성 알림을 사용할 수 없어요. 화면의 식사 알림을 확인해 주세요.');
       } finally {release();current=null;}
     }
-    return {enable,announce,stop:cancel};
+    return {enable,announce,interrupt,stop:cancel};
   };
 })();

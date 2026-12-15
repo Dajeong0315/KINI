@@ -42,3 +42,19 @@ test('explicit stop settles pending playback and releases audio resources',async
   const h=harness();await h.voice.enable();const pending=h.voice.announce(h.reminder);await flush();
   await h.voice.stop();await pending;assert.equal(h.intervals.size,0);assert.equal(h.transcriptions,0);
 });
+test('a menu voice interruption releases the microphone and permits the next reminder',async()=>{
+  const h=harness();
+  await h.start();
+  h.voice.interrupt();
+  await h.pending;
+  assert.ok(h.statuses.includes('suppressed'));
+  assert.equal(h.transcriptions,0);
+  const next=h.voice.announce({...h.reminder,meal_slot:'dinner'});
+  await flush();
+  h.source.onended();
+  await flush();
+  h.tick(10000);
+  await next;
+  assert.ok(h.statuses.includes('no_response'));
+  await h.voice.stop();
+});
