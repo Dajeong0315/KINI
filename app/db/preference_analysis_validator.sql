@@ -67,11 +67,12 @@ BEGIN
                 IF jsonb_typeof(ref) IS DISTINCT FROM 'object' THEN RETURN false; END IF;
                 IF NOT ref ?& ARRAY['source_type','source_id']
                     OR EXISTS(SELECT 1 FROM jsonb_object_keys(ref) k WHERE k NOT IN ('source_type','source_id'))
-                    OR coalesce(ref->>'source_type','') NOT IN ('conversation_message','meal_feedback','meal_consumption')
+                    OR coalesce(ref->>'source_type','') NOT IN ('conversation_message','meal_feedback','meal_consumption','member_profile')
                     OR jsonb_typeof(ref->'source_id') IS DISTINCT FROM 'string'
                     OR NOT (
  (ref->>'source_type' IN ('meal_feedback','meal_consumption') AND ref->>'source_id' ~ '^ME[0-9]{6}$')
  OR (ref->>'source_type'='conversation_message' AND ref->>'source_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+ OR (ref->>'source_type'='member_profile' AND ref->>'source_id' ~ '^(M[0-9]{6}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')
 )
                     THEN RETURN false; END IF;
             END LOOP;
