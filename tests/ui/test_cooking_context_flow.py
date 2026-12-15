@@ -69,6 +69,12 @@ def test_pending_voice_context_screen_edit_and_saved_review(http, db, monkeypatc
         assert page.evaluate('state.cookingDialogue.capture.missing_segments') == 1
         expect(page.get_by_role('spinbutton',name='콩 사용량')).to_have_value('50')
         assert not writes
+        page.evaluate("voiceConfig.onError(new DOMException('', 'NotFoundError'))")
+        expect(page.get_by_text('사용할 수 있는 마이크가 없어요.',exact=False)).to_be_visible()
+        page.evaluate("voiceConfig.onError(new DOMException('', 'NotAllowedError'))")
+        expect(page.get_by_text('마이크 권한이 허용되지 않았어요.',exact=False)).to_be_visible()
+        assert page.evaluate('state.cookingDialogue.capture.missing_segments') == 1
+        assert not writes
         page.get_by_role('spinbutton',name='콩 사용량').fill('5')
         assert page.evaluate('state.cookingDialogue.conversation_context') is None
         say('그거 6g으로 고쳐줘')
