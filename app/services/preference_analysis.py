@@ -14,6 +14,7 @@ from .weekly_preferences import POLICY_VERSION, week_bounds
 
 KST = timezone(timedelta(hours=9))
 ANALYZER = POLICY_VERSION + ':member-snapshot-v2'
+MESSAGE_EVIDENCE_ID = re.compile(r'CM[0-9]{6}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
 
 CONVERSATION_TERMS = {
     '브로콜리': ('ingredient', '브로콜리', 'prefer'),
@@ -48,11 +49,13 @@ def conversation_facts(repo, member_id, *, start, end):
         return []
     facts = []
     for row in rows:
+        source_id = str(row['id'])
+        if not MESSAGE_EVIDENCE_ID.fullmatch(source_id):
+            continue
         content = str(row['content'] or '')
         for term, (feature_type, value, signal) in CONVERSATION_TERMS.items():
-            if term in content and str(row['id']) and re.fullmatch(
-                    r'(?:CM[0-9]{6}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', str(row['id'])):
-                facts.append({'source_id': str(row['id']), 'feature_type': feature_type,
+            if term in content:
+                facts.append({'source_id': source_id, 'feature_type': feature_type,
                               'value': value, 'signal': signal,
                               'observed_at': str(row['created_at'])})
     return facts
