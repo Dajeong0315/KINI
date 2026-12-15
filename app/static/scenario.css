@@ -87,10 +87,67 @@
 .recommendation-conditions {
   display: grid;
   width: 100%;
-  gap: 8px;
-  padding: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px 16px 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
+}
+.recommendation-options-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+.recommendation-options-heading .scenario-field:has(input[type="checkbox"]) {
+  min-height: 32px;
+  cursor: pointer;
+  font-size: .88rem;
+}
+.recommendation-meal {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: .93rem;
+  font-weight: 700;
+}
+.recommendation-meal legend { padding: 0; margin-bottom: 6px; }
+.meal-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 4px;
+  gap: 4px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.meal-choices label { position: relative; }
+.meal-choices input[type=radio] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.meal-choices span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  border-radius: 9px;
+  color: var(--muted);
+}
+.meal-choices input:hover:not(:disabled, :checked) + span { background: var(--paper); }
+.meal-choices input:checked + span { color: white; background: var(--pressed); }
+.meal-choices input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 2px; }
+.meal-choices input:disabled { cursor: default; }
+.recommendation-meal:disabled .meal-choices { opacity: .65; }
+@media (forced-colors: active) {
+  .meal-choices input:checked + span { outline: 2px solid Highlight; }
 }
 .badge {
   display: inline-flex;
@@ -1064,8 +1121,18 @@
 }
 @container device-layout (max-width: 480px) {
   .family-grid, .scenario-controls, .recommendation-controls { grid-template-columns: minmax(0, 1fr); }
+  #recommendation-member-choices:has(> .member:nth-child(4):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .report-controls { align-items: stretch; }
   .report-controls > .report-picker, .report-period { width: 100%; }
+}
+@container device-layout (min-width: 380px) and (max-width: 480px) {
+  #recommendation-member-choices:has(> .member:nth-child(4):last-child) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+  #recommendation-member-choices .member { padding-inline: 4px; gap: 4px; font-size: .93rem; }
 }
 @media (min-width: 700px) and (max-width: 1100px) and (orientation: portrait) {
   .app-shell[data-device="fridge"] .grid-two {
