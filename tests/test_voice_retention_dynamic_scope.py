@@ -106,7 +106,7 @@ def worker17(pg17):
     from psycopg.conninfo import make_conninfo
     with psycopg.connect(pg17[0], autocommit=True) as admin:
         assert admin.info.server_version // 10000 == 17
-        admin.execute((ROOT/'deploy/lg-kini-greenfield/provision_voice_retention_worker.sql').read_text(), prepare=False)
+        admin.execute((ROOT/'deploy/lg-kini-greenfield/manual/provision_voice_retention_worker.sql').read_text(), prepare=False)
         admin.execute((ROOT/'app/db/voice_retention_scope.sql').read_text(), prepare=False)
     def connect():
         return psycopg.connect(make_conninfo(pg17[0], user='kini_voice_retention_worker'))
