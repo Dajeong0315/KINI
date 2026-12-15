@@ -82,6 +82,29 @@ def test_expiry_is_next_kst_week_not_thirty_days():
     assert result['analysis']['contextual'][0]['expires_at'] == '2026-12-07T00:00:00+09:00'
 
 
+def test_declared_profile_tastes_are_long_term_with_member_evidence():
+    person = {**PERSON, 'preference_observed_at': '2026-12-01T01:00:00+00:00',
+              'preferences': [{'kind': 'like', 'value': '두부'},
+                              {'kind': 'dislike', 'value': '베이컨'},
+                              {'kind': 'nutrition_goal', 'value': '저염'}]}
+    expected = pa.build_snapshot(ACCOUNT, person, [], {}, CONSENTS, today=TODAY, now=NOW)
+    signals = expected['analysis']['long_term']
+    assert [(s['value'], s['signal']) for s in signals] == [('두부', 'prefer'), ('베이컨', 'avoid')]
+    assert all(s['evidence_refs'] == [{'source_type': 'member_profile', 'source_id': MID}]
+               and s['context'] == {} for s in signals)
+    assert pa.verified_snapshot(ready(expected), expected, now=NOW)
+    assert pa.verified_snapshot(ready(expected), expected,
+                                now=datetime(2027, 3, 2, tzinfo=timezone.utc)) is None
+
+
+def test_conflicting_profile_taste_is_not_promoted_to_long_term():
+    person = {**PERSON, 'preference_observed_at': '2026-12-01T01:00:00+00:00',
+              'preferences': [{'kind': 'like', 'value': '두부'},
+                              {'kind': 'dislike', 'value': '두부'}]}
+    assert pa.build_snapshot(ACCOUNT, person, [], {}, CONSENTS,
+                             today=TODAY, now=NOW)['analysis']['long_term'] == []
+
+
 def test_source_hash_changes_for_edits_deletes_release_and_policy_week():
     source = [meal(1, '2026-11-25', taste='good')]
     before = build(source)['source_hash']
