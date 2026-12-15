@@ -11,7 +11,7 @@ from app.b_runtime import bounded, create_app, internal_app, settings
 from app.services.ai.privacy_gateway import PrivacyGateway
 from app.services.ai.recommendation_chain import enrich_with_ai
 from app.services.ai.openai_client import OpenAIClientError
-from scripts.b_synthetic_store import prepare
+from scripts.scenarios.b_synthetic_store import prepare
 
 
 @pytest.fixture
@@ -552,7 +552,7 @@ def test_feedback_enabled_missing_schema_is_unready_without_ddl(store, monkeypat
 def test_feedback_bounded_put_approved_codes_and_missing_options(store, monkeypatch):
     from pathlib import Path
     from app.services.recommendation_repository import open_db
-    from scripts.setup_meal_feedback import install
+    from scripts.database.setup_meal_feedback import install
     monkeypatch.setenv('KINI_B_MEAL_FEEDBACK_ENABLED', '1')
     with closing(open_db()) as db:
         install(db)

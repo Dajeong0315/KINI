@@ -51,13 +51,13 @@ def test_vision_uses_root_env_from_its_module_directory(tmp_path, os_value, has_
 
 @pytest.mark.parametrize("os_value", [None, "synthetic-os"])
 def test_bridge_command_uses_root_env_without_overriding_os(tmp_path, monkeypatch, capsys, os_value):
-    from scripts import vision_kini_bridge as bridge
+    from scripts.local import vision_kini_bridge as bridge
     key = "KINI_CONFIG_TEST_SENTINEL"
     monkeypatch.delenv(key, raising=False)
     if os_value:
         monkeypatch.setenv(key, os_value)
     (tmp_path / ".env").write_text(f"{key}=synthetic-root\n", encoding="utf-8")
-    monkeypatch.setattr(bridge, "__file__", str(tmp_path / "scripts/vision_kini_bridge.py"))
+    monkeypatch.setattr(bridge, "__file__", str(tmp_path / "scripts/local/vision_kini_bridge.py"))
     monkeypatch.setattr(sys, "argv", ["vision_kini_bridge.py", "--help"])
     # monkeypatch also restores the dotenv addition after the command.
     monkeypatch.setenv(key, os_value or "")

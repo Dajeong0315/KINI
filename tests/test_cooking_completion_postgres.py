@@ -282,9 +282,9 @@ def test_migration_006_preserves_existing_drafts_inventory_and_intakes():
                 before = {table:[dict(row) for row in db.execute(f'SELECT * FROM {table}')] for table in tables}
                 db.commit()
                 env = {**os.environ,'KINI_DB_SCHEMA':schema}
-                first = subprocess.run([sys.executable,str(root/'scripts/run_migrations.py')],env=env,capture_output=True,text=True)
+                first = subprocess.run([sys.executable,str(root/'scripts/database/run_migrations.py')],env=env,capture_output=True,text=True)
                 assert first.returncode == 0 and '006_cooking_completion' in first.stdout
-                again = subprocess.run([sys.executable,str(root/'scripts/run_migrations.py')],env=env,capture_output=True,text=True)
+                again = subprocess.run([sys.executable,str(root/'scripts/database/run_migrations.py')],env=env,capture_output=True,text=True)
                 assert again.returncode == 0 and 'already up to date' in again.stdout
                 assert {table:[dict(row) for row in db.execute(f'SELECT * FROM {table}')] for table in tables} == before
                 assert db.execute('SELECT COUNT(*) FROM cooking_inventory_event_links').fetchone()[0] == 0

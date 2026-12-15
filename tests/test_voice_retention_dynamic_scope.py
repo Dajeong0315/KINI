@@ -10,9 +10,9 @@ from uuid import uuid4
 
 import pytest
 
-from scripts import run_voice_retention as runner
-from scripts.check_voice_retention import inspect, inspect_discovery, DISCOVERY_BODY
-from scripts.check_voice_retention_run import evaluate
+from scripts.ops import run_voice_retention as runner
+from scripts.ops.check_voice_retention import inspect, inspect_discovery, DISCOVERY_BODY
+from scripts.ops.check_voice_retention_run import evaluate
 from tests.test_voice_retention_preflight import event, completed, boundary
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,7 +67,7 @@ def test_discovery_gate_precedes_role_and_all_accounts_are_returned_without_trun
         return type('Result', (), {'fetchall': lambda self: [(v,) for v in accounts]})()
     db.execute.side_effect = execute
     with patch('psycopg.connect') as connect, \
-         patch('scripts.check_voice_retention.check_connection', side_effect=lambda *a, **k: events.append('gate')):
+         patch('scripts.ops.check_voice_retention.check_connection', side_effect=lambda *a, **k: events.append('gate')):
         connect.return_value.__enter__.return_value = db
         assert runner.discover_accounts() == accounts
     assert events == ['gate', 'SET TRANSACTION READ ONLY', 'SET LOCAL ROLE kini_voice_retention',
@@ -185,7 +185,7 @@ def test_definition_acl_overload_membership_or_business_drift_blocks(worker17, p
 def test_h3_discovery_snapshot_next_run_delete_and_real_scoped_purge(worker17, pg17):
     import psycopg
     from app.services.postgres_repository import PostgresConnection, hybrid_row
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     a1, a3 = str(uuid4()), str(uuid4())
     s1, s3 = str(uuid4()), str(uuid4())
     def insert(admin, account, session):
@@ -220,7 +220,7 @@ def test_h3_discovery_snapshot_next_run_delete_and_real_scoped_purge(worker17, p
 def test_discovered_household_expired_turn_message_cascade_and_live_preservation(worker17, pg17, monkeypatch):
     import psycopg
     from app.services.postgres_repository import PostgresConnection, hybrid_row
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     from tests.test_recommendation_conversations import setup, start, post, turn
     configured = setup.__wrapped__(pg17, monkeypatch)
     expired, live = start(configured), start(configured)

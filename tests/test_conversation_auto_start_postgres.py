@@ -245,7 +245,7 @@ def test_history_reuses_authorized_parent_session_instead_of_querying_per_turn(s
 
 def test_short_history_retention_still_cascades_under_restricted_role(pg,setup):
     import psycopg
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     if MODES[pg[0]]!='short_v1':pytest.skip('short schema only')
     sid=start(setup);assert post(setup,sid,turn('20분으로 해줘',input_mode='text')).status_code==200
     with psycopg.connect(pg[0],autocommit=True) as admin:

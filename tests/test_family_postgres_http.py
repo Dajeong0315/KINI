@@ -252,11 +252,11 @@ def test_migrations_fresh_upgrade_repeat_and_profile_cascade(start):
                     db.execute("INSERT INTO account_households VALUES (%s,9001,'owner')", (aid,))
                     db.execute("INSERT INTO auth_sessions VALUES ('synthetic-session-hash',%s,9001,3600,0,NULL)", (aid,))
                 env = {**os.environ, 'KINI_DB_SCHEMA': schema}
-                first = subprocess.run([sys.executable, str(ROOT / 'scripts/run_migrations.py')],
+                first = subprocess.run([sys.executable, str(ROOT / 'scripts/database/run_migrations.py')],
                                        env=env, capture_output=True, text=True)
                 assert first.returncode == 0, 'migration failed in isolated schema'
                 assert '002_family_profiles' in first.stdout
-                repeat = subprocess.run([sys.executable, str(ROOT / 'scripts/run_migrations.py')],
+                repeat = subprocess.run([sys.executable, str(ROOT / 'scripts/database/run_migrations.py')],
                                         env=env, capture_output=True, text=True)
                 assert repeat.returncode == 0 and 'already up to date' in repeat.stdout
                 assert {'001_step1_postgresql', '002_family_profiles', '011_member_profile'} <= {

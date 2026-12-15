@@ -5,8 +5,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from scripts.check_voice_retention import inspect, check_connection, normalized
-from scripts.check_voice_retention_run import evaluate, main as journal_main
+from scripts.ops.check_voice_retention import inspect, check_connection, normalized
+from scripts.ops.check_voice_retention_run import evaluate, main as journal_main
 
 
 def test_predicate_normalization_preserves_security_meaning():
@@ -59,7 +59,7 @@ def test_journal_does_not_treat_old_foreign_or_truncated_run_as_success():
 
 
 def test_journal_failure_does_not_print_raw_diagnostics(capsys):
-    with patch('scripts.check_voice_retention_run.subprocess.run', side_effect=OSError('SYNTHETIC_SECRET')):
+    with patch('scripts.ops.check_voice_retention_run.subprocess.run', side_effect=OSError('SYNTHETIC_SECRET')):
         assert journal_main(['--not-before', '2020-01-01T03:00:00+09:00']) == 1
     assert 'SYNTHETIC_SECRET' not in capsys.readouterr().out
 
@@ -112,7 +112,7 @@ def test_admin_cannot_pass_as_retention_identity(rehearsal):
 def test_gate_preserves_repository_connection_for_real_scoped_purge(worker):
     from uuid import uuid4
     from app.services.postgres_repository import hybrid_row, PostgresConnection
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     with worker() as raw:
         raw.row_factory = hybrid_row
         assert inspect(raw)['status'] == 'ready'
@@ -150,7 +150,7 @@ def conversation_setup(rehearsal, monkeypatch):
 def test_dedicated_worker_deletes_expired_graph_and_preserves_live_records(worker, rehearsal, conversation_setup):
     import psycopg
     from app.services.postgres_repository import PostgresConnection
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     from tests.test_recommendation_conversations import start, post, turn, voice_snapshot
     expired = start(conversation_setup)
     live = start(conversation_setup)

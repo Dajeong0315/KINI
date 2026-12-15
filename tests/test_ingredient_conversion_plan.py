@@ -6,7 +6,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from scripts.build_ingredient_conversions import BATCH, FDA_PORTIONS, PORTIONS, build, sql
+from scripts.catalog.build_ingredient_conversions import BATCH, FDA_PORTIONS, PORTIONS, build, sql
 
 
 class ConversionPlanTests(unittest.TestCase):

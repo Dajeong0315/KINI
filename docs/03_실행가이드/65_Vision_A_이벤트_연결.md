@@ -20,7 +20,7 @@ Vision 인식 결과는 KINI A 로컬 재고 이벤트 API에 확인 대기 상�
 ## 실행
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_vision_postgres.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/local/test_vision_postgres.ps1
 ```
 
 실제 HTTP 시험은 Flask 앱을 임의 루프백 포트의 스레드형 Werkzeug 서버에서 실행한다. 합성 계정으로 로그인한 뒤 클라이언트의 기본 `requests` 경로로 합성 Vision 입력을 보낸다. 임시 큐와 실제 PostgreSQL에서 대기·확정·거절, 지정 lot 동시 출고, 중복 요청, 가구 권한과 응답 유실 후 재처리, SQL 오류 롤백을 검사한다. 응답 유실은 실제 HTTP 응답을 받은 뒤 클라이언트에 전송 실패를 주입한다. 카메라·YOLO와 인식 정확도는 이번 측정 범위 밖이다.

@@ -465,7 +465,7 @@ def test_fragment_cannot_run_without_review_tables(owned_pg17):
 
 
 def test_existing_bypass_recipe_writer_keeps_only_its_namespace_not_acl_only_actors(owned_pg17):
-    from scripts.build_pasta_recipe_sql import build
+    from scripts.catalog.build_pasta_recipe_sql import build
     generated_type = re.search(r'\br ([^;]+); lines jsonb;', build()).group(1)
     before = """
 ALTER ROLE service_role BYPASSRLS;

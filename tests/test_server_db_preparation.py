@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from app.services.postgres_repository import database_schema, connect_postgres
-from scripts.backup_sqlite import backup
-from scripts.check_server_db import check, pending_optional_migrations
+from scripts.database.backup_sqlite import backup
+from scripts.ops.check_server_db import check, pending_optional_migrations
 
 
 def test_only_quantity_persistence_may_be_pending():

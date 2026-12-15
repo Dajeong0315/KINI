@@ -47,7 +47,7 @@ def test_legacy_storage_does_not_require_new_database_function(monkeypatch):
 
 @pytest.mark.parametrize('compact,actual,valid',[(True,'text',True),(True,'uuid',False),(False,'uuid',True),(False,'text',True)])
 def test_startup_gate_requires_the_selected_identity_schema(monkeypatch,compact,actual,valid):
-    from scripts.check_server_db import check_lg_kini
+    from scripts.ops.check_server_db import check_lg_kini
     columns=[('kini_private',table,'id',actual) for table in ['accounts','members','meals']]
     columns += [('kini_private','members','profile','jsonb'),('kini_private','meals','items','jsonb'),
                 ('public','ingredients','storage_type','text'),('public','recipes','cooking','jsonb')]

@@ -135,7 +135,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 **API-ENV-004 · 2026-12-04 운영 설정 반영** — 상위: API-ENV-003, API-ENV-002. 사용자의 운영 전환 지시에 따라 준비한 보호 설정을 runtime.env에 반영하고 current를 lg-kini-20261204-404469e0b994 release로 전환했다. 90-lg-kini-release.conf에서 이전 EnvironmentFile 목록을 초기화하고 단일 runtime.env와 current/.venv·deploy/api 실행 경로를 적용했다. 실행 중인 프로세스의 환경을 대조해 새 프로젝트의 kini_app·verify-full TLS, lg_kini_v2·real·LangChain·persistent speech, 32자 이상 세션 키와 승인한 누적 150회·총 $0.25를 확인했다. 운영·기존 HTTPS 건강성 검수는 통과했지만 실제 계정 정보 확인 전이므로 앱 로그인·가구 접근·DB 쓰기·외부 AI 실호출·기기 검수는 미완료다. 비밀값은 출력하거나 Git에 추가하지 않았다. 복구 경로와 운영 상태는 deploy/README.md의 KPI-DEPLOY-GUIDE-006을 따른다.
 
-**API-ENV-005 · 기존 검수 자격 증명의 보호 위치** — 상위: API-ENV-004, API-ENV-002. scripts/prepare_step2_demo.py는 생성 당시의 비밀번호를 `/etc/kini-b/step2-demo.json`에 보호 저장한다. 2026-12-04 기존 파일의 계정 일치·비밀번호 존재·0600을 확인하고 원래 비밀번호를 서버 메모리에서만 사용해 분리 API 정상 로그인을 확인했다. 비밀번호 값은 Git 문서에 저장하지 않는다. 경로 확인을 위해 계정 생성 스크립트를 재실행하거나 파일을 덮어쓰지 않는다. 같은 이름이라도 다른 DB에 적용되는지는 정상 비밀번호 인증 결과로 확인하며, 이 기록은 DB 비밀번호와 앱 비밀번호를 동일하게 취급하지 않는다. 검수 범위와 현재 서비스 중지 상태는 deploy KPI-DEPLOY-GUIDE-009·008과 50번 KPI-REC-16을 따른다.
+**API-ENV-005 · 기존 검수 자격 증명의 보호 위치** — 상위: API-ENV-004, API-ENV-002. scripts/scenarios/prepare_step2_demo.py는 생성 당시의 비밀번호를 `/etc/kini-b/step2-demo.json`에 보호 저장한다. 2026-12-04 기존 파일의 계정 일치·비밀번호 존재·0600을 확인하고 원래 비밀번호를 서버 메모리에서만 사용해 분리 API 정상 로그인을 확인했다. 비밀번호 값은 Git 문서에 저장하지 않는다. 경로 확인을 위해 계정 생성 스크립트를 재실행하거나 파일을 덮어쓰지 않는다. 같은 이름이라도 다른 DB에 적용되는지는 정상 비밀번호 인증 결과로 확인하며, 이 기록은 DB 비밀번호와 앱 비밀번호를 동일하게 취급하지 않는다. 검수 범위와 현재 서비스 중지 상태는 deploy KPI-DEPLOY-GUIDE-009·008과 50번 KPI-REC-16을 따른다.
 
 **API-ENV-006 · 승인된 호출 한도와 코드 검증 일치** — 상위: API-ENV-003, API-ENV-004. 사용자가 승인한 누적 150회·총 $0.25 설정과 달리 call_budget.reserve는 기존 코드에서 100회 이하만 유효한 설정으로 처리했다. 실제 호출 준비 중 이를 확인해 제한 모드의 설정 검증 상한을 150회로 맞췄다. 원장 초기화·대체·횟수 환불·비용 한도 변경은 하지 않는다. 150회 도달 시 차단, $0.25 초과 예약 차단, 151회 설정 거부를 합성 원장으로 검증한다. 운영 소스의 기존 100회 상한을 우회하기 위해 unlimited 모드를 사용하지 않는다.
 
@@ -186,7 +186,7 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 준비: 검토한 대화 DB migration·제한 역할/RLS·기존 기능 회귀, 정리 작업 담당/주기·예약/실패 감시·백업 삭제 기준을 별도로 확정한다. 두 번째 플래그는 운영자가 실제 정리 준비를 확인했다는 배포 조건이며, 코드가 스케줄러 존재를 자동 검증한다는 뜻이 아니다. 준비 전 둘 다0을 유지한다. 실제 설정은 기존 보호 파일에만 두며 값 출력·Git 추가 금지.
 
-정리는 별도 승인된 스케줄러 신원으로 가구 UUID마다 `python scripts/purge_recommendation_conversations.py --account-id <가구_UUID>`를 실행하면 dry-run이다. --apply 때만 물리 삭제한다. 스케줄러 역할 연결은 관리 담당자의 별도 작업이며 앱 프로세스에서 관리자·BYPASSRLS로 우회하지 않는다.
+정리는 별도 승인된 스케줄러 신원으로 가구 UUID마다 `python scripts/ops/purge_recommendation_conversations.py --account-id <가구_UUID>`를 실행하면 dry-run이다. --apply 때만 물리 삭제한다. 스케줄러 역할 연결은 관리 담당자의 별도 작업이며 앱 프로세스에서 관리자·BYPASSRLS로 우회하지 않는다.
 
 
 ## API-ENV-VOICE-002 · 자동 삭제의 분리 설정안(2026-12-07, 운영 미설치)
@@ -225,7 +225,7 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 ### ENV-PREP-REVIEW-01 · 외부 공개 레시피 검토 (2026-12-08)
 
-상위 API-PREP-RAW-02, TBL-PREP-RAW-01. `python scripts/review_pre_cooking_recipe.py --help`로 실행 옵션을 확인한다. fetch 모드는 허용 출처의 공개 Recipe JSON-LD 영수증만 만들고 선택/승인하지 않는다. 기본 입력 검증은 파일 등록 없이 수행한다. 등록에는 `--publish --human-reviewed --reviewer-code`와 실제 전체 재료/분량/조리법 확인이 필요하다. 가족 원본·사용자 원문·비밀 키를 파일에 넣지 않는다. 허용 도메인·타임아웃·1MB 상한·redirect 거부·공개 캐시를 적용한다. 새 환경변수나 API 예산을 자동 발급하지 않는다. 운영 등록은 실제 검토 담당자가 사실을 확인한 자료에만 수행한다.
+상위 API-PREP-RAW-02, TBL-PREP-RAW-01. `python scripts/catalog/review_pre_cooking_recipe.py --help`로 실행 옵션을 확인한다. fetch 모드는 허용 출처의 공개 Recipe JSON-LD 영수증만 만들고 선택/승인하지 않는다. 기본 입력 검증은 파일 등록 없이 수행한다. 등록에는 `--publish --human-reviewed --reviewer-code`와 실제 전체 재료/분량/조리법 확인이 필요하다. 가족 원본·사용자 원문·비밀 키를 파일에 넣지 않는다. 허용 도메인·타임아웃·1MB 상한·redirect 거부·공개 캐시를 적용한다. 새 환경변수나 API 예산을 자동 발급하지 않는다. 운영 등록은 실제 검토 담당자가 사실을 확인한 자료에만 수행한다.
 
 ## API-ENV-009 · 추천 호출 누적 한도 확대(2026-12-08)
 
@@ -259,7 +259,7 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 **ENV-ADAPT-20261209-01 · AI 수정 레시피 경계** — 상위 API-PRE-SUB-06~08, NFR-PREP-01. 작업 시작은 12월 8일, 최종 로컬 검증 정리는 12월 9일이다. 신규 키/예산/모델/운영 환경은 만들거나 변경하지 않는다. `adapt`와 AI 작성이 가능한 preview는 기존 단일 추론 admission gate·프로세스 deadline을 공유한다. 공개 DB 근거가 있으면 후보 제안/검색 모델 호출 없이 조정만 수행하고, 같은 조건의 성공한 조정안은 짧은 캐시로 재사용한다. 신규 프롬프트는 기존 LangChainRanker._invoke의 3072 출력 토큰 예약·15초 provider timeout·재시도 0·tracing off·호출 원장을 사용한다. 운영 적용/실기 재검증 날짜는 이번 로컬 정리 날짜로 갱신하지 않는다. 실측 호출/데이터 부족은69번 KPI-ADAPT-20261208을 따른다.
 
 
-**ENV-ADAPT-20261209-02 · 공개 검사 캐시/격리 재현** — 상위 API-ADAPT-INSPECT-01, TBL-PRE-SUB-03. 선택 환경 변수 `KINI_PUBLIC_EVIDENCE_CACHE_FILE`은 공개 출처/개인정보 승인 캐시만 분리한다. 미설정 시 기존 KINI_TAVILY_BUDGET_FILE을 사용한다. OpenAI/Tavily 호출 예산 원장을 대체하거나 초기화하지 않는다. 검사 캐시는 쓰기 권한이 필요하며 실제 가족 payload를 저장하지 않는다. 격리 검증은 `scripts/serve_adaptation_rehearsal.py`와 `scripts/verify_adaptation_rehearsal.py`를 사용한다. 전자는 명시적 `KINI_ADAPTATION_TEST_ADMIN_URL`의 loopback/비5432포트/전용DB명/임시data_directory를 확인하며 기설정 데이터 삭제를 거부한다. 운영 접속 문자열을 사용하지 않는다. 실제 kini_app RLS/컬럼 권한을 적용하며 fake 가구/계량 재고만 넣는다. 기존 승인 원장/호출 상한을 그대로 전달한다. `--replay-model-result`는 전체 공개 입력과 SHA가 같은 과거 실제 모델 출력을 수정 없이 재현하는 별도 모드이며 live 성공으로 기록하지 않는다. 책임: 전다정 검토 대상; 확인일2026-12-09. 운영 배포/기기 음성은 미검증이다.
+**ENV-ADAPT-20261209-02 · 공개 검사 캐시/격리 재현** — 상위 API-ADAPT-INSPECT-01, TBL-PRE-SUB-03. 선택 환경 변수 `KINI_PUBLIC_EVIDENCE_CACHE_FILE`은 공개 출처/개인정보 승인 캐시만 분리한다. 미설정 시 기존 KINI_TAVILY_BUDGET_FILE을 사용한다. OpenAI/Tavily 호출 예산 원장을 대체하거나 초기화하지 않는다. 검사 캐시는 쓰기 권한이 필요하며 실제 가족 payload를 저장하지 않는다. 격리 검증은 `scripts/scenarios/serve_adaptation_rehearsal.py`와 `scripts/scenarios/verify_adaptation_rehearsal.py`를 사용한다. 전자는 명시적 `KINI_ADAPTATION_TEST_ADMIN_URL`의 loopback/비5432포트/전용DB명/임시data_directory를 확인하며 기설정 데이터 삭제를 거부한다. 운영 접속 문자열을 사용하지 않는다. 실제 kini_app RLS/컬럼 권한을 적용하며 fake 가구/계량 재고만 넣는다. 기존 승인 원장/호출 상한을 그대로 전달한다. `--replay-model-result`는 전체 공개 입력과 SHA가 같은 과거 실제 모델 출력을 수정 없이 재현하는 별도 모드이며 live 성공으로 기록하지 않는다. 책임: 전다정 검토 대상; 확인일2026-12-09. 운영 배포/기기 음성은 미검증이다.
 
 
 **ENV-ADAPT-20261209-03 · 새 호출 검수 옵션** — 상위 ENV-ADAPT-20261209-02, KPI-ADAPT-LIVE-01~04. 과거 출력 없는 연속 검수에는 verify 스크립트의 `--require-live-model`을 사용한다. 새 별도DB/빈조정안캐시/serve의 `--max-calls 1`로 시작하고 `--replay-model-result`를 지정하지 않는다. 검증기가 모델모드·호출수·재현수를 전후에 검사하며 기존 유료 원장의 증가1회도 별도로 확인한다. 이전DB의 세션을 삭제하여0건으로 위장하지 않는다. 새 임시 source 묶음에는 app/와 modules/의 로컬 도메인 의존성, 실제 greenfield migrations와 serve 스크립트를 포함하고 .env/키를 복제하지 않는다. 성공 후 해당 임시 앱/PG/터널만 종료하고 증거를 보존한다. 확인일2026-12-09이며 운영 적용일이 아니다.
@@ -279,7 +279,7 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 **ENV-ADAPT-CS-BROWSER-20261209-01 · 터널을 거치지 않는 전체 브라우저 검수** — 상위 ENV-ADAPT-CS-20261209-01~02, API-ADAPT-PRODUCT-20261209-02. 대상은 전용 임시PG/합성가족/공개snapshot이며 Codex가 실행·정리하고 데이터 담당이 영구연결 여부를 관리한다. 2026-12-09 Windows→Tailscale→SSH 경로에서 TCP연결 뒤 SSH banner 시간초과도 관찰했다. 레시피 API만의 지연으로 단정하지 않는다. 브라우저를 임시앱과 같은 서버에서 실행해 화면·API를 모두 loopback으로 연결하고 SSH는 실행지시·증거회수에만 사용한다. 원격 제어가 끊겨도 검수 자식프로세스가 독립적으로 끝나도록 로그/PID를 먼저 보존한다. 서비스 timeout을 늘리거나 API결과를 대신 저장하는 복구로 브라우저 성공을 만들지 않는다.
 
-**ENV-ADAPT-CS-BROWSER-20261209-02 · 준비/성공/실패 기준과 승인 예산** — 상위 ENV-ADAPT-CS-BROWSER-20261209-01. 새 임시경로에만 Playwright/Chromium Headless Shell/필요 공유라이브러리·한글폰트를 준비하고 OS패키지 설치/운영서비스 변경은 하지 않는다. `PYTHONPATH`, `PLAYWRIGHT_BROWSERS_PATH`, `LD_LIBRARY_PATH`, `FONTCONFIG_FILE`은 해당 검수프로세스에만 지정한다. 브라우저 smoke와 loopback 정적파일/상태/DB응답을 유료호출 전에 검사한다. `scripts/verify_adaptation_rehearsal.py --base-url http://127.0.0.1:<test-port> --out <test-output> --require-live-model --browser-through-meal --require-product-reference clearspring-brown-rice-miso-soup-4x15g`로 시작·review·eat 최초쓰기 모두 UI클릭에서 발생함을 요구한다. API중복검사는 UI로 저장한 동일 요청만 재전송한다. 화면/요청별 시간·상태/실제DB/모델호출·재현횟수가 모두 근거다. 실패 시 로그·화면을 보존하고 유료실행을 자동 재시작하지 않는다. 사용자의 이번 한도증액 요청에 따라 기존원장 누적값15회/USD0.0333753은 유지하고 검수프로세스 상한만20→25회/USD0.05→0.07로 제한했다. 목적은 Clearspring 전체브라우저검수이며 추가상한5회/USD0.02, 실행별모델상한1이다. 운영예산/설정은 변경하지 않는다.
+**ENV-ADAPT-CS-BROWSER-20261209-02 · 준비/성공/실패 기준과 승인 예산** — 상위 ENV-ADAPT-CS-BROWSER-20261209-01. 새 임시경로에만 Playwright/Chromium Headless Shell/필요 공유라이브러리·한글폰트를 준비하고 OS패키지 설치/운영서비스 변경은 하지 않는다. `PYTHONPATH`, `PLAYWRIGHT_BROWSERS_PATH`, `LD_LIBRARY_PATH`, `FONTCONFIG_FILE`은 해당 검수프로세스에만 지정한다. 브라우저 smoke와 loopback 정적파일/상태/DB응답을 유료호출 전에 검사한다. `scripts/scenarios/verify_adaptation_rehearsal.py --base-url http://127.0.0.1:<test-port> --out <test-output> --require-live-model --browser-through-meal --require-product-reference clearspring-brown-rice-miso-soup-4x15g`로 시작·review·eat 최초쓰기 모두 UI클릭에서 발생함을 요구한다. API중복검사는 UI로 저장한 동일 요청만 재전송한다. 화면/요청별 시간·상태/실제DB/모델호출·재현횟수가 모두 근거다. 실패 시 로그·화면을 보존하고 유료실행을 자동 재시작하지 않는다. 사용자의 이번 한도증액 요청에 따라 기존원장 누적값15회/USD0.0333753은 유지하고 검수프로세스 상한만20→25회/USD0.05→0.07로 제한했다. 목적은 Clearspring 전체브라우저검수이며 추가상한5회/USD0.02, 실행별모델상한1이다. 운영예산/설정은 변경하지 않는다.
 
 
 ### ENV-REC-CONTEXT-20261209 — 대화 해석 제공자와 전달 동의

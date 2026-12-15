@@ -265,14 +265,14 @@ sample_count는 1 이상 정수, total_value는 0 이상 유한값. 지연 total
 
 ## 5. CLI 운영 명세
 
-`scripts/init_database.py [--path PATH] [--demo]`: 새 DB만 생성. 기본은 빈 private DB.
+`scripts/database/init_database.py [--path PATH] [--demo]`: 새 DB만 생성. 기본은 빈 private DB.
 기존 파일 덮어쓰기는 거절한다. DB 파일·백업은 Git에서 제외한다.
 
 ```powershell
-python scripts/import_catalog.py --db app/data/kini.sqlite3 stage --source mfds_nutrition --revision 2026-11-25 --input public-foods.json
-python scripts/import_catalog.py --db app/data/kini.sqlite3 validate --release RELEASE_UUID
-python scripts/import_catalog.py --db app/data/kini.sqlite3 publish --release RELEASE_UUID
-python scripts/import_catalog.py --db app/data/kini.sqlite3 rollback --source mfds_nutrition --release PREVIOUS_RELEASE_UUID
+python scripts/catalog/import_catalog.py --db app/data/kini.sqlite3 stage --source mfds_nutrition --revision 2026-11-25 --input public-foods.json
+python scripts/catalog/import_catalog.py --db app/data/kini.sqlite3 validate --release RELEASE_UUID
+python scripts/catalog/import_catalog.py --db app/data/kini.sqlite3 publish --release RELEASE_UUID
+python scripts/catalog/import_catalog.py --db app/data/kini.sqlite3 rollback --source mfds_nutrition --release PREVIOUS_RELEASE_UUID
 ```
 
 stage source: mfds_nutrition/mfds_recipe/10000recipe. format 기본 normalized,
