@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1450" viewBox="0 0 2400 1450">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8c8589"/>
+    </marker>
+    <marker id="arrow-burgundy" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,5 L0,10 z" fill="#a50034"/>
+    </marker>
+    <style>
+      .title{font:700 42px Arial, sans-serif; fill:#a50034; letter-spacing:1px}
+      .subtitle{font:400 22px Arial, sans-serif; fill:#766d72}
+      .section{font:700 24px Arial, sans-serif; fill:#262226}
+      .box-title{font:700 23px Arial, sans-serif; fill:#29252a}
+      .box-text{font:400 18px Arial, sans-serif; fill:#655e62}
+      .small{font:400 16px Arial, sans-serif; fill:#766d72}
+      .id{font:700 14px Arial, sans-serif; fill:#a50034; letter-spacing:1px}
+      .logo-mark{font:700 16px Arial, sans-serif; fill:#ffffff}
+      .logo-name{font:700 13px Arial, sans-serif; fill:#4f474c}
+      .logo-box{stroke:#d4c9ce; stroke-width:1.5}
+      .stroke{stroke:#b9b0b4; stroke-width:2}
+      .line{stroke:#8c8589; stroke-width:3; fill:none; marker-end:url(#arrow)}
+      .line-b{stroke:#a50034; stroke-width:3; fill:none; marker-end:url(#arrow-burgundy)}
+    </style>
+  </defs>
+  <rect width="2400" height="1450" fill="#ffffff"/>
+  <text x="1200" y="72" text-anchor="middle" class="title">KINI SYSTEM ARCHITECTURE</text>
+  <text x="1200" y="112" text-anchor="middle" class="subtitle">Voice-centered meal planning, cooking guidance, and nutrition tracking</text>
+  <line x1="80" y1="145" x2="2320" y2="145" stroke="#ded6da" stroke-width="2"/>
+
+  <!-- column containers -->
+  <rect x="80" y="205" width="390" height="1030" rx="22" fill="#fbf8f5" stroke="#d6c9bd" stroke-width="2"/>
+  <rect x="510" y="205" width="390" height="1030" rx="22" fill="#faf8fb" stroke="#d5c8d5" stroke-width="2"/>
+  <rect x="940" y="205" width="690" height="1030" rx="22" fill="#fffafb" stroke="#d3b7c3" stroke-width="3"/>
+  <rect x="1670" y="205" width="650" height="1030" rx="22" fill="#f9faf7" stroke="#c5ceb8" stroke-width="2"/>
+
+  <text x="275" y="255" text-anchor="middle" class="section">USERS</text>
+  <text x="705" y="255" text-anchor="middle" class="section">CLIENT SCREENS</text>
+  <text x="1285" y="255" text-anchor="middle" class="section">KINI APPLICATION SERVER</text>
+  <text x="1995" y="255" text-anchor="middle" class="section">DATA &amp; EXTERNAL SERVICES</text>
+
+  <!-- users -->
+  <rect x="125" y="330" width="300" height="145" rx="18" fill="#f6f1eb" class="stroke"/>
+  <text x="275" y="370" text-anchor="middle" class="id">ACTOR-01</text>
+  <text x="275" y="407" text-anchor="middle" class="box-title">Meal Coordinator</text>
+  <text x="275" y="440" text-anchor="middle" class="box-text">Plans meals and records outcomes</text>
+  <rect x="125" y="560" width="300" height="145" rx="18" fill="#eef3e9" class="stroke"/>
+  <text x="275" y="600" text-anchor="middle" class="id">ACTOR-02</text>
+  <text x="275" y="637" text-anchor="middle" class="box-title">Meal Participant</text>
+  <text x="275" y="670" text-anchor="middle" class="box-text">Reviews meals and nutrition</text>
+  <rect x="125" y="815" width="300" height="145" rx="18" fill="#f8eef1" class="stroke"/>
+  <text x="275" y="855" text-anchor="middle" class="id">INPUT-01</text>
+  <text x="275" y="892" text-anchor="middle" class="box-title">Optional Vision Input</text>
+  <text x="275" y="925" text-anchor="middle" class="box-text">Image-based inventory candidates</text>
+  <text x="275" y="1005" text-anchor="middle" class="small">The user confirms candidates before use.</text>
+
+  <!-- screens -->
+  <rect x="555" y="330" width="300" height="130" rx="18" fill="#f7f2ec" class="stroke"/>
+  <text x="705" y="367" text-anchor="middle" class="id">UI-01</text>
+  <text x="705" y="403" text-anchor="middle" class="box-title">Fridge / Kitchen Screen</text>
+  <text x="705" y="433" text-anchor="middle" class="box-text">Hands-free cooking context</text>
+  <rect x="555" y="535" width="300" height="130" rx="18" fill="#f7f2ec" class="stroke"/>
+  <text x="705" y="572" text-anchor="middle" class="id">UI-02</text>
+  <text x="705" y="608" text-anchor="middle" class="box-title">Mobile Web</text>
+  <text x="705" y="638" text-anchor="middle" class="box-text">Family setup and meal records</text>
+  <rect x="555" y="740" width="300" height="130" rx="18" fill="#f7f2ec" class="stroke"/>
+  <text x="705" y="777" text-anchor="middle" class="id">UI-03</text>
+  <text x="705" y="813" text-anchor="middle" class="box-title">PC Web</text>
+  <text x="705" y="843" text-anchor="middle" class="box-text">Recommendations and reports</text>
+  <g transform="translate(585 950)">
+    <rect width="76" height="38" rx="9" fill="#e34f26" class="logo-box"/><text x="38" y="25" text-anchor="middle" class="logo-mark">HTML</text>
+    <rect x="86" width="76" height="38" rx="9" fill="#1572b6" class="logo-box"/><text x="124" y="25" text-anchor="middle" class="logo-mark">CSS</text>
+    <rect x="172" width="76" height="38" rx="9" fill="#f0db4f" class="logo-box"/><text x="210" y="25" text-anchor="middle" class="logo-name">JS</text>
+  </g>
+  <text x="705" y="1020" text-anchor="middle" class="small">Web client stack</text>
+
+  <!-- server -->
+  <rect x="985" y="310" width="600" height="120" rx="18" fill="#f0e4e9" stroke="#b68195" stroke-width="2"/>
+  <text x="1285" y="350" text-anchor="middle" class="id">SRV-01</text>
+  <text x="1285" y="388" text-anchor="middle" class="box-title">Flask API Server + Gunicorn</text>
+  <text x="1285" y="416" text-anchor="middle" class="box-text">Authentication, validation, and service routing</text>
+  <g transform="translate(1008 326)">
+    <rect width="78" height="34" rx="8" fill="#3b82f6" class="logo-box"/><text x="39" y="23" text-anchor="middle" class="logo-mark">FLASK</text>
+    <rect x="90" width="96" height="34" rx="8" fill="#f39c12" class="logo-box"/><text x="138" y="23" text-anchor="middle" class="logo-name">GUNICORN</text>
+  </g>
+  <rect x="985" y="490" width="280" height="150" rx="18" fill="#f8eef1" class="stroke"/>
+  <text x="1125" y="528" text-anchor="middle" class="id">SRV-02</text>
+  <text x="1125" y="565" text-anchor="middle" class="box-title">Recommendation</text>
+  <text x="1125" y="595" text-anchor="middle" class="box-text">Conditions + meal history</text>
+  <text x="1125" y="620" text-anchor="middle" class="box-text">→ personalized menu</text>
+  <rect x="1295" y="490" width="280" height="150" rx="18" fill="#f8eef1" class="stroke"/>
+  <text x="1435" y="528" text-anchor="middle" class="id">SRV-03</text>
+  <text x="1435" y="565" text-anchor="middle" class="box-title">Cooking Guidance</text>
+  <text x="1435" y="595" text-anchor="middle" class="box-text">Voice Q&amp;A and</text>
+  <text x="1435" y="620" text-anchor="middle" class="box-text">safe substitutions</text>
+  <rect x="985" y="700" width="280" height="150" rx="18" fill="#edf1e8" class="stroke"/>
+  <text x="1125" y="738" text-anchor="middle" class="id">SRV-04</text>
+  <text x="1125" y="775" text-anchor="middle" class="box-title">Meal Recording</text>
+  <text x="1125" y="805" text-anchor="middle" class="box-text">Draft review, confirmation,</text>
+  <text x="1125" y="830" text-anchor="middle" class="box-text">and intake correction</text>
+  <rect x="1295" y="700" width="280" height="150" rx="18" fill="#edf1e8" class="stroke"/>
+  <text x="1435" y="738" text-anchor="middle" class="id">SRV-05</text>
+  <text x="1435" y="775" text-anchor="middle" class="box-title">Nutrition &amp; Reports</text>
+  <text x="1435" y="805" text-anchor="middle" class="box-text">Family / personal status</text>
+  <text x="1435" y="830" text-anchor="middle" class="box-text">Weekly / monthly reports</text>
+  <rect x="985" y="920" width="600" height="190" rx="18" fill="#fff5df" class="stroke"/>
+  <text x="1285" y="958" text-anchor="middle" class="id">AI-01</text>
+  <text x="1285" y="995" text-anchor="middle" class="box-title">Voice &amp; Local AI Layer</text>
+  <text x="1115" y="1033" text-anchor="middle" class="box-text">Whisper</text>
+  <text x="1285" y="1033" text-anchor="middle" class="box-text">Ollama</text>
+  <text x="1455" y="1033" text-anchor="middle" class="box-text">Piper</text>
+  <text x="1285" y="1070" text-anchor="middle" class="small">speech recognition · local dialogue · speech response</text>
+  <g transform="translate(1030 1080)">
+    <rect width="120" height="28" rx="8" fill="#4b5563" class="logo-box"/><text x="60" y="19" text-anchor="middle" class="logo-mark">WHISPER</text>
+    <rect x="140" width="110" height="28" rx="8" fill="#111827" class="logo-box"/><text x="195" y="19" text-anchor="middle" class="logo-mark">OLLAMA</text>
+    <rect x="270" width="100" height="28" rx="8" fill="#7c3aed" class="logo-box"/><text x="320" y="19" text-anchor="middle" class="logo-mark">PIPER</text>
+  </g>
+
+  <!-- right data/external -->
+  <rect x="1720" y="320" width="550" height="150" rx="18" fill="#eef3e9" class="stroke"/>
+  <text x="1995" y="358" text-anchor="middle" class="id">DATA-01</text>
+  <text x="1995" y="395" text-anchor="middle" class="box-title">Supabase PostgreSQL</text>
+  <text x="1995" y="428" text-anchor="middle" class="box-text">Family profiles, conditions, recommendations,</text>
+  <text x="1995" y="452" text-anchor="middle" class="box-text">meal records, and nutrition results</text>
+  <g transform="translate(1742 335)">
+    <rect width="105" height="28" rx="8" fill="#3ecf8e" class="logo-box"/><text x="52" y="19" text-anchor="middle" class="logo-name">SUPABASE</text>
+    <rect x="107" width="95" height="28" rx="8" fill="#172b4d" class="logo-box"/><text x="154" y="19" text-anchor="middle" class="logo-mark">POSTGRES</text>
+  </g>
+  <rect x="1720" y="535" width="550" height="125" rx="18" fill="#eef3e9" class="stroke"/>
+  <text x="1995" y="573" text-anchor="middle" class="id">DATA-02</text>
+  <text x="1995" y="610" text-anchor="middle" class="box-title">Supabase Storage</text>
+  <text x="1995" y="638" text-anchor="middle" class="box-text">Optional fridge / vision images</text>
+  <rect x="1720" y="725" width="255" height="135" rx="18" fill="#f7f2ec" class="stroke"/>
+  <text x="1847" y="763" text-anchor="middle" class="id">EXT-01</text>
+  <text x="1847" y="800" text-anchor="middle" class="box-title">OpenAI API</text>
+  <text x="1847" y="828" text-anchor="middle" class="box-text">Optional external AI</text>
+  <circle cx="1935" cy="754" r="12" fill="#10a37f"/><text x="1935" y="760" text-anchor="middle" class="logo-mark">✦</text>
+  <rect x="2015" y="725" width="255" height="135" rx="18" fill="#f7f2ec" class="stroke"/>
+  <text x="2142" y="763" text-anchor="middle" class="id">EXT-02</text>
+  <text x="2142" y="800" text-anchor="middle" class="box-title">Tavily Search</text>
+  <text x="2142" y="828" text-anchor="middle" class="box-text">Public food evidence</text>
+  <circle cx="2260" cy="754" r="12" fill="#5b4bce"/><text x="2260" y="760" text-anchor="middle" class="logo-mark">T</text>
+  <rect x="1720" y="925" width="550" height="150" rx="18" fill="#f8eef1" class="stroke"/>
+  <text x="1995" y="963" text-anchor="middle" class="id">EXT-03</text>
+  <text x="1995" y="1000" text-anchor="middle" class="box-title">Vision Module (Conditional)</text>
+  <text x="1995" y="1031" text-anchor="middle" class="box-text">YOLO / CLIP / OCR candidates</text>
+  <text x="1995" y="1055" text-anchor="middle" class="small">Candidate confirmation remains a user action.</text>
+  <g transform="translate(2040 940)">
+    <rect width="78" height="28" rx="8" fill="#ff7a59" class="logo-box"/><text x="39" y="19" text-anchor="middle" class="logo-mark">YOLO</text>
+    <rect x="90" width="78" height="28" rx="8" fill="#7c3aed" class="logo-box"/><text x="129" y="19" text-anchor="middle" class="logo-mark">CLIP</text>
+    <rect x="180" width="78" height="28" rx="8" fill="#2563eb" class="logo-box"/><text x="219" y="19" text-anchor="middle" class="logo-mark">OCR</text>
+  </g>
+
+  <!-- connectors -->
+  <path d="M425 402 H555" class="line"/>
+  <path d="M425 632 H555" class="line"/>
+  <path d="M855 395 H985" class="line"/>
+  <path d="M855 600 H985" class="line"/>
+  <path d="M855 805 H985" class="line"/>
+  <path d="M425 888 H505 V980 H985" class="line"/>
+  <path d="M1285 430 V490" class="line-b"/>
+  <path d="M1285 640 V700" class="line"/>
+  <path d="M1285 850 V920" class="line-b"/>
+  <path d="M1585 395 H1720" class="line"/>
+  <path d="M1585 560 H1720" class="line"/>
+  <path d="M1585 775 H1720" class="line"/>
+  <path d="M1585 815 H2015" class="line"/>
+  <path d="M1585 1000 H1720" class="line"/>
+
+  <!-- footnotes -->
+  <line x1="120" y1="1280" x2="2280" y2="1280" stroke="#ded6da" stroke-width="2"/>
+  <text x="120" y="1320" class="small">Solid arrows show runtime integration paths. External AI and Vision paths are conditional and depend on deployment configuration.</text>
+  <text x="120" y="1352" class="small">Database entities and physical schema are intentionally omitted from this logical architecture view.</text>
+  <text x="2280" y="1390" text-anchor="end" class="small">Architecture view · English submission draft · 2026-12-15</text>
+</svg>

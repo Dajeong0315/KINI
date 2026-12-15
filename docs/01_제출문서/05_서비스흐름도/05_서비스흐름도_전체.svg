@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1390" viewBox="0 0 1100 1390" role="img" aria-labelledby="title desc">
+<title id="title">KINI 서비스 흐름도</title><desc id="desc">맞춤 메뉴 추천, 음성 조리, 실제 식사 기록, 영양 확인의 하나로 이어지는 기본 경로. 조건 변경·조리 질문·식사 전 대기는 옆으로 분기한다. 확정 식사 기록과 영양 상태는 다음 추천에 반영한다.</desc>
+<metadata>SF-VISUAL-SUBMISSION-1214. Parents UC-01..10, final v8, SF-SUBMIT-01..03-1214. User-requested submission overview. Author Codex supporting Dajeong, 2026-12-14. Diagram verification only, no operational verification.</metadata>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5 L1 9 Z" fill="#A50034"/></marker><marker id="branch-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L9 5 L1 9 Z" fill="#958990"/></marker><symbol id="mic" viewBox="0 0 26 34"><rect x="8" y="1" width="10" height="21" rx="5" fill="none" stroke="currentColor" stroke-width="2.3"/><path d="M3 15 V18 A10 10 0 0 0 23 18 V15 M13 28 V33 M7 33 H19" fill="none" stroke="currentColor" stroke-width="2.3"/></symbol></defs>
+<style>text{font-family:'Malgun Gothic','Segoe UI',sans-serif;fill:#30292C}.main{fill:none;stroke:#A50034;stroke-width:2.8;marker-end:url(#arrow);stroke-linejoin:round}.branch{fill:none;stroke:#958990;stroke-width:1.8;marker-end:url(#branch-arrow);stroke-linejoin:round}.feedback{fill:none;stroke:#A50034;stroke-width:1.8;stroke-dasharray:7 6;marker-end:url(#arrow)}.label{font-size:15px;fill:#74656E}.sub{font-size:16px;fill:#6E5E67}</style>
+<rect width="1100" height="1390" fill="white"/>
+<text x="550" y="54" text-anchor="middle" font-size="33" font-weight="700" style="fill:#A50034">KINI 서비스 흐름도</text>
+<text x="550" y="93" text-anchor="middle" font-size="19" style="fill:#74656E">맞춤 메뉴 선택 → 음성 조리 → 식사 기록 → 영양 확인</text>
+<path d="M35 120 H1065" stroke="#DED4DA"/>
+<rect x="195" y="145" width="430" height="1150" rx="18" fill="#FCF7F9"/>
+
+<text x="35" y="272" font-size="23" font-weight="700" style="fill:#A50034">01</text><text x="35" y="305" font-size="23" font-weight="700">메뉴 선택</text>
+<text x="35" y="522" font-size="23" font-weight="700" style="fill:#A50034">02</text><text x="35" y="555" font-size="23" font-weight="700">음성 조리</text>
+<text x="35" y="932" font-size="23" font-weight="700" style="fill:#A50034">03</text><text x="35" y="965" font-size="23" font-weight="700">식사 기록</text>
+<text x="35" y="1192" font-size="23" font-weight="700" style="fill:#A50034">04</text><text x="35" y="1225" font-size="23" font-weight="700">영양 확인</text>
+<path id="start-recommend" class="main" d="M410 205 V245"/>
+<path id="recommend-choice" class="main" d="M410 335 V355"/>
+<path id="choice-change" class="branch" d="M530 400 H715"/>
+<text class="label" x="622" y="381" text-anchor="middle">조건 변경</text>
+<path id="change-return" class="branch" d="M865 360 V290 H610"/>
+<path id="choice-guide" class="main" d="M410 445 V490"/>
+<text class="label" x="465" y="463" text-anchor="middle">메뉴 선택</text>
+<path id="guide-question" class="branch" d="M610 540 H715"/>
+<text class="label" x="662" y="520" text-anchor="middle">질문·변경</text>
+<path id="answer-return" class="branch" d="M865 490 V475 H410 V490"/>
+<path id="guide-summary" class="main" d="M410 590 V658"/>
+<text class="label" x="465" y="630" text-anchor="middle">조리 완료</text>
+<path id="summary-meal" class="main" d="M410 742 V775"/>
+<path id="meal-wait" class="branch" d="M530 820 H715"/>
+<text class="label" x="622" y="801" text-anchor="middle">아직</text>
+<path id="wait-return" class="branch" d="M1015 820 H1050 V755 H410 V775"/>
+<text class="label" x="960" y="738" text-anchor="middle">식사 후</text>
+<path id="meal-review" class="main" d="M410 865 V900"/>
+<text class="label" x="440" y="888" text-anchor="middle">완료</text>
+<path id="review-save" class="main" d="M410 1000 V1038"/>
+<text class="label" x="465" y="1026" text-anchor="middle">완료 확인</text>
+<path id="save-view" class="main" d="M410 1122 V1160"/>
+<path id="nutrition-next" class="feedback" d="M210 1210 H180 V290 H210"/>
+<path id="record-next" class="feedback" d="M210 1080 H180" style="marker-end:none"/>
+<g id="node-start" data-node="terminal" data-cx="410" data-cy="180" data-w="240" data-h="50"><rect x="290.0" y="155.0" width="240" height="50" rx="25.0" fill="#A50034" stroke="#A50034" stroke-width="1.6"/>
+<text x="410" y="188" text-anchor="middle" font-size="24" font-weight="700" style="fill:white">서비스 시작</text>
+</g>
+<g id="node-recommend" data-node="system" data-cx="410" data-cy="290" data-w="400" data-h="90"><rect x="210.0" y="245.0" width="400" height="90" rx="7" fill="#F2DFE7" stroke="#B87591" stroke-width="1.6"/>
+<text x="410" y="286" text-anchor="middle" font-size="24" font-weight="700" style="fill:#791133">조건 확인·맞춤 메뉴 추천</text>
+<text class="sub" x="410" y="315" text-anchor="middle">대화 조건·건강 목표·식사 이력 반영</text>
+</g>
+<g id="node-choice" data-node="decision" data-cx="410" data-cy="400" data-w="240" data-h="90"><path d="M290.0 400 L410 355.0 L530.0 400 L410 445.0 Z" fill="#F7F1E7" stroke="#B8A17F" stroke-width="1.6"/>
+<text x="410" y="408" text-anchor="middle" font-size="21" font-weight="700" style="fill:#30292C">메뉴 선택</text>
+</g>
+<g id="node-change" data-node="branch" data-cx="865" data-cy="400" data-w="300" data-h="80"><rect x="715.0" y="360.0" width="300" height="80" rx="7" fill="#F1EEF0" stroke="#C3B8BF" stroke-width="1.6"/>
+<text x="865" y="408" text-anchor="middle" font-size="21" font-weight="700" style="fill:#30292C">조건 바꿔 다시 추천</text>
+</g>
+<g id="node-guide" data-node="system" data-cx="410" data-cy="540" data-w="400" data-h="100"><rect x="210.0" y="490.0" width="400" height="100" rx="7" fill="#F2DFE7" stroke="#B87591" stroke-width="1.6"/>
+<use href="#mic" x="236.0" y="524" width="20" height="27" style="color:#A50034"/>
+<text x="422" y="536" text-anchor="middle" font-size="24" font-weight="700" style="fill:#791133">음성 조리 지원</text>
+<text class="sub" x="422" y="565" text-anchor="middle">단계 안내를 대화로 이어갑니다</text>
+</g>
+<g id="node-answer" data-node="branch" data-cx="865" data-cy="540" data-w="300" data-h="100"><rect x="715.0" y="490.0" width="300" height="100" rx="7" fill="#F1EEF0" stroke="#C3B8BF" stroke-width="1.6"/>
+<text x="865" y="536" text-anchor="middle" font-size="21" font-weight="700" style="fill:#30292C">질문 답변·대체 재료 선택</text>
+<text class="sub" x="865" y="565" text-anchor="middle">사용자가 선택한 변경만 반영</text>
+</g>
+<g id="node-summary" data-node="process" data-cx="410" data-cy="700" data-w="400" data-h="84"><rect x="210.0" y="658.0" width="400" height="84" rx="7" fill="#FFFFFF" stroke="#C8A7B6" stroke-width="1.6"/>
+<text x="410" y="696" text-anchor="middle" font-size="24" font-weight="700" style="fill:#30292C">조리 내용 확인·저장</text>
+<text class="sub" x="410" y="725" text-anchor="middle">식사·섭취량은 아직 미확정</text>
+</g>
+<g id="node-meal" data-node="decision" data-cx="410" data-cy="820" data-w="240" data-h="90"><path d="M290.0 820 L410 775.0 L530.0 820 L410 865.0 Z" fill="#F7F1E7" stroke="#B8A17F" stroke-width="1.6"/>
+<text x="410" y="828" text-anchor="middle" font-size="21" font-weight="700" style="fill:#30292C">식사 완료?</text>
+</g>
+<g id="node-wait" data-node="delay" data-cx="865" data-cy="820" data-w="300" data-h="80"><path d="M715.0 780.0 H975.0 A40.0 40.0 0 0 1 975.0 860.0 H715.0 Z" fill="#F1EEF0" stroke="#C3B8BF" stroke-width="1.6"/>
+<text x="865" y="828" text-anchor="middle" font-size="21" font-weight="700" style="fill:#30292C">식사 완료 대기</text>
+</g>
+<g id="node-review" data-node="input" data-cx="410" data-cy="950" data-w="400" data-h="100"><path d="M230.0 900.0 H610.0 L590.0 1000.0 H210.0 Z" fill="#FFFFFF" stroke="#C8A7B6" stroke-width="1.6"/>
+<use href="#mic" x="236.0" y="934" width="20" height="27" style="color:#A50034"/>
+<text x="422" y="946" text-anchor="middle" font-size="24" font-weight="700" style="fill:#30292C">식사 내용 확인·수정</text>
+<text class="sub" x="422" y="975" text-anchor="middle">참여자·먹은 양 확인 후 완료</text>
+</g>
+<g id="node-save" data-node="system" data-cx="410" data-cy="1080" data-w="400" data-h="84"><rect x="210.0" y="1038.0" width="400" height="84" rx="7" fill="#F2DFE7" stroke="#B87591" stroke-width="1.6"/>
+<text x="410" y="1076" text-anchor="middle" font-size="24" font-weight="700" style="fill:#791133">식사 기록 확정 저장</text>
+<text class="sub" x="410" y="1105" text-anchor="middle">저장 확인 후 영양 상태 갱신</text>
+</g>
+<g id="node-view" data-node="terminal" data-cx="410" data-cy="1210" data-w="400" data-h="100"><rect x="210.0" y="1160.0" width="400" height="100" rx="50.0" fill="#A50034" stroke="#A50034" stroke-width="1.6"/>
+<text x="410" y="1206" text-anchor="middle" font-size="24" font-weight="700" style="fill:white">식사·영양 확인</text>
+<text class="sub" x="410" y="1235" text-anchor="middle" style="fill:#F6E8EE">가족·개인 현황 · 기간 보고서</text>
+</g>
+<circle cx="410" cy="475" r="3" fill="#958990"/><circle cx="410" cy="755" r="3" fill="#958990"/><circle cx="180" cy="1080" r="3" fill="#A50034"/>
+<text x="160" y="1114" text-anchor="end" font-size="15" style="fill:#A50034">확정 식사·영양 상태</text><text x="160" y="1139" text-anchor="end" font-size="15" font-weight="700" style="fill:#A50034">다음 추천에 반영</text>
+<path d="M35 1340 H1065" stroke="#DED4DA"/>
+<text x="550" y="1374" text-anchor="middle" font-size="16" style="fill:#6E6068">굵은 선: 기본 순서　 회색 선: 선택·복귀　 점선: 다음 추천 참고</text>
+</svg>

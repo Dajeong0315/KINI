@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2600" height="1240" viewBox="0 0 2600 1240">
+<defs><marker id="a" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#8c90a3"/></marker><style>
+.title{font:700 38px Arial,sans-serif;fill:#232631}.col{font:700 29px Arial,sans-serif;fill:#242631}.h{font:700 27px Arial,sans-serif;fill:#22252e}.sub{font:23px Arial,sans-serif;fill:#4b525e}.small{font:20px Arial,sans-serif;fill:#505663}.tech{font:700 23px Arial,sans-serif;fill:#22252e}.group{fill:white;stroke:#c8d2e9;stroke-width:2.5}.box{fill:white;stroke:#d5ddea;stroke-width:2}.link{fill:none;stroke:#8c90a3;stroke-width:3;marker-end:url(#a)}.dash{fill:none;stroke:#a4a9b7;stroke-width:2.5;stroke-dasharray:9 8;marker-end:url(#a)}
+</style></defs><rect width="2600" height="1500" fill="white"/>
+<text x="1300" y="65" text-anchor="middle" class="title">KINI System Architecture</text>
+<text x="100" y="150" class="col">Client / Device</text><text x="590" y="150" class="col">Frontend</text><text x="1050" y="150" class="col">Backend</text><text x="1630" y="150" class="col">Database &amp; External</text>
+
+<!-- client and frontend -->
+<rect x="80" y="440" width="350" height="196" rx="18" class="group"/>
+<text x="115" y="478" class="h">Devices</text>
+<g fill="none" stroke="#59606a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="120" y="491" width="42" height="56" rx="6"/>
+  <path d="M141 492 V526 M121 526 H161 M134 511 V518 M147 539 H154"/>
+  <rect x="146" y="501" width="11" height="16" rx="2" stroke="#1572b6"/>
+  <rect x="125" y="563" width="32" height="53" rx="6"/>
+  <path d="M135 570 H147 M137 609 H145"/>
+</g>
+<text x="186" y="527" class="sub">Kitchen Display</text>
+<text x="186" y="597" class="sub">Phone</text>
+<rect x="530" y="310" width="405" height="595" rx="18" class="group"/>
+<text x="732" y="357" text-anchor="middle" class="h">Web UI</text>
+<g text-anchor="middle">
+  <image href="https://cdn.simpleicons.org/html5/E34F26" x="592" y="380" width="56" height="56"/>
+  <text x="620" y="467" class="tech">HTML</text>
+  <image href="https://cdn.simpleicons.org/css/1572B6" x="704" y="380" width="56" height="56"/>
+  <text x="732" y="467" class="tech">CSS</text>
+  <image href="https://cdn.simpleicons.org/javascript/F7DF1E" x="816" y="380" width="56" height="56"/>
+  <text x="844" y="467" class="tech">JavaScript</text>
+</g>
+<rect x="570" y="490" width="325" height="57" rx="10" class="box"/>
+<text x="732" y="528" text-anchor="middle" class="h">Kitchen Display</text>
+<rect x="570" y="561" width="325" height="57" rx="10" class="box"/>
+<text x="732" y="599" text-anchor="middle" class="h">ThinQ App Display</text>
+<line x1="570" y1="645" x2="895" y2="645" stroke="#d5ddea" stroke-width="2"/>
+<text x="575" y="680" class="h">Main Menu</text>
+<g class="sub">
+  <text x="595" y="716">Home</text>
+  <text x="595" y="750">Ingredients</text>
+  <text x="595" y="784">Menu Recommendations</text>
+  <text x="595" y="818">Nutrition Management</text>
+</g>
+<g fill="#8c90a3">
+  <circle cx="577" cy="708" r="3.5"/>
+  <circle cx="577" cy="742" r="3.5"/>
+  <circle cx="577" cy="776" r="3.5"/>
+  <circle cx="577" cy="810" r="3.5"/>
+</g>
+<rect x="570" y="842" width="325" height="43" rx="8" class="box"/>
+<text x="582" y="870" class="sub">Family Management</text>
+<text x="882" y="870" text-anchor="end" class="small">Top bar</text>
+<path d="M430 519 H570" class="link"/>
+<path d="M430 590 H570" class="link"/>
+
+<!-- backend: one service with internal modules -->
+<rect x="1010" y="220" width="515" height="880" rx="18" class="group"/>
+<g text-anchor="middle">
+  <image href="https://cdn.simpleicons.org/flask/3984E8" x="1142" y="250" width="58" height="58"/>
+  <text x="1171" y="349" class="h">Flask API</text>
+  <image href="https://cdn.simpleicons.org/gunicorn/499848" x="1335" y="250" width="58" height="58"/>
+  <text x="1364" y="349" class="h">Gunicorn</text>
+</g>
+<rect x="1050" y="390" width="435" height="69" rx="11" class="box"/><text x="1080" y="434" class="h">Routes · Authentication</text>
+<rect x="1050" y="477" width="435" height="69" rx="11" class="box"/><text x="1080" y="521" class="h">Menu Recommendation</text>
+<rect x="1050" y="564" width="435" height="69" rx="11" class="box"/><text x="1080" y="608" class="h">Cooking Dialogue</text>
+<rect x="1050" y="651" width="435" height="69" rx="11" class="box"/><text x="1080" y="695" class="h">Meal Records · Nutrition</text>
+<rect x="1050" y="738" width="435" height="69" rx="11" class="box"/><text x="1080" y="782" class="h">Reports</text>
+<rect x="1050" y="850" width="435" height="190" rx="11" class="box"/><text x="1080" y="899" class="h">Voice &amp; Privacy Protection</text><text x="1080" y="946" class="sub">Whisper STT · Piper TTS</text><image href="https://cdn.simpleicons.org/ollama/111827" x="1080" y="975" width="35" height="35"/><text x="1128" y="1002" class="sub">Ollama privacy screening</text>
+<path d="M935 605 H1010" class="link"/><text x="972" y="585" text-anchor="middle" class="small">HTTPS</text>
+
+<!-- database & storage group -->
+<rect x="1605" y="220" width="915" height="345" rx="18" class="group"/>
+<image href="https://cdn.simpleicons.org/supabase/3ECF8E" x="1645" y="249" width="53" height="53"/>
+<text x="1722" y="287" class="col">Supabase</text>
+<line x1="1645" y1="320" x2="2480" y2="320" stroke="#d5ddea" stroke-width="2"/>
+<image href="https://cdn.simpleicons.org/postgresql/336791" x="1645" y="350" width="47" height="47"/>
+<text x="1722" y="371" class="h">Supabase PostgreSQL</text>
+<text x="1722" y="405" class="sub">Family profiles, inventory, meals, and recommendation conditions</text>
+<path d="M1648 458 H1666 L1673 466 H1691 V492 H1648 Z" fill="none" stroke="#59606a" stroke-width="3" stroke-linejoin="round"/>
+<text x="1722" y="473" class="h">Supabase Storage</text>
+<text x="1722" y="507" class="sub">Fridge photos when image upload is enabled</text>
+
+<!-- AI services group -->
+<rect x="1605" y="605" width="915" height="270" rx="18" class="group"/><text x="1645" y="652" class="h">AI &amp; Search Interfaces</text>
+<rect x="1645" y="674" width="830" height="76" rx="12" class="box"/>
+<image href="https://openai.com/favicon.ico" x="1670" y="689" width="46" height="46"/>
+<text x="1745" y="720" class="h">OpenAI API</text><text x="2030" y="720" class="sub">Conditional AI processing</text>
+<rect x="1645" y="775" width="830" height="76" rx="12" class="box"/>
+<image href="https://tavily.com/favicon.ico" x="1670" y="790" width="46" height="46"/>
+<text x="1745" y="821" class="h">Tavily Search</text><text x="2030" y="821" class="sub">Public food evidence</text>
+
+<!-- separate vision module; no invented device bridge -->
+<rect x="1605" y="915" width="915" height="220" rx="18" class="group"/><text x="1645" y="962" class="h">Vision Module · Conditional</text><rect x="1645" y="990" width="830" height="105" rx="12" class="box"/><image href="https://cdn.simpleicons.org/yolo/FF6F61" x="1680" y="1018" width="50" height="50"/><text x="1755" y="1053" class="h">YOLO · CLIP · OCR</text><text x="2080" y="1053" class="sub">Inventory candidates</text>
+
+<!-- connections follow component boundaries -->
+<path d="M1525 381 H1605" class="link"/><text x="1565" y="362" text-anchor="middle" class="small">SQL</text>
+<path d="M1525 480 H1605" class="dash"/><text x="1565" y="462" text-anchor="middle" class="small">Files</text>
+<path d="M1525 712 H1645" class="dash"/>
+<path d="M1525 813 H1645" class="dash"/>
+<path d="M1605 1040 H1525" class="dash"/>
+<text x="1605" y="1190" class="small">Dashed connections depend on runtime configuration.</text>
+</svg>
