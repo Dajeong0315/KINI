@@ -185,7 +185,7 @@ def check_composition(repo, ctx, recipe):
         if any(known_food_conflict(repo.db, p, [row['name']]) for p in ctx['people']):
             raise AdaptationUnavailable('family_condition_conflict', '최종 재료에 가족의 제한 성분이 남아 있어요.')
         compound = bool(details.get('compound')) or bool(re.search(
-            r'소스|육수|드레싱|카레|장국|시판|가공|혼합|간장|된장|고추장|굴소스|어묵|맛살|햄|치즈|마가린|양념', row['name']))
+            r'소스|육수|드레싱|카레|장국|시판|가공|혼합|간장|된장|고추장|굴소스|어묵|맛살|햄|치즈|마가린|양념|통조림|고추참치', row['name']))
         if not compound or not active: return
         ids = details.get('component_ingredient_ids')
         if details.get('composition_status') != 'verified' or not isinstance(ids, list) or not ids or not details.get('composition_source'):
