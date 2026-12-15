@@ -1491,7 +1491,7 @@ def cooking_review_eat(repo, account, session_id):
 @api.route('/api/reports/period/<kind>', methods=['GET','POST'])
 @scoped
 def period_report(repo, account, kind):
-    from modules.report.meal_report_service import build_reports
+    from app.report.meal_report_service import build_reports
     from .lg_kini_period_reports import ReportSource
     if os.getenv('KINI_PERIOD_REPORTS_ENABLED') != '1':
         return jsonify(error='기간 보고서 연결이 아직 활성화되지 않았어요.', code='period_reports_disabled'),503
@@ -1554,7 +1554,7 @@ def meal_reminders(repo, account):
 @scoped
 def meal_reminder_response(repo, account):
     from datetime import datetime, timezone
-    from modules.meal_record.meal_reminders import MealKey, respond
+    from app.meal_record.meal_reminders import MealKey, respond
     from .lg_kini_reminders import configuration, ReminderStore, ReminderStoreError
     from .lg_kini_cooking import lock_account, digest
     config = configuration()
@@ -1567,7 +1567,7 @@ def meal_reminder_response(repo, account):
     mid = entity_id(data['member_id']); repo.members([mid])
     key = MealKey(repo.account_id, mid, date.fromisoformat(data['meal_date']), data['meal_slot'])
     now = datetime.now(timezone.utc)
-    from modules.meal_record.meal_reminders import KST
+    from app.meal_record.meal_reminders import KST
     if key.meal_date != now.astimezone(KST).date():
         return jsonify(error='지난 날짜 알림은 기록 화면에서 확인해 주세요.'),409
     try:

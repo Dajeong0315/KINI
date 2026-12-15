@@ -9,7 +9,7 @@ import requests
 from .lg_kini_repository import obj
 from .private_ids import fridge_id as parse_fridge_id
 from .private_nonces import runtime_key
-from modules.vision.db.storage_sql import short_inventory
+from vision.db.storage_sql import short_inventory
 
 TTL = 120
 

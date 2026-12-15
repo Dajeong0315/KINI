@@ -161,7 +161,7 @@ with psycopg.connect(dsn) as admin:
 clients.close()
 print(json.dumps({'actual_vision_repository':True,'wire_hash_unchanged':True,'replay_once':True,'canonical_fridge':True,'note_and_stock':True}))
 '''
-    env={**os.environ,'KINI_INVENTORY_IDS':'short_v1','OWNED_DSN':dsn,'OWNED_ACCOUNT':account,'OWNED_FRIDGE':fridge,'VISION_SOURCE':str(root/'modules/vision')}
+    env={**os.environ,'KINI_INVENTORY_IDS':'short_v1','OWNED_DSN':dsn,'OWNED_ACCOUNT':account,'OWNED_FRIDGE':fridge,'VISION_SOURCE':str(root/'vision')}
     result=subprocess.run([sys.executable,'-c',script],env=env,capture_output=True,text=True,encoding='utf-8',timeout=20)
     assert result.returncode==0,result.stderr
     assert json.loads(result.stdout)['wire_hash_unchanged']

@@ -4,7 +4,7 @@ import json
 import re
 from uuid import uuid4
 
-from modules.meal_record.meal_reminders import KST, MealKey
+from app.meal_record.meal_reminders import KST, MealKey
 from .lg_kini_reminders import ReminderStore, active
 from .lg_kini_repository import uid, obj
 from .lg_kini_ids import entity_id

@@ -64,7 +64,7 @@ class ReportSource:
 
     @staticmethod
     def supplement_analysis(analysis, meals, policy):
-        from modules.report.report_data import NUTRIENTS,item_value
+        from app.report.report_data import NUTRIENTS,item_value
         member=analysis['member']['id'];period=analysis['period']
         extra=[m for m in meals if m.get('catalog_external') and not m.get('meal_slot')
                and m['member_id']==member and period['start']<=str(m['meal_date'])<=period['end']]

@@ -7,7 +7,7 @@ import pytest
 from app.services import verified_nutrition_recalc as recalc
 from app.services.lg_kini_repository import meal_snapshot
 from app.services.period_report_ai import RuntimeReportWriter
-from modules.report import report_data, report_ai
+from app.report import report_data, report_ai
 
 
 def test_exact_nutrition_reference_completes_only_missing_values(monkeypatch):

@@ -10,7 +10,7 @@
 | TBL-ERD-01~03 | [service_family_inventory.mmd](43_service_family_inventory.mmd) | PostgreSQL 인증·가구·프로필·서비스 재고. migration 001~004·011·014 |
 | TBL-ERD-04~05 | [service_meals_feedback.mmd](44_service_meals_feedback.mmd) | 식사·추천·조리·섭취·피드백. migration 001·004~006·010·012 |
 | TBL-ERD-06 | [public_catalog_baseline.mmd](41_public_catalog_baseline.mmd) | 공개 식품·레시피 카탈로그 기본 논리 구조. [기본 SQL](../../app/db/supabase_food_catalog.sql) |
-| TBL-ERD-07 | [vision_inventory.mmd](45_vision_inventory.mmd) | [Vision 재고 설계 2장](../../modules/vision/docs/DB_재고테이블_설계_설명.md)의 ERD 원문 |
+| TBL-ERD-07 | [vision_inventory.mmd](45_vision_inventory.mmd) | [Vision 재고 설계 2장](../../vision/docs/DB_재고테이블_설계_설명.md)의 ERD 원문 |
 
 **TBL-ERD-DOC-03 · 관계 표기** — 실선은 각 범위 내 선언된 FK를 표시한다. 복합 FK는 하나의 관계선으로 나타낸다. PK/FK 표시는 해당 속성의 키 참여를 의미하고 복합 키는 여러 속성에 표시한다. 필수 FK의 부모는 1, nullable FK의 부모는 0~1로 표시한다. 자식은 0개 이상이며 PK·UNIQUE로 제한된 경우 최대 1개다. 그림에 생략된 속성·테이블·제약은 SQL을 확인한다. Vision·기존 설계 그림은 당시 표기를 그대로 보존한다.
 

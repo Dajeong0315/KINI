@@ -110,7 +110,7 @@ def test_conversation_alias_lookup_keeps_account_parent_scope_and_wire_echo(monk
 
 def test_reminder_claim_stores_n23_but_wire_result_and_expiry_are_unchanged(monkeypatch):
     from app.services import meal_reminder_voice as voice
-    from modules.meal_record.meal_reminders import KST, MealKey, ReminderState
+    from app.meal_record.meal_reminders import KST, MealKey, ReminderState
     monkeypatch.setenv('KINI_SERVER_NONCES', 'n23_v1')
     now = datetime(2026, 12, 14, 13, tzinfo=KST)
     key = MealKey('H000001', 'M000001', now.date(), 'lunch')

@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 
 from app.services import meal_reminder_voice as voice
-from modules.meal_record.meal_reminders import KST, ReminderState, MealKey
+from app.meal_record.meal_reminders import KST, ReminderState, MealKey
 
 
 @pytest.mark.parametrize('text,action',[

@@ -656,7 +656,7 @@ DB의 짧은 저장 계약과 세 코드 플래그 KINI_CONVERSATION_IDS/KINI_CO
 
 ## API-DEPLOY-VOICE-DYNAMIC-01 · 동적 보관 범위 (2026-12-14)
 
-상위: API-DEPLOY-VOICE-003, API-VOICE-RET-DYNAMIC-01. 기존 정적 UUID 목록 기반 제안은 [110번 동적 범위 절](../docs/03_실행가이드/110_대화보관_삭제_운영적용.md)의 절차로 대체한다. DBA가 `app/db/voice_retention_scope.sql`을 검토 트랜잭션에 포함하고 전용 worker에 전체 코드 archive(app/scripts/modules)를 고정 공급한 뒤 실제 TLS gate·동적 dry-run을 통과해야 한다. 서비스 예시는 `--discover-accounts`를 사용하며 일반 앱의 accounts 전역 권한을 늘리지 않는다. 함수의 정확한 정의·소유자 BYPASS·ACL/역할 경계가 달라지면 실패한다. journal namespace는 전용 `kini-voice-retention`이고 성공한 동적 조회의 0건만 정상 완료로 인정한다. 보관 SQL·예약·설정·서비스 교체는 이 문서 작성으로 운영 실행된 것이 아니다. 실패 시 새 저장을 켜지 않고 110번 복구 절차를 따른다. 운영 DB·실제 OS/TLS·정규 예약 결과는 [확인 필요]. 신규 정책 결정 없음.
+상위: API-DEPLOY-VOICE-003, API-VOICE-RET-DYNAMIC-01. 기존 정적 UUID 목록 기반 제안은 [110번 동적 범위 절](../docs/03_실행가이드/110_대화보관_삭제_운영적용.md)의 절차로 대체한다. DBA가 `app/db/voice_retention_scope.sql`을 검토 트랜잭션에 포함하고 전용 worker에 전체 코드 archive(app/scripts/vision)를 고정 공급한 뒤 실제 TLS gate·동적 dry-run을 통과해야 한다. 서비스 예시는 `--discover-accounts`를 사용하며 일반 앱의 accounts 전역 권한을 늘리지 않는다. 함수의 정확한 정의·소유자 BYPASS·ACL/역할 경계가 달라지면 실패한다. journal namespace는 전용 `kini-voice-retention`이고 성공한 동적 조회의 0건만 정상 완료로 인정한다. 보관 SQL·예약·설정·서비스 교체는 이 문서 작성으로 운영 실행된 것이 아니다. 실패 시 새 저장을 켜지 않고 110번 복구 절차를 따른다. 운영 DB·실제 OS/TLS·정규 예약 결과는 [확인 필요]. 신규 정책 결정 없음.
 
 ## OPS-FRIDGE-F-1214 · 현재 F 냉장고 호환 준비
 

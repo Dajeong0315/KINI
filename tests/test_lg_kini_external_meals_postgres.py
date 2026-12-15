@@ -76,7 +76,7 @@ def test_real_rls_conflict_rolls_back_all_members(external_database,monkeypatch)
 
 
 def test_real_json_trigger_preserves_estimates_as_pending(external_database,monkeypatch):
-    from modules.meal_record.meal_analysis import FakeMealAnalyzer
+    from app.meal_record.meal_analysis import FakeMealAnalyzer
     ids, connect, members = external_database
     app,client,headers = client_for(connect,monkeypatch)
     app.config['EXTERNAL_MEAL_TEST_ANALYZER'] = FakeMealAnalyzer()

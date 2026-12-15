@@ -261,10 +261,10 @@ def dependency_probe(runs):
     # Report AI is disabled in the production UI. Measure the provider using
     # repository-owned SYNTHETIC meal data; never enable consent or send users'
     # meal history merely to obtain a benchmark.
-    from modules.report.report_ai import OpenAIReportWriter, MAX_OUTPUT_TOKENS
-    from modules.report.meal_report_service import build_reports
-    from modules.report.sample_data import sample_household, SAMPLE_ACCOUNT_ID
-    from modules.report.sources import JsonReportSource
+    from app.report.report_ai import OpenAIReportWriter, MAX_OUTPUT_TOKENS
+    from app.report.meal_report_service import build_reports
+    from app.report.sample_data import sample_household, SAMPLE_ACCOUNT_ID
+    from app.report.sources import JsonReportSource
     from app.services.ai.call_budget import reserve
     class SyntheticWriter(OpenAIReportWriter):
         @property

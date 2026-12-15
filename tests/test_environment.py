@@ -25,15 +25,15 @@ def test_common_example_has_unique_keys_and_safe_opt_in_defaults():
             assert value == "", key
     assert not (ROOT / "deploy/server.env.example").exists()
     assert not (ROOT / "deploy/api/runtime.env.example").exists()
-    assert not (ROOT / "modules/vision/.env.example").exists()
+    assert not (ROOT / "vision/.env.example").exists()
 
 
 @pytest.mark.parametrize("os_value", [None, "synthetic-os"])
 @pytest.mark.parametrize("has_root_env", [False, True])
 def test_vision_uses_root_env_from_its_module_directory(tmp_path, os_value, has_root_env):
-    module = tmp_path / "modules/vision"
+    module = tmp_path / "vision"
     module.mkdir(parents=True)
-    shutil.copyfile(ROOT / "modules/vision/config.py", module / "config.py")
+    shutil.copyfile(ROOT / "vision/config.py", module / "config.py")
     key = "KINI_CONFIG_TEST_SENTINEL"
     (module / ".env").write_text(f"{key}=synthetic-module\n", encoding="utf-8")
     if has_root_env:
@@ -71,7 +71,7 @@ def test_bridge_command_uses_root_env_without_overriding_os(tmp_path, monkeypatc
 
 
 def test_local_and_server_secret_files_are_ignored_but_shared_example_is_allowed():
-    paths = [".env", "modules/vision/.env", "deploy/server.env", "deploy/api/runtime.env", "deploy/runtime.env.local"]
+    paths = [".env", "vision/.env", "deploy/server.env", "deploy/api/runtime.env", "deploy/runtime.env.local"]
     result = subprocess.run(["git", "check-ignore", "--no-index", "-z", "--stdin"],
                             input=("\0".join(paths) + "\0").encode(), cwd=ROOT,
                             capture_output=True, check=True)

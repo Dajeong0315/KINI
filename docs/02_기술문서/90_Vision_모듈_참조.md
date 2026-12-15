@@ -8,7 +8,7 @@
 
 KINI의 기준 재고는 `kini_private`의 g 단위 lot(`inventory_items`)이며 인식 결과만으로 바뀌지 않습니다. KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/04_작업기록/80_Vision_검증기록.md`를 따릅니다.
 
-아래 6장의 `supabase_sync`(LG_KINI `kini_private.inventory_items`·`inventory_events` 재고 원장에 '개' 단위로 반영, Postgres 직접 연결)은 **명시적으로 켜야 하는 기능**입니다. 루트 `.env`에 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 `KINI_API_URL`·`KINI_A_API_URL`이 없는 경우에만 활성화됩니다. 접속 정보만 넣어서는 켜지지 않습니다. `phone_live`(`modules/camera`)의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. `tools/check_supabase.py`는 읽기 전용 점검만 하며 DB를 바꾸는 옵션은 없습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
+아래 6장의 `supabase_sync`(LG_KINI `kini_private.inventory_items`·`inventory_events` 재고 원장에 '개' 단위로 반영, Postgres 직접 연결)은 **명시적으로 켜야 하는 기능**입니다. 루트 `.env`에 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 `KINI_API_URL`·`KINI_A_API_URL`이 없는 경우에만 활성화됩니다. 접속 정보만 넣어서는 켜지지 않습니다. `phone_live`(`vision/camera`)의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. `tools/check_supabase.py`는 읽기 전용 점검만 하며 DB를 바꾸는 옵션은 없습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
 
 
 # Vision AI 냉장고 — YOLO 기반 식재료 인식 모듈 (KINI)
@@ -32,7 +32,7 @@ GPU 없는 노트북(CPU)에서 돌아가도록 만들었고, ESP32·아두이�
 
 Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방식 19.8% → 지금 방식 69.2%** 입니다 (계란 1/25 → 21/25, 4-0장).
 예전 방식은 `config.DETECTOR_BACKEND = "kaggle"` 한 줄로 그대로 되돌릴 수 있습니다.
-모델 선택·튜닝 과정은 [최종 보고서](../../modules/vision/docs/YOLO기반_객체인식_식재료파악_최종보고서.md)에 있습니다.
+모델 선택·튜닝 과정은 [최종 보고서](../../vision/docs/YOLO기반_객체인식_식재료파악_최종보고서.md)에 있습니다.
 
 ---
 
@@ -43,7 +43,7 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
 | `main.py` | 실행 파일 (영상 처리 루프, 키 조작, Unknown 이름 입력, 결과 저장, 재고 DB 전송) |
 | `detector.py` | 문 닫힘(장면 안정) 감지기. `DOOR_DETECT_MODE`: `motion`(기본, LED 상시 점등) / `motion_brightness`(예전) |
 | `analysis_log.py` | 시연용 분석 로그: 실행 1회 = `logs/analysis_<시각>.html` 1개. 촬영마다 문 닫힘 이후 사진 위에 객체 상자·한글 라벨 |
-| `vision.py` | 인식 엔진 3종(YOLO / OpenAI / MOCK), YOLO 의 두 방식(새 방식 / 예전 방식), CLIP 재확인, 전후 보정, Unknown 처리, 추가·제거 계산, 위치(LOC) 계산 |
+| `recognition.py` | 인식 엔진 3종(YOLO / OpenAI / MOCK), YOLO 의 두 방식(새 방식 / 예전 방식), CLIP 재확인, 전후 보정, Unknown 처리, 추가·제거 계산, 위치(LOC) 계산 |
 | `ocr_names.py` | 포장 식품 OCR(EasyOCR) → 대표 이름 규칙. OCR 엔진은 작은 인터페이스(`OcrEngine`)로 분리 |
 | `tools/build_prompt_cache.py` | 검색어 임베딩 NPZ 만들기 (인터넷 없이 실행용). 검색어를 바꾸면 다시 실행 |
 | `tools/compare_detectors.py` | 예전 방식 ↔ 새 방식 비교표(`reports/compare.md`)와 상자 그림(`reports/images/`) |
@@ -330,7 +330,7 @@ logs/
 ## 6. 고내 재고 DB 연동 (LG_KINI · kini_private 재고 원장)
 
 2026-12-08 부터 LG_KINI 의 재고는 **`kini_private.inventory_items`(lot 별 현재 잔량) + `kini_private.inventory_events`(변경 원장)** 하나로 합쳐졌습니다. 예전 Vision 전용 `stock_event`·`fridge_stock`·`inventory_stock_mappings` 는 삭제됐고, `confirm_stock_event`·`reject_stock_event` 는 남아 있지만 호출하면 "retired" 오류를 냅니다. Vision 은 이제 **앱과 같은 실제 가구 재고**에 씁니다.
-연동 코드는 [`db/`](../../modules/vision/db) (psycopg 3 로 **Postgres 직접 연결**, Supabase Session pooler) 와 [`supabase_sync.py`](../../modules/vision/supabase_sync.py)(main.py 창구)입니다. supabase-py(Data API)는 DB 연동에 쓰지 않습니다. 예전 [`supabase/schema.sql`](../../modules/vision/supabase/schema.sql)·[DB 설계 설명](../../modules/vision/docs/DB_재고테이블_설계_설명.md)은 기록용이며 **LG_KINI 에 실행하지 마세요.**
+연동 코드는 [`db/`](../../vision/db) (psycopg 3 로 **Postgres 직접 연결**, Supabase Session pooler) 와 [`supabase_sync.py`](../../vision/supabase_sync.py)(main.py 창구)입니다. supabase-py(Data API)는 DB 연동에 쓰지 않습니다. 예전 [`supabase/schema.sql`](../../vision/supabase/schema.sql)·[DB 설계 설명](../../vision/docs/DB_재고테이블_설계_설명.md)은 기록용이며 **LG_KINI 에 실행하지 마세요.**
 
 ```text
 인식 결과 ─▶ 변경 후보 (재료·칸별, 로컬에만 — DB 에 쓰지 않음)
@@ -537,7 +537,7 @@ python -m pytest tests/test_db_repository.py tests/test_supabase_sync.py -q
 화면은 카메라 화면 전체가 모니터 안에 들어가게 줄여 보여 줍니다 (세로 화면 가운데 정렬).
 
 ```bash
-cd modules/vision
+cd vision
 python tools/learn_closed_scene.py          # (처음 1번 / 냉장고·카메라를 바꾼 뒤) 문 닫은 빈 냉장고에서 배경 학습
 python main.py                              # 카메라 0번 + 시험 모드, LG_KINI DB 연동(.env 설정 시)
 python main.py --rotate 90                  # 시작할 때 화면 회전 (없으면 state/camera_rotation.txt). 바꾸면 배경 다시 학습
@@ -589,7 +589,7 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 | CLIP-B/32 + CLIP-B/16 + EfficientNetV2-S 앙상블 (`train_clip_probe.py`) | 0.9476 | 확신 오답은 없지만 대부분 "모름" |
 
 데이터: Kaggle `alyamibrahim/smart-fridge-food-dataset` (kagglehub 로 받아 `../kaggle_data/` 에 둠, Git 미포함).
-실사 정확도를 올리려면 부스 냉장고 사진 수집이 필요합니다. 자세한 내용은 [최종 보고서](../../modules/vision/docs/YOLO기반_객체인식_식재료파악_최종보고서.md), 설정값과 실험 기록은 [docs/hyperparameters.csv](../../modules/vision/docs/hyperparameters.csv) 에 있습니다.
+실사 정확도를 올리려면 부스 냉장고 사진 수집이 필요합니다. 자세한 내용은 [최종 보고서](../../vision/docs/YOLO기반_객체인식_식재료파악_최종보고서.md), 설정값과 실험 기록은 [docs/hyperparameters.csv](../../vision/docs/hyperparameters.csv) 에 있습니다.
 
 ---
 
