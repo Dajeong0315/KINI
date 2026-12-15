@@ -82,6 +82,48 @@ def test_expiry_is_next_kst_week_not_thirty_days():
     assert result['analysis']['contextual'][0]['expires_at'] == '2026-12-07T00:00:00+09:00'
 
 
+def test_declared_profile_tastes_are_long_term_with_member_evidence():
+    person = {**PERSON, 'preference_observed_at': '2026-12-01T01:00:00+00:00',
+              'preferences': [{'kind': 'like', 'value': '두부'},
+                              {'kind': 'dislike', 'value': '베이컨'},
+                              {'kind': 'nutrition_goal', 'value': '저염'}]}
+    expected = pa.build_snapshot(ACCOUNT, person, [], {}, CONSENTS, today=TODAY, now=NOW)
+    signals = expected['analysis']['long_term']
+    assert [(s['value'], s['signal']) for s in signals] == [('두부', 'prefer'), ('베이컨', 'avoid')]
+    assert all(s['evidence_refs'] == [{'source_type': 'member_profile', 'source_id': MID}]
+               and s['context'] == {} for s in signals)
+    assert pa.verified_snapshot(ready(expected), expected, now=NOW)
+    assert pa.verified_snapshot(ready(expected), expected,
+                                now=datetime(2027, 3, 2, tzinfo=timezone.utc)) is None
+
+
+def test_conflicting_profile_taste_is_not_promoted_to_long_term():
+    person = {**PERSON, 'preference_observed_at': '2026-12-01T01:00:00+00:00',
+              'preferences': [{'kind': 'like', 'value': '두부'},
+                              {'kind': 'dislike', 'value': '두부'}]}
+    assert pa.build_snapshot(ACCOUNT, person, [], {}, CONSENTS,
+                             today=TODAY, now=NOW)['analysis']['long_term'] == []
+
+
+def test_canonical_conversation_message_id_can_support_direct_taste():
+    class Db:
+        is_postgres = True
+
+        def execute(self, query, params=()):
+            if 'to_regclass' in query:
+                return SimpleNamespace(fetchone=lambda: {'relation': 'kini_private.conversation_messages'})
+            return SimpleNamespace(fetchall=lambda: [
+                {'id': 'CM000143', 'content': '브로콜리 들어간 요리가 좋아.',
+                 'created_at': '2026-12-01T00:00:00+00:00'},
+                {'id': 'bad-id', 'content': '브로콜리 좋아.',
+                 'created_at': '2026-12-01T00:00:00+00:00'}])
+
+    facts = pa.conversation_facts(SimpleNamespace(db=Db(), account_id=ACCOUNT), MID,
+                                  start=NOW, end=NOW)
+    assert len(facts) == 1
+    assert facts[0]['source_id'] == 'CM000143'
+
+
 def test_source_hash_changes_for_edits_deletes_release_and_policy_week():
     source = [meal(1, '2026-11-25', taste='good')]
     before = build(source)['source_hash']

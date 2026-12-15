@@ -38,6 +38,7 @@ def schema():
             id text PRIMARY KEY, account_id text NOT NULL, name text DEFAULT '시험',age integer,
             profile jsonb DEFAULT '{}',allergy_status text DEFAULT 'none',allergies jsonb DEFAULT '[]',
             preferences jsonb DEFAULT '{}',nutrition_targets jsonb DEFAULT '{}',consents jsonb DEFAULT '[]',
+            updated_at timestamptz DEFAULT '2026-12-01T00:00:00+00:00',
             UNIQUE(account_id,id));
             CREATE TABLE kini_private.meals (
             id text PRIMARY KEY,account_id text,member_id text,meal_date date,meal_slot text,

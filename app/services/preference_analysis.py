@@ -13,7 +13,7 @@ import re
 from .weekly_preferences import POLICY_VERSION, week_bounds
 
 KST = timezone(timedelta(hours=9))
-ANALYZER = POLICY_VERSION + ':member-snapshot-v1'
+ANALYZER = POLICY_VERSION + ':member-snapshot-v2'
 
 CONVERSATION_TERMS = {
     '브로콜리': ('ingredient', '브로콜리', 'prefer'),
@@ -27,8 +27,8 @@ def conversation_facts(repo, member_id, *, start, end):
     """Read explicit member utterances without making an AI call.
 
     Conversation retention is optional on older deployments, so absence of the
-    table/column is treated as no facts. Only user messages and UUID message
-    identifiers are eligible as materialized evidence.
+    table/column is treated as no facts. Only user messages with canonical or
+    legacy UUID identifiers are eligible as materialized evidence.
     """
     if not getattr(repo.db, 'is_postgres', False):
         return []
@@ -51,7 +51,7 @@ def conversation_facts(repo, member_id, *, start, end):
         content = str(row['content'] or '')
         for term, (feature_type, value, signal) in CONVERSATION_TERMS.items():
             if term in content and str(row['id']) and re.fullmatch(
-                    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', str(row['id'])):
+                    r'(?:CM[0-9]{6}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', str(row['id'])):
                 facts.append({'source_id': str(row['id']), 'feature_type': feature_type,
                               'value': value, 'signal': signal,
                               'observed_at': str(row['created_at'])})
@@ -129,6 +129,7 @@ def build_snapshot(account_id, person, meals, references, consents, *, today, no
     digest = hashlib.sha256(canonical({
         'account_id': account_id, 'member_id': person['id'], 'policy': ANALYZER,
         'week': str(monday), 'preferences': person.get('preferences', []),
+        'preference_observed_at': person.get('preference_observed_at'),
         'consents': consents, 'sources': sources,
         'conversations': conversations,
         'references': {k: references[k] for k in sorted(references)
@@ -137,6 +138,40 @@ def build_snapshot(account_id, person, meals, references, consents, *, today, no
     }).encode('utf-8')).hexdigest()
     signals = []
     long_term_signals = []
+    # Profile likes/dislikes are direct, member-owned declarations. Keep their
+    # provenance distinct from meal inference and from spoken conversation.
+    try:
+        profile_at = datetime.fromisoformat(str(person.get('preference_observed_at')).replace('Z', '+00:00'))
+        if profile_at.tzinfo is None or profile_at > now:
+            profile_at = None
+    except (TypeError, ValueError):
+        profile_at = None
+    if profile_at is not None:
+        declared = defaultdict(set)
+        for preference in person.get('preferences', []):
+            if isinstance(preference, dict) and preference.get('kind') in ('like', 'dislike'):
+                value = preference.get('value')
+                if isinstance(value, str):
+                    declared[value.strip()].add(preference['kind'])
+        seen = set()
+        for preference in person.get('preferences', []):
+            if not isinstance(preference, dict) or preference.get('kind') not in ('like', 'dislike'):
+                continue
+            value = preference.get('value')
+            if not isinstance(value, str) or not value.strip() or len(value.strip()) > 100:
+                continue
+            key = value.strip()
+            if key in seen or len(declared[key]) != 1:
+                continue
+            seen.add(key)
+            long_term_signals.append({
+                'feature_type': 'ingredient', 'value': key,
+                'signal': 'prefer' if preference['kind'] == 'like' else 'avoid',
+                'confidence': 'high', 'support_count': 1, 'contradiction_count': 0,
+                'context': {}, 'last_observed_at': profile_at.isoformat(),
+                'expires_at': (profile_at + timedelta(days=90)).isoformat(),
+                'evidence_refs': [{'source_type': 'member_profile', 'source_id': person['id']}],
+            })
     for key, entries in sorted(facts.items()):
         current = max(entries, key=lambda e: (e['date'], e['slot'], e['meal_id']))
         direction = {'good': 'prefer', 'bad': 'avoid'}.get(current['taste'])
@@ -201,7 +236,7 @@ def analysis_rows(repo, member_ids):
         return None
     marks = ','.join('?' for _ in member_ids)
     return {row['member_id']: dict(row) for row in repo.db.execute(f'''
-        SELECT a.*,m.consents FROM kini_private.ai_preference_analysis a
+        SELECT a.*,m.consents,m.updated_at AS preference_observed_at FROM kini_private.ai_preference_analysis a
         JOIN kini_private.members m ON m.account_id=a.account_id AND m.id=a.member_id
         WHERE a.account_id=? AND a.member_id IN ({marks})''', (repo.account_id, *member_ids))}
 
@@ -217,10 +252,9 @@ def verified_snapshot(row, expected, *, now):
     stable = lambda a: {k: v for k, v in a.items() if k != 'analyzed_at'}
     if stable(analysis) != stable(expected['analysis']):
         return None
-    if not analysis.get('contextual'):
-        return analysis
     try:
-        if any(datetime.fromisoformat(s['expires_at']) <= now for s in analysis['contextual']):
+        if any(datetime.fromisoformat(s['expires_at']) <= now
+               for group in ('contextual', 'long_term') for s in analysis[group]):
             return None
     except (KeyError, TypeError, ValueError):
         return None
@@ -248,7 +282,9 @@ def cached_current_ratings(repo, people, meals, references, current_ratings, wee
             continue
         personal = [m for m in meals if m['member_id'] == mid]
         try:
-            expected = build_snapshot(repo.account_id, person, personal, references, consents, today=today)
+            expected = build_snapshot(repo.account_id,
+                                      {**person, 'preference_observed_at': row.get('preference_observed_at')},
+                                      personal, references, consents, today=today)
         except ValueError:
             # A materialization limit must not make safe live calculation unavailable.
             continue
@@ -301,7 +337,9 @@ def refresh_member(repo, person, *, today, apply=False):
     conversations = conversation_facts(repo, person['id'],
                                        start=datetime.combine(date(2026, 11, 16), time()),
                                        end=datetime.combine(today + timedelta(days=1), time()))
-    expected = build_snapshot(repo.account_id, person, meals, references,
+    expected = build_snapshot(repo.account_id,
+                              {**person, 'preference_observed_at': row.get('preference_observed_at')},
+                              meals, references,
                               _object(row.get('consents'), list), today=today,
                               conversations=conversations)
     analysis = expected['analysis']
