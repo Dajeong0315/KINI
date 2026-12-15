@@ -105,6 +105,25 @@ def test_conflicting_profile_taste_is_not_promoted_to_long_term():
                              today=TODAY, now=NOW)['analysis']['long_term'] == []
 
 
+def test_canonical_conversation_message_id_can_support_direct_taste():
+    class Db:
+        is_postgres = True
+
+        def execute(self, query, params=()):
+            if 'to_regclass' in query:
+                return SimpleNamespace(fetchone=lambda: {'relation': 'kini_private.conversation_messages'})
+            return SimpleNamespace(fetchall=lambda: [
+                {'id': 'CM000143', 'content': '브로콜리 들어간 요리가 좋아.',
+                 'created_at': '2026-12-01T00:00:00+00:00'},
+                {'id': 'bad-id', 'content': '브로콜리 좋아.',
+                 'created_at': '2026-12-01T00:00:00+00:00'}])
+
+    facts = pa.conversation_facts(SimpleNamespace(db=Db(), account_id=ACCOUNT), MID,
+                                  start=NOW, end=NOW)
+    assert len(facts) == 1
+    assert facts[0]['source_id'] == 'CM000143'
+
+
 def test_source_hash_changes_for_edits_deletes_release_and_policy_week():
     source = [meal(1, '2026-11-25', taste='good')]
     before = build(source)['source_hash']

@@ -27,8 +27,8 @@ def conversation_facts(repo, member_id, *, start, end):
     """Read explicit member utterances without making an AI call.
 
     Conversation retention is optional on older deployments, so absence of the
-    table/column is treated as no facts. Only user messages and UUID message
-    identifiers are eligible as materialized evidence.
+    table/column is treated as no facts. Only user messages with canonical or
+    legacy UUID identifiers are eligible as materialized evidence.
     """
     if not getattr(repo.db, 'is_postgres', False):
         return []
@@ -51,7 +51,7 @@ def conversation_facts(repo, member_id, *, start, end):
         content = str(row['content'] or '')
         for term, (feature_type, value, signal) in CONVERSATION_TERMS.items():
             if term in content and str(row['id']) and re.fullmatch(
-                    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', str(row['id'])):
+                    r'(?:CM[0-9]{6}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', str(row['id'])):
                 facts.append({'source_id': str(row['id']), 'feature_type': feature_type,
                               'value': value, 'signal': signal,
                               'observed_at': str(row['created_at'])})
