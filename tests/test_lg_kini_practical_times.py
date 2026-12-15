@@ -4,7 +4,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-spec=importlib.util.spec_from_file_location('practical_times',Path(__file__).parents[1]/'scripts/estimate_lg_kini_practical_times.py')
+spec=importlib.util.spec_from_file_location('practical_times',Path(__file__).parents[1]/'scripts/catalog/estimate_lg_kini_practical_times.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 def recipe(name,*steps):return {'name':name,'cooking_steps':[{'설명':s} for s in steps]}
 

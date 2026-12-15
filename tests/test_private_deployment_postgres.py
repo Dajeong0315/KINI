@@ -8,7 +8,7 @@ pytestmark = pytest.mark.skipif(not os.getenv('KINI_PROVISION_TEST_URL'), reason
 
 def test_atomic_bundle_roles_grants_and_preserved_catalog():
     import psycopg
-    from scripts.prepare_private_deployment import build, PUBLIC_TABLES
+    from scripts.database.prepare_private_deployment import build, PUBLIC_TABLES
 
     with psycopg.connect(os.environ['KINI_PROVISION_TEST_URL'], autocommit=True) as db:
         db.execute('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role')

@@ -8,7 +8,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from tests.test_private_eight_cutover_postgres import database_url, ACCOUNT as ORIGINAL_ACCOUNT, MEMBER as ORIGINAL_MEMBER
-from scripts.build_private_demo_seed import build, ACCOUNT, MEMBER, STOCK
+from scripts.database.build_private_demo_seed import build, ACCOUNT, MEMBER, STOCK
 
 ROOT=Path(__file__).resolve().parents[1]
 pytestmark=pytest.mark.skipif(not os.getenv('KINI_EIGHT_TEST_ADMIN_URL'),reason='disposable PostgreSQL required')

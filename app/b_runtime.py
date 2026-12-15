@@ -436,7 +436,7 @@ def bounded(operation, args, budget):
 def create_app():
     mode, storage, budget = settings()
     if storage == 'postgres':
-        from scripts.check_server_db import check
+        from scripts.ops.check_server_db import check
         check()  # A's read-only TLS/schema/migration/restricted-role gate.
     app = Flask('kini_b_runtime', root_path=str(Path(__file__).resolve().parent))
     from app.services.static_delivery import configure

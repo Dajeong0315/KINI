@@ -19,7 +19,7 @@ def read_args(path='/api/data/inventory', authorization=''):
 
 
 def test_read_pool_reuses_process_but_rechecks_authentication(tmp_path, monkeypatch):
-    from scripts.b_synthetic_store import prepare
+    from scripts.scenarios.b_synthetic_store import prepare
     from app.b_runtime import internal_app, bounded
     monkeypatch.setenv('KINI_DB_BACKEND', 'sqlite')
     monkeypatch.delenv('KINI_DB_CONTRACT', raising=False)

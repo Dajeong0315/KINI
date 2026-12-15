@@ -6,8 +6,8 @@ from threading import Thread
 from flask import Flask, request, render_template
 from werkzeug.serving import make_server
 
-from scripts.b_synthetic_store import prepare
-from scripts.setup_meal_feedback import install
+from scripts.scenarios.b_synthetic_store import prepare
+from scripts.database.setup_meal_feedback import install
 from app.b_runtime import internal_app
 from app.services.recommendation_repository import open_db
 from test_live_flow import browser_page

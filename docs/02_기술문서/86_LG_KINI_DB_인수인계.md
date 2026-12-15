@@ -204,7 +204,7 @@ MCP의 postgres는 kini_app SET ROLE이 거부되어 실제 제한 역할의 조
 | `data_import/cloud_plan.prepare` | 구형 `public.data_releases`/`public.active_data_releases`용 별도 offline SQL manifest. 현재 sources 릴리스 번호를 오프라인에서 추정하도록 바꾸지 않았다. 현재 서비스에 직접 적용할 import 도구로 안내하지 않는다. |
 | `serve_adaptation_rehearsal.prepare` | loopback·빈 disposable DB만 허용하는 과거 fixture 복제. 원본 릴리스 UUID를 보존하는 격리 초기 스키마 적재이며 현재 운영 source writer가 아니다. |
 | 기존 source evidence backfill SQL 5종 | `id`를 생략하므로 새 EV DEFAULT를 그대로 사용한다. 기존 원문·보완 사실과 소스 검토 조건을 바꾸지 않았다. |
-| `scripts/build_pasta_recipe_sql.py` | 현재 sources 활성 릴리스를 읽어 source_records/public.recipes를 쓰는 실제 SQL 생성 경계. `r uuid`를 `sources.releases.id%TYPE`으로 바꿔 UUID/RL 양쪽 스키마를 따른다. 번호 추정이나 원문 변경은 없다. |
+| `scripts/catalog/build_pasta_recipe_sql.py` | 현재 sources 활성 릴리스를 읽어 source_records/public.recipes를 쓰는 실제 SQL 생성 경계. `r uuid`를 `sources.releases.id%TYPE`으로 바꿔 UUID/RL 양쪽 스키마를 따른다. 번호 추정이나 원문 변경은 없다. |
 | `catalog_writes.create_release/add_evidence` | 현재 PostgreSQL 전용 관리자 import 경계. ID를 직접 만들지 않고 RL/EV DEFAULT+RETURNING을 사용한다. release는 staging으로 시작하며, psycopg savepoint로 호출자의 바깥 트랜잭션을 먼저 commit하지 않는다. 미전환 스키마가 UUID를 반환하면 해당 저장을 rollback한다. |
 
 최신 보호 metadata의 sources.releases/evidence INSERT 권한은 postgres에만 있고 service_role에는 SELECT만 있다. public.recipes의 실제 INSERT 역할은 postgres와 BYPASSRLS service_role이다. 따라서 allocator는 단순 table ACL로 전체 EXEC 권한을 늘리지 않는다. 호출 역할은 PostgreSQL의 보호된 role 설정/직접 로그인으로 식별하고, 요청 prefix별 기존 INSERT·schema USAGE 및 RLS bypass/owner 능력을 재검사한다. service_role의 R 발급은 유지하되 RL/EV는 거부하며, 다른 namespace의 카운터도 증가시키지 않는다. anon/authenticated가 INSERT table ACL만 있고 RLS 쓰기가 막힌 경우에는 allocator EXEC를 부여하지 않는다. app·retention의 allocator 권한과 모든 비소유자의 sequence USAGE도 추가하지 않는다. 알 수 없는 비우회 역할의 INSERT policy나 app의 실제 쓰기 능력이 발견되면 최신 DBA 검토가 필요하다는 오류로 중단한다.

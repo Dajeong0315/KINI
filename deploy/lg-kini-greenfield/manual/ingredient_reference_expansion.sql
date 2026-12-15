@@ -1,4 +1,4 @@
--- TBL-LGK-014-REF-02. Render using scripts/ingredient_reference_expansion.py.
+-- TBL-LGK-014-REF-02. Render using scripts/catalog/ingredient_reference_expansion.py.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';

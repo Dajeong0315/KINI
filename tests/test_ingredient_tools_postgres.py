@@ -164,7 +164,7 @@ def test_008_upgrade_preserves_unverified_legacy_rows():
                 before=stock_state(db); db.commit()
                 env={**os.environ,'KINI_DB_SCHEMA':schema}
                 for expected in ['008_ingredient_normalization','already up to date']:
-                    result=subprocess.run([sys.executable,str(root/'scripts/run_migrations.py')],env=env,capture_output=True,text=True)
+                    result=subprocess.run([sys.executable,str(root/'scripts/database/run_migrations.py')],env=env,capture_output=True,text=True)
                     assert result.returncode==0 and expected in result.stdout
                 assert stock_state(db)==before
                 assert normalize_ingredient(db,'legacy alias')['match_status']=='ambiguous'

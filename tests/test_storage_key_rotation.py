@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from scripts import rotate_supabase_storage_key as rotation
+from scripts.ops import rotate_supabase_storage_key as rotation
 
 
 @pytest.fixture

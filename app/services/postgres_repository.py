@@ -1,7 +1,7 @@
 """Small PostgreSQL connection adapter used by the service repositories.
 
 Runtime code only opens a connection. Schema changes are applied by the
-explicit migration command in scripts/run_migrations.py.
+explicit migration command in scripts/database/run_migrations.py.
 """
 from __future__ import annotations
 

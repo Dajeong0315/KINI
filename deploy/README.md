@@ -17,7 +17,7 @@
 
 1. 대상 서버, 검토한 릴리스, 현재 `kini-b` 상태와 `/opt/kini-b/current` 대상을 확인한다. 현재 서비스의 systemd unit·drop-in·EnvironmentFile 적용 순서를 확인하고 보호 파일의 값은 출력하거나 저장소에 복사하지 않는다.
 2. 이전 릴리스·unit·drop-in·보호 환경을 복구 가능한 위치에 백업하고, DB 변경이 있으면 별도 검토한 SQL과 원복 절차를 확정한다. 설치기는 DB 마이그레이션이나 실데이터 이전을 수행하지 않는다.
-3. LG_KINI 연결을 사용하는 경우 `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_SCHEMA=kini_private`, 제한된 `kini_app` 역할과 `verify-full` TLS·CA를 확인한다. `python scripts/check_server_db.py` 읽기 전용 gate를 통과한 뒤 해당 가구의 인증·격리를 검수한다. 구 계약 마이그레이션을 LG_KINI에 실행하지 않는다.
+3. LG_KINI 연결을 사용하는 경우 `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_SCHEMA=kini_private`, 제한된 `kini_app` 역할과 `verify-full` TLS·CA를 확인한다. `python scripts/ops/check_server_db.py` 읽기 전용 gate를 통과한 뒤 해당 가구의 인증·격리를 검수한다. 구 계약 마이그레이션을 LG_KINI에 실행하지 않는다.
 4. 후보 릴리스와 잠금 의존성을 검토하고 기존 보호 설정·현재 서비스의 경로와 일치시키며, 별도 후보에서 `live`·`ready` 및 비인증 차단을 검사한다. 후보 통과는 운영 전환 완료를 뜻하지 않는다.
 
 ## 새 서버 초기 설치

@@ -77,7 +77,7 @@ def database_url(admin_url):
     with psycopg.connect(url) as db:
         for path in SCHEMA_FILES:
             db.execute(path.read_text(encoding='utf-8'))
-        # 운영과 같게 8개 테이블 강제 RLS (scripts/build_private_eight_cutover.py와 동일한 처리)
+        # 운영과 같게 8개 테이블 강제 RLS (scripts/database/build_private_eight_cutover.py와 동일한 처리)
         for (table,) in db.execute("SELECT tablename FROM pg_tables WHERE schemaname='kini_private'").fetchall():
             db.execute(sql.SQL('ALTER TABLE kini_private.{} ENABLE ROW LEVEL SECURITY').format(sql.Identifier(table)))
             db.execute(sql.SQL('ALTER TABLE kini_private.{} FORCE ROW LEVEL SECURITY').format(sql.Identifier(table)))
