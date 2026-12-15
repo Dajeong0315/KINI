@@ -52,9 +52,11 @@ def run(output, *, catalog_only=False, sample_size=3, diagnostic_external=False,
             self.account_id = account
             self.original = recipe
             self.allergies = ['새우']
-        def recipes(self): return recipes
-        def ingredients(self): return ingredients
-        def inventory(self): return []
+        def recipes(self, ids=None, limit=None):
+            found=[r for r in recipes if ids is None or r['id'] in ids]
+            return found[:limit] if limit is not None else found
+        def ingredients(self, **kwargs): return ingredients
+        def inventory(self, **kwargs): return []
         def release(self): return public.release()
         def members(self, ids=None):
             return [{'id': person, 'name': 'synthetic-only', 'age': 30, 'allergy_status': 'declared',
@@ -71,7 +73,7 @@ def run(output, *, catalog_only=False, sample_size=3, diagnostic_external=False,
     specs=[('볶음밥','새우','새우'),('(국$|탕$|수프|스프)','새우','새우'),('(파스타|스파게티)','새우','새우'),
         ('만두','새우','새우'),('샐러드','새우','새우'),('볶음밥','(달걀|계란)','달걀'),
         ('(전$|부침)','(달걀|계란)','달걀'),('(수프|스프)','우유','우유'),('(파스타|스파게티)','우유','우유'),
-        ('(국수|면)','(밀|국수|면)','밀'),('(전$|부침)','밀가루','밀'),('샐러드','땅콩','땅콩'),
+        ('(국수|면)','(밀|국수|면)','밀'),('(전$|부침)','밀가루','밀'),('(면|라면|국수|우동)','땅콩','땅콩'),
         ('두부.*조림','두부','대두'),('(찌개|탕$)','(대구|동태|명태|고등어|연어|조기)','생선'),
         ('볶음','참기름','참깨')]
     selected=[]
@@ -86,7 +88,7 @@ def run(output, *, catalog_only=False, sample_size=3, diagnostic_external=False,
                 choices=[r for r in choices if '새우' in r['name'] and any('새우' in (i.get('name') or '')
                     and not re.search('젓|건새우|새우가루',i.get('name') or '') for i in r['ingredients'])]
             if n==12:
-                choices=[r for r in choices if '땅콩' in r['name'] and re.search('소스|드레싱',r.get('ingredients_text') or '')]
+                choices=[r for r in choices if '땅콩' in r['name'] and '땅콩' in (r.get('ingredients_text') or '')]
             if choices:
                 recipe=min(choices,key=lambda r:(sum(not i.get('ingredient_id') for i in r['ingredients']),sum(not i.get('quantity_g') for i in r['ingredients']),r['id']))
                 selected.append((recipe,n,source_term,allergy))

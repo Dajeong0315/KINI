@@ -47,6 +47,34 @@ class Search:
         return {'sources':[{'url':'https://www.10000recipe.com/recipe/12345','title':'합성 닭고기 볶음밥','snippet':TEXT}]}
 
 
+def test_peanut_udon_offers_published_menu_change_without_swap_claim(monkeypatch):
+    facts={'기준량':100,'기준단위':'g','열량_kcal':100,'단백질_g':10,'탄수화물_g':10,
+           '지방_g':2,'나트륨_mg':10}
+    catalog={key:{'id':key,'name':name,'category':category,'nutrition':facts}
+             for key,name,category in [('noodle','우동면','grain'),('peanut','땅콩버터','dairy'),
+                                        ('tuna','고추참치','protein'),('onion','양파','vegetable')]}
+    original={'id':'10000recipe:original','name':'땅콩버터 볶음우동','servings':1,
+              'ingredients':[{'ingredient_id':'noodle','name':'우동면','quantity_g':100},
+                             {'ingredient_id':'peanut','name':'땅콩버터','quantity_g':16}],
+              'steps':['우동면과 땅콩버터를 섞는다.']}
+    alternative={'id':'10000recipe:6934543','name':'고추참치 볶음우동','servings':1,
+                 'servings_status':'source_confirmed',
+                 'ingredients':[{'ingredient_id':'noodle','name':'우동면','quantity_g':100},
+                                {'ingredient_id':'tuna','name':'고추참치','quantity_g':50},
+                                {'ingredient_id':'onion','name':'양파','quantity_g':20}],
+                 'steps':['양파와 고추참치를 볶고 우동면을 넣는다.']}
+    checked=[]
+    def validate(repo,ctx,recipe):
+        checked.append(recipe['id'])
+        assert all('땅콩' not in line['name'] for line in recipe['ingredients'])
+    monkeypatch.setattr(subject,'validate_final',validate)
+    ctx={'recipe':original,'recipes':[original,alternative],'ingredients':catalog,'allow_pending':False}
+    items=subject.variants(object(),ctx,'peanut')
+    assert len(items)==1 and items[0]['menu_alternative'] is True
+    assert items[0]['variant']['id']==alternative['id'] and items[0]['target_name'].startswith('메뉴 변경:')
+    assert checked and set(checked)=={alternative['id']}
+
+
 def test_alternative_recipe_search_uses_target_without_forcing_allergen_co_use(monkeypatch):
     queries=[];search=TavilyPublicFoodSearch(cache=Cache())
     monkeypatch.setattr(search,'_search',lambda query,**kwargs:queries.append(query) or {'sources':[]})

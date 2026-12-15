@@ -4,7 +4,7 @@ import json
 import pytest
 import requests
 
-from app.services.ai.runtime_inspector import OllamaPrivacyInspector, INSPECTION_POLICY
+from app.services.ai.runtime_inspector import OllamaPrivacyInspector, INSPECTION_POLICY, PUBLIC_COOKING_POLICY
 
 
 def ranking_frame():
@@ -67,6 +67,16 @@ def test_isolation_uses_fixed_loopback_and_inspects_changed_payload_every_time(w
     assert all(c[2]['json']['options']['num_ctx']==2048 for c in posts)
     assert all(c[2]['json']['options']['num_predict']==8 for c in posts)
     assert all(c[2]['timeout']==(1,15) and c[2]['allow_redirects'] is False for c in posts)
+
+
+def test_public_cooking_frames_use_recipe_specific_privacy_instruction(wire):
+    calls, _ = wire
+    inspector = OllamaPrivacyInspector(timeout=15)
+    assert inspector.inspect({'schema_version':'pre-cooking-public-v1','steps':['물을 끓인다.']}) is True
+    assert inspector.inspect({'public_food_name':'두부'}) is True
+    posts = [c for c in calls if c[0]=='POST']
+    assert posts[0][2]['json']['system'] == PUBLIC_COOKING_POLICY
+    assert posts[1][2]['json']['system'] == INSPECTION_POLICY
 
 
 def test_full_changed_ranking_frame_always_reaches_same_policy_and_local_model(wire):
