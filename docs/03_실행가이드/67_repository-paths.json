@@ -507,7 +507,6 @@
   "deploy/b/prepare-synthetic.sh": "deploy/api/prepare-synthetic.sh",
   "deploy/b/requirements.in": "deploy/api/requirements.in",
   "deploy/b/requirements.lock.txt": "deploy/api/requirements.lock.txt",
-  "deploy/b/sync_latest.sql": "deploy/api/sync_latest.sql",
   "deploy/b": "deploy/api",
   "db/migrations": "app/db/migrations",
   "docs/jaewoong/09_데이터/ERD.md": "docs/02_기술문서/84_LG_KINI_ERD.md",

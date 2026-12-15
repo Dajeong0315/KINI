@@ -19,7 +19,7 @@
 | 3 | [20261203080228_kini_recipe_time_details.sql](20261203080228_kini_recipe_time_details.sql) | 총 시간 생성열·근거 3컬럼 추가 및 레시피 1,152건 예상시간 보완 |
 | 5 | [20261215090000_kini_recipe_cuisine.sql](20261215090000_kini_recipe_cuisine.sql) | `public.recipes.cuisine` 독립 분류 컬럼·검증 제약·조회 인덱스와 보수적 기존값 보완 |
 
-5번 SQL은 `kini_app` 런타임 역할로 실행하지 않는다. `public.recipes` 소유자 또는 승인된 DB 마이그레이션 역할로 적용한 뒤 `information_schema`, 제약, 인덱스와 분류별 건수를 읽기 전용으로 확인한다. 앱 역할에 DDL 권한을 부여하거나 승격하지 않는다.
+5번 SQL은 `kini_app` 런타임 역할로 실행하지 않는다. 2026-12-15 운영 `kini_app` 읽기 전용 조회에서 `public.recipes.cuisine` 컬럼, `recipes_cuisine_check` 제약, `recipes_release_cuisine_idx` 인덱스와 분류 데이터가 확인됐다. Supabase 마이그레이션 이력 스키마는 런타임 역할에 접근 권한이 없어 이력 등록 여부는 확인하지 못했다. 새 DB에 적용할 때는 `public.recipes` 소유자 또는 승인된 DB 마이그레이션 역할을 사용하고 `information_schema`, 제약, 인덱스와 분류별 건수를 읽기 전용으로 확인한다. 앱 역할에 DDL 권한을 부여하거나 승격하지 않는다.
 
 최초 세 버전과 아래 4번 버전 모두 실제 `LG_KINI`의 Supabase 마이그레이션 이력에 등록돼 있다. 적용된 DB의 이력을 다시 확인하고 필요한 후속 변경만 새 버전으로 작성한다.
 
@@ -27,7 +27,7 @@
 
 ## 조리시간 검증과 복원
 
-[산정·검증 기록](../../docs/02_기술문서/49_식약처_조리시간.md)을 따른다. `recipe_time_backfill_v2.sql`은 재계산용, `recipe_time_verification.sql`은 같은 격리 세션의 검증용, `recipe_time_rollback_v2.sql`은 보상 원복 템플릿이다. 세 파일 모두 자동 마이그레이션 실행 대상이 아니며 명시적인 트랜잭션 안에서 실행한다. 최초 두 SQL 후 3번을 적용하면 19테이블·184컬럼이 된다.
+[산정·검증 기록](../../docs/02_기술문서/49_식약처_조리시간.md)을 따른다. 이전 v2 스키마 전용 재계산·검증·원복 SQL은 현재 단일 칼럼 모델과 맞지 않아 배포 폴더에서 제거했다. 당시 실행 파일은 Git 이력에서 확인할 수 있다. 최초 두 SQL 후 3번을 적용했을 때 19테이블·184컬럼이었던 수치는 당시 검증 기록이다.
 
 ## 현재 시간 모델 (4번 후속 적용)
 
