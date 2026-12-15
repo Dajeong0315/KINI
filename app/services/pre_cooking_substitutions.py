@@ -160,7 +160,16 @@ def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, 
     return ctx
 
 
-def validate_final(repo, ctx, recipe):
+def original_only_requirements(ctx, source_id):
+    source = next((i for i in ctx['recipe']['ingredients'] if i['ingredient_id'] == source_id), None)
+    if source is None:
+        return set()
+    conditions = ctx['recommendation']['conditions']
+    return {canonical(term) for term in [*conditions.get('required_ingredients', []),
+             *conditions.get('featured_ingredients', [])] if not missing_required([term], [source['name']])}
+
+
+def validate_final(repo, ctx, recipe, *, family_source_id=None):
     """Local final-composition check, also used inside the start transaction."""
     conditions = ctx['recommendation']['conditions']
     catalog = {**ctx['ingredients'], **recipe.get('_nutrition_overrides', {})}
@@ -178,10 +187,13 @@ def validate_final(repo, ctx, recipe):
         catalog_names += [i['nutrition_reference']['name'] for i in recipe['ingredients'] if i.get('nutrition_reference')]
         if known_food_conflict(repo.db, p, [recipe.get('ingredients_text', ''), *names, *catalog_names]):
             raise ValueError('변경 재료에 알레르기 또는 섭취 제한이 있습니다.')
-    if missing_required(conditions.get('required_ingredients', []), names):
+    original_only = original_only_requirements(ctx, family_source_id) if family_source_id else set()
+    required = [term for term in conditions.get('required_ingredients', []) if canonical(term) not in original_only]
+    featured = [term for term in conditions.get('featured_ingredients', []) if canonical(term) not in original_only]
+    if missing_required(required, names):
         raise ValueError('필수 재료 조건과 충돌합니다. 추천 조건을 먼저 변경해 주세요.')
-    if conditions.get('featured_ingredients') and not featured_ingredient_evidence(
-        recipe['name'], recipe.get('role_ingredients', recipe['ingredients']), conditions['featured_ingredients']):
+    if featured and not featured_ingredient_evidence(
+        recipe['name'], recipe.get('role_ingredients', recipe['ingredients']), featured):
         raise ValueError('주재료 조건과 충돌합니다. 추천 조건을 먼저 변경해 주세요.')
     if any(canonical(t) in canonical(' '.join(names)) for t in conditions.get('excluded_ingredients', [])):
         raise ValueError('제외 재료 조건과 충돌합니다.')
@@ -308,7 +320,7 @@ def variants(repo, ctx, source_id, target_term=None):
             for reference in options(row):
                 checked=deepcopy(raw)
                 checked['_nutrition_overrides']={added['ingredient_id']:selected(row,reference['code'])}
-                try:validate_final(repo,ctx,checked)
+                try:validate_final(repo,ctx,checked,family_source_id=source_id)
                 except ValueError:continue
                 break
             else:continue
@@ -751,7 +763,8 @@ def preview(repo, request_id, recipe_id, selection_token, *, servings=None, cach
     if pending:
         if confirmation: raise ValueError('재료와 실제 사용 분량을 먼저 확인해 주세요.')
         return {'status':'preparation_required', **pending}
-    ingredients, nutrition = validate_final(repo, ctx, alternative)
+    ingredients, nutrition = validate_final(repo, ctx, alternative,
+                                             family_source_id=data['source_id'] if item.get('menu_alternative') else None)
     proof = {**proof, 'confirmed_portion_nutrition_distance': nutrition_distance(ctx, data['source_id'], {**item, 'variant':alternative})}
     value = {'recipe_id': recipe_id, 'menu_name': alternative['name'] if item.get('menu_alternative') else ctx['recipe']['name'] + ' (' + item['target_name'] + ' 대체)',
              'planned_servings': ctx['servings'], 'ingredients': ingredients,
@@ -762,7 +775,9 @@ def preview(repo, request_id, recipe_id, selection_token, *, servings=None, cach
         'after':nutrition_summary(repo,ctx,alternative),'estimated':True,
         'limits':'식품 DB와 가식부 g 기준 계산입니다. 누락값은 미확인이며 조리 손실·제품별 차이는 반영하지 않습니다.'}
     value['adaptation'] = alternative.get('_ai_adaptation')
-    if item.get('menu_alternative'):value['kind']='menu_alternative'
+    if item.get('menu_alternative'):
+        value['kind']='menu_alternative'
+        value['requires_original_member']=bool(original_only_requirements(ctx, data['source_id']))
     if value['adaptation'] and value['adaptation'].get('source_unquantified_foods'):
         from .lg_kini_repository import WEEK_NUTRIENTS
         value['nutrition_comparison']['before']={'per_serving':dict.fromkeys(WEEK_NUTRIENTS),'total':dict.fromkeys(WEEK_NUTRIENTS),'status':'source_unquantified_ingredients'}
@@ -846,6 +861,8 @@ def start(repo, data, *, cache=None):
             confirmed = get(cache, 'confirmation', token)
             ctx, plan, proof = preview(repo, recommendation['id'], data['recipe_id'], token,
                                        servings=confirmed['servings'], cache=cache, confirmation=True)
+        if plan.get('requires_original_member') and not original_members:
+            raise ValueError('필수 원본 재료를 먹을 가족을 한 명 이상 선택해 주세요.')
         family_changes = []
         family_plans = []
         if original_members:

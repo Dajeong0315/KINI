@@ -24,7 +24,11 @@ def missing_required(required, ingredient_names):
     mapping. Unknown/ambiguous source parsing cannot establish inclusion.
     """
     names = {canonical(name) for name in ingredient_names}
-    return [name for name in required if canonical(name) not in names]
+    # A stated peanut ingredient can be present as peanut butter. Keep this
+    # narrow: generic substring matching would conflate 고추 and 고추장.
+    contained = {'땅콩': {'땅콩버터'}}
+    return [name for name in required if canonical(name) not in names
+            and not names.intersection(contained.get(canonical(name), set()))]
 
 
 def featured_ingredient_evidence(recipe_name, ingredients, requested):

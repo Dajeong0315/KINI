@@ -64,15 +64,19 @@ def test_peanut_udon_offers_published_menu_change_without_swap_claim(monkeypatch
                                 {'ingredient_id':'onion','name':'양파','quantity_g':20}],
                  'steps':['양파와 고추참치를 볶고 우동면을 넣는다.']}
     checked=[]
-    def validate(repo,ctx,recipe):
+    def validate(repo,ctx,recipe,**kwargs):
+        if not kwargs: raise ValueError('필수 재료 누락')
         checked.append(recipe['id'])
         assert all('땅콩' not in line['name'] for line in recipe['ingredients'])
+        assert kwargs['family_source_id']=='peanut'
     monkeypatch.setattr(subject,'validate_final',validate)
-    ctx={'recipe':original,'recipes':[original,alternative],'ingredients':catalog,'allow_pending':False}
+    ctx={'recipe':original,'recipes':[original,alternative],'ingredients':catalog,'allow_pending':False,
+         'recommendation':{'conditions':{'required_ingredients':['땅콩']}}}
     items=subject.variants(object(),ctx,'peanut')
     assert len(items)==1 and items[0]['menu_alternative'] is True
     assert items[0]['variant']['id']==alternative['id'] and items[0]['target_name'].startswith('메뉴 변경:')
     assert checked and set(checked)=={alternative['id']}
+    assert subject.original_only_requirements(ctx,'peanut')=={'땅콩'}
 
 
 def test_alternative_recipe_search_uses_target_without_forcing_allergen_co_use(monkeypatch):

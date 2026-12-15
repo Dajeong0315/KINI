@@ -2361,6 +2361,7 @@
               const detail=node("div");
               detail.append(node("h3","변경된 재료와 조리법"),note(`${displayNumber.format(plan.planned_servings)}인분`));
               const originalMembers=[];
+              let start;
               const sourceId=s.preCooking?.sourceId;
               const original=recipe.ingredients?.find(line=>line.ingredient_id===sourceId);
               if(original && s.selected.length>1) {
@@ -2372,10 +2373,12 @@
                     const index=originalMembers.indexOf(member.id);
                     if(choice.checked && index<0)originalMembers.push(member.id);
                     if(!choice.checked && index>=0)originalMembers.splice(index,1);
+                    if(start)start.disabled=Boolean(plan.requires_original_member && !originalMembers.length);
                   };
                   label.append(choice,node('span',`${member.name}: 원본 ${original.name} 사용`));detail.append(label);
                 }
               }
+              if(plan.requires_original_member)detail.append(note('필수 재료가 원본 메뉴에만 있습니다. 원본 메뉴를 먹을 가족을 한 명 이상 선택해 주세요.'));
               for(const row of plan.ingredients) detail.append(note(`${row.name} · ${ingredientAmount(row.quantity_g)}${row.nutrition_reference?.food_form ? ` · ${row.nutrition_reference.food_form}` : ""}${row.preparation ? ` · ${row.preparation}` : ""}`));
               for(const row of plan.ingredients) if(row.nutrition_reference?.source_url) {
                 const source=node('a',row.name+' 영양·성분 출처');source.href=row.nutrition_reference.source_url;source.target='_blank';source.rel='noopener noreferrer';detail.append(source);
@@ -2398,7 +2401,7 @@
               for(const source of plan.adaptation?.sources || []) {
                 const link=node('a',source.title);link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';detail.append(link);
               }
-              const start=button("조리 시작",()=>run(async()=>{
+              start=button("조리 시작",()=>run(async()=>{
                 start.disabled=true;
                 try {
                   const session=await api.startCooking(recipe.recipe_id,true,conditions,
@@ -2406,9 +2409,9 @@
                   if(inDialog) closeDialog();
                   openCookingGuide({name:session.menu_name,steps:session.steps || [],
                     familyPlans:session.family_plans || [],cookingSessionId:session.id});
-                } finally {start.disabled=false;}
+                } finally {start.disabled=Boolean(plan.requires_original_member && !originalMembers.length);}
               }),"primary");
-              start.disabled=false;
+              start.disabled=Boolean(plan.requires_original_member && !originalMembers.length);
               detail.append(note('조리 시작을 누르면 이 변경 레시피로 시작합니다.'),start);
               candidates.replaceChildren(detail);
   }
