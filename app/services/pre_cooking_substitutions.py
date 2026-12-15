@@ -949,6 +949,7 @@ def start(repo, data, *, cache=None):
         if family_changes:
             ingredients[0][META]['family_changes'] = family_changes
             ingredients[0][META]['family_original_member_ids'] = original_members
+            ingredients[0][META]['family_original_menu_name'] = ctx['recipe']['name']
             ingredients[0][META]['family_plans'] = family_plans
         # A reviewed replacement may originate from a no-safe recommendation.
         # Selection becomes completed only after every final-plan safety check.

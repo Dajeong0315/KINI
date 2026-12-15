@@ -427,7 +427,8 @@ def eat_review(repo, identifier, data):
             source = portion.get('nutrition_source')
             scale=actual/portion['servings']
             nutrition={k:v*scale if v is not None else None for k,v in portion['nutrition'].items()}
-            item = meal_snapshot(str(uuid5(UUID(key), mid)), draft['menu_name'], actual, 'servings',
+            from .lg_kini_cooking import meal_menu_name
+            item = meal_snapshot(str(uuid5(UUID(key), mid)), meal_menu_name(draft,recommendation,mid), actual, 'servings',
                                  nutrition, recipe_ref=draft['recipe_ref'],
                                  basis={'source': source or review['policy_version'], 'cooking_session_id': draft['id']})
             item.update(cooking_session_id=draft['id'], ingredients=[{
