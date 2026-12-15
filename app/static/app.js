@@ -1542,8 +1542,8 @@
       return;
     }
     if (current !== "recommend") go("recommend");
-    if (s.result?.status !== "recommendations_available" ||
-      !s.result.recommendations?.some(recipe => recipe.can_start_cooking !== false)) {
+    if (!["recommendations_available", "no_safe_recommendation"].includes(s.result?.status) ||
+      !s.result?.request_id) {
       updateBottomVoice("식사 대상을 선택하고 메뉴를 먼저 추천받아 주세요. 그 메뉴의 조건을 음성으로 바꿀 수 있어요.");
       return;
     }
@@ -1558,8 +1558,8 @@
     updateBottomVoice();
     const status = $("#menu-voice-status");
     if (status) {
-      status.hidden = !menuVoice.message;
-      status.textContent = menuVoice.message;
+      status.hidden = !(menuVoice.message || menuVoice.label);
+      status.textContent = menuVoice.message || menuVoice.label;
     }
     displayVoiceTranscript("menu-voice-transcript", menuVoice.transcript);
   }
@@ -1645,8 +1645,8 @@
         displayVoiceTranscript("menu-voice-transcript", text);
       } : undefined,
       onStatus(message, answer, finished, { warning = false } = {}) {
-        if (warning) menuVoice.message = message;
-        updateBottomVoice(answer || message);
+        menuVoice.message = warning ? message : "";
+        updateBottomVoice(message);
         if (finished) {
           stopMenuVoice({ preserveTranscript: true });
           return;
@@ -1826,9 +1826,14 @@
   }
 
   function finishRecommendationChange(changeSummary) {
+    const noMatches = s.result?.status === "no_safe_recommendation";
     Object.assign(recommendationConversation, {
       requestId: s.result.request_id, turns: [], answers: [], draft: null, changeSummary,
-      question: "확인한 조건으로 다시 추천했어요.", awaitingClarification: false,
+      question: noMatches
+        ? (s.result.allergy_review_candidates?.length
+          ? "바로 조리할 수 있는 메뉴가 없어요. 알레르기 주의 메뉴의 대체안을 검토하거나 조건을 조정해 주세요."
+          : "변경한 조건에 맞는 메뉴를 찾지 못했어요. 조건을 조정해 다시 요청할 수 있어요.")
+        : "확인한 조건으로 다시 추천했어요.", awaitingClarification: false,
     });
   }
 
@@ -1895,7 +1900,7 @@
         old.append(button('이 대화 기록 삭제',()=>run(()=>api.deleteRecommendationConversation(history.session_id))));
       }
     }
-    if (!conversation.changeSummary) box.append(note(conversation.question || (lgKini
+    if (!conversation.changeSummary || s.result?.status === 'no_safe_recommendation') box.append(note(conversation.question || (lgKini
       ? "바꾸고 싶은 메뉴 조건을 직접 입력해 주세요."
       : "메뉴 바의 마이크를 누르고 말씀해 주세요. 제가 이해한 조건을 읽어드릴게요. 안내가 끝나 듣는 중으로 바뀌면 말씀해 주세요.")));
     const fallback = node('details');
@@ -1930,8 +1935,10 @@
     fallback.append(text.wrap,ask);
     box.append(fallback);
     if (conversation.changeSummary) {
-      const message = `${conversation.changeSummary} ${conversation.draft ? "바꿀게요." : "바꿨어요."}`;
-      const feedback = node("p", message, "inline-success recommendation-change-feedback");
+      const noMatches = s.result?.status === 'no_safe_recommendation' && !conversation.draft;
+      const message = noMatches ? `시도한 변경 조건: ${conversation.changeSummary}` :
+        `${conversation.changeSummary} ${conversation.draft ? "바꿀게요." : "바꿨어요."}`;
+      const feedback = node("p", message, `${noMatches ? "inline-warning" : "inline-success"} recommendation-change-feedback`);
       feedback.setAttribute("role", "status");
       box.append(feedback);
     }

@@ -492,8 +492,9 @@
     }
 
     function validateVoiceRecommendation(result, conditions) {
-      if (result?.status !== "recommendations_available" ||
-          !Array.isArray(result.recommendations) || !result.recommendations.length)
+      if (!['recommendations_available','no_safe_recommendation'].includes(result?.status) ||
+          !Array.isArray(result.recommendations) ||
+          (result.status === 'recommendations_available' && !result.recommendations.length))
         throw new APIError(result?.message || "요청하신 조건의 추천 메뉴를 찾지 못했어요.", 0, result || {});
       const participants = new Set(Array.isArray(result.participant_ids) ? result.participant_ids : []);
       if (!validPrivateId(result.request_id) ||
@@ -501,6 +502,12 @@
           !conditions.participant_ids.every(id => participants.has(id))) {
         throw new APIError("음성 추천 응답의 식사 대상을 확인해 주세요.");
       }
+    }
+
+    function noSafeRecommendationAnswer(result) {
+      return result.allergy_review_candidates?.length
+        ? '바로 조리할 수 있는 메뉴를 찾지 못했어요. 화면에서 알레르기 주의 메뉴의 대체안을 확인하거나 조건을 조정해 주세요.'
+        : '변경한 조건에 맞는 메뉴를 찾지 못했어요. 화면에서 변경 조건을 확인하고 다시 조정해 주세요.';
     }
 
     async function recommendByVoice(transport, c, { recording, signal, state: voiceState, onTranscript, onStage }) {
@@ -727,7 +734,8 @@
       if (state.result!==previous || epoch!==sessionEpoch || signal?.aborted)
         throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
       if (!['recommendations_available','no_safe_recommendation'].includes(result.status) ||
-          !(result.recommendations?.length || result.allergy_review_candidates?.length))
+          !Array.isArray(result.recommendations) ||
+          (result.status === 'recommendations_available' && !result.recommendations.length))
         throw new APIError('조건을 충족한 추천이 없습니다. 기존 메뉴와 마지막 변경안을 유지합니다.');
       if (!validPrivateId(result.request_id) || !Array.isArray(result.participant_ids) ||
           result.participant_ids.length!==state.selected.length || !state.selected.every(id=>result.participant_ids.includes(id)))
@@ -787,7 +795,9 @@
         ensureCurrent();
         if (saved.action==='confirm') {
           const completed=await loadConversationResult(saved,previous,epoch,signal);
-          return reply(saved.answer,{mode:'ended'},undefined,
+          return reply(completed.recommendation.status === 'no_safe_recommendation'
+            ? noSafeRecommendationAnswer(completed.recommendation)
+            : saved.answer,{mode:'ended'},undefined,
             {recommendation:completed.recommendation,conditions:saved.conditions});
         }
         const next={...context,mode:saved.action==='end' ? 'ended':'active',
@@ -820,7 +830,9 @@
         }, true, undefined, {signal});
         ensureCurrent();
         validateVoiceRecommendation(recommendation, conditions);
-        return reply('변경한 조건으로 메뉴를 다시 추천했어요.',{mode:'ended'},undefined,{recommendation,conditions:nextConditions});
+        return reply(recommendation.status === 'no_safe_recommendation'
+          ? noSafeRecommendationAnswer(recommendation)
+          : '변경한 조건으로 메뉴를 다시 추천했어요.',{mode:'ended'},undefined,{recommendation,conditions:nextConditions});
       };
       if (context.pending_conditions && context.awaiting_clarification!==true && (context.confirmation_offered!==false || /(?:추천|진행)/.test(command)) && confirmed) return applyProposal();
       const turns = Array.isArray(context.prior_turns) ? context.prior_turns.slice(-4) : [];
