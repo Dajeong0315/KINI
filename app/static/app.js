@@ -1341,7 +1341,7 @@
     publicRecipeNutrition(content, item.nutrition, metrics, item);
     const steps = normalizedRecipeSteps(item.steps);
     content.append(node("h3", "재료"), note(item.ingredients_display_text || item.ingredients_text));
-    if (allergyReview) content.append(node("p", "성분표 확인 필요 · 실제 제품의 성분과 조리 중 교차접촉을 확인해 주세요.", "inline-warning"));
+    if (allergyReview) content.append(node("p", "성분표 확인 필요 · 제품 자료를 확인해 주세요. 실제 조리 시에는 사용할 제품의 표시와 교차접촉도 확인해야 합니다.", "inline-warning"));
     if (inventoryMatch) appendInventoryRecipeNotes(content, inventoryMatch);
     const actions = node("div", undefined, "recipe-detail-actions");
     async function inventoryCandidate() {
@@ -2316,8 +2316,8 @@
   }
   function showFoodQuestions(root,result,onContinue) {
     const panel=node('div'),values={},selects=[];
-    panel.append(node('h3','실제 사용할 식품 확인'));
-    const continueButton=button('이 식품으로 레시피 보기',()=>run(async()=>{await onContinue(values);}), 'primary');
+    panel.append(node('h3','적용할 제품 자료 선택'));
+    const continueButton=button('이 제품 자료로 레시피 보기',()=>run(async()=>{await onContinue(values);}), 'primary');
     continueButton.disabled=true;
     for(const question of result.clarifications || []) {
       panel.append(note(question.question));
@@ -2361,7 +2361,7 @@
               const sourceId=s.preCooking?.sourceId;
               const original=recipe.ingredients?.find(line=>line.ingredient_id===sourceId);
               if(original && s.selected.length>1) {
-                detail.append(node('h4','가족별 조리안'),note(`기본안: 모두 ${plan.menu_name}. 원본 ${original.name}은 선택한 가족에게만 사용합니다. 조리 도구와 접촉을 분리하고 제품 성분표를 확인해 주세요.`));
+                detail.append(node('h4','가족별 조리안'),note(`기본안: 모두 ${plan.menu_name}. 원본 ${original.name}은 선택한 가족에게만 사용합니다. 이 미리보기는 등록된 제품 자료를 기준으로 합니다. 실제 조리 시에는 제품 포장과 도구 간 교차접촉을 확인해 주세요.`));
                 for(const member of s.household.members.filter(person=>s.selected.includes(person.id))) {
                   const label=node('label');const choice=node('input');choice.type='checkbox';
                   choice.setAttribute('aria-label',`${member.name}에게 원본 ${original.name} 사용`);

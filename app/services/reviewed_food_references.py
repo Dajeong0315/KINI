@@ -58,7 +58,7 @@ def options(row):
 
 def question(row, choices):
     return {'ingredient_id':row['id'], 'name':row['name'],
-        'question':row['name']+'의 실제 종류·제품을 선택해 주세요.',
+        'question':row['name']+'에 적용할 제품 자료를 선택해 주세요.',
         'options':[{'code':r['code'],'name':r['name'],'source_url':r['source_url'],
                     'limits':r['limits'],'usage':r.get('usage')} for r in choices]}
 
