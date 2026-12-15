@@ -1,5 +1,9 @@
 # LG_KINI 초기 구축 SQL
 
+## 식사 기록의 최초 조리 출처 보존 후보
+
+상위 TBL-LGK-008-ORIGIN. LG_KINI PostgreSQL의 업무 범위이며 통합 및 DB 담당은 전다정·김재웅이다. 2026-12-15 작성. [출처 보존 SQL](../../app/db/meal_cooking_origin.sql)은 준비된 후보이며 승인된 별도 트랜잭션에서 적용한다. 적용 전 격리 DB에서 가구별 권한 및 조리 확정·직접 입력·수정·삭제를 대조한다. 운영에서는 앱 전환 전에 적용하고, 식사 상세를 조회해 최초 ID와 현재 항목이 분리되는지 확인한다. 기존 기록을 일괄 업데이트하지 않고 처음 수정할 때 수정 전 항목의 출처를 보존한다. 앱 롤백 시 추가 컬럼과 출처를 유지한다. 트리거 설치에 실패하면 트랜잭션을 종료하고 원인을 확인한다.
+
 **TBL-LGK-014-REF-20261208 · 상위 TBL-LGK-014.** 2026-12-08 식자재 환산 참고 규칙 105건을 직접 SQL 트랜잭션으로 보완했다(DDL·마이그레이션 이력 변경 없음). [계획 생성기](../../scripts/build_ingredient_conversions.py)는 읽기 전용 카탈로그 스냅샷과 공식 USDA ZIP으로 적용 SQL을 생성하며 DB에 직접 연결하지 않는다. [배치 전용 보상 원복](ingredient_conversion_rollback.sql)은 자동 실행 대상이 아니다. 실제 적용·원복 시험과 미해결 범위는 [작업 기록](../../docs/team-logs/2026-12-08/김재웅.md)을 따른다.
 
 **TBL-LGK-014-GRAM-DISPLAY · 상위 TBL-LGK-014.** 후속 [대표 환산·레시피 g 표시 SQL](ingredient_grams_display.sql)과 [원복 SQL](ingredient_grams_display_rollback.sql)은 LG_KINI용 명시 실행 파일이다. 105건 보완 배치를 되돌릴 때는 먼저 후속 정리를 원복해야 이전 형태의 120행과 식자재 JSON을 복원할 수 있다. [적용·복구 검증](../../docs/team-logs/2026-12-08/김재웅.md#log-conversion-007--환산-중복과-레시피-g-표시)을 따른다.

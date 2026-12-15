@@ -819,7 +819,22 @@ def meal_detail(repo,account,record_id):
             return jsonify(outside[0])
         raise PermissionError()
     from .lg_kini_reporting import hydrate
-    return jsonify(hydrate(repo,row))
+    result = hydrate(repo,row)
+    if 'cooking_origin' in row.keys():
+        origins = row['cooking_origin']
+        if origins is None:
+            # Legacy items are protected by the existing same-household
+            # validation. The trigger captures these before the next edit.
+            candidates = sorted({
+                item['cooking_session_id']
+                for item in obj(row['items'],list)
+                if isinstance(item,dict) and isinstance(item.get('cooking_session_id'),str)
+            })
+            origins = [str(source['id']) for source in repo.db.execute(
+                'SELECT id FROM kini_private.cooking_sessions WHERE account_id=? AND id::text=ANY(?::text[]) ORDER BY id::text',
+                (repo.account_id,candidates)).fetchall()] if candidates else []
+        result['original_cooking_session_ids'] = obj(origins,list)
+    return jsonify(result)
 
 
 @api.route('/api/meal-records/<record_id>/feedback',methods=['GET','POST'])
