@@ -134,6 +134,17 @@ def recipe_candidate(recommendation, ref):
                  and candidate.get('nutrition_per_serving')), None)
 
 
+def meal_menu_name(draft, recommendation, member_id):
+    from .pre_cooking_substitutions import stored_plan
+    plan = stored_plan(draft) or {}
+    if member_id not in plan.get('family_original_member_ids', []):
+        return draft['menu_name']
+    original = next((candidate.get('name') for candidate in recommendation['candidates']
+                     if (candidate.get('recipe_ref') == draft['recipe_ref'] or
+                         candidate.get('recipe_id') == draft['recipe_ref'].get('id')) and candidate.get('name')), None)
+    return plan.get('family_original_menu_name') or original or draft['menu_name']
+
+
 def ingredient_weights(lines, scale=1, *, key_field='ingredient_id'):
     weights = {}
     for line in lines:
@@ -616,7 +627,7 @@ def complete(repo,identifier,data):
         record_ids=[]
         for intake,mid in zip(items,mids,strict=True):
             snapshot=meal_snapshot(
-                str(uuid5(UUID(cooking_nonce(draft)),mid)),draft['menu_name'],intake['servings'],'servings',
+                str(uuid5(UUID(cooking_nonce(draft)),mid)),meal_menu_name(draft,recommendation,mid),intake['servings'],'servings',
                 {n:v*intake['servings'] if v is not None else None for n,v in draft['nutrition_per_serving'].items()},
                 recipe_ref=draft['recipe_ref'],basis={'source':draft['nutrition_source'],'servings':intake['servings']})
             snapshot.update(cooking_session_id=draft['id'],

@@ -8,6 +8,7 @@ from test_lg_kini_contract import db, http, ACCOUNT, PERSON, OTHER, RELEASE, req
 from app.services import pre_cooking_substitutions as subject
 from app.services.lg_kini_repository import Repository
 from app.services.lg_kini_cooking import dialogue_context
+from app.services.lg_kini_cooking import meal_menu_name
 from app.services.substitution_search import SearchUnavailable, TavilyPublicFoodSearch
 
 
@@ -247,6 +248,15 @@ def test_family_original_is_scoped_to_non_allergic_eater(setup, db):
     assert eaten.status_code == 201, eaten.json
     meals = db.execute('SELECT member_id,items FROM kini_private.meals WHERE account_id=?', (ACCOUNT,)).fetchall()
     assert len(meals) == 2
+    names = {row['member_id']:json.loads(row['items'])[0]['name'] for row in meals}
+    assert names[mother] == '새우볶음밥'
+    assert names[PERSON] == created.json['menu_name']
+    legacy_draft = {'menu_name':created.json['menu_name'], 'recipe_ref':{'id':'recipe:shrimp'},
+                    'ingredients':[{}]}
+    # Older sessions may lack the persisted original title; resolve it from the recommendation.
+    legacy_draft['ingredients'][0][subject.META] = {'family_original_member_ids':[mother]}
+    recommendation = {'candidates':[{'recipe_id':'recipe:shrimp', 'name':'새우볶음밥'}]}
+    assert meal_menu_name(legacy_draft,recommendation,mother) == '새우볶음밥'
     food_ids = {row['member_id']:{item['ingredient_id'] for item in json.loads(row['items'])[0]['ingredients']} for row in meals}
     assert 'ingredient:shrimp' not in food_ids[PERSON]
     assert 'ingredient:shrimp' in food_ids[mother]
