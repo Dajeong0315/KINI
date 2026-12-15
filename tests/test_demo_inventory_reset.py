@@ -6,7 +6,7 @@ import time
 import unittest
 from datetime import date
 from uuid import uuid4
-from scripts.build_demo_inventory_reset import ACCOUNT,FRIDGE,baseline,literal,render_sql
+from scripts.scenarios.build_demo_inventory_reset import ACCOUNT,FRIDGE,baseline,literal,render_sql
 
 ROOT=Path(__file__).resolve().parents[1]
 class BaselineTests(unittest.TestCase):

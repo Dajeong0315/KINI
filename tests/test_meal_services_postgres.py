@@ -155,7 +155,7 @@ def test_draft_hold_does_not_resolve_or_create_notification(services):
 
 
 def test_maintenance_dry_run_rolls_back_claims_apply_is_explicit_and_idempotent(services,monkeypatch,tmp_path,capsys):
-    from scripts import run_meal_maintenance as maintenance
+    from scripts.ops import run_meal_maintenance as maintenance
     class Clock(datetime):
         @classmethod
         def now(cls,tz=None):

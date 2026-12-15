@@ -11,7 +11,7 @@ WorkingDirectory=/opt/kini-b/current
 EnvironmentFile=/etc/kini-b/meal-reminders.env
 # Candidate env contains existing restricted runtime DB identity, not admin.
 # No --apply here: operator must review dry-run before activation.
-ExecStart=/opt/kini-b/current/.venv/bin/python -m scripts.run_meal_maintenance reminders --accounts-file /etc/kini-b/meal-reminders.accounts
+ExecStart=/opt/kini-b/current/.venv/bin/python -m scripts.ops.run_meal_maintenance reminders --accounts-file /etc/kini-b/meal-reminders.accounts
 TimeoutStartSec=60
 KillMode=control-group
 NoNewPrivileges=true

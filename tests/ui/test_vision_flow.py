@@ -12,7 +12,7 @@ from app.services import inventory_events
 from app.services.local_identity import login
 from app.services.recommendation_repository import open_db
 from vision.kini_result_bridge import events_from_result
-from scripts.b_synthetic_store import prepare
+from scripts.scenarios.b_synthetic_store import prepare
 from test_live_flow import browser_page
 
 

@@ -60,17 +60,17 @@
 
 **TBL-LGK-DEPLOY-MANUAL-1215 · 상위 TBL-LGK-DEPLOY-1215.** `manual/ingredient_grams_display.sql`과 `manual/ingredient_reference_expansion.sql`은 식재료 환산 보완, `manual/recipe_time_practical_v3_backfill.sql`은 현행 시간 모델의 명시적 재계산, `manual/provision_voice_retention_worker.sql`과 `manual/harden_voice_runtime_login.sql`은 대화 보관용 권한 준비다. 대화 보관 작업은 [운영 적용 기록](../../docs/03_실행가이드/110_대화보관_삭제_운영적용.md)을 먼저 대조한다. 같은 이름의 파일이 있다는 사실만으로 현재 DB에 재적용하지 않는다.
 
-**TBL-LGK-014-REF-20261208 · 상위 TBL-LGK-014.** 2026-12-08 식자재 환산 참고 규칙 105건을 직접 SQL 트랜잭션으로 보완했다(DDL·마이그레이션 이력 변경 없음). [계획 생성기](../../scripts/build_ingredient_conversions.py)는 읽기 전용 카탈로그 스냅샷과 공식 USDA ZIP으로 적용 SQL을 생성하며 DB에 직접 연결하지 않는다. [배치 전용 보상 원복](rollback/ingredient_conversion_rollback.sql)은 자동 실행 대상이 아니다. 실제 적용·원복 시험과 미해결 범위는 [작업 기록](../../docs/team-logs/2026-12-08/김재웅.md)을 따른다.
+**TBL-LGK-014-REF-20261208 · 상위 TBL-LGK-014.** 2026-12-08 식자재 환산 참고 규칙 105건을 직접 SQL 트랜잭션으로 보완했다(DDL·마이그레이션 이력 변경 없음). [계획 생성기](../../scripts/catalog/build_ingredient_conversions.py)는 읽기 전용 카탈로그 스냅샷과 공식 USDA ZIP으로 적용 SQL을 생성하며 DB에 직접 연결하지 않는다. [배치 전용 보상 원복](rollback/ingredient_conversion_rollback.sql)은 자동 실행 대상이 아니다. 실제 적용·원복 시험과 미해결 범위는 [작업 기록](../../docs/team-logs/2026-12-08/김재웅.md)을 따른다.
 
 **TBL-LGK-014-GRAM-DISPLAY · 상위 TBL-LGK-014.** 후속 [대표 환산·레시피 g 표시 SQL](manual/ingredient_grams_display.sql)과 [원복 SQL](rollback/ingredient_grams_display_rollback.sql)은 LG_KINI용 명시 실행 파일이다. 105건 보완 배치를 되돌릴 때는 먼저 후속 정리를 원복해야 이전 형태의 120행과 식자재 JSON을 복원할 수 있다. [적용·복구 검증](../../docs/team-logs/2026-12-08/김재웅.md#log-conversion-007--환산-중복과-레시피-g-표시)을 따른다.
 
 **TBL-LGK-014-NAME-01 · 상위 TBL-LGK-014.** [식재료 이름 열 추가](20261208010449_kini_ingredient_conversion_name.sql)는 실제 LG_KINI 마이그레이션 `20261208010449`의 보관본이다. `public.ingredients.name`을 환산표 이름 열에 자동 동기화한다. 마이그레이션 적용 후 추가 적재와 기존 배치 원복은 명시한 열 목록을 사용하며 표시명은 DB에서 채운다.
 
-**TBL-LGK-014-REF-02 · 상위 TBL-LGK-014.** [생성기](../../scripts/ingredient_reference_expansion.py)에 공식 USDA ZIP과 출력 SQL 경로를 줘 [확장 템플릿](manual/ingredient_reference_expansion.sql)의 실행본을 만든다. 이전에 단위 기준을 식자재별 한 행으로 정리한 LG_KINI 데이터를 대상으로 하고, 추가 이후 원복이 필요하면 [확장분 원복](rollback/ingredient_reference_expansion_rollback.sql)부터 검토한다. 적용 및 원복 시험 결과는 [작업 기록](../../docs/team-logs/2026-12-08/김재웅.md#log-conversion-009--공식-근거가-있는-환산-기준-추가)에 있다.
+**TBL-LGK-014-REF-02 · 상위 TBL-LGK-014.** [생성기](../../scripts/catalog/ingredient_reference_expansion.py)에 공식 USDA ZIP과 출력 SQL 경로를 줘 [확장 템플릿](manual/ingredient_reference_expansion.sql)의 실행본을 만든다. 이전에 단위 기준을 식자재별 한 행으로 정리한 LG_KINI 데이터를 대상으로 하고, 추가 이후 원복이 필요하면 [확장분 원복](rollback/ingredient_reference_expansion_rollback.sql)부터 검토한다. 적용 및 원복 시험 결과는 [작업 기록](../../docs/team-logs/2026-12-08/김재웅.md#log-conversion-009--공식-근거가-있는-환산-기준-추가)에 있다.
 
 **TBL-VOICE-REF-02 · 추천 음성 대화 후속 설계(2026-12-04)** — 상위 USER-85, FR-166·FR-191. [96 설계·SQL·검증](../../docs/02_기술문서/96_추천_음성대화_DB_설계.md)은 3개 대화 테이블·가구 RLS·30일 보관을 정의한 미적용 참조다. 아래 적용 이력과 구분한다. 운영 적용자는 새 migration을 생성·검토하고 정리 작업을 준비한 뒤 별도 적용하며, 기존 앱 실행기나 installer가 자동 실행하지 않는다.
 
-이 디렉터리는 새 Supabase 프로젝트 `LG_KINI`의 배포 SQL과 검토·원복 자료를 구분해 보관한다. 기존 팀 앱은 `scripts/run_migrations.py`에서 `app/db/migrations/*.sql`을 읽는다. 새 프로젝트용 파일은 그 경로와 Supabase CLI 기본 마이그레이션 경로 밖에 둔다.
+이 디렉터리는 새 Supabase 프로젝트 `LG_KINI`의 배포 SQL과 검토·원복 자료를 구분해 보관한다. 기존 팀 앱은 `scripts/database/run_migrations.py`에서 `app/db/migrations/*.sql`을 읽는다. 새 프로젝트용 파일은 그 경로와 Supabase CLI 기본 마이그레이션 경로 밖에 둔다.
 
 | 적용 순서 | 파일 | 내용 |
 | --- | --- | --- |

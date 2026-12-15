@@ -22,7 +22,7 @@ def main():
     from app.services.recommendation_repository import open_db
     from vision.kini_inventory_client import KiniInventoryClient
     from vision.kini_result_bridge import submit_result
-    from scripts.b_synthetic_store import prepare
+    from scripts.scenarios.b_synthetic_store import prepare
     result = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
     with tempfile.TemporaryDirectory(prefix='kini-vision-synthetic-') as temporary:
         db_path = Path(temporary) / 'new.sqlite3'

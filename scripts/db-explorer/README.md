@@ -49,7 +49,7 @@ DB 원자료 탐색이라는 화면 목적에 맞춰 표/JSON 상세는 숫자�
 
 ## members local ID follow-up
 
-`apply_member_ids_local.py` updates the existing local logical snapshot once and backs it up. Member IDs use M000001-style text. Related member_id/speaker_member_id definitions and exact structured values/keys are remapped. Embedded historical text/hashes and profile values are preserved. Report: output/db-explorer/members-local-changes.json. No production PostgreSQL or API changes.
+2026-12-09 로컬 논리 사본의 member ID를 M000001 형식으로 바꾸고, 연관된 member_id/speaker_member_id의 자료형과 구조화 값을 함께 변환했다. 원본 텍스트·해시·프로필 값은 보존했고 결과는 `output/db-explorer/members-local-changes.json`에 기록했다. 운영 PostgreSQL 또는 API는 변경하지 않았다. 이 작업에 한 번 사용한 `apply_member_ids_local.py`는 2026-12-15 저장소 정리에서 제거했다. 현재 조회본에는 재실행하지 않으며, 당시 구현은 Git 이력에서 확인한다.
 
 ## Household meals latest revision
 

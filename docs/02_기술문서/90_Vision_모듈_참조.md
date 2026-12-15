@@ -6,7 +6,7 @@
 
 # KINI main 통합 시 재고 연결 경계
 
-KINI의 기준 재고는 `kini_private`의 g 단위 lot(`inventory_items`)이며 인식 결과만으로 바뀌지 않습니다. KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/04_작업기록/80_Vision_검증기록.md`를 따릅니다.
+KINI의 기준 재고는 `kini_private`의 g 단위 lot(`inventory_items`)이며 인식 결과만으로 바뀌지 않습니다. KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/local/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/04_작업기록/80_Vision_검증기록.md`를 따릅니다.
 
 아래 6장의 `supabase_sync`(LG_KINI `kini_private.inventory_items`·`inventory_events` 재고 원장에 '개' 단위로 반영, Postgres 직접 연결)은 **명시적으로 켜야 하는 기능**입니다. 루트 `.env`에 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 `KINI_API_URL`·`KINI_A_API_URL`이 없는 경우에만 활성화됩니다. 접속 정보만 넣어서는 켜지지 않습니다. `phone_live`(`vision/camera`)의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. `tools/check_supabase.py`는 읽기 전용 점검만 하며 DB를 바꾸는 옵션은 없습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
 

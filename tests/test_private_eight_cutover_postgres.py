@@ -9,7 +9,7 @@ import pytest
 import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
-from scripts.build_private_eight_cutover import build
+from scripts.database.build_private_eight_cutover import build
 
 ROOT = Path(__file__).resolve().parents[1]
 ADMIN_URL = os.getenv('KINI_EIGHT_TEST_ADMIN_URL')
@@ -99,7 +99,7 @@ def test_archive_read_only_and_rerun_refused(db):
                       'TRUNCATE kini_private_archive_20261202.metadata'):
         rejected(db, statement)
     # Run preflight only; do not nest BEGIN/COMMIT inside this test transaction.
-    from scripts.build_private_eight_cutover import PRELUDE
+    from scripts.database.build_private_eight_cutover import PRELUDE
     rejected(db, PRELUDE[PRELUDE.index('DO $guard$'):PRELUDE.index('CREATE TEMP TABLE')])
 
 

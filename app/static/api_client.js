@@ -87,7 +87,8 @@
         throw new APIError("다시 로그인해 주세요.", 401);
       }
       const c = new AbortController(),
-        timer = setTimeout(() => c.abort(), path === '/api/recommendations' || path.includes('/pre-cooking-substitutions') || path.startsWith('/api/meal-plans/') || path.startsWith('/api/recommendation-conversations/') ? 40000 : 20000);
+        timer = setTimeout(() => c.abort(), path === '/api/recommendations' ? 70000 :
+          path.includes('/pre-cooking-substitutions') || path.startsWith('/api/meal-plans/') || path.startsWith('/api/recommendation-conversations/') ? 40000 : 20000);
       const cancel = () => c.abort();
       if (signal?.aborted) cancel();
       else signal?.addEventListener("abort", cancel, { once: true });

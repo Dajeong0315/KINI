@@ -5,10 +5,10 @@ import sys
 
 import pytest
 
-from scripts.build_catalog_identity_review import (
+from scripts.catalog.build_catalog_identity_review import (
     CAPTURE_SEARCH_PATH, CAPTURE_TIMEZONE, FRESHNESS_SQL, PROJECT_REF, TABLES,
 )
-from scripts.build_private_identity_review import (
+from scripts.database.build_private_identity_review import (
     admin_freshness_guard, function_freshness_checks, main,
 )
 

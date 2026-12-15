@@ -1,6 +1,6 @@
 from copy import deepcopy
 import pytest
-from scripts.build_household_record_transfer import build, review_sql, required_allocations, TABLES, SOURCE, TARGET, MEMBERS
+from scripts.database.build_household_record_transfer import build, review_sql, required_allocations, TABLES, SOURCE, TARGET, MEMBERS
 
 NS = "1da56886-c7b9-42ac-870c-fef5df2c843a"
 
@@ -85,7 +85,7 @@ def test_completed_copy_has_no_h2_inventory_or_approval_reuse():
 
 
 def test_allocations_use_real_namespaced_allocators_without_max_arithmetic():
-    from scripts.build_household_record_transfer import allocation_sql
+    from scripts.database.build_household_record_transfer import allocation_sql
     s,_=fixture();s["tables"][TARGET]["meals"][0]["meal_session_id"]=None;sql=allocation_sql(s)
     assert "next_resource_id(E'CS')" in sql and "next_resource_id(E'CA')" in sql
     assert "next_short_id(E'MS')" in sql and "next_short_id(E'ME')" in sql
@@ -130,7 +130,7 @@ def test_one_source_meal_group_cannot_merge_distinct_h1_groups():
 
 
 def test_private_sql_literals_escape_backslash_independent_of_session_setting():
-    from scripts.build_household_record_transfer import quote
+    from scripts.database.build_household_record_transfer import quote
     assert quote("\\") == "E'\\\\'"
     assert quote("'") == "E''''"
 
@@ -178,7 +178,7 @@ def test_absent_availability_cannot_be_enabled_by_toggling_execution_gate():
 
 
 def test_availability_covers_existing_items_in_merged_h1_meals():
-    from scripts.build_household_record_transfer import required_recipe_ids
+    from scripts.database.build_household_record_transfer import required_recipe_ids
     s,a=fixture();s["tables"][TARGET]["meals"][0]["items"][0]["recipe_id"]="recipe:prior-h1"
     s["recipe_availability"]={}
     assert required_recipe_ids(s)==["recipe:prior-h1"]
@@ -186,7 +186,7 @@ def test_availability_covers_existing_items_in_merged_h1_meals():
 
 
 def correction_fixture():
-    from scripts.build_household_record_transfer import PREFIXES
+    from scripts.database.build_household_record_transfer import PREFIXES
     s,_=fixture();old='10000recipe:wrong-historical-link'
     cooking=s['tables'][SOURCE]['cooking_sessions'][0]
     cooking.update(menu_name='preserved MFDS recipe',planned_servings=1,recipe_ref={'id':old})
@@ -289,7 +289,7 @@ def _native_clone_transfer_contract(monkeypatch, *, expect_archived_block):
     from app.services.lg_kini_repository import Repository
     from app.services import lg_kini_cooking as cooking
     from app.services import lg_kini_cooking_review as review
-    from scripts.build_household_record_transfer import allocation_sql,required_recipe_ids
+    from scripts.database.build_household_record_transfer import allocation_sql,required_recipe_ids
     info=psycopg.conninfo.conninfo_to_dict(os.environ["KINI_H1_TRANSFER_NATIVE_DSN"])
     assert info.get("host") in ("/var/run/postgresql","/tmp","127.0.0.1")
     assert str(info.get("port","5432"))=="5432"

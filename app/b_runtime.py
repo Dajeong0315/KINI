@@ -149,8 +149,8 @@ def settings():
     if mode == 'real' and not all(os.getenv(key) for key in ('KINI_OPENAI_BUDGET_FILE', 'KINI_OPENAI_TEST_MAX_CALLS', 'KINI_OPENAI_TEST_MAX_USD')):
         raise RuntimeError('Explicit persistent OpenAI verification budget is required')
     budget = float(os.getenv('KINI_B_DEADLINE_SECONDS', '15'))
-    if not 1 <= budget <= 35:
-        raise RuntimeError('Deadline must be between 1 and 35 seconds; recommendation UI waits 40 seconds')
+    if not 1 <= budget <= 60:
+        raise RuntimeError('Deadline must be between 1 and 60 seconds; recommendation UI waits 70 seconds')
     if any(os.getenv(key, '').lower() in {'1', 'true'} for key in
            ('LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_TRACING')):
         raise RuntimeError('External tracing must be disabled')
@@ -436,7 +436,7 @@ def bounded(operation, args, budget):
 def create_app():
     mode, storage, budget = settings()
     if storage == 'postgres':
-        from scripts.check_server_db import check
+        from scripts.ops.check_server_db import check
         check()  # A's read-only TLS/schema/migration/restricted-role gate.
     app = Flask('kini_b_runtime', root_path=str(Path(__file__).resolve().parent))
     from app.services.static_delivery import configure
@@ -583,7 +583,8 @@ def create_app():
                 query, body, request.headers.get('Authorization', ''),
                 request.headers.get('Cookie', ''), request.is_secure or
                 request.headers.get('X-Forwarded-Proto') == 'https', request.content_type or 'application/json'),
-                min(budget,15) if request.path in {VOICE_TRANSCRIBE_PATH,'/api/meal-reminders/voice/claim','/api/meal-reminders/voice/transcribe'} else budget)
+                min(budget,15) if request.path in {VOICE_TRANSCRIBE_PATH,'/api/meal-reminders/voice/claim','/api/meal-reminders/voice/transcribe'} else
+                budget if request.path == '/api/recommendations' else min(budget,35))
             response = jsonify(result[0])
             response.status_code = result[1]
             for cookie in result[2] if len(result) > 2 else ():

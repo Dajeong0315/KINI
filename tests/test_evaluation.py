@@ -1,4 +1,4 @@
-from scripts.evaluate_recommendations import run
+from scripts.evaluation.evaluate_recommendations import run
 
 def test_offline_evaluation_has_at_least_40_cases():
     result=run()

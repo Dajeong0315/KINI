@@ -295,7 +295,7 @@ def test_history_pagination_exposes_31st_session_and_51st_turn(setup):
 
 def test_expiry_hides_text_and_purge_dry_run_then_cascade(setup,pg):
     import psycopg
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     sid=start(setup);post(setup,sid,turn('20분으로 해줘'))
     # Only the disposable DB owner can move immutable test timestamps.
     with psycopg.connect(pg[0],autocommit=True) as db:
@@ -325,7 +325,7 @@ def voice_snapshot(db):
 
 def test_retention_exact_boundary_tenant_scope_empty_sessions_and_dry_run(pg,setup):
     import psycopg
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     account,other=setup[2:4]
     # Seed valid records through the API; alter time only in the owned disposable DB.
     live=start(setup); post(setup,live,turn('20분으로 해줘'))
@@ -399,7 +399,7 @@ def test_retention_exact_boundary_tenant_scope_empty_sessions_and_dry_run(pg,set
 
 def test_retention_preserves_nonempty_business_rows_and_explicit_delete(pg,setup):
     import psycopg
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     account,rid=setup[2],setup[4]
     sid=start(setup); post(setup,sid,turn('20분으로 해줘'))
     with psycopg.connect(pg[0],autocommit=True) as admin:
@@ -455,7 +455,7 @@ def test_retention_preserves_nonempty_business_rows_and_explicit_delete(pg,setup
 
 def test_retention_statement_timeout_rolls_back_prior_turn_delete(pg,setup):
     import psycopg
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     sid=start(setup); post(setup,sid,turn('20분으로 해줘'))
     with psycopg.connect(pg[0],autocommit=True) as admin:
         for table in ('conversation_turns','conversation_messages'):

@@ -2,7 +2,7 @@ from copy import deepcopy
 
 import pytest
 
-from scripts.build_catalog_identity_review import (
+from scripts.catalog.build_catalog_identity_review import (
     CAPTURE_SEARCH_PATH, CAPTURE_TIMEZONE, CATALOG_TABLES, FRESHNESS_SQL, PROJECT_REF,
     TABLES, build, relation_fingerprint_sql,
     validate_metadata,

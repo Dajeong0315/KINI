@@ -9,7 +9,7 @@ KINI_DB_BACKEND=sqlite /opt/kini-b/venv/bin/python - <<'PY'
 from pathlib import Path
 import os
 import secrets
-from scripts.b_synthetic_store import prepare
+from scripts.scenarios.b_synthetic_store import prepare
 password = secrets.token_urlsafe(32)
 prepare('/var/lib/kini-b/synthetic.sqlite3', 'synthetic-b', password)
 credentials = Path('/etc/kini-b/smoke.env')

@@ -21,7 +21,7 @@ def test_shrimp_culinary_alias_does_not_accept_seasoning():
 
 def test_recipe_spec_has_both_noodles_and_vegetables():
     from pathlib import Path
-    spec=json.loads((Path(__file__).parents[1]/'scripts/data/shrimp_broccoli_cream_pasta.json').read_text(encoding='utf8'))
+    spec=json.loads((Path(__file__).parents[1]/'scripts/catalog/data/shrimp_broccoli_cream_pasta.json').read_text(encoding='utf8'))
     assert {'ingredient:pasta','ingredient:shrimp','ingredient:broccoli'} <= {i['id'] for i in spec['ingredients']}
     assert 'ingredient:heavy-cream' in {i['id'] for i in spec['ingredients']}
     assert 'ingredient:cheese' not in {i['id'] for i in spec['ingredients']}

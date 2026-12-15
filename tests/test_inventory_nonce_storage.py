@@ -37,7 +37,7 @@ def test_latest_photo_n23_capture_uses_unchanged_wire_object_path(monkeypatch):
 
 
 def test_inventory_is_absent_from_default_server_review():
-    from scripts.build_server_nonce_review import build
+    from scripts.database.build_server_nonce_review import build
     args = ('-----BEGIN PGP PUBLIC KEY BLOCK-----\nfixture', {'kini_private.fixture()': 'a'*32}, '-- server')
     assert 'kini.inventory_nonce_reviewed' not in build(*args)
     combined = build(*args, inventory_source='-- inventory')

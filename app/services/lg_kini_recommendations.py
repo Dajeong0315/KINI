@@ -14,6 +14,7 @@ from .recommendation_context import missing_required, storage_priority, candidat
 from .recipe_combinations import canonical
 from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS
 from .recipe_meal_roles import menu_role, meal_priority
+from .recipe_taste_fit import recipe_taste_score
 
 
 ALLERGY_STATUS_UNKNOWN_REASON = "함께 먹을 가족의 알레르기 정보를 먼저 확인해 주세요."
@@ -208,6 +209,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     if ranker is None: report('candidate_loading')
     people=repo.members(req['participant_ids'])
     if not people: raise ValueError('참여자를 선택해 주세요.')
+    taste_profiles = [person for person in people if any(person.get(key) for key in
+                     ('spiciness', 'saltiness', 'sweetness', 'meal_styles'))]
     allergies = {label: allergy_key(label) for person in people for label in person['allergies']
                  if isinstance(label, str)}
     stock = repo.inventory()
@@ -293,6 +296,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
             if isinstance(p,dict) and p.get('kind')=='like' and isinstance(p.get('value'),str))
         facts=candidate_memory(memory,nutrition,names,recipe_id=recipe_key(reference(recipe)),people=people)
         facts.update(disliked_matches=dislikes,liked_matches=likes,inventory_matches=inventory['matched'],
+            taste_fit_score=recipe_taste_score(recipe, ingredients, taste_profiles),
             ingredient_preference_score=ingredient_preference_score(names,req.get('ingredient_preferences',[])),
             storage_age_days=inventory['storage_age_days'],history_known=bool(memory['recent_recipe_counts']),
             menu_role=menu_role(recipe['category'],recipe['name']))
@@ -325,12 +329,13 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     goals=set().union(*(profile_goal_codes(p) for p in people))
     focus=list(req.get('nutrition_focus',[]))
     goal_focus={'protein_management':'higher_protein','fiber_intake':'higher_fiber',
-        'sodium_management':'lower_sodium','carbohydrate_control':'lower_carbohydrate'}
+        'sodium_management':'lower_sodium','sodium_awareness':'lower_sodium',
+        'carbohydrate_control':'lower_carbohydrate','carbohydrate_awareness':'lower_carbohydrate'}
     focus.extend(v for k,v in goal_focus.items() if k in goals and v not in focus)
     candidates.sort(key=lambda c:(c['_meal_priority'],c['ranking_facts']['disliked_matches'],
         -c['ranking_facts']['ingredient_preference_score'],
         -focus_score(c['nutrition_per_serving'],focus) if focus else 0,
-        -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['learned_preference_score'],
+        -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['taste_fit_score'],-c['ranking_facts']['learned_preference_score'],
         -c['ranking_facts']['storage_age_days'],0 if c['ranking_facts'].get('recurring_weekly') else c['ranking_facts']['recent_meals_7d'],
         -c['ranking_facts']['liked_matches'],c['candidate_key']))
     review=[c for c in candidates if c['can_start_cooking'] is False][:4]
@@ -355,7 +360,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     result={'status':'recommendations_available' if candidates else 'no_safe_recommendation',
         'recommendations':shortlist,'excluded':excluded,'excluded_candidates':excluded,
         'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
-        'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.3-meal-goals',
+        'weekly_nutrition_directions':memory['directions'],'rules_version':'lg-kini-v2.4-member-tastes',
         'allergy_review_candidates':review,
         'warnings':sorted({w for c in [*shortlist,*review] for w in c['warnings']}
             | ({'요청한 음식 유형과 나머지 조건을 만족하는 메뉴가 없어요. 조건을 완화할지 확인해 주세요.'}

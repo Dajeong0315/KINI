@@ -919,8 +919,16 @@ def substitution_preview(repo,account):
 def profile_save(repo,account,household_id,member_id=None):
     from .feature_consents import decision, now_utc
     from .family_api import MemberInput,MemberUpdate
+    from .member_health import validated_conditions
+    from .member_tastes import take_taste_changes
     if entity_id(household_id)!=repo.account_id: raise PermissionError()
     data=payload(); targets=data.pop('nutrition_targets',None)
+    taste_changes = take_taste_changes(data)
+    health_values = ()
+    if 'health_status' in data or 'health_conditions' in data:
+        health_status = data.pop('health_status', None)
+        conditions = validated_conditions(health_status, data.pop('health_conditions', None))
+        health_values = (health_status, json.dumps(conditions))
     choices = data.pop('feature_consents', {})
     if not isinstance(choices, dict) or (choices and member_id is None):
         raise ValueError('가족별 이용 동의 항목을 확인해 주세요.')
@@ -937,6 +945,9 @@ def profile_save(repo,account,household_id,member_id=None):
         (repo.account_id,identifier)).fetchone() if identifier is not None else None
     if member_id and not old: raise PermissionError()
     profile=obj(old['profile']) if old else {}; preferences=obj(old['preferences']) if old else {}
+    preferences.update(taste_changes)
+    if health_values and 'food' in preferences:
+        preferences['food'] = [entry for entry in preferences['food'] if entry.get('kind') != 'health_condition']
     if consent_updates:
         profile['feature_consents'] = {**obj(profile.get('feature_consents')), **consent_updates}
     if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'} and 'food' not in preferences:
@@ -997,20 +1008,22 @@ def profile_save(repo,account,household_id,member_id=None):
             'source':v.get('source',v.get('source_type','configured')) if isinstance(v,dict) else 'configured',
             'unit':'kcal' if k=='energy_kcal' else 'mg' if k=='sodium_mg' else 'g'} for k,v in nutrition.items()}
     values=(changes.get('name',old['name'] if old else None),changes.get('age',old['age'] if old else None),
-        json.dumps(profile),status,json.dumps(allergy),json.dumps(preferences),json.dumps(nutrition))
+        json.dumps(profile),status,json.dumps(allergy),json.dumps(preferences),json.dumps(nutrition),
+        *((diet_goal,) if compact else ()), *health_values)
     with repo.db:
         if old:
             row=repo.db.execute('''UPDATE kini_private.members SET name=?,age=?,profile=?::jsonb,allergy_status=?,allergies=?::jsonb,
                 preferences=?::jsonb,nutrition_targets=?::jsonb,updated_at=CURRENT_TIMESTAMP'''+
-                (',diet_goal=?' if compact else '')+' WHERE account_id=? AND id=? RETURNING *',
-                (*values,*((diet_goal,) if compact else ()),repo.account_id,identifier)).fetchone()
+                (',diet_goal=?' if compact else '')+
+                (',health_status=?,health_conditions=?::jsonb' if health_values else '')+
+                ' WHERE account_id=? AND id=? RETURNING *', (*values,repo.account_id,identifier)).fetchone()
             if not row: raise PermissionError()
         else:
             row = repo.db.execute('''INSERT INTO kini_private.members
                 (account_id,name,age,profile,allergy_status,allergies,preferences,nutrition_targets'''+
-                (',diet_goal' if compact else '')+''')
-                VALUES (?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb'''+(',?' if compact else '')+') RETURNING *',
-                (repo.account_id,*values,*((diet_goal,) if compact else ()))).fetchone()
+                (',diet_goal' if compact else '')+(',health_status,health_conditions' if health_values else '')+''')
+                VALUES (?,?,?,?::jsonb,?,?::jsonb,?::jsonb,?::jsonb'''+(',?' if compact else '')+
+                (',?,?::jsonb' if health_values else '')+') RETURNING *', (repo.account_id,*values)).fetchone()
             identifier = entity_id(row['id'])
     return jsonify(member_profile_view(stored_profile(row, include_feature_consents=True))),200 if old else 201
 

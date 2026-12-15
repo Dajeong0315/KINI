@@ -96,7 +96,7 @@ N1 종료를 “추천 API 전체 PostgreSQL 이전 완료”로 표현하지 �
 이 중 recommend 전체를 호출하는 시험을 DB 환경변수만 바꾸어 PostgreSQL 시험이라고 부르지 않는다.
 N1 경계를 직접 검증하는 PostgreSQL fixture/시험을 추가하고, 기존 SQLite 시험은 회귀로 유지한다.
 
-Docker·psycopg·일회성 DB 실행은 `scripts/test_vision_postgres.ps1`의 방식을 재사용한다.
+Docker·psycopg·일회성 DB 실행은 `scripts/local/test_vision_postgres.ps1`의 방식을 재사용한다.
 기존 개인 DB·실사용 계정은 사용하지 않는다. 라이브 카탈로그 적재·유료 가입은 하지 않는다.
 
 ## 다음 VS Code 세션용 작업 요청

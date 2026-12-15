@@ -1,4 +1,4 @@
-from scripts.build_server_nonce_review import DENIED_BACKUP_ROLES, TABLES, build
+from scripts.database.build_server_nonce_review import DENIED_BACKUP_ROLES, TABLES, build
 import pytest
 
 

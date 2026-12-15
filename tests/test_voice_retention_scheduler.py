@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('scheduler', ROOT / 'scripts/run_voice_retention.py')
+spec = importlib.util.spec_from_file_location('scheduler', ROOT / 'scripts/ops/run_voice_retention.py')
 scheduler = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scheduler)
 
@@ -145,7 +145,7 @@ class SchedulerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); (root / 'scripts').mkdir()
             pidfile = root / 'pid'
-            (root / 'scripts/purge_recommendation_conversations.py').write_text(
+            (root / 'scripts/ops/purge_recommendation_conversations.py').write_text(
                 'import os,time\nfrom pathlib import Path\n'
                 f'Path({str(pidfile)!r}).write_text(str(os.getpid()))\ntime.sleep(30)\n', encoding='utf-8')
             events = []
