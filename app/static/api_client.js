@@ -451,7 +451,7 @@
         cook_time_limit_minutes: c.cook_time_limit_minutes,
         purchase_allowed: !!c.purchase_allowed,
         excluded_ingredients: [...(c.excluded_ingredients || [])],
-        required_ingredients: [...(c.required_ingredients || [])],
+        required_ingredients: [...new Set([...(c.required_ingredients || []), ...(c.featured_ingredients || [])])],
         featured_ingredients: [...(c.featured_ingredients || [])],
         nutrition_focus: [...(c.nutrition_focus || [])],
         ...(c.cuisine ? {cuisine:c.cuisine} : {}),
@@ -1560,11 +1560,16 @@
         }, true);
       },
       async saveReminderMeal(reminder, name, quantity, requestKey) {
-        return request('/api/meal-records', {
+        const session = state.session;
+        const saved = await request('/api/meal-records', {
           member_id:reminder.member_id, meal_date:reminder.meal_date,
           meal_slot:reminder.meal_slot, status:'confirmed', request_key:requestKey,
           items:[{name, quantity, quantity_type:'servings'}],
         }, true);
+        if (state.session !== session) throw new APIError('가구가 변경되었습니다.', 409);
+        invalidateReports();
+        state.recentMeals = {status:'idle', records:[]};
+        return saved;
       },
       login,
       registerHousehold,

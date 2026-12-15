@@ -182,7 +182,6 @@
 
   function memberProfile(member) {
     const allergies = [...new Set([...member.allergies, ...foodList(member.otherAllergies)])];
-    const goals = [...new Set([member.goal, ...foodList(member.otherGoals)].filter(Boolean))];
     return {
       name: (member.name ?? "").trim(),
       age: Number(member.age),
@@ -192,7 +191,7 @@
       ...(member.activity && { activity_level: member.activity }),
       ...(member.servings && { habitual_servings: Number(member.servings) }),
       ...((member.noAllergies || allergies.length) && { allergies }),
-      nutrition_goals: goals,
+      nutrition_goals: member.goal ? [member.goal] : [],
       likes: foodList(member.likes),
       dislikes: foodList(member.dislikes),
       ...(member.fiber && { nutrition_targets: { fiber_g: Number(member.fiber) } }),
@@ -299,7 +298,7 @@
         node("p", "건강 상태는 미리보기 항목이며 프로필 저장에는 포함되지 않아요.", "family-setup-note")];
       if (key === "식습관 목표") return [choices("목표 선택", goals, value => member.goal === value,
         value => { member.goal = member.goal === value ? "" : value; }, true),
-        panel("다른 영양 목표 입력 (선택)", text("직접 입력한 영양 목표", "otherGoals", { maxLength: 320, placeholder: "예: 식이섬유 섭취 확대" }),
+        panel("식이섬유 목표 (선택)",
           text("하루 식이섬유 목표 (g)", "fiber", { type: "number", min: 0, max: 1000000, step: "any" }))];
       return [...tastes.map(([name, label, options]) => choices(label, options, value => member[name] === value,
         value => { member[name] = member[name] === value ? "" : value; })),
@@ -312,11 +311,10 @@
     function invalidMessage(key) {
       if (key === "기본 정보" && member.servings !== undefined && member.servings !== "" && Number(member.servings) <= 0)
         return "평소 식사량은 0보다 커야 해요.";
-      const fields = { "알레르기": ["otherAllergies"], "식습관 목표": ["otherGoals"], "맛 취향": ["likes", "dislikes"] };
+      const fields = { "알레르기": ["otherAllergies"], "맛 취향": ["likes", "dislikes"] };
       if ((fields[key] || []).some(name => foodList(member[name]).some(value => value.length > 100)))
         return "직접 입력한 항목 하나는 100자 이내로 적어 주세요.";
       if (key === "알레르기" && memberProfile(member).allergies?.length > 32) return "알레르기는 32개까지 입력할 수 있어요.";
-      if (key === "식습관 목표" && memberProfile(member).nutrition_goals.length > 32) return "영양 목표는 32개까지 입력할 수 있어요.";
       if (key === "맛 취향" && [member.likes, member.dislikes].some(value => foodList(value).length > 32))
         return "좋아하는 음식과 비선호 음식은 각각 32개까지 입력할 수 있어요.";
       return "";
