@@ -955,7 +955,16 @@ def test_household_signup_finishes_from_meal_time_without_consent(live, browser_
 
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
-        if path == 'auth/register':
+        if path == 'auth/login-name-availability':
+            login = route.request.post_data_json['login_name']
+            assert route.request.post_data_json == {'login_name': login}
+            if login == 'retry-signup':
+                route.fulfill(status=503, json={'error': '로그인 ID 확인을 다시 시도해 주세요.'})
+            else:
+                route.fulfill(json={'available': login != 'taken-signup'})
+        elif path == 'auth/register' and route.request.post_data_json['login_name'] == 'claimed-during-signup':
+            route.fulfill(status=409, json={'error': '다른 로그인 ID를 입력해 주세요.', 'code': 'login_name_taken'})
+        elif path == 'auth/register':
             route.fulfill(status=201, json={'access_token': 'synthetic-token', 'household_id': account,
                                            'expires_at': 4102444800, 'role': 'owner', 'household': household})
         elif path == f'households/{account}/members':
@@ -973,8 +982,29 @@ def test_household_signup_finishes_from_meal_time_without_consent(live, browser_
     dialog = page.get_by_role('dialog', name='가구 계정 회원가입')
     dialog.get_by_label('우리 집 이름', exact=True).fill('합성 가구')
     dialog.get_by_label('로그인 ID', exact=True).fill('synthetic-signup')
-    dialog.get_by_label('비밀번호', exact=True).fill('synthetic-signup-password')
-    dialog.get_by_label('비밀번호 확인', exact=True).fill('synthetic-signup-password')
+    password = dialog.get_by_label('비밀번호', exact=True)
+    confirm = dialog.get_by_label('비밀번호 확인', exact=True)
+    expect(password).to_have_attribute('placeholder', '4자 이상')
+    for short in ('123', '🍎🍎🍎'):
+        password.fill(short)
+        confirm.fill(short)
+        dialog.get_by_role('button', name='다음', exact=True).click()
+        expect(dialog.get_by_text('가구 계정 정보 · 1 / 2', exact=True)).to_be_visible()
+    password.fill('1234')
+    confirm.fill('1234')
+    login = dialog.get_by_label('로그인 ID', exact=True)
+    for value, message in [('taken-signup', '이미 사용 중인 로그인 ID예요.'), ('retry-signup', '다시 시도해 주세요.')]:
+        login.fill(value)
+        dialog.get_by_role('button', name='다음', exact=True).click()
+        expect(dialog.get_by_role('alert').filter(has_text=message)).to_be_visible()
+        expect(dialog.get_by_text('가구 계정 정보 · 1 / 2', exact=True)).to_be_visible()
+    login.fill('claimed-during-signup')
+    dialog.get_by_role('button', name='다음', exact=True).click()
+    dialog.get_by_role('button', name='가구 계정 만들기', exact=True).click()
+    expect(login).to_be_focused()
+    expect(dialog.get_by_role('alert').filter(has_text='다른 로그인 ID를 입력해 주세요.')).to_be_visible()
+    expect(password).to_have_value('1234')
+    login.fill('synthetic-signup')
     dialog.get_by_role('button', name='다음', exact=True).click()
     expect(dialog.get_by_text('식사 시간 · 2 / 2', exact=True)).to_be_visible()
     expect(dialog.get_by_text('선택 기능 이용 동의', exact=True)).to_have_count(0)
