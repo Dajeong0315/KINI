@@ -4276,6 +4276,7 @@
       return { id: member.id, name: member.name, input: item.input };
     });
     const mealNutrition = externalMealNutrition(menu, participants);
+    let inputMethod = "text";
     let photo = null;
     if (method === "photo") {
       const pick = field("음식 사진", { type: "file" });
@@ -4285,23 +4286,32 @@
       preview.hidden = true;
       preview.setAttribute("aria-label", "선택한 음식 사진 미리보기");
       const status = note("");
+      status.classList.add("external-meal-photo-status");
       status.setAttribute("role", "status");
       const recognize = button("사진으로 메뉴 찾기", async () => {
         let recognized = false;
+        let manualEntry = false;
         await run(async () => {
           status.textContent = "음식 이름을 확인하고 있어요.";
           try {
             const { menu_name } = await api.identifyExternalMeal(photo);
             if (menu_name) {
               menu.input.value = menu_name;
+              inputMethod = "photo";
               recognized = true;
             }
+            manualEntry = !menu_name;
             status.textContent = menu_name ? "찾은 메뉴 이름을 확인하거나 수정해 주세요." : "음식 이름을 직접 입력해 주세요.";
           } catch (error) {
-            status.textContent = "메뉴 이름을 직접 입력할 수 있어요.";
-            throw error;
+            if (error.status !== 503) {
+              status.textContent = "";
+              throw error;
+            }
+            manualEntry = true;
+            status.textContent = "지금은 사진 인식을 사용할 수 없어요. 아래에 메뉴 이름을 직접 입력해 주세요.";
           }
         }, recognize);
+        if (manualEntry && form.isConnected) menu.input.focus();
         if (recognized && form.isConnected) {
           mealNutrition.reset();
           await mealNutrition.lookup();
@@ -4311,6 +4321,7 @@
       pick.input.onchange = async () => {
         await run(async () => {
           photo = null;
+          inputMethod = "text";
           preview.hidden = true;
           status.textContent = "";
           const file = pick.input.files?.[0];
@@ -4320,7 +4331,7 @@
         }, pick.wrap);
         recognize.disabled = !photo;
       };
-      form.append(pick.wrap, preview, recognize, note("메뉴를 찾을 때 선택한 사진을 AI 분석에 사용해요."), status);
+      form.append(pick.wrap, preview, note("메뉴를 찾을 때 선택한 사진을 AI 분석에 사용해요."), recognize, status);
     }
     const save = button("외식 기록 저장", () => {}, "primary");
     save.type = "submit";
@@ -4336,7 +4347,7 @@
         if (!participantIds.length) throw Error("먹은 사람을 한 명 이상 선택해 주세요.");
         const { record_id } = await api.saveExternalMeal({ request_id: requestId, menu_name: menu.input.value.trim(),
           meal_date: date.input.value, meal_slot:mealSlot.input.value,
-          participant_ids: participantIds, input_method: method, ...mealNutrition.payload() });
+          participant_ids: participantIds, input_method: inputMethod, ...mealNutrition.payload() });
         closeDialog();
         const record = await api.mealDetail(record_id);
         reportPeriod = "week";
