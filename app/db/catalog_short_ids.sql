@@ -174,28 +174,22 @@ BEGIN
  RETURN CASE WHEN mapped IS NULL THEN v ELSE to_jsonb(mapped) END;
 END $rewrite$;
 
--- Full row before/after proof covers nutrient/ingredient quantities, names,
--- timestamps, source status/rights/cache_version, raw payload and its hash.
-CREATE TEMP TABLE catalog_short_ids_preimage ON COMMIT DROP AS
- SELECT 'sources'::text schema_name,'releases'::text table_name,to_jsonb(t) body FROM sources.releases t
- UNION ALL SELECT 'sources','active_data_releases',to_jsonb(t) FROM sources.active_data_releases t
- UNION ALL SELECT 'sources','source_records',to_jsonb(t) FROM sources.source_records t
- UNION ALL SELECT 'sources','evidence',to_jsonb(t) FROM sources.evidence t
- UNION ALL SELECT 'public','foods',to_jsonb(t) FROM public.foods t
- UNION ALL SELECT 'public','recipes',to_jsonb(t) FROM public.recipes t
- UNION ALL SELECT 'public','recipe_ingredients',to_jsonb(t) FROM public.recipe_ingredients t
- UNION ALL SELECT 'public','ingredients',to_jsonb(t) FROM public.ingredients t
- UNION ALL SELECT 'public','ingredient_conversions',to_jsonb(t) FROM public.ingredient_conversions t;
--- Compute canonical expected full rows once, before changing any source row.
-CREATE TEMP TABLE catalog_short_ids_expected ON COMMIT DROP AS
- SELECT p.schema_name,p.table_name,pg_temp.catalog_rewrite_refs(p.body) ||
-  CASE WHEN p.table_name IN ('releases','evidence','recipes') THEN jsonb_build_object('id',coalesce(
-   (SELECT new_id FROM pg_temp.catalog_short_id_map WHERE old_id=p.body->>'id' AND kind=CASE p.table_name WHEN 'releases' THEN 'release' WHEN 'evidence' THEN 'evidence' ELSE 'recipe' END),p.body->>'id')) ELSE '{}' END AS body
- FROM pg_temp.catalog_short_ids_preimage p;
+-- Full row proof is performed relation by relation while all source locks hold.
+-- Reuse one TEMP heap created in this transaction. TRUNCATE can reclaim its
+-- storage in place; repeated DROP/CREATE may retain deleted files until COMMIT.
+CREATE TEMP TABLE catalog_short_ids_expected(schema_name text,table_name text,body jsonb) ON COMMIT DROP;
 CREATE UNIQUE INDEX catalog_expected_json_pk ON pg_temp.catalog_short_ids_expected
  (schema_name,table_name,(body->>'id')) WHERE (schema_name,table_name) IN
  (('public','ingredients'),('public','recipes'),('sources','evidence'));
-ANALYZE pg_temp.catalog_short_ids_expected;
+CREATE TEMP TABLE catalog_short_ids_proofs(
+ schema_name text,table_name text,row_count bigint NOT NULL,row_sha256 text NOT NULL,
+ full_row_proven boolean NOT NULL,PRIMARY KEY(schema_name,table_name)) ON COMMIT DROP;
+-- Small immutable paging keys and canonical row digests for the three large
+-- JSON relations. No complete source/expected JSON bodies accumulate here.
+CREATE TEMP TABLE catalog_short_chunk_keys(
+ source_id text PRIMARY KEY,canonical_id text UNIQUE NOT NULL,row_sha256 text NOT NULL,batch_no bigint NOT NULL) ON COMMIT DROP;
+CREATE INDEX catalog_chunk_batch ON pg_temp.catalog_short_chunk_keys(batch_no,source_id);
+CREATE TEMP TABLE catalog_short_chunk_hashes(canonical_id text PRIMARY KEY,row_sha256 text NOT NULL) ON COMMIT DROP;
 CREATE TEMP TABLE catalog_short_ids_foreign_keys ON COMMIT DROP AS
  SELECT k.conrelid,n.nspname schema_name,c.relname table_name,k.conname,
         pg_get_constraintdef(k.oid) definition,k.convalidated
@@ -227,48 +221,153 @@ BEGIN
  END LOOP;
 END $drop_catalog_fks$;
 
-ALTER TABLE sources.releases ALTER COLUMN id DROP DEFAULT,ALTER COLUMN id TYPE text USING id::text;
-ALTER TABLE sources.evidence ALTER COLUMN id DROP DEFAULT,ALTER COLUMN id TYPE text USING id::text;
-DO $release_column_types$
-DECLARE r record;
+DO $catalog_relations$
+DECLARE r record; differences bigint; n bigint; h text; has_release boolean;
+ batch bigint; batch_rows bigint; current_hash text; chunk_bytes bigint;
+ id_set text; release_set text; release_changed text;
 BEGIN
- FOR r IN SELECT n.nspname schema_name,c.relname table_name FROM pg_attribute a
-  JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-  WHERE n.nspname IN ('public','sources') AND c.relkind IN ('r','p')
-    AND a.attname='release_id' AND NOT a.attisdropped LOOP
-  EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN release_id TYPE text USING release_id::text',r.schema_name,r.table_name);
+ FOR r IN SELECT * FROM (VALUES
+  (1,'sources','releases','release',NULL),
+  (2,'sources','active_data_releases',NULL,NULL),
+  (3,'sources','source_records',NULL,NULL),
+  (4,'sources','evidence','evidence','evidence'),
+  (5,'public','foods',NULL,NULL),
+  (6,'public','recipes','recipe','cooking'),
+  (7,'public','recipe_ingredients',NULL,NULL),
+  (8,'public','ingredients',NULL,'details'),
+  (9,'public','ingredient_conversions',NULL,NULL)
+ ) v(ord,schema_name,table_name,identity_kind,json_column) ORDER BY ord LOOP
+  -- Earlier relation updates must not silently alter a future relation via a
+  -- source trigger. Bind this still-unmodified table to the locked initial
+  -- source manifest before projecting its exact expected rows.
+  EXECUTE format($original$
+   SELECT count(*),encode(sha256(convert_to(coalesce(string_agg(
+    encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex'),'' ORDER BY
+    encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex')),''),'UTF8')),'hex') FROM %I.%I t
+  $original$,r.schema_name,r.table_name) INTO n,h;
+  IF NOT EXISTS(SELECT 1 FROM pg_temp.catalog_short_expected_tables e
+   WHERE e.schema_name=r.schema_name AND e.table_name=r.table_name AND e.row_count=n AND e.row_sha256=h)
+  THEN RAISE EXCEPTION 'catalog_short_ids_unprocessed_source_changed'; END IF;
+  SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=format('%I.%I',r.schema_name,r.table_name)::regclass
+   AND attname='release_id' AND NOT attisdropped) INTO has_release;
+  IF (r.schema_name,r.table_name) IN (('public','ingredients'),('public','recipes'),('sources','evidence')) THEN
+   IF r.schema_name='sources' AND r.table_name='evidence' THEN
+    ALTER TABLE sources.evidence ALTER COLUMN id DROP DEFAULT,
+     ALTER COLUMN id TYPE text USING id::text,ALTER COLUMN release_id TYPE text USING release_id::text;
+   ELSIF has_release THEN
+    EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN release_id TYPE text USING release_id::text',r.schema_name,r.table_name);
+   END IF;
+   -- UUID -> text must preserve the complete original JSON representation.
+   EXECUTE format($type_proof$
+    SELECT count(*),encode(sha256(convert_to(coalesce(string_agg(
+     encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex'),'' ORDER BY
+     encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex')),''),'UTF8')),'hex') FROM %I.%I t
+   $type_proof$,r.schema_name,r.table_name) INTO differences,current_hash;
+   IF differences<>n OR current_hash IS DISTINCT FROM h THEN RAISE EXCEPTION 'catalog_short_ids_type_json_changed'; END IF;
+   EXECUTE format($keys$
+    INSERT INTO pg_temp.catalog_short_chunk_keys
+    SELECT t.id,coalesce((SELECT new_id FROM pg_temp.catalog_short_id_map WHERE kind=%L AND old_id=t.id),t.id),
+     encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex'),(row_number() OVER(ORDER BY t.id)-1)/128
+    FROM %I.%I t
+   $keys$,r.identity_kind,r.schema_name,r.table_name);
+   ANALYZE pg_temp.catalog_short_chunk_keys;
+   IF (SELECT count(*) FROM pg_temp.catalog_short_chunk_keys)<>n THEN RAISE EXCEPTION 'catalog_short_ids_chunk_key_count'; END IF;
+   FOR batch IN SELECT DISTINCT batch_no FROM pg_temp.catalog_short_chunk_keys ORDER BY batch_no LOOP
+    -- Page by frozen original keys: IDs change during migration, so OFFSET or
+    -- paging over the mutable source PK would skip/repeat rows.
+    SELECT count(*) INTO batch_rows FROM pg_temp.catalog_short_chunk_keys WHERE batch_no=batch;
+    IF batch_rows NOT BETWEEN 1 AND 128 THEN RAISE EXCEPTION 'catalog_short_ids_chunk_key_bound'; END IF;
+    EXECUTE format($untouched_chunk$
+     SELECT count(*) FROM pg_temp.catalog_short_chunk_keys k LEFT JOIN %I.%I t ON t.id=k.source_id
+     WHERE k.batch_no=$1 AND (t.id IS NULL OR encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex') IS DISTINCT FROM k.row_sha256)
+    $untouched_chunk$,r.schema_name,r.table_name) INTO differences USING batch;
+    IF differences<>0 THEN RAISE EXCEPTION 'catalog_short_ids_chunk_source_changed'; END IF;
+    EXECUTE format($chunk_expected$
+     INSERT INTO pg_temp.catalog_short_ids_expected
+     SELECT %L,%L,pg_temp.catalog_rewrite_refs(to_jsonb(t))||jsonb_build_object('id',k.canonical_id)
+     FROM %I.%I t JOIN pg_temp.catalog_short_chunk_keys k ON t.id=k.source_id WHERE k.batch_no=$1
+    $chunk_expected$,r.schema_name,r.table_name,r.schema_name,r.table_name) USING batch;
+    SELECT count(*),coalesce(sum(octet_length(convert_to(body::text,'UTF8'))),0)+2*count(*)+2
+     INTO differences,chunk_bytes FROM pg_temp.catalog_short_ids_expected;
+    IF differences<>batch_rows OR chunk_bytes>16777216 THEN RAISE EXCEPTION 'catalog_short_ids_chunk_exceeds_reviewed_bound'; END IF;
+    ANALYZE pg_temp.catalog_short_ids_expected;
+    -- One UPDATE per changed row: writing ID, release and JSON separately
+    -- retains intermediate heap/index versions and generates avoidable WAL.
+    id_set:=CASE WHEN r.identity_kind IS NOT NULL THEN 'id=k.canonical_id,' ELSE '' END;
+    release_set:=CASE WHEN has_release THEN 'release_id=e.body->>''release_id'',' ELSE '' END;
+    release_changed:=CASE WHEN has_release THEN ' OR t.release_id IS DISTINCT FROM e.body->>''release_id''' ELSE '' END;
+    EXECUTE format($chunk_write$
+     UPDATE %I.%I t SET %s %s %I=CASE
+      WHEN coalesce(t.%I,'null'::jsonb) IS DISTINCT FROM e.body->%L THEN e.body->%L ELSE t.%I END
+     FROM pg_temp.catalog_short_chunk_keys k JOIN pg_temp.catalog_short_ids_expected e ON e.body->>'id'=k.canonical_id
+     WHERE k.batch_no=$1 AND t.id=k.source_id
+      AND (t.id IS DISTINCT FROM k.canonical_id %s OR coalesce(t.%I,'null'::jsonb) IS DISTINCT FROM e.body->%L)
+    $chunk_write$,r.schema_name,r.table_name,id_set,release_set,r.json_column,r.json_column,r.json_column,r.json_column,r.json_column,
+     release_changed,r.json_column,r.json_column) USING batch;
+    EXECUTE format($chunk_exact$
+     SELECT count(*) FROM (
+      (SELECT to_jsonb(t) body FROM %I.%I t JOIN pg_temp.catalog_short_ids_expected e ON t.id=e.body->>'id'
+       EXCEPT ALL SELECT body FROM pg_temp.catalog_short_ids_expected)
+      UNION ALL
+      (SELECT body FROM pg_temp.catalog_short_ids_expected EXCEPT ALL
+       SELECT to_jsonb(t) body FROM %I.%I t JOIN pg_temp.catalog_short_ids_expected e ON t.id=e.body->>'id')
+     ) changed
+    $chunk_exact$,r.schema_name,r.table_name,r.schema_name,r.table_name) INTO differences;
+    IF differences<>0 THEN RAISE EXCEPTION 'catalog_short_ids_non_identity_fact_changed'; END IF;
+    INSERT INTO pg_temp.catalog_short_chunk_hashes
+     SELECT body->>'id',encode(sha256(convert_to(body::text,'UTF8')),'hex') FROM pg_temp.catalog_short_ids_expected;
+    TRUNCATE pg_temp.catalog_short_ids_expected;
+   END LOOP;
+   IF (SELECT count(*) FROM pg_temp.catalog_short_chunk_hashes)<>n THEN RAISE EXCEPTION 'catalog_short_ids_incomplete_chunks'; END IF;
+   EXECUTE format('SELECT count(*) FROM %I.%I',r.schema_name,r.table_name) INTO differences;
+   IF differences<>n THEN RAISE EXCEPTION 'catalog_short_ids_chunk_final_row_count'; END IF;
+   SELECT encode(sha256(convert_to(coalesce(string_agg(row_sha256,'' ORDER BY row_sha256),''),'UTF8')),'hex')
+    INTO h FROM pg_temp.catalog_short_chunk_hashes;
+   TRUNCATE pg_temp.catalog_short_chunk_keys,pg_temp.catalog_short_chunk_hashes;
+  ELSE
+  -- Do not materialize a second raw preimage. Each original full row projects
+  -- directly into this one relation's exact canonical expectation.
+  EXECUTE format($expected$
+   INSERT INTO pg_temp.catalog_short_ids_expected
+   SELECT %L,%L,pg_temp.catalog_rewrite_refs(p.body)||
+    CASE WHEN %L IS NOT NULL THEN jsonb_build_object('id',coalesce(
+     (SELECT new_id FROM pg_temp.catalog_short_id_map WHERE kind=%L AND old_id=p.body->>'id'),p.body->>'id')) ELSE '{}' END
+   FROM (SELECT to_jsonb(t) body FROM %I.%I t) p
+  $expected$,r.schema_name,r.table_name,r.identity_kind,r.identity_kind,r.schema_name,r.table_name);
+  ANALYZE pg_temp.catalog_short_ids_expected;
+  SELECT count(*),encode(sha256(convert_to(coalesce(string_agg(
+   encode(sha256(convert_to(body::text,'UTF8')),'hex'),'' ORDER BY
+   encode(sha256(convert_to(body::text,'UTF8')),'hex')),''),'UTF8')),'hex')
+   INTO n,h FROM pg_temp.catalog_short_ids_expected;
+  IF r.schema_name='sources' AND r.table_name='releases' THEN
+   ALTER TABLE sources.releases ALTER COLUMN id DROP DEFAULT,ALTER COLUMN id TYPE text USING id::text;
+  ELSIF has_release THEN
+   EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN release_id TYPE text USING release_id::text',r.schema_name,r.table_name);
+  END IF;
+  IF r.identity_kind IS NOT NULL THEN
+   EXECUTE format('UPDATE %I.%I t SET id=m.new_id FROM pg_temp.catalog_short_id_map m WHERE m.kind=%L AND t.id=m.old_id',r.schema_name,r.table_name,r.identity_kind);
+  END IF;
+  IF has_release THEN
+   EXECUTE format('UPDATE %I.%I t SET release_id=m.new_id FROM pg_temp.catalog_short_id_map m WHERE m.kind=''release'' AND t.release_id=m.old_id',r.schema_name,r.table_name);
+  END IF;
+  IF r.schema_name='public' AND r.table_name='recipe_ingredients' THEN
+   UPDATE public.recipe_ingredients t SET recipe_id=m.new_id FROM pg_temp.catalog_short_id_map m WHERE m.kind='recipe' AND t.recipe_id=m.old_id;
+  END IF;
+  -- Keep the exact bidirectional full-row multiset proof, not a hash substitute.
+  EXECUTE format('SELECT count(*) FROM (
+   (SELECT to_jsonb(t) body FROM %I.%I t EXCEPT ALL SELECT body FROM pg_temp.catalog_short_ids_expected)
+   UNION ALL
+   (SELECT body FROM pg_temp.catalog_short_ids_expected EXCEPT ALL SELECT to_jsonb(t) body FROM %I.%I t)
+   ) changed',r.schema_name,r.table_name,r.schema_name,r.table_name) INTO differences;
+  IF differences<>0 THEN RAISE EXCEPTION 'catalog_short_ids_non_identity_fact_changed'; END IF;
+  -- The table and index were created in this transaction and are never shared.
+  -- Truncate only the TEMP proof staging, never a source/business relation.
+  TRUNCATE pg_temp.catalog_short_ids_expected;
+  END IF;
+  INSERT INTO pg_temp.catalog_short_ids_proofs VALUES(r.schema_name,r.table_name,n,h,true);
  END LOOP;
-END $release_column_types$;
+END $catalog_relations$;
 
-UPDATE sources.releases r SET id=m.new_id FROM pg_temp.catalog_short_id_map m WHERE m.kind='release' AND r.id=m.old_id;
-UPDATE sources.evidence r SET id=m.new_id FROM pg_temp.catalog_short_id_map m WHERE m.kind='evidence' AND r.id=m.old_id;
-UPDATE public.recipes r SET id=m.new_id FROM pg_temp.catalog_short_id_map m WHERE m.kind='recipe' AND r.id=m.old_id;
-DO $release_columns$
-DECLARE r record;
-BEGIN
- FOR r IN SELECT n.nspname schema_name,c.relname table_name FROM pg_attribute a
-  JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-  WHERE n.nspname IN ('public','sources') AND c.relkind IN ('r','p')
-    AND a.attname='release_id' AND NOT a.attisdropped LOOP
-  EXECUTE format('UPDATE %I.%I t SET release_id=m.new_id FROM pg_temp.catalog_short_id_map m WHERE m.kind=''release'' AND t.release_id=m.old_id',r.schema_name,r.table_name);
- END LOOP;
-END $release_columns$;
-UPDATE public.recipe_ingredients t SET recipe_id=m.new_id FROM pg_temp.catalog_short_id_map m WHERE m.kind='recipe' AND t.recipe_id=m.old_id;
--- Reuse the same full-row expectations for JSON writes and final EXCEPT ALL.
--- Coalesce only in comparison: SQL NULL and JSON null that need no identity
--- rewrite retain their original storage representation without an UPDATE.
-UPDATE public.ingredients t SET details=e.body->'details'
- FROM pg_temp.catalog_short_ids_expected e
- WHERE e.schema_name='public' AND e.table_name='ingredients' AND t.id=(e.body->>'id')
-  AND coalesce(t.details,'null'::jsonb) IS DISTINCT FROM e.body->'details';
-UPDATE public.recipes t SET cooking=e.body->'cooking'
- FROM pg_temp.catalog_short_ids_expected e
- WHERE e.schema_name='public' AND e.table_name='recipes' AND t.id=(e.body->>'id')
-  AND coalesce(t.cooking,'null'::jsonb) IS DISTINCT FROM e.body->'cooking';
-UPDATE sources.evidence t SET evidence=e.body->'evidence'
- FROM pg_temp.catalog_short_ids_expected e
- WHERE e.schema_name='sources' AND e.table_name='evidence' AND t.id=(e.body->>'id')
-  AND coalesce(t.evidence,'null'::jsonb) IS DISTINCT FROM e.body->'evidence';
 ALTER TABLE sources.releases ADD CONSTRAINT releases_canonical_id_check CHECK (id ~ '^RL[0-9]{6}$');
 ALTER TABLE sources.evidence ADD CONSTRAINT evidence_canonical_id_check CHECK (id ~ '^EV[0-9]{6}$');
 ALTER TABLE public.recipes ADD CONSTRAINT recipes_canonical_id_check
@@ -381,18 +480,27 @@ BEGIN
 END $catalog_sequences$;
 
 DO $catalog_facts_proof$
-DECLARE r record; differences bigint;
+DECLARE r record; n bigint; h text;
 BEGIN
- FOR r IN SELECT DISTINCT schema_name,table_name FROM pg_temp.catalog_short_ids_expected LOOP
-  -- Full-row multiset comparison, two bounded scans per relation (not N queries).
-  EXECUTE format('SELECT count(*) FROM (
-    (SELECT to_jsonb(t) body FROM %I.%I t EXCEPT ALL
-     SELECT body FROM pg_temp.catalog_short_ids_expected WHERE schema_name=$1 AND table_name=$2)
-    UNION ALL
-    (SELECT body FROM pg_temp.catalog_short_ids_expected WHERE schema_name=$1 AND table_name=$2 EXCEPT ALL
-     SELECT to_jsonb(t) body FROM %I.%I t)) changed',r.schema_name,r.table_name,r.schema_name,r.table_name)
-    INTO differences USING r.schema_name,r.table_name;
-  IF differences<>0 THEN RAISE EXCEPTION 'catalog_short_ids_non_identity_fact_changed'; END IF;
+ IF (SELECT count(*)<>9 OR bool_and(full_row_proven AND row_count>=0 AND row_sha256~'^[0-9a-f]{64}$') IS NOT TRUE
+     FROM pg_temp.catalog_short_ids_proofs)
+ OR EXISTS(
+  SELECT 1 FROM pg_temp.catalog_short_expected_tables e FULL JOIN pg_temp.catalog_short_ids_proofs p
+   ON p.schema_name=e.schema_name AND p.table_name=e.table_name
+  WHERE (e.schema_name,e.table_name) IS DISTINCT FROM ('sources','registry')
+   AND (e.schema_name IS NULL OR p.schema_name IS NULL OR e.row_count<>p.row_count))
+ OR EXISTS(SELECT 1 FROM pg_temp.catalog_short_ids_expected)
+ THEN RAISE EXCEPTION 'catalog_short_ids_incomplete_exact_proof_manifest'; END IF;
+ -- Each relation already passed full EXCEPT ALL while its expectation existed.
+ -- A final digest detects later cross-relation effects without retaining nine
+ -- full JSON copies. Expected counts/hashes survive only as small metadata.
+ FOR r IN SELECT * FROM pg_temp.catalog_short_ids_proofs LOOP
+  EXECUTE format($digest$
+   SELECT count(*),encode(sha256(convert_to(coalesce(string_agg(
+    encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex'),'' ORDER BY
+    encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex')),''),'UTF8')),'hex') FROM %I.%I t
+  $digest$,r.schema_name,r.table_name) INTO n,h;
+  IF n<>r.row_count OR h IS DISTINCT FROM r.row_sha256 THEN RAISE EXCEPTION 'catalog_short_ids_post_proof_fact_changed'; END IF;
  END LOOP;
 END $catalog_facts_proof$;
 -- Caller still must validate private canonical refs, immutable approval evidence,

@@ -63,6 +63,7 @@ CREATE TABLE public.recipes (
     id text PRIMARY KEY,
     name text NOT NULL,
     category text NOT NULL,
+    cuisine text CHECK (cuisine IN ('korean','western','chinese','japanese','other')),
     nutrition jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(nutrition) = 'object'),
     ingredients jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(ingredients) = 'array'),
     cooking jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(cooking) = 'object'),

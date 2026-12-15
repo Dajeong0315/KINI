@@ -20,8 +20,9 @@ def test_reminder_dispatcher_errors_keep_code_and_describe_reminders(code):
     assert operation_failure({'error': 'existing'}, '/api/meal-reminders') == {'error': 'existing'}
 
 
-def test_compact_reminder_evaluation_reads_settings_once_for_all_profiles(monkeypatch):
-    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', 'compact_v1')
+@pytest.mark.parametrize('storage_version', ['compact_v1', 'compact_v2'])
+def test_compact_reminder_evaluation_reads_settings_once_for_all_profiles(monkeypatch, storage_version):
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', storage_version)
     day = datetime(2026, 12, 11, 12, tzinfo=KST).date()
     calls = []
     rows = [dict(owner_id=mid, meal_slot=slot, account_settings={'household_meals': [

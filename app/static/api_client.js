@@ -726,7 +726,8 @@
       const result=await request(`/api/recommendations/${reply.result_request_id}`,undefined,true,undefined,{signal});
       if (state.result!==previous || epoch!==sessionEpoch || signal?.aborted)
         throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
-      if (result.status!=='recommendations_available' || !result.recommendations?.length)
+      if (!['recommendations_available','no_safe_recommendation'].includes(result.status) ||
+          !(result.recommendations?.length || result.allergy_review_candidates?.length))
         throw new APIError('조건을 충족한 추천이 없습니다. 기존 메뉴와 마지막 변경안을 유지합니다.');
       if (!validPrivateId(result.request_id) || !Array.isArray(result.participant_ids) ||
           result.participant_ids.length!==state.selected.length || !state.selected.every(id=>result.participant_ids.includes(id)))
@@ -845,7 +846,7 @@
       const c = next.pending_conditions;
       const focus = {higher_protein:'단백질 늘리기',higher_fiber:'식이섬유 늘리기',lower_sodium:'나트륨 줄이기',lower_carbohydrate:'탄수화물 줄이기'};
       const details = [c.cook_time_limit_minutes ? `${c.cook_time_limit_minutes}분 이내` : '시간 제한 없음',
-        c.cuisine ? `${{western:'양식',chinese:'중식',japanese:'일식'}[c.cuisine]} 위주` : '',
+        c.cuisine ? `${{korean:'한식',western:'양식',chinese:'중식',japanese:'일식',other:'기타'}[c.cuisine]} 위주` : '',
         c.purchase_allowed ? '부족한 재료 구매 허용' : '보유 재료 사용',
         c.required_ingredients?.length ? `${c.required_ingredients.join(', ')} 필수 포함` : '',
         c.featured_ingredients?.length ? `${c.featured_ingredients.join(', ')} 중심 요리` : '',

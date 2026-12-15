@@ -90,7 +90,7 @@ def test_compact_eight_conditions_preserve_identity_and_soft_rules():
 
 
 @pytest.mark.parametrize('change', [
-    {'cuisine':'korean'}, {'menu':{'cuisine':'chinese'},'cuisine':'western'},
+    {'cuisine':'thai'}, {'menu':{'cuisine':'chinese'},'cuisine':'western'},
     {'ingredient_rules':[{'name':'땅콩','role':'exclude','priority':{'reason':'user_priority'}}]},
     {'ingredient_rules':[{'name':'콩','role':'main'},{'name':'콩','role':'exclude'}]},
     {'ingredient_rules':[{'name':'콩','role':'required'}],'required_ingredients':['두부']},

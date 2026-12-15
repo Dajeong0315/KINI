@@ -1679,8 +1679,9 @@
       pagedRecommendation = s.result;
       recommendationPage = 0;
     }
-    const recommendations = s.result?.status === "recommendations_available"
-      ? (s.result.recommendations || []).filter(r => r.can_start_cooking !== false)
+    const recommendations = ["recommendations_available", "no_safe_recommendation"].includes(s.result?.status)
+      ? [...(s.result.recommendations || []).filter(r => r.can_start_cooking !== false),
+        ...(s.result.allergy_review_candidates || []).filter(r => r.can_start_cooking === false)]
       : [];
     const hasRecommendations = recommendations.length > 0;
     const notice = node("div", undefined, "recommendation-notice");
@@ -1700,39 +1701,32 @@
       Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "" });
       return;
     }
-    const review = s.result.allergy_review_candidates;
-    const hasReview = ["recommendations_available","no_safe_recommendation"].includes(s.result.status) && Array.isArray(review) && review.length > 0;
-    if (!hasRecommendations && !hasReview) {
+    if (!hasRecommendations) {
       status.append(button("다시 요청", () => requestRecommendation(false)));
       recommendationRefinement(root);
       return;
     }
     const names = s.household.members.filter(member => s.selected.includes(member.id)).map(member => member.name);
-    const title = hasRecommendations
-      ? node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title")
-      : node("h2", "원본 조리 가능한 메뉴가 없어요");
-    const resultSection = hasRecommendations ? root : node("section", undefined, "card scenario-section");
+    const title = node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title");
+    const resultSection = root;
     const voiceStatus = node("p", undefined, "inline-warning");
     voiceStatus.id = "menu-voice-status";
     voiceStatus.setAttribute("role", "status");
     voiceStatus.hidden = true;
     resultSection.append(title, voiceStatus);
     if (showVoiceTranscript) resultSection.append(voiceTranscriptBox("menu-voice-transcript"));
-    if (!hasRecommendations) root.append(resultSection);
     updateMenuVoice();
     const layout = node("div", undefined, "recommendation-card-grid");
-    const reviewSection = node("section", undefined, "card scenario-section");
-    reviewSection.dataset.testid = "allergy-review-section";
-    reviewSection.append(node("h2", "대체 검토용 메뉴", "section-title"),
-      note("알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요."));
-    const reviewLayout = node("div", undefined, "recommendation-card-grid");
-    reviewSection.append(reviewLayout);
     const recipeCard = r => {
       const card = node("article", undefined, "card recipe-option");
       const cardHeading = node("div", undefined, "recommendation-card-heading");
       cardHeading.append(node("h3", r.name),
         badge(r.cook_time_minutes == null ? "조리 시간 확인 필요" : `${r.cook_time_status === "estimated" ? "약 " : ""}${r.cook_time_minutes}분`,
           r.cook_time_minutes == null ? "warning" : "positive"));
+      if (r.can_start_cooking === false) {
+        card.dataset.testid = "allergy-warning-card";
+        cardHeading.append(badge("알레르기 주의 · 원본 조리 불가", "warning"));
+      }
       card.append(cardHeading);
       appendRecipePhoto(card, r, true);
       const portion = node("div", undefined, "recommendation-card-portion");
@@ -1801,10 +1795,6 @@
         root.append(more);
       }
     }
-    if (hasReview) {
-      reviewLayout.append(...review.map(recipeCard));
-      root.append(reviewSection);
-    }
     recommendationRefinement(root);
   }
 
@@ -1818,7 +1808,7 @@
     const focusLabels = {higher_protein:"단백질 늘리기",higher_fiber:"식이섬유 늘리기",lower_sodium:"나트륨 줄이기",lower_carbohydrate:"탄수화물 줄이기"};
     const phrases = {
       cook_time_limit_minutes: draft.cook_time_limit_minutes == null ? "조리 시간 제한 없이" : `조리 시간을 ${draft.cook_time_limit_minutes}분으로`,
-      cuisine: draft.cuisine ? `${{western:'양식',chinese:'중식',japanese:'일식'}[draft.cuisine]} 위주로` : '음식 유형 제한 없이',
+      cuisine: draft.cuisine ? `${{korean:'한식',western:'양식',chinese:'중식',japanese:'일식',other:'기타'}[draft.cuisine]} 위주로` : '음식 유형 제한 없이',
       desired_menu: draft.desired_menu ? `${draft.desired_menu} 메뉴로` : '메뉴 지정 없이',
       purchase_allowed: draft.purchase_allowed ? "부족한 재료는 살 수 있게" : "집에 있는 재료만 쓰도록",
       required_ingredients: draft.required_ingredients?.length ? `${draft.required_ingredients.join(", ")} 필수 포함으로` : "필수 재료 지정 없이",

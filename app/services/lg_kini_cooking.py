@@ -59,6 +59,13 @@ def canonical_cooking_reference(repo, identifier):
     return value
 
 
+def _owned_recipe(repo, draft):
+    resolver = getattr(repo, 'owned_cooking_recipe', None)
+    value = resolver(draft['id']) if callable(resolver) else None
+    # Recheck the identity if the saved session changed between the two reads.
+    return value if value and value['id'] == draft['recipe_ref'].get('id') else None
+
+
 def session(repo,identifier):
     identifier=cooking_id(identifier)
     if identifier.startswith('CS') and not canonical_private_storage():
@@ -74,9 +81,15 @@ def session(repo,identifier):
     result['id']=uid(result['id']); result['ingredients']=obj(result['ingredients'],list); result['recipe_ref']=obj(result['recipe_ref'])
     if set(result['recipe_ref'])=={'id'}:
         rows=repo.recipes(ids=[result['recipe_ref']['id']])
-        if rows:
+        current = rows[0] if rows else _owned_recipe(repo, result)
+        if current:
             from .lg_kini_recommendations import reference
-            result['recipe_ref']=reference(rows[0])
+            result['recipe_ref']=reference(current)
+            if not rows:
+                # Existing clients use session steps before the general active
+                # catalog endpoint; an inactive owned recipe must stay bounded.
+                result['steps']=current['steps']
+                result['instructions_status']='linked' if current['steps'] else 'unavailable'
     for index,line in enumerate(result['ingredients']):
         if 'id' not in line:line['id']=str(uuid5(UUID(cooking_nonce(result)),'ingredient/'+str(index)))
     ingredients = result['ingredients']
@@ -632,6 +645,8 @@ def dialogue_context(repo,draft):
     source=obj(draft.get('recipe_ref')).get('source')
     release=repo.release(source) if source in PUBLIC_RECIPE_SOURCES else repo.release()
     r=next(iter(repo.recipes(ids=[draft['recipe_id']],release=release)),None) if release else None
+    if not r:
+        r=_owned_recipe(repo,draft)
     if not r: raise ValueError('현재 레시피를 다시 확인해 주세요.')
     recommendation=repo.recommendation(draft['request_id']); people=repo.members(recommendation['participant_ids'])
     lines = cooking_ingredient_lines(draft)
