@@ -1,0 +1,76 @@
+<div class="menu-concept" data-voice-variant="{{ voice_variant }}">
+  <header class="concept-heading">
+    <div>
+      <p class="concept-kicker">메뉴 추천 · 화면 미리보기</p>
+      <h1>음성으로 메뉴 바꾸기</h1>
+      <p class="data-note">“두부를 넣고 15분 안에 만들 수 있는 메뉴로 바꿔줘.” 마이크 없이 예시 대화를 재생해 보세요.</p>
+    </div>
+    <button type="button" id="concept-play" class="outline">흐름 재생</button>
+  </header>
+  <nav class="concept-variants" aria-label="비교할 화면">
+    <a href="?voice_preview=original#recommend" {% if voice_variant == 'original' %}aria-current="page"{% endif %}>기존 화면</a>
+    <a href="?voice_preview=menu#recommend" {% if voice_variant == 'menu' %}aria-current="page"{% endif %}>개선안</a>
+  </nav>
+  <div class="concept-stages" role="group" aria-label="미리볼 대화 단계">
+    <button type="button" data-stage="listen">처음 듣기</button>
+    {% if voice_variant == 'original' %}<button type="button" data-stage="confirm">다시 듣기</button>{% endif %}
+    <button type="button" data-stage="interpret">조건 확인</button>
+    <button type="button" data-stage="empty">결과 없음</button>
+    {% if voice_variant == 'menu' %}<button type="button" data-stage="followup">다시 듣기</button>{% endif %}
+  </div>
+  {% if voice_variant == 'original' %}
+  <section class="concept-original" aria-label="기존 메뉴 추천 화면">
+    <h2 class="section-title">맞춤 메뉴 · 아빠</h2>
+    <p id="concept-original-warning" class="inline-warning" role="status" hidden></p>
+    <div class="concept-original-cards">
+      {% for name, minutes, image in [('버섯 두부구이', 25, 'tofu'), ('채소 달걀볶음밥', 20, 'egg')] %}
+      <article class="card recipe-option">
+        <div class="recommendation-card-heading"><h3>{{ name }}</h3><span class="badge positive">약 {{ minutes }}분</span></div>
+        <img src="{{ url_for('static', filename='images/ingredients/' ~ image ~ '.webp') }}" alt="" width="80" height="80">
+      </article>
+      {% endfor %}
+    </div>
+    <section class="concept-panel">
+      <h2>KINI와 이야기하며 메뉴 바꾸기</h2>
+      <p class="data-note" id="concept-original-guide">메뉴 바의 마이크를 누르고 말씀해 주세요. 제가 이해한 조건을 읽어드릴게요.</p>
+      <p class="inline-success recommendation-change-feedback" id="concept-original-draft" hidden>조리 시간을 15분으로, 두부 필수 포함으로 바꿀게요.</p>
+    </section>
+  </section>
+  {% else %}
+  <div class="concept-layout">
+    <section class="concept-panel concept-dialogue" aria-label="음성 대화">
+      <div class="concept-speaker">
+        <span class="concept-mic" aria-hidden="true"><span class="ui-icon icon-mic"></span></span>
+        <div><h2>KINI</h2><p id="concept-status" role="status"></p></div>
+      </div>
+      <div class="concept-turn">
+        <h3>내 요청</h3>
+        <p id="concept-request"></p>
+      </div>
+      <div class="concept-answer">
+        <h3 id="concept-answer-label"></h3>
+        <p id="concept-answer-text"></p>
+        <button type="button" class="outline" id="concept-speak" hidden>안내 듣기</button>
+      </div>
+      <button type="button" class="primary" id="concept-retry" hidden>“그럼 30분으로 해줘” 시도</button>
+    </section>
+    <div class="concept-context">
+      <section class="concept-panel">
+        <h2 id="concept-conditions-title">방금 시도한 조건</h2>
+        <dl class="concept-conditions">
+          <div><dt>조리 시간</dt><dd id="concept-time"></dd></div>
+          <div><dt>필수 재료</dt><dd id="concept-food"></dd></div>
+        </dl>
+      </section>
+      <section class="concept-panel">
+        <h2 id="concept-menus-title"></h2>
+        <p id="concept-menu-note" class="data-note"></p>
+        <ul class="concept-menus">
+          <li><img src="{{ url_for('static', filename='images/ingredients/tofu.webp') }}" width="44" height="44" alt=""><span>버섯 두부구이</span><small>25분</small></li>
+          <li id="concept-egg"><img src="{{ url_for('static', filename='images/ingredients/egg.webp') }}" width="44" height="44" alt=""><span>채소 달걀볶음밥</span><small>20분</small></li>
+        </ul>
+      </section>
+    </div>
+  </div>
+  {% endif %}
+</div>

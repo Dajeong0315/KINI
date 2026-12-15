@@ -1130,7 +1130,15 @@
   }
 
   function recommendation(root) {
-    heading(root, "메뉴 추천", "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요.");
+    let previewLink;
+    if (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
+      previewLink = node("a", "음성 대화 미리보기");
+      previewLink.href = `/${isMobile() ? "mobile" : "fridge"}?voice_preview=original#recommend`;
+      previewLink.target = "_blank";
+      previewLink.rel = "noopener";
+      previewLink.setAttribute("aria-label", "음성 대화 미리보기 (새 탭)");
+    }
+    heading(root, "메뉴 추천", "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요.", previewLink);
     const picker = panel(root, "식사 대상");
     const pickerHeading = node("div", undefined, "recommendation-picker-heading");
     pickerHeading.append(picker.firstElementChild);

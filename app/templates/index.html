@@ -1,3 +1,5 @@
+{% set voice_variant = request.args.get('voice_preview') %}
+{% set menu_voice_preview = voice_variant in ('menu', 'original') %}
 <!doctype html>
 <html lang="ko">
   <head>
@@ -12,6 +14,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='scenario.css') }}" />
     <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}" />
     <link rel="stylesheet" href="{{ url_for('static', filename='family_setup.css') }}" />
+    {% if menu_voice_preview %}<link rel="stylesheet" href="{{ url_for('static', filename='menu_voice_preview.css') }}" />{% endif %}
   </head>
   <body>
     <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
@@ -57,6 +60,9 @@
           </aside>
         </nav>
         <main class="content" id="main-content" tabindex="-1">
+          {% if menu_voice_preview %}
+          {% include 'menu_voice_preview.html' %}
+          {% else %}
           <section class="view active" data-view="home" data-root-view></section>
           <section class="view" data-view="inventory" data-root-view hidden></section>
           <section class="view" data-view="recommend" data-root-view hidden></section>
@@ -65,6 +71,7 @@
           <section class="view" data-view="recipe" data-parent-view="recommend" hidden></section>
           <section class="view" data-view="cook" data-parent-view="recommend" hidden></section>
           <section class="view" data-view="record" data-parent-view="recommend" hidden></section>
+          {% endif %}
         </main>
       </div>
     </div>
@@ -76,6 +83,9 @@
       <div id="dialog-body" class="dialog-body"></div>
       <p id="dialog-error" class="scenario-warning" role="alert" hidden></p>
     </dialog>
+    {% if menu_voice_preview %}
+    <script src="{{ url_for('static', filename='menu_voice_preview.js') }}"></script>
+    {% else %}
     <script src="{{ url_for('static', filename='api_client.js') }}"></script>
     <script src="{{ url_for('static', filename='cooking_voice.js') }}"></script>
     <script src="{{ url_for('static', filename='cooking_review.js') }}"></script>
@@ -83,5 +93,6 @@
     <script src="{{ url_for('static', filename='ingredient_names.js') }}"></script>
     <script src="{{ url_for('static', filename='family_setup.js') }}"></script>
     <script src="{{ url_for('static', filename='app.js') }}"></script>
+    {% endif %}
   </body>
 </html>
