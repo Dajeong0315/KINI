@@ -2054,7 +2054,7 @@
       const hasAllergies = s.household?.members?.some(member =>
         s.selected.includes(member.id) && Array.isArray(member.allergies) &&
         member.allergies.some(allergy => typeof allergy === "string" && allergy.trim()));
-      if (hasAllergies && r.can_start_cooking !== false)
+      if (hasAllergies && r.can_start_cooking !== false && !globalThis.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION)
         p.append(note("실제 사용할 제품의 알레르기 성분표와 교차접촉 표시를 확인해 주세요."));
     } else {
       quality(p, r);
