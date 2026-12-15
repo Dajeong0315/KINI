@@ -120,6 +120,7 @@ def session(repo,identifier):
     else:
         result['nutrition_per_serving'], result['nutrition_source'] = cooking_nutrition(
             repo, result, use_published_default=changed_steps is None)
+    result['family_plans'] = (stored_plan(result) or {}).get('family_plans', [])
     return result
 
 

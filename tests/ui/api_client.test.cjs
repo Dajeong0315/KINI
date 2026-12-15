@@ -1420,6 +1420,9 @@ test('review-only menus require replacement confirmation and survive saved recom
   await api.startCooking(2,true,{},'replacement-confirmed');
   assert.equal(calls.filter(c=>c.path==='/api/cooking-sessions').length,1);
   assert.equal(calls.at(-1).body.confirmation_token,'replacement-confirmed');
+  api.state.cooking=null;
+  await api.startCooking(2,true,{}, {confirmation_token:'replacement-confirmed',original_member_ids:[3]});
+  assert.deepEqual(calls.at(-1).body.original_member_ids,[3]);
 });
 
 test('source and alternative portion confirmations propagate separately and do not create a session',async()=>{
