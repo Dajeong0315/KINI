@@ -358,3 +358,7 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 상위 ENV-ID-PHASE1-1214·TBL-VISION-HANDOFF-001. 2026-12-14 준비, 관리 Vision PC/DB 통합 담당. 신규 환경 플래그·DSN·권한은 추가하지 않는다. Vision은 기존 냉장고 소유 확인 SELECT에 데이터 0건 하위 조회의 pg_typeof만 포함해 원장 request_key의 실제 uuid/text 형식을 같은 트랜잭션에서 관측한다. uuid 열에는 기존 UUID를, text 열에는 같은 128비트의 N23을 바인딩하며 indexed 열을 cast하지 않는다. RPC UUID·요청 namespace/version·hash·queue·F/I/E·사진 경로는 보존한다. 형식 누락/그 외 타입은 queue를 버리지 않고 설정 오류로 중단한다.
 
 준비/실행 순서: ① 검토·main 병합된 정확한 호환 commit을 민준님 PC에 먼저 반영 ② 기존 UUID DB에서 큐/재시도·동일 촬영 중복 방지 확인 및 반영 commit/실기 결과 인계 ③ 그 확인 뒤 별도 승인된 DB N23 전환 ④ 같은 코드에서 text 관측·기존 큐 재전송/재고 조회 확인. 이 코드 준비 자체로 PC 반영·DB 전환·실제 촬영이 완료된 것은 아니며 [확인 필요]다. 실패 시 신규 이벤트를 임의 생성하거나 queue/hash를 재작성하지 않고 설정·스키마를 확인한다. text DB 전환 후 UUID 전용 구코드로 PC만 되돌리지 않는다. 기술·검수 경계는 [90번](../02_기술문서/90_Vision_모듈_참조.md#api-vision-nonce-compat-1214--원장-요청키-타입-호환-준비)을 따른다. 사람이 결정해야 할 것: [먼저 결정] PC 반영 commit과 실기 확인을 받은 뒤 DB 전환 시점을 통합 담당이 확정한다.
+
+## ENV-RECOMMEND-DEADLINE-20261215 · 운영 추천 처리 상한
+
+상위 API-PRE-SUB-10, KPI-PEANUT-SCENARIO-FIX-20261215. 대상은 운영 `kini-b`의 `POST /api/recommendations`이며 관리 책임은 AI·추천 엔진 담당이다. 2026-12-15 Chrome 검수에서 35초 상한을 초과한 요청이 후보 재검증, 이후 결과 저장 단계에서 관측됐다. 운영 환경 파일의 `KINI_B_DEADLINE_SECONDS=60`과 추천 API의 브라우저 대기 70초를 사용한다. 다른 일반 API의 서버 상한은 최대 35초, 음성 지정 경로는 최대 15초로 유지한다. 서버 설정을 바꾼 뒤 서비스 재시작, live/ready 200, Chrome에서 실제 추천 응답과 가족별 메뉴 변경 미리보기를 확인한다. 다시 504가 나오면 응답의 지연 단계와 시각을 기록하고 해당 단계의 DB·외부 호출을 조사한다. 운영 재검증 결과는 69번 검수와 팀 기록에 별도 남긴다.

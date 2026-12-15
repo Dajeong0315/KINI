@@ -363,9 +363,9 @@ def test_wall_deadline_kills_worker(store):
 
 def test_deadline_has_bounded_headroom_below_client_wait(store, monkeypatch):
     from app.b_runtime import failure
-    monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', '35')
-    assert settings()[2] == 35
-    for invalid in ('36', 'nan', '0'):
+    monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', '60')
+    assert settings()[2] == 60
+    for invalid in ('61', 'nan', '0'):
         monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', invalid)
         with pytest.raises(RuntimeError): settings()
     result = failure('deadline_exceeded')
