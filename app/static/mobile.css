@@ -178,17 +178,6 @@
   border-radius: 0;
 }
 
-:root[data-device="mobile"] .scenario-dialog:has(.recipe-preparation-page) .dialog-heading {
-  justify-content: space-between;
-}
-
-:root[data-device="mobile"] .scenario-dialog:has(.recipe-preparation-page) #dialog-close {
-  order: 0;
-  font-size: 1.6rem;
-}
-
-:root[data-device="mobile"] .scenario-dialog:has(.recipe-preparation-page) #dialog-close::before { content: none; }
-
 :root[data-device="mobile"] .recipe-detail > h3 + .data-note,
 :root[data-device="mobile"] .recipe-detail .cooking-instructions li {
   background: var(--paper);

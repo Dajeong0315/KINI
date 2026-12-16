@@ -119,12 +119,9 @@ def outcome(status, reason, candidates=None, **extra):
 
 def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, preparation_token=None, cache=None,
             include_recipe_candidates=True):
-    recommendation = repo.recommendation(request_id)
-    if recommendation['status'] not in {'completed', 'no_safe_recommendation'}:
-        raise ValueError('추천을 다시 확인해 주세요.')
+    recommendation, recipe, ingredients, stock = repo.preparation_inputs(request_id, recipe_id)
     candidate = next((c for c in recommendation['candidates'] if c['recipe_id'] == recipe_id), None)
     from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, recipe_source
-    recipe = next(iter(repo.recipes(ids=[recipe_id])), None)
     if not candidate or not recipe or candidate['recipe_ref'] != reference(recipe):
         raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
     recipes = []
@@ -140,10 +137,8 @@ def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, 
     if not count or not 0 < count <= 80: raise ValueError('조리 인분을 확인해 주세요.')
     if not allow_pending and not preparation_token and (not recipe['servings'] or not recipe['ingredients'] or recipe.get('servings_status') in {'estimated', 'needs_review'}):
         raise ValueError('확인된 레시피 인분과 중량이 필요합니다.')
-    ingredients = repo.ingredients(include_images=False)
     if not allow_pending and not preparation_token and any(i.get('ingredient_id') not in ingredients or i.get('quantity_g') is None for i in recipe['ingredients']):
         raise ValueError('재료별 식품 연결과 실제 중량을 먼저 확인해 주세요.')
-    stock = repo.inventory(ingredient_catalog=ingredients)
     scope = fingerprint([repo.account_id, request_id, recipe, people, count,
                          recommendation['conditions'], ingredients, stock, repo.release(), policy_version()])
     ctx = {'recommendation': recommendation, 'candidate': candidate, 'recipe': recipe, 'raw_recipe':recipe, 'people': people,

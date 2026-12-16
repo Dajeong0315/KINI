@@ -1151,7 +1151,7 @@ def test_recommendation_reads_only_needed_ingredient_fields_once_per_pass(http, 
     catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
     # Initial ranking and fresh validation each use one catalog read.
     assert catalog_queries == [
-        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients '
+        'SELECT id,name,category,nutrition,storage_type FROM public.ingredients '
         "WHERE id IN ('ingredient:bean') ORDER BY id",
     ] * 2
 

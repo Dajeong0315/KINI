@@ -468,6 +468,10 @@ def create_app():
     if storage == 'postgres':
         from scripts.ops.check_server_db import check
         check()  # A's read-only TLS/schema/migration/restricted-role gate.
+        if os.getenv('KINI_WARM_PUBLIC_RECIPES') == '1':
+            from app.services import recipe_search_snapshot, lg_kini_repository
+            if lg_kini_repository.enabled() and lg_kini_repository.recipe_source() == '10000recipe':
+                recipe_search_snapshot.start()
     app = Flask('kini_b_runtime', root_path=str(Path(__file__).resolve().parent))
     from app.services.static_delivery import configure
     deliver_static = configure(app)

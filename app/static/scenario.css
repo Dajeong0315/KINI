@@ -225,19 +225,30 @@
   border-radius: var(--radius);
   background: var(--soft);
 }
-.recipe-detail-actions, .recipe-preparation-form, .recipe-steps-content {
+.recipe-detail-actions, .recipe-ingredient-list, .recipe-steps-content {
   display: grid;
   gap: 12px;
   width: 100%;
   min-width: 0;
 }
 .recipe-detail-actions { padding-block-start: 16px; border-top: 1px solid var(--line); }
-.recipe-preparation-form > .options {
-  padding: 14px;
-  border-color: var(--line);
+.recipe-ingredient {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px 14px;
   background: var(--soft);
+  border-radius: var(--radius);
 }
-.recipe-steps > summary { width: fit-content; }
+.recipe-ingredient-list > h4 { margin: 0; }
+.recipe-ingredient-text {
+  margin: 0;
+  line-height: 1.75;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.recipe-ingredient-text + h4 { margin-top: 4px; }
+.recipe-ingredients > summary, .recipe-steps > summary { width: fit-content; }
 :is(.recipe-detail, .recipe-steps) .cooking-instructions {
   display: grid;
   gap: 8px;

@@ -102,7 +102,7 @@ def candidates_for_storage(candidates, warnings):
     return result, parent
 
 
-def hydrate_candidates(repo, stored, warnings, conditions):
+def hydrate_candidates(repo, stored, warnings, conditions, *, inputs=None):
     from .lg_kini_repository import obj, number, recipe_ingredient_ids
     from .lg_kini_recommendations import reference, stock_for, fiber_from_ingredients
     modern = [item for item in stored if isinstance(item, dict) and set(item) == CANDIDATE_KEYS]
@@ -112,12 +112,15 @@ def hydrate_candidates(repo, stored, warnings, conditions):
         return []
     if len(modern) != len(stored):
         raise ValueError('추천 후보 저장 형식이 섞여 있어요.')
-    rows = repo.recipes(ids=list(dict.fromkeys(item['recipe_id'] for item in stored)))
+    if inputs is None:
+        rows = repo.recipes(ids=list(dict.fromkeys(item['recipe_id'] for item in stored)))
+        extra_ids = {line.get('ingredient_id') for item in stored for line in (item.get('overrides') or {}).get('ingredients',[]) if line.get('ingredient_id')}
+        ingredient_ids = recipe_ingredient_ids(rows) | extra_ids
+        ingredient_catalog = repo.ingredients(include_images=False, ids=sorted(ingredient_ids)) if ingredient_ids else {}
+        stock = repo.inventory() if rows else []
+    else:
+        rows, ingredient_catalog, stock = inputs
     catalog = {row['id']:row for row in rows}
-    extra_ids = {line.get('ingredient_id') for item in stored for line in (item.get('overrides') or {}).get('ingredients',[]) if line.get('ingredient_id')}
-    ingredient_ids = recipe_ingredient_ids(rows) | extra_ids
-    ingredient_catalog = repo.ingredients(include_images=False, ids=sorted(ingredient_ids)) if ingredient_ids else {}
-    stock = repo.inventory() if rows else []
     result = []
     for rank, item in enumerate(stored, 1):
         review = obj(item['review'])

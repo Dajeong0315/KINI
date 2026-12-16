@@ -30,6 +30,37 @@ def save(repo, **changes):
     return repo.save_recommendation(conditions,result)
 
 
+def test_candidate_id_batch_uses_original_allocator_once_per_row(monkeypatch):
+    monkeypatch.setenv('KINI_PRIVATE_CANONICAL_IDS', 'short_v1')
+    calls = []
+    class Database:
+        is_postgres = True
+        def execute(self, query, params):
+            calls.append(params)
+            assert "kini_private.next_resource_id('CA')" in query
+            assert 'generate_series(1, ?)' in query
+            return [{'id':f'CA{n:06d}'} for n in range(1, params[0]+1)]
+    repo = Repository(Database(), ACCOUNT)
+    assert repo._candidate_ids([]) == []
+    assert repo._candidate_ids([{}] * 34) == [f'CA{n:06d}' for n in range(1, 35)]
+    assert calls == [(34,)]
+
+
+def test_compact_save_reads_only_names_when_resolving_requested_ingredients(v2):
+    repo = Repository(v2, ACCOUNT)
+    queries = []
+    result = recommend(repo, request_conditions(), ranker=rules)
+    v2.connection.set_trace_callback(queries.append)
+    try:
+        repo.save_recommendation(request_conditions(), result)
+        assert not any('FROM public.ingredients' in q for q in queries)
+        repo.save_recommendation(request_conditions(required_ingredients=['콩']), result)
+        assert [q for q in queries if 'FROM public.ingredients' in q] == [
+            'SELECT id,name FROM public.ingredients ORDER BY id']
+    finally:
+        v2.connection.set_trace_callback(None)
+
+
 def test_compact_write_read_and_rc_http_restore(v2, http):
     repo=Repository(v2,ACCOUNT)
     saved=save(repo)
@@ -53,6 +84,30 @@ def test_compact_write_read_and_rc_http_restore(v2, http):
     details=json.loads(v2.execute('SELECT details FROM kini_private.operation_logs').fetchone()[0])
     assert details['recommendation_id']==saved['request_id']
     assert 'profile_snapshot' not in details
+
+
+def test_preparation_reads_selected_recipe_and_stock_once(v2, monkeypatch):
+    repo = Repository(v2, ACCOUNT)
+    saved = save(repo)
+    rid = saved['request_id']
+    selected = saved['recommendations'][0]['recipe_id']
+    calls = []
+    def trace(name, method):
+        def record(**kwargs):
+            calls.append((name, kwargs.get('ids')))
+            return method(**kwargs)
+        return record
+    for name in ('recipes', 'inventory', 'ingredients'):
+        monkeypatch.setattr(repo, name, trace(name, getattr(repo, name)))
+    restored, recipe, ingredients, stock = repo.preparation_inputs(rid, selected)
+    assert recipe['id'] == selected and ingredients
+    assert [c['recipe_id'] for c in restored['candidates']] == [selected]
+    assert calls == [('recipes', [selected]), ('ingredients', None), ('inventory', None)]
+    with pytest.raises(PermissionError):
+        Repository(v2, OTHER).preparation_inputs(rid, selected)
+    with pytest.raises(ValueError):
+        repo.preparation_inputs(rid, 'recipe:unrelated')
+    assert len(calls) == 3
 
 
 def test_empty_safe_result_is_not_a_failure(v2):

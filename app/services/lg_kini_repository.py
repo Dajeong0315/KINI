@@ -262,6 +262,13 @@ def meal_nutrition(items):
     return totals
 
 
+def recipe_cuisine_available(db):
+    if not getattr(db, 'is_postgres', False):
+        return True
+    return bool(db.execute("""SELECT 1 FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='recipes' AND column_name='cuisine'""").fetchone())
+
+
 class Repository:
     def __init__(self, db, account_id):
         self.db, self.account_id = db, entity_id(account_id)
@@ -270,12 +277,7 @@ class Repository:
     def _has_recipe_cuisine(self):
         """Allow the app to start before the owner-run column migration lands."""
         if self._recipe_cuisine_available is None:
-            if not getattr(self.db, 'is_postgres', False):
-                self._recipe_cuisine_available = True
-            else:
-                row = self.db.execute("""SELECT 1 FROM information_schema.columns
-                    WHERE table_schema='public' AND table_name='recipes' AND column_name='cuisine'""").fetchone()
-                self._recipe_cuisine_available = bool(row)
+            self._recipe_cuisine_available = recipe_cuisine_available(self.db)
         return self._recipe_cuisine_available
 
     def members(self, ids=None, *, include_feature_consents=False):
@@ -395,6 +397,13 @@ class Repository:
         postgres = getattr(self.db, 'is_postgres', False)
         fields = recipe_fields(summary, postgres, search, has_cuisine)
         filtered = 'FROM public.recipes WHERE ' + ' AND '.join(conditions)
+        if (postgres and search and not stock_ids and ids is None and limit is None and not offset
+                and release['source'] == '10000recipe'):
+            from .recipe_search_snapshot import search as snapshot_search
+            time_only = max_minutes if not term and not required_names and cuisine is None else None
+            rows = snapshot_search(self.db, release, fields, filtered, parameters, time_only=time_only)
+            if rows is not None:
+                return [recipe(row, release['version'], release['source']) for row in rows]
         query = f'SELECT {fields} {filtered}'
         order = 'id'
         if stock_ids:
@@ -473,11 +482,13 @@ class Repository:
         rows = self.recipes(term=term, limit=limit, offset=offset, release=release, summary=summary) if offset < total else []
         return rows, total, release
 
-    def ingredients(self, *, include_images=True, ids=None):
+    def ingredients(self, *, include_images=True, ids=None, ranking=False):
         """Read catalog facts and, when requested, the public image URL."""
         if ids is not None and not ids:
             return {}
-        fields = f'{INGREDIENT_FIELDS},image_url' if include_images else INGREDIENT_FIELDS
+        fields = 'id,name,category,nutrition,storage_type' if ranking else INGREDIENT_FIELDS
+        if include_images:
+            fields += ',image_url'
         query = f'SELECT {fields} FROM public.ingredients'
         if ids is not None:
             query += ' WHERE id IN (' + ','.join('?' for _ in ids) + ')'
@@ -591,7 +602,7 @@ class Repository:
             raise PermissionError('추천에 접근할 수 없습니다.')
         return {'id': recommendation_id(row['id'])}
 
-    def recommendation(self, request_id):
+    def _stored_recommendation(self, request_id):
         row = self.db.execute('SELECT * FROM kini_private.recommendations WHERE account_id=? AND id=?',
             (self.account_id,recommendation_id(request_id))).fetchone()
         if not row: raise PermissionError('추천에 접근할 수 없습니다.')
@@ -600,17 +611,41 @@ class Repository:
         for key,kind in (('conditions',dict),('candidates',list),('participant_ids',list)):
             result[key] = obj(result[key],kind)
         result['id'] = recommendation_id(result['id'])
+        return result
+
+    def recommendation(self, request_id):
+        return self._restore_recommendation(self._stored_recommendation(request_id))
+
+    def preparation_inputs(self, request_id, recipe_id):
+        """Load the selected candidate and its current evidence once per request."""
+        result = self._stored_recommendation(request_id)
+        if result['status'] not in {'completed', 'no_safe_recommendation'}:
+            raise ValueError('추천을 다시 확인해 주세요.')
+        selected = [item for item in result['candidates'] if item.get('recipe_id') == recipe_id]
+        if not selected:
+            raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
+        result['candidates'] = selected
+        recipe = next(iter(self.recipes(ids=[recipe_id])), None)
+        if not recipe:
+            raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
+        ingredients = self.ingredients(include_images=False)
+        stock = self.inventory(ingredient_catalog=ingredients)
+        inputs = ([recipe], ingredients, stock)
+        return self._restore_recommendation(result, inputs=inputs), recipe, ingredients, stock
+
+    def _restore_recommendation(self, result, *, inputs=None):
         from .recommendation_storage import conditions_for_runtime, hydrate_candidates, read_outcome
         if 'menu' in result['conditions']:
             result['warnings'] = obj(result.get('warnings'),list)
             result['conditions'] = conditions_for_runtime(result['conditions'], self.account_id, result['participant_ids'])
-            result['candidates'] = hydrate_candidates(self, result['candidates'], result['warnings'], result['conditions'])
+            result['candidates'] = hydrate_candidates(self, result['candidates'], result['warnings'], result['conditions'], inputs=inputs)
             result['conditions']['_outcome'] = read_outcome(self, result)
             return result
         minimal=[c for c in result['candidates'] if set(obj(c.get('recipe_ref')))=={'id'}]
         if minimal:
             from .lg_kini_recommendations import reference
-            current={r['id']:r for r in self.recipes(ids=sorted({c['recipe_ref']['id'] for c in minimal}))}
+            rows = inputs[0] if inputs is not None else self.recipes(ids=sorted({c['recipe_ref']['id'] for c in minimal}))
+            current={r['id']:r for r in rows}
             for candidate in minimal:
                 row=current.get(candidate['recipe_ref']['id'])
                 if not row:continue
@@ -620,19 +655,37 @@ class Repository:
                     if key not in candidate: candidate[key]=value
         return result
 
+    def _candidate_ids(self, items):
+        if not canonical_private_storage():
+            return [item.get('id') or str(uuid4()) for item in items]
+        if not getattr(self.db, 'is_postgres', False) or len(items) < 2:
+            return [new_resource_id(self.db, 'CA') for _ in items]
+        # One round trip. The existing DB allocator still issues each ID,
+        # including when other households allocate candidates concurrently.
+        return [row['id'] for row in self.db.execute(
+            "SELECT kini_private.next_resource_id('CA') AS id FROM generate_series(1, ?) AS g(n) ORDER BY n",
+            (len(items),))]
+
     def save_recommendation(self, conditions, result, *, request_key=None):
         """An explicit scoped write; compact_v2 never puts execution logs in conditions."""
         from .recommendation_storage import enabled, conditions_for_storage, candidates_for_storage, OUTCOME_KEYS
         compact = enabled()
         identifier = None if compact else str(uuid4())
         recommended=result.get('recommendations',[])
-        candidates = [{**c,'id':new_resource_id(self.db,'CA') if canonical_private_storage() else c.get('id') or str(uuid4()),'rank':rank}
-            for rank,c in enumerate([*recommended,*result.get('allergy_review_candidates',[])],1)]
+        items = [*recommended, *result.get('allergy_review_candidates', [])]
+        candidates = [{**c, 'id': cid, 'rank': rank}
+            for rank, (c, cid) in enumerate(zip(items, self._candidate_ids(items), strict=True), 1)]
         runtime_conditions = conditions
         warnings=list(result.get('warnings', []))
         if compact:
             candidates_stored,warnings = candidates_for_storage(candidates,warnings)
-            conditions = conditions_for_storage(conditions,self.ingredients(include_images=False))
+            # Resolving ingredient rules needs only catalog names. Ordinary
+            # recommendations have no such rules and need no second catalog read.
+            names = None
+            if any(conditions.get(k) for k in ('required_ingredients','featured_ingredients',
+                                               'excluded_ingredients','ingredient_preferences')):
+                names = {row['id']: row for row in self.db.execute('SELECT id,name FROM public.ingredients ORDER BY id')}
+            conditions = conditions_for_storage(conditions, names)
             status = {'recommendations_available':'completed', 'no_safe_recommendation':'no_safe_recommendation',
                       'api_error':'api_error'}.get(result.get('status'),'failed')
             if result.get('ai_error_code')=='provider_timeout': status='provider_timeout'

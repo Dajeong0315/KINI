@@ -257,6 +257,70 @@ def test_compact_public_search_projection_preserves_ingredient_and_role_facts(db
     assert index==original
 
 
+def test_time_search_matches_only_exact_live_order_and_versions():
+    from hashlib import sha256
+    from app.services.recipe_search_snapshot import _verified_time_search
+    rows = {'a': ('v1', {'estimated_cook_time_minutes': 30}),
+            'b': ('v1', {'estimated_cook_time_minutes': None}),
+            'c': ('v2', {'estimated_cook_time_minutes': 15}),
+            'd': ('v2', {'estimated_cook_time_minutes': 31})}
+    class Live:
+        manifest = b'1:a:v1\n1:c:v2\n'
+        def execute(self, query, params):
+            assert 'ORDER BY id' in query and 'WHERE release_id=?' in query
+            assert params == ('release', 30)
+            return self
+        def fetchone(self):
+            return {'digest': sha256(self.manifest).hexdigest()}
+    db = Live()
+    def verified():
+        return _verified_time_search(db, rows, 'FROM public.recipes WHERE release_id=? AND estimated_cook_time_minutes BETWEEN 1 AND ?', ('release', 30), 30)
+    assert verified() == [rows['a'][1], rows['c'][1]]
+    for stale in (b'1:c:v2\n1:a:v1\n', b'1:a:v2\n1:c:v2\n', b'1:c:v2\n'):
+        db.manifest = stale
+        assert verified() is None
+
+
+def test_public_search_snapshot_checks_live_scope_and_changed_rows(monkeypatch, tmp_path):
+    from app.services import recipe_search_snapshot as snapshot
+    from pathlib import Path
+    import os
+    monkeypatch.setenv(snapshot._SNAPSHOT, '')
+    monkeypatch.setattr(snapshot.tempfile, 'tempdir', str(tmp_path))
+    release = {'source':'10000recipe', 'release_id':'approved', 'version':2}
+    rows = {'a':['old', {'id':'a','name':'before'}], 'b':['same', {'id':'b','name':'kept'}],
+            'removed':['unused', {'id':'removed'}]}
+    snapshot._publish(release, 'id,name', rows)
+    filtered = 'FROM public.recipes WHERE release_id=? AND estimated_cook_time_minutes BETWEEN 1 AND ?'
+    params = ('approved', 30)
+    calls = []
+
+    class Manifest:
+        def fetchone(self):
+            return {'versions': [['a','new'],['b','same'],['new','added']]}
+
+    class PublicDB:
+        def execute(self, query, args):
+            assert filtered in query
+            calls.append(args)
+            if 'json_agg' in query:
+                return Manifest()
+            return [{'id':'new','name':'added'}, {'id':'a','name':'after'}]
+
+    def lookup(scope=release, projection='id,name'):
+        return snapshot.search(PublicDB(), scope, projection, filtered, params)
+    assert lookup({**release,'version':3}) is None
+    assert lookup(projection='id') is None
+    assert not calls
+    assert [r['name'] for r in lookup()] == ['after','kept','added']
+    assert calls == [params, (*params, 'a', 'new')]
+    path = Path(os.environ[snapshot._SNAPSHOT].split(':', 1)[1])
+    path.write_bytes(b'[]')
+    assert lookup() is None
+    path.unlink()
+    assert lookup() is None
+
+
 @pytest.mark.parametrize('mode',['real','rules-only'])
 def test_complete_ranking_boundary_keeps_meal_pool_and_canonical_goals(db,monkeypatch,mode):
     add=seed_manre(db,monkeypatch)
