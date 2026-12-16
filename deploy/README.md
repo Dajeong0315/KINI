@@ -13,6 +13,79 @@
 
 기존 A/단계별 배포 파일은 제거했다. 이전 시연 참조 SQL은 `tests/sql/step2_demo_references.sql`에 있다. 날짜별 배포·검수·결정과 당시 경로는 [작업 기록](../docs/04_작업기록/112_배포_운영_이력.md)에 보존한다. 환경 변수·보호 경로의 기준은 [66번](../docs/03_실행가이드/66_environment.md), 기능 검수는 [69번](../docs/03_실행가이드/69_시연_및_검수.md)이다.
 
+## API-DEPLOY-A4000-1216 · RTX A4000에서 KINI 전체 서비스 실행
+
+상위 API-DEPLOY-GUIDE-001, API-ENV-A4000-1216. 2026-12-16 이원준/Codex. RunPod 담당자와 B 운영자용. 기존 AWS를 유지한 채 웹·API·Whisper·Piper·Ollama를 한 Pod에서 검증한다. 공용 Supabase와 외부 AI 서비스는 기존 연결을 사용한다. 실제 GPU·인증·전환은 [확인 필요].
+
+**1. 준비**  기존 GPU 시연 서버와 다른 디렉터리에 압축을 풀고 전용 일반 사용자로 실행한다. 기존 AWS, 시연 서버, Tailscale 설정을 변경하거나 설치기를 재실행하지 않는다. 압축 파일과 별도로 받은 SHA256 및 내부 파일 목록을 확인한다. Linux, Python 3.12, GPU가 보이는 NVIDIA 런타임, CTranslate2에 맞는 CUDA 라이브러리, Ollama, 모델용 저장 공간이 필요하다. 기존 프로세스의 GPU 메모리 사용량과 5111·11434·11435 포트 점유를 확인한다. 해당 포트가 다른 서비스 전용이면 중단하고 별도 Pod 또는 시간을 확보한다.
+
+```sh
+sha256sum -c SHA256SUMS
+nvidia-smi
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r deploy/api/requirements.lock.txt
+python -m pip check
+python scripts/local/download_voice_models.py
+python deploy/api/runpod_full.py voice
+```
+
+기존 모델이 있으면 다운로드 단계를 건너뛰고 `LOCAL_STT_MODEL_DIR`와 `LOCAL_TTS_MODEL_DIR`를 두 모델의 상위 경로로 지정한다. `voice`는 DB나 키 없이 CUDA FP16 추론과 한국어 Piper WAV 생성을 확인한다. 이 단계의 입력은 합성 무음이다. 실제 음성 정확도는 별도 확인한다.
+
+**2. 로컬 AI**  두 포트에 검토한 Ollama 인스턴스가 있으면 그대로 사용한다. 새로 준비할 때는 다음 두 명령을 각각 별도 터미널이나 프로세스 관리자에서 같은 모델 저장 경로로 실행한다. 두 포트는 외부에 공개하지 않는다. API 비밀값은 Ollama에 주입하지 않는다.
+
+```sh
+OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 ollama serve
+OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11435 ollama serve
+```
+
+다른 터미널에서 모델이 준비됐는지 확인한다. 없을 때만 첫 인스턴스를 통해 `OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen2.5:3b-instruct-q4_K_M`을 실행한다. `ollama list`로 두 인스턴스에서 같은 모델이 보이는지 확인한다.
+
+**3. 보호 설정**  운영자가 아래 양식을 최초 한 번만 복사하고 직접 채운다. 비어 있는 값은 임의로 결정하지 않는다. 환경 파일과 예산·캐시 디렉터리는 릴리스 밖의 접근이 제한된 영속 경로에 둔다. 기존 파일을 덮어쓰지 않는다.
+
+```sh
+umask 077
+mkdir -p "$HOME/kini-private/state"
+chmod 700 "$HOME/kini-private" "$HOME/kini-private/state"
+CONF="$HOME/kini-private/runpod.env"
+test -e "$CONF" || install -m 600 deploy/api/runpod.env.example "$CONF"
+```
+
+- `KINI_RUNPOD_STATE_DIR`에는 위 state 디렉터리의 실제 절대 경로를 적는다. 환경 파일에서 셸 변수는 확장하지 않는다.
+- 운영 담당자가 전용 비밀 관리 경로로 DB 연결, 세션 서명, Supabase Storage, OpenAI, Tavily 값을 넣는다. DB는 기존 제한 계정, `sslmode=verify-full`과 Pod에서 읽을 수 있는 CA 절대 경로가 필요하다. 실물 비밀값은 패키지·채팅·로그에 넣지 않는다.
+- 외부 호출 승인, 예산 모드 및 한도, 미확인 구성 데모 예외와 음성 보관 플래그는 운영 담당자가 확인한다. 두 서버의 로컬 예산 장부가 따로이므로 중복 집행을 방지하고 승인 없이 한도를 늘리지 않는다. 보관 작업이 동작할 때만 보관 준비를 표시한다. 예시 파일의 빈 칸을 모두 채운다.
+- 메뉴 추천과 조리 음성은 같은 서버의 Whisper를 사용한다. 별도 음성 API나 GPU 가구 로그인은 필요 없다. DB 복제, 시드 입력, 마이그레이션을 실행하지 않는다.
+
+**4. 후보 실행과 검증**  압축을 푼 루트에서 가상환경을 활성화하고 실행한다. `check`는 DB 읽기 전용 검사, 음성 검사, 개인정보 검사 및 두 Ollama의 GPU 메모리 사용을 확인한다. 유료 추천은 호출하지 않는다. `start`는 검사를 반복하고 전용 루프백 포트에서 포그라운드로 실행한다.
+
+```sh
+python deploy/api/runpod_full.py check --env "$HOME/kini-private/runpod.env"
+python deploy/api/runpod_full.py start --env "$HOME/kini-private/runpod.env"
+```
+
+다른 터미널에서 같은 경로의 `.venv/bin/python deploy/api/runpod_full.py verify`를 실행한다. Live·Ready는 HTTP 200과 real/postgres, 모바일·냉장고는 200과 LG_KINI 계약, 비로그인 재고는 401이어야 한다. 실패하면 공개하지 않는다. VRAM 사용은 전체 GPU 오프로딩이나 처리 속도를 보장하지 않는다.
+
+**5. 전환과 복구**  팀 승인 후 기존 시연 주소와 다른 사설 HTTPS 경로를 `127.0.0.1:5111`에 연결한다. 프록시가 오디오·전사·인증 정보를 기록하지 않게 설정한다. 새 주소에서 다시 로그인하여 두 테스트 계정의 가구 격리, 식재료·가족·영양 조회, 한국어 인식 및 지연을 확인한다. 추천 생성과 유료 호출은 별도 승인 범위에서만 시험한다. 현재 Gunicorn의 모델 처리 동시성 제한은 유지된다.
+
+AWS와 RunPod는 같은 DB를 사용한다. 두 곳의 저장이 모두 반영되므로 실사용 주소는 하나로 정한다. 식사 알림·음성 보관 정리·감시 예약 작업은 AWS에서만 유지한다. 이 패키지는 예약 작업을 설치하지 않는다. AWS 전체 종료 전에는 예약 작업과 보관 정책을 별도로 이전하고 단일 실행을 검증한다. 장애 시 새 경로의 유입을 멈추고 기존 AWS 주소로 돌아간다. 진행 중인 요청을 확인한 뒤 이 후보의 프로세스만 종료한다. DB나 기존 AWS 릴리스는 되돌리지 않는다.
+
+## API-DEPLOY-GPU-STT-1216 · 별도 RTX 4000 음성 인식 서버
+
+상위 API-ENV-GPU-STT-1216. 2026-12-16 이원준/Codex. B 운영자와 GPU 서버 담당자를 위한 선택 절차다. 현재 검증 범위는 로컬 모의 GPU와 CPU 실행이며 RTX 4000 실측은 [확인 필요].
+
+1. GPU 담당자는 KINI 소스와 Python 3.12 가상환경을 준비한다. 기존 `deploy/api/requirements.lock.txt` 기준으로 의존성을 설치한다. GPU 환경에서 NVIDIA 장치와 CTranslate2가 사용하는 CUDA 라이브러리를 사용할 수 있어야 한다. `nvidia-smi`에서 실제 GPU 모델을 확인한다. GPU 서버에는 KINI DB 설정과 외부 AI 키가 필요 없다.
+2. 서버에 `models/stt/small`을 사전 배치하고 [66번 설정](../docs/03_실행가이드/66_environment.md)의 GPU 변수와 전용 토큰을 서비스 환경에 주입한다. 아래 명령은 저장소 루트에서 실행한다. 런타임에 모델을 받지 않는다.
+
+```sh
+export LOCAL_STT_DEVICE=cuda LOCAL_STT_COMPUTE_TYPE=float16 LOCAL_STT_MODEL=small
+python -m app.services.local_stt
+gunicorn --bind 127.0.0.1:8100 --workers 1 --threads 4 --timeout 40 'app.services.gpu_stt:create_app()'
+```
+
+3. 로컬 검사 출력의 `device=cuda`와 `GET /health/ready`의 HTTP 200, `device=cuda`, `model=small`을 모두 확인한다. GPU 추론 검사는 합성 무음으로 실행한다. 모델 준비나 GPU 검사가 실패하면 전환을 중지한다. GPU 호스트의 루프백 포트는 B에서만 접근하는 인증 터널 또는 팀 전용 HTTPS 프록시로 연결한다. 프록시의 요청 본문 디스크 버퍼링과 본문·토큰·전사 로그를 끈다.
+4. B 후보에서만 전용 주소·토큰과 `KINI_GPU_STT_ENABLED=1`을 설정한다. 테스트 계정으로 합성 한국어 음성을 보내 인식 결과와 병렬 2건, 권한 거부, 시간 초과를 확인한다. 실제 처리 시간과 동시 처리 성능은 서버에서 측정한다. B의 일반 Ready만으로 GPU 연결이 확인되지는 않는다.
+5. 통신 실패 시 자동 재전송을 하지 않는다. B의 `KINI_GPU_STT_ENABLED=0`으로 복원하고 기존 로컬 모델과 재시작 절차를 확인한다. DB 변경은 없다.
+
 ## 준비 조건
 
 1. 대상 서버, 검토한 릴리스, 현재 `kini-b` 상태와 `/opt/kini-b/current` 대상을 확인한다. 현재 서비스의 systemd unit·drop-in·EnvironmentFile 적용 순서를 확인하고 보호 파일의 값은 출력하거나 저장소에 복사하지 않는다.

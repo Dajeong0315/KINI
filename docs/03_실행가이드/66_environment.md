@@ -121,6 +121,25 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 **DEC-ENV-001** — 상위 DOC-ENV-001. 기본 합성·로컬 모드를 유지하므로 새 제품 정책 결정은 없다. 실제 운영의 DB·모델·키·AI 모드 변경은 이번 통합에 포함하지 않는다. 사용자의 후속 지시에 따라 main 반영은 오늘 마무리 단계까지 보류한다.
 
 
+## API-ENV-A4000-1216 · 전체 서비스 이전 후보
+
+상위 API-ENV-002, API-DEPLOY-GUIDE-001. 2026-12-16 이원준/Codex. RunPod와 B 담당자는 `deploy/api/runpod.env.example`을 보호 경로에 복사하고 [전체 서버 실행 절차](../../deploy/README.md)의 API-DEPLOY-A4000-1216을 따른다. `KINI_GPU_STT_ENABLED=0`, `LOCAL_STT_DEVICE=cuda`, `LOCAL_STT_COMPUTE_TYPE=float16`으로 같은 GPU 호스트에서 Whisper를 사용한다. `KINI_RUNPOD_STATE_DIR`는 릴리스 외부의 전용 쓰기 경로다. 실제 GPU 실행과 운영 전환은 [확인 필요].
+
+## API-ENV-GPU-STT-1216 · 선택형 GPU 음성 인식
+
+상위 API-ENV-002, API-VOICE-TURN-1216. 2026-12-16 이원준/Codex. B와 별도 RTX 4000 음성 서버를 연결하는 후보 설정이다. 실제 GPU와 서버 간 연결은 [확인 필요].
+
+| 적용 위치 | 변수 | 값 |
+| --- | --- | --- |
+| 기존 B | `KINI_GPU_STT_ENABLED` | 기본 `0`. 팀이 음성 전송 범위와 서버를 확인한 후 후보에서만 `1` |
+| 기존 B | `KINI_GPU_STT_BASE_URL` | 경로 없는 팀 전용 HTTPS 주소 또는 인증된 터널의 `http://127.0.0.1:포트` |
+| 기존 B | `KINI_GPU_STT_MODEL` | 기본 `small`. GPU 서버의 모델명과 일치시킨다. |
+| B와 GPU | `KINI_GPU_STT_TOKEN` | 전용 난수 32~256자. 영숫자와 `._~-`만 허용한다. 두 서버의 비밀 설정에서 같은 값을 사용하며 브라우저·Git·채팅으로 공유하지 않는다. |
+| GPU 전용 | `LOCAL_STT_DEVICE`, `LOCAL_STT_COMPUTE_TYPE` | `cuda`, `float16`. 명시한 연산 설정이 우선한다. CPU 기본값은 `int8`이다. |
+| GPU 전용 | `LOCAL_STT_MODEL_DIR`, `LOCAL_STT_MODEL` | 사전 준비한 Whisper 모델의 상위 디렉터리와 하위 이름. 기본 `models/stt`, `small` |
+
+배포와 복구는 [배포 기준](../../deploy/README.md)의 API-DEPLOY-GPU-STT-1216을 따른다. B의 기존 DB·추천 모드·음성 합성·식사 알림 설정은 유지한다. 다른 서버로 음성 데이터를 보내는 범위와 전송 경로, 위탁 환경의 보관 정책은 활성화 전에 팀이 확인한다.
+
 ## API-ENV-002 · LG_KINI 계약과 로컬 음성 운영 설정
 
 상위: API-ENV-001, AI-ENV-001, 사용자의 2026-12-03 실제 앱 연결 지시 및 다음 날 비밀번호 확인 결정. `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, `KINI_SEED_DEMO=0`을 새 프로젝트에만 함께 적용한다. `KINI_DATABASE_URL`은 rgmtyjsmojsfqzdzawvu 프로젝트의 기존 kini_app 연결과 `sslmode=verify-full`·올바른 `sslrootcert`를 포함해야 한다. 운영 값은 /etc/kini-b/runtime.env에 저장하며 전환 준비 후보는 /etc/kini-b/candidates/<release>/runtime.env에 root:kini-b 0640(부모 0750)으로 보관한다. 실제 값은 서버 밖·저장소·프론트 변수로 가져오지 않는다. Supabase API 키나 기본 postgres 비밀번호를 앱 역할 비밀번호로 대체하지 않는다. `KINI_SESSION_SECRET`은 32자 이상의 보호된 무작위 값이며 변경 시 기존 세션은 재로그인해야 한다. 기본 .env.example은 새 계약을 자동 활성화하지 않는다.
