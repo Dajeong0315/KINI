@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .ollama_options import model_memory_options
 from .recommendation_models import RecommendationRequest
 from .recipe_cuisine import Cuisine, CUISINE_LABELS
-from .recipe_combinations import canonical
+from .recommendation_conditions import ingredient_key
 
 FOCUS = Literal['higher_protein', 'higher_fiber', 'lower_sodium', 'lower_carbohydrate']
 
@@ -139,8 +139,8 @@ def pending_base(stored, pending, *, model=RecommendationRequest):
     proposed=model.model_validate(pending).model_dump(mode='json')
     editable={'cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus',
         'excluded_recipe_ids','excluded_catalog_recipe_ids','cuisine','desired_menu','ingredient_preferences'}
-    excluded={canonical(name) for name in proposed['excluded_ingredients']}
-    preferences=[p for p in base.get('ingredient_preferences',[]) if canonical(p['name']) not in excluded]
+    excluded={ingredient_key(name) for name in proposed['excluded_ingredients']}
+    preferences=[p for p in base.get('ingredient_preferences',[]) if ingredient_key(p['name']) not in excluded]
     if proposed.get('ingredient_preferences',[]) != preferences:
         raise ValueError('우선 활용 조건을 확인해 주세요.')
     if any(proposed[k]!=base[k] for k in base if k not in editable):
@@ -171,6 +171,20 @@ def duration_minutes(value):
     if hours is None or minutes is None or minutes >= 60:
         return None
     return hours * 60 + minutes
+
+
+def purchase_change(compact):
+    """Only complete statements. Never infer permission from a substring like 가능."""
+    prefix = r'(?:(?:부족한|없는|모자란)?(?:식)?재료(?:는|를|가|도)?)?'
+    suffix = r'(?:요|해줘요?|해주세요|로바꿔줘요?|으로바꿔줘요?)?'
+    negative = (r'(?:구매(?:는|를|가|도)?(?:가능(?:은|을)?)?(?:못해|못하겠어|안해|안돼|하지마|꺼줘|해제해줘)'
+                r'|구매(?:불가능|불가|할수없어|할수없어요|하지않을래)|못사|안살래|살수없어)')
+    positive = r'(?:구매(?:는|를|가|도)?(?:가능해?|허용|해도돼|할수있어)|살수있어|사도돼)'
+    if re.fullmatch(prefix + negative + suffix, compact):
+        return False
+    if re.fullmatch(prefix + positive + suffix, compact):
+        return True
+    return None
 
 
 def fast_intent(text, base):
@@ -226,33 +240,38 @@ def fast_intent(text, base):
         if previous and minutes and 1<=previous<=240 and 1<=minutes<=240:
             return {'clarification':'none','cook_time_limit_minutes':minutes}
         return None
+    remove_verb = r'(?:빼|제외해)\s*(?:줘요?|주세요)'
     correction=re.fullmatch(r'\s*(?:싫어\s*[,，]?\s*)?([가-힣]{1,20}?)'
-        r'(?:\s*말고\s*다른\s*걸로|(?:는|은)?\s*(?:빼줘|제외해줘))[.!?。]*\s*',text)
+        r'(?:\s*말고\s*다른\s*걸로|(?:는|은|을|를|도)?\s*(?:좀\s*)?'+remove_verb+r')[.!?。]*\s*',text)
     if correction:
         food=correction[1]
-        if (food in {'그거','이거','저거','그것','다른거'}
+        if (food in {'그거','이거','저거','그것','다른거','구매','구매가능','재료구매','부족한재료구매가능'}
                 or any(word in food for word in ('넣고','넣어','포함','빼고','제외','먹고','그리고'))): return None
-        return {'clarification':'none','required_ingredients':[n for n in base.get('required_ingredients',[]) if canonical(n)!=canonical(food)],
-            'featured_ingredients':[n for n in base.get('featured_ingredients',[]) if canonical(n)!=canonical(food)],
-            'excluded_ingredients':list(dict.fromkeys([*base.get('excluded_ingredients',[]),food]))}
+        key = ingredient_key(food)
+        excluded = list(base.get('excluded_ingredients',[]))
+        if key not in {ingredient_key(n) for n in excluded}: excluded.append(food)
+        return {'clarification':'none','required_ingredients':[n for n in base.get('required_ingredients',[]) if ingredient_key(n)!=key],
+            'featured_ingredients':[n for n in base.get('featured_ingredients',[]) if ingredient_key(n)!=key],
+            'excluded_ingredients':excluded}
     # Parse a complete narrow grammar, never drop an unknown phrase. For
     # example a cuisine/taste request left over below must reach Ollama.
     rest=text; patch={}; spans=[]; added=set(); removed=set()
     required=list(base.get('required_ingredients',[])); excluded=list(base.get('excluded_ingredients',[]))
     for pattern,remove in (
         (r'(?<![가-힣A-Za-z0-9])([가-힣]{1,20}?)(?:는|은|을|를|도)?\s*(?:꼭|반드시)\s*(?:넣고|넣어줘요?|포함하고|포함해줘요?)',False),
-        (r'(?<![가-힣A-Za-z0-9])([가-힣]{1,20}?)(?:는|은|을|를)?\s*(?:빼고|빼줘요?|제외하고|제외해줘요?)',True)):
+        (r'(?<![가-힣A-Za-z0-9])([가-힣]{1,20}?)(?:는|은|을|를|도)?\s*(?:빼고|제외하고|'+remove_verb+r')',True)):
         for match in re.finditer(pattern,text):
             food=match[1]
             if food in {'그거','이거','저거','그것','다른거','메뉴','음식'}: return None
             spans.append(match.span())
             if remove:
-                removed.add(canonical(food))
-                required=[n for n in required if canonical(n)!=canonical(food)];excluded=list(dict.fromkeys([*excluded,food]))
+                removed.add(ingredient_key(food))
+                required=[n for n in required if ingredient_key(n)!=ingredient_key(food)]
+                if ingredient_key(food) not in {ingredient_key(n) for n in excluded}: excluded.append(food)
             else:
-                added.add(canonical(food));required=list(dict.fromkeys([*required,food]))
+                added.add(ingredient_key(food));required=list(dict.fromkeys([*required,food]))
     if added & removed: return {'clarification':'ingredient'}
-    featured=[n for n in base.get('featured_ingredients',[]) if canonical(n) not in removed]
+    featured=[n for n in base.get('featured_ingredients',[]) if ingredient_key(n) not in removed]
     replaced_featured=len(featured)!=len(base.get('featured_ingredients',[]))
     # A replacement target is explicit only when this request also removed a food.
     if excluded!=base.get('excluded_ingredients',[]):
@@ -266,6 +285,10 @@ def fast_intent(text, base):
         if excluded!=base.get('excluded_ingredients',[]): patch['excluded_ingredients']=excluded
         for start,end in sorted(spans,reverse=True): rest=rest[:start]+rest[end:]
     rest=re.sub(r'[\s.!?。]','',rest)
+    if '?' not in text and '？' not in text:
+        shopping = purchase_change(re.sub(r'^(?:[,，]|그리고)+', '', rest) if spans else rest)
+        if shopping is not None:
+            return {'clarification':'none', **patch, 'purchase_allowed':shopping}
     # Reviewed ASR homophones belong only to an explicit duration command.
     # Unknown clauses/negations still remain in rest and cannot be discarded.
     durations=list(re.finditer(r'(?<!\d)(?:(?:조리|요리|고리|우리)?(?:제한)?시간(?:은|을|는)?(?:좀|조금)?)?'
@@ -386,8 +409,8 @@ def refine(conditions, text, *, prior_turns=(), prior_answers=(), source_conditi
     if intent.clarification != 'none' or not patch:
         return {'status':'clarification_required', 'question':QUESTIONS.get(intent.clarification, QUESTIONS['needs']),
             'conditions':base, 'changed_fields':[]}
-    excluded={canonical(name) for name in patch.get('excluded_ingredients',base['excluded_ingredients'])}
-    preferences=[p for p in base.get('ingredient_preferences',[]) if canonical(p['name']) not in excluded]
+    excluded={ingredient_key(name) for name in patch.get('excluded_ingredients',base['excluded_ingredients'])}
+    preferences=[p for p in base.get('ingredient_preferences',[]) if ingredient_key(p['name']) not in excluded]
     try:
         draft = model.model_validate({**base, **patch, 'ingredient_preferences':preferences,
             'excluded_recipe_ids':[], 'excluded_catalog_recipe_ids':[]}).model_dump(mode='json')

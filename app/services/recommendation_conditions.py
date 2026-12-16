@@ -7,6 +7,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from .recipe_cuisine import Cuisine
 
 
+def ingredient_key(name):
+    """Equal names for menu conditions only, never a food or inventory ID."""
+    from .recipe_combinations import canonical
+    key = canonical(name)
+    return '달걀' if key == '계란' else key
+
+
 class Menu(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     name: str | None = Field(default=None, min_length=1, max_length=100)

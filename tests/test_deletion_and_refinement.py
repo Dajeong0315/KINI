@@ -44,6 +44,41 @@ def test_no_shopping_keeps_other_conditions():
     assert result['conditions']['required_ingredients']==['두부']
 
 
+@pytest.mark.parametrize('text', [
+    '부족한 재료 구매 가능 못해', '부족한 재료 구매 못 해', '재료를 구매할 수 없어요',
+    '부족한 식재료는 구매 불가능', '구매 안 돼', '못 사', '구매하지 마',
+])
+def test_purchase_denial_is_a_complete_edit(text, monkeypatch):
+    from app.services import recommendation_refinement as module
+    monkeypatch.setattr(module, 'local_intent', lambda *_: pytest.fail('unnecessary model call'))
+    result = refine(conditions(purchase_allowed=True, excluded_ingredients=['계란']), text)
+    assert result['changed_fields'] == ['purchase_allowed']
+    assert result['conditions']['purchase_allowed'] is False
+    assert result['conditions']['excluded_ingredients'] == ['계란']
+
+
+def test_exclusion_and_purchase_controls_accumulate_without_implicit_confirmation():
+    from app.services.recommendation_refinement import pending_base
+    original = conditions(required_ingredients=['달걀','콩'], featured_ingredients=['달걀'],
+                          purchase_allowed=True, excluded_ingredients=['새우'])
+    first = refine(original, '계란을 빼 줘')
+    assert first['status'] == 'conditions_proposed'
+    assert first['conditions']['required_ingredients'] == ['콩']
+    assert first['conditions']['featured_ingredients'] == []
+    assert first['conditions']['excluded_ingredients'] == ['새우','계란']
+    second = refine(pending_base(original, first['conditions']), '부족한 재료 구매 가능 못해')
+    assert not second['conditions']['purchase_allowed']
+    assert second['conditions']['excluded_ingredients'] == ['새우','계란']
+    combined = refine(original, '계란 빼고 부족한 재료 구매 못해')
+    assert combined['conditions'] == second['conditions']
+    assert refine(second['conditions'], '달걀 제외해 주세요')['changed_fields'] == []
+    third = refine(second['conditions'], '부족한 재료 구매 가능해')
+    assert third['conditions'] == first['conditions'] and third.get('action') != 'confirm'
+    for phrase in ('구매 가능해?', '계란 빼고 구매 가능해?', '구매 못해 그리고 저염식으로 해 줘',
+                   '부족한 재료 구매 불가능한 건 아니야', '계란 빼지 마'):
+        assert fast_intent(phrase, original) is None
+
+
 def test_requested_menu_suffix_does_not_become_part_of_recipe_name():
     result=refine(conditions(),'땅콩버터 볶음우동으로 추천해줘',parser=lambda *_:{
         'clarification':'none','desired_menu':'땅콩버터 볶음우동 메뉴로'})

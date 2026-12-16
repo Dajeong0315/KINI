@@ -1,5 +1,39 @@
 # 음성 조리 대화 API 및 팀 연결
 
+## API-GPU-STT-1216 · B 서버와 전용 음성 인식 서버 연결
+
+상위 API-VOICE-TURN-1216, API-ENV-GPU-STT-1216. 2026-12-16 이원준/Codex. 별도 GPU 서버를 사용하는 선택 설정이다. 실제 팀 서버 연결은 [확인 필요].
+
+- 브라우저는 기존 B의 `POST /api/recommendations/transcribe`를 호출한다. B는 계정과 추천 요청의 접근 권한을 먼저 확인한다. 메뉴 추천과 조리 중 발화가 대상이며 식사 알림과 음성 합성은 기존 경로를 사용한다.
+- GPU 서비스는 모델을 불러오고 합성 무음으로 추론한 다음 `GET /health/ready`에서 `status`, `device`, `model`, `compute_type`을 반환한다.
+- B는 `POST /v1/audio/transcriptions`에 서버 전용 `Authorization: Bearer <token>`과 `multipart/form-data`를 보낸다. 항목은 `file`(최대 2 MiB, WebM·MP4·Ogg·WAV·MPEG 음성), `language=ko`, `model=small`, `response_format=json`이다. 사용자 인증값, 원본 파일명, 가구·추천 ID는 보내지 않는다.
+- 성공하면 GPU는 `{"text":"계란 빼줘"}`를 응답한다. B에서 전사 검증을 거쳐 기존 `source_request_id`, `transcript` 형식으로 반환한다. GPU 서비스는 음성 파일을 메모리에서 처리하며 별도로 기록하지 않는다.
+- GPU 서비스는 형식·인증·크기·미디어 유형·인식 오류에 각각 400·401·413·415·422를 반환한다. 음성 인식 두 건이 처리 중이면 추가 요청은 503으로 응답한다. B는 GPU 통신 시간 초과 시 504, 기타 인식 실패 시 503을 반환한다. 같은 발화를 자동 재전송하지 않는다.
+
+## API-VOICE-TURN-1216 · 메뉴 추천과 조리 중 음성 처리
+
+상위 API-CINT-ENTRY-1216, API-REFINE-1216, SCR-MOBILE-THINQ-01-VOICE-REPLY. 2026-12-16 이원준/Codex.
+
+- 메뉴 추천과 조리 중 대화는 같은 브라우저 녹음·전사·재생 코드를 쓴다. 발화당 한 번 `/api/recommendations/transcribe`로 전송한다. 녹음은 최대 2MB이며, 원래 요청과 현재 화면을 확인한 뒤 빈 전사나 길이 초과 입력을 거부한다. 메뉴는 1,000자, 조리 대화는 500자까지 받는다.
+- 각 기능에서 발화를 처리하면 결과와 답변을 먼저 표시한다. 이후 재생기가 답변을 최대 450자씩 나누어 `/api/recommendations/speech`에 순차 요청한다. 재생을 중단하면 남은 부분은 요청하지 않는다. 소리를 만들지 못해도 조건 변경이나 조리 기록을 재실행하지 않는다.
+- 입력창 잠금과 마이크 표시는 같은 진행 상태를 참조한다. 한 번에 하나의 발화만 처리하고, 중지 후 도착한 결과와 이전 발화의 타이머는 다음 발화에 적용하지 않는다. 동의·권한 확인, 명시적 추천 및 저장 확인, 원음 보관 정책은 유지한다.
+
+## API-REFINE-1216 · 추천 대화의 재료 제외와 구매 조건
+
+상위 SCR-RECOMMEND-01, API-PRE-SUB-10. 2026-12-16 이원준/Codex.
+
+- `/api/recommendations/refine` 및 추천 대화의 텍스트·음성 조건 변경은 “계란을 빼 줘”처럼 조사가 있거나 띄어 쓴 요청을 처리한다. 필수·주재료·우선 활용 조건에서 계란과 달걀을 함께 해제하고 제외 목록에 한 번만 넣는다. 후보의 재료명과 원문 재료에서 두 표기를 확인한다. 구성원의 알레르기 설정은 바꾸지 않는다.
+- “부족한 재료 구매 못 해”, “부족한 재료 구매 가능 못해”, “계란 빼고 구매 못 해”는 `purchase_allowed=false`로 제안한다. “구매 가능해”는 구매를 허용하는 변경안이다. 앞서 지정한 다른 조건은 유지한다. 미해석 조건이 남으면 일부만 적용하지 않는다.
+- 사용자가 변경안을 확인하고 다시 추천할 때 적용한다. 구매 불가 시 상온 재료는 보유로 간주하며 냉장·냉동 재료의 양이 부족하거나 보유 여부를 검증할 수 없는 후보를 제외한다.
+
+## API-CINT-ENTRY-1216 · 조리 중 재료 입력
+
+상위 AI-CINT-01~11, API-CINT-STABILITY-20261209. 2026-12-16 이원준/Codex.
+
+- `purpose=change_tracking`에서 텍스트와 음성 인식 결과를 같은 규칙으로 처리한다. 현재 레시피의 재료 이름과 등록된 별칭을 사용한다. “소금 3g”은 사용량, “소금 3g 추가해 줘”는 추가량으로 구분한다. 같은 단위로 다시 추가하면 앞서 기록한 양에 더한다.
+- 답변에 반영한 재료와 확인된 양을 표시한다. 질문과 추가 취소 표현은 새로 추가하지 않는다. 스푼·모 등은 입력 단위를 보존하고 환산 근거가 없으면 임의의 무게를 부여하지 않는다. 인식되지 않은 양은 완료 단계에서 다시 확인한다.
+- 대화 중 반영되는 값은 조리 초안이다. 조리 완료 후 확인과 저장 절차를 유지한다. 화면의 최근 대화 표시 개수로 초안의 변경 내역을 제한하지 않는다.
+
 ## API-QUERY-PERF-FREE-1210 · 추가 비용 없는 후속 개선 후보
 
 상위 API-QUERY-PERF-V2-01~04, NFR-001·003·007. 작성 Codex(전다정 작업 지원), 2026-12-10. 사용자가 추가 비용 없이 최대한 개선하도록 지시한 후속 변경이다. 아래 V2 최초 후보의 GET 전용 설명은 이 항목의 로그인 예외로 보완한다. 운영 배포 완료가 아니다.
@@ -387,6 +421,8 @@ state는 **브라우저 메모리의 미확정 초안**이다. 신뢰할 수 있
 | API-PREP-04 | 같은 경로 `action=confirm`, `confirmation={snapshot,confirmed:true,recipe_servings,planned_servings,lines:[{line_index,ingredient_id,quantity_g,food_id?,food_release_id?}]}` | 모든 행의 양수 g·연결 허용 목록·활성 식품을 검증. `preparation_confirmed`, `preparation_token`, 준비한 레시피, 확정 분량의 `nutrition_per_serving`과 `planned_servings`를 반환한다. 상세 화면은 확정한 1인분 영양과 여러 인분의 합계를 표시한다. 조리 세션과 공용 마스터에는 쓰지 않는다. |
 | API-PREP-05 | 후보 API에 선택 `preparation_token`; preview에 선택 `preparation_token`, `alternative_preparation_token` | 미확정이면 `preparation_required`, `source_preparation`/`alternative_preparation`. 확인 완료일 때만 최종 구성·알레르기·조건·영양을 재검증해 confirmation token 발급. |
 | API-PREP-06 | 기존 조리 생성: `recommendation_request_id`, `recipe_id`, `confirmed:true`, `preparation_token` 또는 `confirmation_token` 하나 | 전자는 원본 메뉴 시작, 후자는 검증된 대체안 시작. 두 토큰 동시 입력 거부. 프로필/레시피/재고/release 변경 무효화. 동일 토큰 재요청은 기존 세션 반환. |
+| API-PREP-06A | 상위 API-PREP-02·04·06. 원본 메뉴는 `POST /api/cooking-sessions`에 `recommendation_request_id`, `recipe_id`, `confirmed:true`와 `preparation`(API-PREP-04의 `confirmation` 객체)을 함께 보낼 수 있다. | 가구·구성원 잠금 후 선택한 메뉴의 최신 정보로 스냅샷, 분량, 재고, 알레르기와 영양 조건을 검증하고 세션과 조리 순서를 반환한다. 다른 토큰이나 가족별 대체 옵션과 혼합할 수 없다. 동일 요청은 기존 세션을 반환한다. 대체안은 API-PREP-06을 유지한다. |
+| API-PREP-06B | 상위 API-PREP-06·06A. 로그인한 가구의 진행 중이거나 일시 정지된 조리를 `POST /api/cooking-sessions/{session_id}/cancel`로 취소한다. 본문은 `{"confirmed":true}`만 허용한다. | 성공하면 `200`과 `id`, `status=cancelled`를 반환한다. 재시도 시 같은 결과를 반환하며 기존 시작 요청으로 취소된 세션을 재개하지 않는다. 조리 요약·식사 저장 또는 재고 처리 대기·반영 후에는 `409`로 거절한다. 식사·재고 이력은 변경하지 않는다. |
 
 API-PREP-02의 확인 스냅샷은 식자재 연결과 영양값을 포함한다. 식자재 조회는 사진 원본을 읽는 대신 판단에 필요한 항목을 읽어 같은 요청의 재고 판정에 재사용한다. 재료·인분 요청이 제한 시간을 넘으면 해당 단계의 재시도 안내를 표시한다.
 

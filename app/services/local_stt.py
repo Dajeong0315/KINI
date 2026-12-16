@@ -12,15 +12,15 @@ from .errors import ServiceError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _model = None
-_model_key: tuple[str, str, str] | None = None
+_model_key: tuple[str, str, str, int] | None = None
 _model_lock = Lock()
 
 # Vocabulary only, not a suggested answer or an expected test sentence.
 COOKING_HOTWORDS = (
     '식이섬유, 단백질, 나트륨, 탄수화물, 브로콜리, 조리 시간, '
-    '소금, 설탕, 달걀, 계란, 두부, 땅콩, '
-    '그램, 킬로그램, 밀리리터, 큰술, 작은술, 개, 알, 모, '
-    '취소, 정정, 일시정지, 재개'
+    '소금, 설탕, 달걀, 계란, 두부, 땅콩, 닭가슴살, 간장, 양파, 대파, '
+    '그램, 킬로그램, 밀리리터, 큰술, 작은술, 개, 알, 한 모, 한 스푼, '
+    '넣었어, 추가했어, 뺐어, 취소, 정정, 일시정지, 재개'
 )
 
 
@@ -33,16 +33,18 @@ def _path_from_env(name: str, default: str) -> Path:
 def _settings() -> tuple[str, str, str, Path]:
     model_name = os.getenv("LOCAL_STT_MODEL", "small").strip() or "small"
     device = os.getenv("LOCAL_STT_DEVICE", "cpu").strip() or "cpu"
-    compute_type = os.getenv("LOCAL_STT_COMPUTE_TYPE", "int8").strip() or "int8"
+    compute_type = os.getenv("LOCAL_STT_COMPUTE_TYPE", "").strip() or (
+        "float16" if device == "cuda" else "int8"
+    )
     model_dir = _path_from_env("LOCAL_STT_MODEL_DIR", "models/stt") / model_name
     return model_name, device, compute_type, model_dir
 
 
-def _load_model():
+def _load_model(*, workers=1):
     """모델은 프로세스당 한 번만 로드하며 절대로 런타임 다운로드하지 않는다."""
     global _model, _model_key
     model_name, device, compute_type, model_dir = _settings()
-    key = (str(model_dir), device, compute_type)
+    key = (str(model_dir), device, compute_type, workers)
     if _model is not None and _model_key == key:
         return _model
 
@@ -57,19 +59,46 @@ def _load_model():
         try:
             from faster_whisper import WhisperModel
 
-            _model = WhisperModel(
+            if device == "cuda":
+                import ctranslate2
+                if ctranslate2.get_cuda_device_count() < 1:
+                    raise ServiceError("Whisper가 NVIDIA GPU를 찾지 못했습니다. 서버의 GPU 연결과 드라이버를 확인해 주세요.")
+
+            model = WhisperModel(
                 str(model_dir),
                 device=device,
                 compute_type=compute_type,
                 local_files_only=True,
+                num_workers=workers,
                 cpu_threads=max(1,min(2,os.cpu_count() or 1)),
             )
-            _model_key = key
+            if device == "cuda":
+                if model.model.device != "cuda":
+                    raise ServiceError("Whisper가 요청한 GPU에서 실행되지 않았습니다.")
+                # Trigger lazy CUDA library loading before accepting any user audio.
+                _probe_inference(model)
+            _model, _model_key = model, key
             return _model
+        except ServiceError:
+            raise
         except ImportError as exc:
             raise ServiceError("로컬 Whisper 의존성이 설치되지 않았습니다. requirements.txt를 설치해 주세요.") from exc
         except Exception as exc:
+            if device == "cuda":
+                raise ServiceError("Whisper GPU 실행에 실패했습니다. 모델 파일, CUDA 라이브러리와 연산 설정을 확인해 주세요.") from exc
             raise ServiceError("로컬 Whisper 모델을 불러오지 못했습니다. 모델 파일과 CPU 설정을 확인해 주세요.") from exc
+
+
+def _probe_inference(model):
+    """Exercise both encoder and decoder with synthetic silence, without VAD skipping it."""
+    import numpy as np
+
+    segments, _ = model.transcribe(
+        np.zeros(16000, dtype=np.float32), language="ko", vad_filter=False,
+        beam_size=1, temperature=0, max_new_tokens=4, condition_on_previous_text=False,
+    )
+    for _ in segments:
+        pass
 
 
 def transcribe_audio(audio_path: Path) -> str:
@@ -78,13 +107,13 @@ def transcribe_audio(audio_path: Path) -> str:
     return _transcribe(audio_path)
 
 
-def transcribe_audio_bytes(data: bytes) -> str:
+def transcribe_audio_bytes(data: bytes, *, model=None) -> str:
     """Decode from memory; no raw recording is written to the filesystem."""
     from io import BytesIO
     if not isinstance(data, bytes) or not 0 < len(data) <= 2*1024*1024:
         raise ServiceError('음성 데이터 크기를 확인해 주세요.')
     with BytesIO(data) as audio:
-        return _transcribe(audio)
+        return _transcribe(audio, model=model)
 
 
 def _checked_transcript(text: str) -> str:
@@ -115,9 +144,10 @@ def _checked_transcript(text: str) -> str:
         '브로콜리',text)
 
 
-def _transcribe(audio_source) -> str:
+def _transcribe(audio_source, *, model=None) -> str:
     try:
-        model = _load_model()
+        if model is None:
+            model = _load_model()
         segments, _info = model.transcribe(
             str(audio_source) if isinstance(audio_source, Path) else audio_source,
             language="ko",
@@ -192,3 +222,14 @@ def transcribe_bytes_bounded(data, *, timeout_seconds=12):
             if process.is_alive():
                 process.kill(); process.join(timeout=.2)
         receiver.close(); sender.close()
+
+
+if __name__ == "__main__":
+    # Offline deployment check. No API, account or database access.
+    try:
+        loaded = _load_model()
+        if _settings()[1] != "cuda":
+            _probe_inference(loaded)
+        print(f"Whisper OK device={loaded.model.device} compute={loaded.model.compute_type}")
+    except ServiceError as error:
+        raise SystemExit(str(error)) from None

@@ -3,7 +3,7 @@ import re
 
 
 def simple_compound(text, context, capture):
-    from .cooking_capture import Change, matched, ingredient_clause, quantity, is_exclusion
+    from .cooking_capture import Change, matched, ingredient_clause, quantity, is_exclusion, QUANTITY_PATTERN
     from .cooking_context import key
     # A leading time adverb does not make explicitly named clauses ambiguous.
     # Deictic references elsewhere still require the context selector.
@@ -18,11 +18,18 @@ def simple_compound(text, context, capture):
             or re.search(r'아니|말고|대신|바꿔|바꾸|교체|정정|변경|그거|그건|아까|방금|것|꺼|엄마|아빠|아이|아기', text)
             or any(p['name'] in text for p in context.get('participants', []))):
         return None
+    # A single final verb may govern a plain list of explicitly weighed foods.
+    shared = re.fullmatch(r'(?:넣었어|넣었어요|사용했어|사용했어요|추가했어|추가했어요|추가해\s*줘|추가해\s*주세요|추가)[.!。！]*',
+                          QUANTITY_PATTERN.split(ingredient_clause(text, hits[-1], hits))[-1].strip())
     changes = []
     for item in hits:
         clause = ingredient_clause(text, item, hits)
         if not re.search(r'넣|썼|쓸|사용|추가|제외|뺐|뺄', clause):
-            return None
+            names = '|'.join(re.escape(a) for a in item.get('aliases', [item['name']]))
+            if not shared or not re.fullmatch(r'(?:' + names + r')\s*' + QUANTITY_PATTERN.pattern
+                                               + r'\s*(?:랑|이랑|와|과|,|하고|그리고)\s*', clause, re.I):
+                return None
+            clause += shared[0]
         excluded = is_exclusion(clause)
         n, unit = quantity(clause)
         if not excluded and n is None:
@@ -31,7 +38,8 @@ def simple_compound(text, context, capture):
         c = Change(ingredient_id=item['ingredient_id'],operation=op,quantity=None if excluded else n,
                    unit=None if excluded else unit,planned=bool(re.search(r'넣을게|쓸게|사용할게',clause)))
         prior = next((x for x in capture.changes if key(x)==key(c)),None)
-        if prior and prior.operation == c.operation == 'add':
+        if prior and prior.operation in {'add','set'} and c.operation == 'add':
+            c.operation = prior.operation
             c.quantity = prior.quantity+c.quantity if prior.quantity is not None and c.quantity is not None and prior.unit==c.unit else None
             c.unit = unit if c.quantity is not None else None
         changes.append(c)

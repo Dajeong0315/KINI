@@ -31,6 +31,66 @@ def snapshot(db):
             for name in ('accounts', 'inventory_items', 'inventory_events')}
 
 
+@pytest.mark.parametrize('registered', [True, False])
+def test_rename_selected_lot_keeps_photo_and_storage(http, db, monkeypatch, registered):
+    from app.services import fridge_photos as photos
+    from app.services.private_nonces import inventory_nonce
+    client, headers = http
+    old, sibling = 'I000001', 'I000002'
+    for field in ('fridge_id', 'loc_x', 'loc_y'):
+        db.execute(f'ALTER TABLE kini_private.inventory_items ADD COLUMN {field} TEXT')
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_objects TEXT, pending_objects TEXT)')
+    lot(db, old)
+    lot(db, sibling)
+    lot(db, 'I000003', account=OTHER)
+    db.execute("UPDATE kini_private.inventory_items SET fridge_id='F000001',loc_x='L',loc_y='2' WHERE id=?", (old,))
+    db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?',
+               (json.dumps({'inventory_storage_classes': {old:'long_term'}}), ACCOUNT))
+    key = str(uuid4())
+    path = f'F000001/pending/{key}/{uuid4().hex}.jpg' if registered else 'F000001/c1/obj_1.jpg'
+    pending = {key:dict(state='registered', inventory_item_id=old, path=path)} if registered else {}
+    frame = dict(capture_id='c1', bucket='fridge-photos', objects=[] if registered else [
+        dict(name='콩', ingredient_id='ingredient:bean', loc='L,2', unknown=False, change='added', path=path)])
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?,?)',
+               ('F000001', ACCOUNT, json.dumps(frame), json.dumps(pending)))
+    if not registered:
+        db.execute("INSERT INTO kini_private.inventory_events(account_id,source,event_type,status,items) "
+                   "VALUES (?,'vision','stock_in','applied',?)",
+                   (ACCOUNT, json.dumps([{'inventory_item_id':old,'capture_id':'c1'}])))
+    monkeypatch.setattr(photos, 'shared_queue', lambda repo: True)
+    monkeypatch.setattr(photos, 'sign_crops', lambda paths: {p:'signed:'+p for p in paths})
+    before = snapshot(db)
+    url = '/api/data/inventory/items/'
+    body = {'name':'  콩 (화장품)  ', 'quantity':125.5, 'client_event_id':str(uuid4())}
+    for name in (' ', None, 'UNKNOWN', 'x'*151, '악성\x00입력', 1):
+        assert client.patch(url+old, headers=headers, json={**body, 'name':name}).status_code == 400
+    assert client.patch(url+'I000003', headers=headers, json=body).status_code == 403
+    assert snapshot(db) == before
+    execute = db.execute
+    def journal(sql, params=()):
+        if 'apply_inventory_event(' not in sql:
+            return execute(sql, params)
+        owner, nonce, digest, _, source, _, balance, delta, reason, _, target, _, after, _, _ = params
+        assert (source, balance, delta, reason) == (old, 125.5, -125.5, 'inventory_name_correction')
+        execute('UPDATE kini_private.inventory_items SET quantity=0 WHERE id=?', (source,))
+        execute('UPDATE kini_private.inventory_items SET quantity=? WHERE id=?', (float(after), target))
+        execute("INSERT INTO kini_private.inventory_events(account_id,request_key,payload_hash,event_type,status,items) "
+                "VALUES (?,?,?,'adjust','applied',?)", (owner, inventory_nonce(nonce), digest,
+                json.dumps([{'inventory_item_id':source}, {'inventory_item_id':target}])))
+    monkeypatch.setattr(db, 'execute', journal)
+    saved = client.patch(url+old, headers=headers, json=body)
+    assert saved.status_code == 200, saved.json
+    new = saved.json['inventory_item_id']
+    assert client.patch(url+old, headers=headers, json=body).json == saved.json
+    assert client.patch(url+old, headers=headers, json={**body, 'name':'다른 음식'}).status_code == 409
+    rows = {r['id']:r for r in client.get('/api/data/inventory',headers=headers).json['items']}
+    assert old not in rows and rows[sibling]['name'] == '콩'
+    assert rows[new]['name'] == '콩 (화장품)' and not rows[new]['has_nutrition'] and rows[new]['ingredient_id'] is None
+    assert rows[new]['storage_class_override'] == 'long_term' and rows[new]['received_at'] == rows[sibling]['received_at']
+    images = client.get(f'/api/fridges/inventory-photos?items={new},{old},{sibling}',headers=headers)
+    assert images.json['photos'] == {new:'signed:'+path}
+
+
 @pytest.mark.parametrize('identifier', ['I000001', str(uuid4())], ids=['compact', 'uuid'])
 def test_lot_list_storage_capacity_preview_preserve_quantity(http, db, identifier):
     client, headers = http
@@ -154,6 +214,30 @@ def test_inventory_ids_never_replace_request_nonces(http, db, nonce):
     assert client.patch('/api/data/inventory/items/I000001', headers=headers,
         json={'quantity': 25.5, 'unit': 'g', 'client_event_id': nonce}).status_code == 400
     assert snapshot(db) == before
+
+
+@pytest.mark.skipif(os.getenv('KINI_RUN_VOICE_DB_TESTS') != '1', reason='owned disposable PG opt-in')
+def test_postgres_inventory_rename_preserves_original_and_relinks_ingredient(ie_pg, actor):
+    from decimal import Decimal
+    from app.services.lg_kini_cooking import receive_inventory, update_inventory_quantity
+    repo, _, ingredient, fridge = actor
+    lot_id = receive_inventory(repo, str(uuid4()), ingredient, Decimal('250'), None)['inventory_item_id']
+    nonce = str(uuid4())
+    def rename(name):
+        return update_inventory_quantity(repo, lot_id, Decimal('250'), request_id=nonce, name=name)
+    custom = rename('우리집 간식')
+    assert custom != lot_id and rename('우리집 간식') == custom
+    assert rename('다른 간식') is None
+    restored = update_inventory_quantity(repo, custom, Decimal('2'), unit='개', request_id=str(uuid4()), name=ingredient)
+    rows = {row['id']: row for row in repo.db.execute(
+        'SELECT * FROM kini_private.inventory_items WHERE account_id=?', (repo.account_id,))}
+    assert len(rows) == 3
+    assert rows[lot_id]['name'] == ingredient and rows[lot_id]['quantity'] == 0
+    assert rows[custom]['name'] == '우리집 간식' and rows[custom]['ingredient_id'] is None
+    assert rows[custom]['quantity'] == 0
+    assert rows[restored]['ingredient_id'] == ingredient and rows[restored]['quantity'] == 2
+    assert rows[restored]['unit'] == '개' and str(rows[restored]['fridge_id']) == fridge
+    assert rows[restored]['received_at'] == rows[lot_id]['received_at']
 
 
 @pytest.mark.skipif(os.getenv('KINI_RUN_VOICE_DB_TESTS') != '1', reason='owned disposable PG opt-in')

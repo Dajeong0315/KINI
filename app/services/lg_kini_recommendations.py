@@ -233,6 +233,9 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     selected_ids = {only_recipe_id} if isinstance(only_recipe_id,str) else set(only_recipe_id or ())
     desired = canonical(req['desired_menu']) if req.get('desired_menu') else None
     excluded_terms = [canonical(t) for t in req.get('excluded_ingredients',[])]
+    # The recipe feed mixes 계란 and 달걀, sometimes only in the original line.
+    # Apply this only to this request's exclusions, never to a member's profile.
+    exclude_egg = any(t in {'계란','달걀'} for t in excluded_terms)
     for recipe in recipes:
         if recipe.get('_adaptation_draft'):continue  # Select through the source's reviewed-change flow only.
         if only_recipe_id is not None and recipe['id'] not in selected_ids: continue
@@ -271,7 +274,9 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
             if 4*(nutrition['protein_g']+nutrition['carbohydrate_g'])+9*nutrition['fat_g']>nutrition['energy_kcal']*2+50:
                 reasons.append('영양값 일관성 확인 필요')
         text=canonical(' '.join(names))
-        if any(t in text for t in excluded_terms): reasons.append('사용자 제외 재료')
+        if any(t in text for t in excluded_terms) or (
+                exclude_egg and mentioned_allergies(recipe, ingredients, {'달걀':'달걀'})):
+            reasons.append('사용자 제외 재료')
         for person in people:
             if person['allergy_status']=='unknown': reasons.append(ALLERGY_STATUS_UNKNOWN_REASON)
             for limit in person['constraints']:

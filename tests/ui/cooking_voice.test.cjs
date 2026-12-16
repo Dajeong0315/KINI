@@ -57,10 +57,45 @@ test('private condition replies use only an explicitly local Korean voice and ca
   await h.voice.start();await h.record();
   assert.equal(h.spoken.length,1);
   assert.equal(h.spoken[0].voice,local);
+  assert.equal(h.voice.display.phase,'preparing_audio');
+  h.spoken[0].onstart();
+  assert.equal(h.voice.display.phase,'speaking');
   h.voice.stop();
+  assert.equal(h.voice.display.phase,'idle');
   assert.equal(h.cancelled,1);
   assert.equal(h.stopped,1);
   assert.equal(h.spoken[0].onend,null);
+});
+
+test('one capture shows the answer before synthesis and stopping drops late audio',async()=>{
+  const events=[];
+  let release;
+  const h=harness([],async packet=>{
+    packet.onTranscript('계란 빼줘');
+    return {answer:'계란 제외',state:{mode:'active'},audio:{listen:true},speechTexts:['계란 제외'],
+      synthesize:()=>new Promise(resolve=>{events.push('합성');release=resolve;})};
+  },{onTranscript:text=>events.push(text),onReply:text=>events.push(text)});
+  await Promise.all([h.voice.start(),h.voice.start()]);
+  assert.equal(h.resumeCalls,1);
+  await h.record();
+  assert.deepEqual(events,['계란 빼줘','계란 제외','합성']);
+  assert.equal(h.voice.display.phase,'preparing_audio');
+  h.voice.stop();release(new ArrayBuffer(12));
+  await new Promise(done=>setImmediate(done));
+  assert.equal(h.sources?.length||0,0);
+  assert.equal(h.timeouts.size,0);
+});
+
+test('a failed synthesis leaves the recognized draft available without resubmission',async()=>{
+  let turns=0;
+  const h=harness([],async()=>{turns++;return {answer:'구매 안 함',state:{mode:'active'},
+    speechTexts:['구매 안 함'],audio:{listen:true},synthesize:async()=>{throw Error('offline');}};});
+  await h.voice.start();await h.record();
+  assert.equal(turns,1);
+  assert.equal(h.voice.display.phase,'listening');
+  assert.match(h.status.at(-1)[0],/소리를 재생하지 못/);
+  assert.equal(h.status.at(-1)[1],'구매 안 함');
+  h.voice.stop();
 });
 
 test('review speech chunks play in order before listening and stop cancels remaining chunks',async()=>{
@@ -326,6 +361,7 @@ test('speech generation failure keeps the proposal and permits the next spoken t
     state:{mode:'active',pending_conditions:draft},audio:{listen:true,local_text:true},speechUnavailable:true};});
   await h.voice.start();await h.record();
   assert.equal(h.error,undefined);assert.equal(h.stopped,0);assert.equal(h.intervals.size,1);
+  assert.equal(h.voice.display.phase,'listening');
   assert.match(h.status.at(-1)[0],/소리를 재생하지 못/);
   await h.record();assert.equal(turns[1].state.pending_conditions,draft);
   h.voice.stop();

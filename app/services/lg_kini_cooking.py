@@ -236,7 +236,7 @@ class CookingWeightError(ValueError):
 
 
 def create(repo,data):
-    if 'confirmation_token' in data or 'preparation_token' in data:
+    if 'confirmation_token' in data or 'preparation_token' in data or 'preparation' in data:
         from .pre_cooking_substitutions import start
         from flask import current_app, has_app_context
         cache = current_app.config.get('B_PRE_COOKING_CACHE') if has_app_context() else None
@@ -466,16 +466,24 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
     return result
 
 
+def inventory_label_id(repo, name):
+    # Never infer nutrition from a partial name such as "우유 (화장품)".
+    matches = repo.db.execute('SELECT id FROM public.ingredients WHERE name=? LIMIT 2', (name,)).fetchall()
+    if not matches and name == '계란':
+        matches = repo.db.execute('SELECT id FROM public.ingredients WHERE name=? LIMIT 2', ('달걀',)).fetchall()
+    return matches[0]['id'] if len(matches) == 1 else None
+
+
 def lock_inventory_item(repo, item_id):
     lock_account(repo)
     # Match the inventory journal's lock order before reading the balance.
     item = repo.db.execute(
-        '''SELECT quantity,unit,weight_info FROM kini_private.inventory_items
+        '''SELECT * FROM kini_private.inventory_items
            WHERE account_id=? AND id=? FOR UPDATE''', (repo.account_id, item_id),
     ).fetchone()
     if not item:
         raise PermissionError()
-    return item
+    return dict(item)
 
 
 def adjust_inventory_quantity(repo, item_id, item, after, reason, *, request_id=None, fingerprint=None):
@@ -502,33 +510,43 @@ def remove_inventory_item(repo, identifier):
         adjust_inventory_quantity(repo, item_id, item, 0, 'inventory_removal')
 
 
-def replace_inventory_unit(repo, item_id, item, quantity, unit, request_id, fingerprint):
-    # Move the balance to a new lot so applied events keep their original unit.
+def replace_inventory_lot(repo, item_id, item, quantity, unit, request_id, fingerprint, name):
+    # Applied journal entries must keep their original ingredient and unit.
+    rename = name is not None and name != item['name']
+    ingredient_id = inventory_label_id(repo, name) if rename else item['ingredient_id']
+    reason = 'inventory_name_correction' if rename else 'inventory_unit_correction'
     weight_info = {'status': 'unknown', 'grams': None}
-    capacity = obj(item['weight_info']).get('package_capacity')
+    previous = obj(item['weight_info'])
+    capacity = previous.get('package_capacity')
     if capacity is not None:
         weight_info['package_capacity'] = capacity
-    new_lot = repo.db.execute('''INSERT INTO kini_private.inventory_items
-            (account_id,ingredient_id,name,quantity,unit,weight_info,expires_on,
-             storage_location,received_at,opened_at,fridge_id)
-        SELECT account_id,ingredient_id,name,0,?,?::jsonb,expires_on,
-             storage_location,received_at,opened_at,fridge_id
+    if item.get('loc_x') is not None and item.get('loc_y') is not None:
+        weight_info['photo_source_id'] = previous.get('photo_source_id') or item_id
+    # Older installations do not have the Vision slot columns.
+    fields = ','.join(key for key in ('received_at','expires_on','storage_location','opened_at',
+                                     'fridge_id','loc_x','loc_y','user_note') if key in item)
+    new_lot = repo.db.execute(f'''INSERT INTO kini_private.inventory_items
+            (account_id,ingredient_id,name,quantity,unit,weight_info,{fields})
+        SELECT account_id,?,?,0,?,?::jsonb,{fields}
         FROM kini_private.inventory_items WHERE account_id=? AND id=? RETURNING id''',
-        (unit, json.dumps(weight_info), repo.account_id, item_id)).fetchone()
+        (ingredient_id, name or item['name'], unit, json.dumps(weight_info), repo.account_id, item_id)).fetchone()
     replacement = inventory_item_id(new_lot['id'])
     repo.db.execute(
         """SELECT kini_private.apply_inventory_event(
             ?,?::uuid,?,'adjust','manual',NULL,
             jsonb_build_array(
                 jsonb_build_object('id',?::text,'inventory_item_id',?::text,'unit',?::text,
-                    'before',?::numeric,'after',0,'delta',?::numeric,'reason','inventory_unit_correction'),
+                    'before',?::numeric,'after',0,'delta',?::numeric,'reason',?::text),
                 jsonb_build_object('id',?::text,'inventory_item_id',?::text,'unit',?::text,
-                    'before',0,'after',?::numeric,'delta',?::numeric,'reason','inventory_unit_correction')
+                    'before',0,'after',?::numeric,'delta',?::numeric,'reason',?::text)
             ))""",
         (repo.account_id, request_id, fingerprint,
-         str(uuid4()), item_id, item['unit'], item['quantity'], -item['quantity'],
-         str(uuid4()), replacement, unit, quantity, quantity),
+         str(uuid4()), item_id, item['unit'], item['quantity'], -item['quantity'], reason,
+         str(uuid4()), replacement, unit, quantity, quantity, reason),
     )
+    if item.get('fridge_id'):
+        from .fridge_photos import transfer_registered_crop
+        transfer_registered_crop(repo, item['fridge_id'], item_id, replacement)
     settings = obj(repo.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',
                                    (repo.account_id,)).fetchone()['settings'])
     overrides = obj(settings.get('inventory_storage_classes'))
@@ -539,12 +557,13 @@ def replace_inventory_unit(repo, item_id, item, quantity, unit, request_id, fing
     return replacement
 
 
-def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_id=None):
+def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_id=None, name=None):
     item_id = inventory_item_id(identifier)
     with repo.db:
         item = lock_inventory_item(repo, item_id)
         target_unit = unit or item['unit']
-        fingerprint = digest({'item': item_id, 'quantity': str(quantity.normalize()), 'unit': target_unit})
+        fingerprint = digest({'item': item_id, 'quantity': str(quantity.normalize()), 'unit': target_unit,
+                              **({'name': name} if name is not None else {})})
         if request_id:
             prior = repo.db.execute('''SELECT payload_hash,event_type,status,items FROM kini_private.inventory_events
                 WHERE account_id=? AND request_key=?''', (repo.account_id, inventory_nonce(request_id))).fetchone()
@@ -553,13 +572,11 @@ def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_
                     return None
                 lines = obj(prior['items'], list)
                 return inventory_item_id(lines[-1]['inventory_item_id'])
-        if unit is not None and unit != item['unit']:
-            key = request_id or str(uuid4())
-            if item['quantity'] > 0:
-                return replace_inventory_unit(repo, item_id, item, quantity, unit, key, fingerprint)
-            return None
         if item['quantity'] <= 0:
             return None
+        if target_unit != item['unit'] or (name is not None and name != item['name']):
+            return replace_inventory_lot(repo, item_id, item, quantity, target_unit,
+                                         request_id or str(uuid4()), fingerprint, name)
         adjust_inventory_quantity(repo, item_id, item, quantity, 'inventory_quantity_correction',
                                   request_id=request_id, fingerprint=fingerprint)
         return item_id

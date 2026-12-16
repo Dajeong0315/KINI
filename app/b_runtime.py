@@ -485,6 +485,9 @@ def create_app():
     app.register_blueprint(thinq_demo)
     app.config['MAX_CONTENT_LENGTH'] = VOICE_MAX_BYTES
     gate = threading.BoundedSemaphore(1)
+    from app.services import gpu_stt
+    gpu_endpoint = gpu_stt.configured_endpoint()
+    gpu_gate = threading.BoundedSemaphore(gpu_stt.SLOTS)
 
     @app.get('/')
     @app.get('/mobile')
@@ -568,7 +571,9 @@ def create_app():
                 controls = {value for values in COMMANDS.values() for value in values}
                 controls.update({'네', '응', '맞아', '확인', '그렇게해', '그렇게해줘', '아니', '아니요', '취소', '적용하지마'})
                 needs_gate = not isinstance(payload.get('text'), str) or compact(payload['text']) not in controls
-        if needs_gate and not gate.acquire(blocking=False):
+        remote_stt = bool(gpu_endpoint and request.method == 'POST' and request.path == VOICE_TRANSCRIBE_PATH)
+        inference_gate = gpu_gate if remote_stt else gate
+        if needs_gate and not inference_gate.acquire(blocking=False):
             return jsonify(failure('busy')), 503
         try:
             if revised and os.getenv('KINI_PERSISTENT_READS') == '1':
@@ -597,7 +602,7 @@ def create_app():
                     return response
                 except TimeoutError: return jsonify(failure('deadline_exceeded')),504
                 except RuntimeError: return jsonify(failure('dependency_unavailable')),503
-            if os.getenv('KINI_PERSISTENT_SPEECH')=='1' and request.path in {VOICE_TRANSCRIBE_PATH,VOICE_SPEECH_PATH}:
+            if remote_stt or (os.getenv('KINI_PERSISTENT_SPEECH')=='1' and request.path in {VOICE_TRANSCRIBE_PATH,VOICE_SPEECH_PATH}):
                 import base64
                 from app.services.local_speech_worker import worker
                 started=time.monotonic()
@@ -615,7 +620,10 @@ def create_app():
                     remaining=max(0,min(15,budget)-(time.monotonic()-started))
                     if request.path==VOICE_TRANSCRIBE_PATH:
                         if not 0<len(body)<=VOICE_MAX_BYTES: return jsonify(error='음성은 2MB 이하로 보내 주세요.'),413
-                        text=worker.call('transcribe',body,timeout=remaining)
+                        if remote_stt:
+                            text = gpu_stt.transcribe(gpu_endpoint, body, request.mimetype, remaining)
+                        else:
+                            text=worker.call('transcribe',body,timeout=remaining)
                         if not isinstance(text,str) or not 0<len(text.strip())<=1000: raise ValueError()
                         return jsonify(source_request_id=checked[0]['source_request_id'],transcript=text.strip())
                     data=request.get_json()
@@ -636,7 +644,7 @@ def create_app():
             return response
         finally:
             if needs_gate:
-                gate.release()
+                inference_gate.release()
 
     @app.after_request
     def no_cache(response):

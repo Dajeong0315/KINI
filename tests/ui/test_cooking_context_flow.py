@@ -42,6 +42,8 @@ def test_pending_voice_context_screen_edit_and_saved_review(http, db, monkeypatc
         page.evaluate("api.login('synthetic','synthetic-password')")
         page.evaluate('c=>{state.cooking=c;state.selected=state.household.members.map(p=>p.id)}',cooking)
         page.evaluate("window.createCookingVoice=config=>{window.voiceConfig=config;return {start(){},stop(){}}}")
+        page.add_style_tag(path=str(Path('app/static/style.css').resolve()))
+        page.add_style_tag(path=str(Path('app/static/scenario.css').resolve()))
         page.add_script_tag(path=str(Path('app/static/cooking_review.js').resolve()))
         page.evaluate("KiniCookingReviewUI.mount(document.querySelector('#root'),{api,state,isCurrent:()=>true,onProfile:()=>{}})")
         def say(text):
@@ -49,7 +51,19 @@ def test_pending_voice_context_screen_edit_and_saved_review(http, db, monkeypatc
             with page.expect_response(lambda response: response.url.endswith('/dialogue')):
                 page.get_by_role('button',name='보내기',exact=True).click()
             expect(page.get_by_role('button',name='보내기',exact=True)).to_be_enabled()
-        page.get_by_role('button',name='조리 시작',exact=True).click()
+        page.get_by_role('button',name='음성 입력 시작',exact=True).click()
+        say('콩 2g 추가해줘')
+        expect(page.locator('.kini-chat li p')).to_have_text(['콩 2g 추가해줘', '콩 추가량은 총 2g입니다.'])
+        say('콩 3g 추가했어')
+        expect(page.locator('.kini-chat li p')).to_have_text(['콩 추가량은 총 2g입니다.', '콩 3g 추가했어', '콩 추가량은 총 5g입니다.'])
+        assert page.evaluate('state.cookingDialogue.capture.changes[0].quantity') == 5
+        assert not writes
+        chat = page.get_by_role('log', name='최근 대화')
+        expect(chat.locator('strong')).to_have_text(['KINI', '나', 'KINI'])
+        assert chat.locator('li').nth(0).bounding_box()['x'] < chat.locator('li').nth(1).bounding_box()['x']
+        page.evaluate("voiceConfig.onTranscript('콩 더 넣었어')")
+        expect(chat.locator('strong')).to_have_text(['나', 'KINI', '나'])
+        expect(chat.locator('li p').last).to_have_text('콩 더 넣었어')
         say('콩 더 넣었어')
         say('조리 끝났어')
         expect(page.get_by_role('heading',name='조리 종료 요약')).to_be_visible()

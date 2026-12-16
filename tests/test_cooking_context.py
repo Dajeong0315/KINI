@@ -177,7 +177,7 @@ def test_compound_semantic_changes_are_grounded_and_atomic(context,monkeypatch):
     r=turn(context,turn(context),'방금 소금 2g 넣고 설탕 3g 넣었어',interpret=ai.understand_capture)
     assert len(calls)==1
     assert [(c['ingredient_id'],c['quantity']) for c in r['state']['capture']['changes']]==[(1,2),(2,3)]
-    assert r['answer']=='알았어.'
+    assert '소금 2g' in r['answer'] and '설탕 3g' in r['answer']
 
 
 def test_llm_can_connect_pronoun_to_last_target_and_explicit_family(context,monkeypatch):

@@ -633,6 +633,26 @@ def test_required_ingredients_and_hard_constraints_precede_ranker(db,change,reas
     assert any(reason in why for row in result['excluded'] for why in row['reasons'])
 
 
+@pytest.mark.parametrize('spoken,listed', [('계란','달걀'),('달걀','계란'),('계란','달걀흰자')])
+def test_dialogue_excludes_egg_alias_before_ranking_and_checks_cold_stock(db,spoken,listed):
+    from app.services.recommendation_refinement import refine
+    from app.services.recommendation_storage import conditions_for_storage, conditions_for_runtime
+    original = request_conditions()
+    result = refine(original, spoken+' 빼줘', model=Conditions)
+    saved = conditions_for_storage(result['conditions'])
+    draft = conditions_for_runtime(saved, ACCOUNT, [PERSON])
+    db.execute('UPDATE public.recipes SET ingredients_text=?', ('콩, '+listed,))
+    rejected = recommend(Repository(db,ACCOUNT),draft,ranker=rules)
+    assert not rejected['recommendations']
+    assert '사용자 제외 재료' in rejected['excluded'][0]['reasons']
+    db.execute('UPDATE public.recipes SET ingredients_text=?', ('콩',))
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated'")
+    assert recommend(Repository(db,ACCOUNT),draft,ranker=rules)['recommendations']
+    draft = refine(draft, '부족한 재료 구매 가능 못해', model=Conditions)['conditions']
+    assert draft['excluded_ingredients'] == [spoken] and draft['purchase_allowed'] is False
+    assert not recommend(Repository(db,ACCOUNT),draft,ranker=rules)['recommendations']
+
+
 @pytest.mark.parametrize('storage_type,expected',[
     ('ambient','complete'),('refrigerated','purchase_required'),
     ('frozen','purchase_required'),('unknown','unverified'),(None,'unverified'),
