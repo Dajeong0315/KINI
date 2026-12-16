@@ -388,7 +388,7 @@ def change_queue(repo, key, item, action, path=None, *, lot_id=None):
     return expired
 
 
-def register_object(repo, key, item, ingredient_id, quantity, unit):
+def register_object(repo, key, item, ingredient_id, quantity, unit, *, custom_name=None):
     from .lg_kini_cooking import receive_inventory
     # Copy before locking stock. Deferred photos already have a durable private copy.
     uploaded = None
@@ -399,7 +399,7 @@ def register_object(repo, key, item, ingredient_id, quantity, unit):
             logging.getLogger(__name__).warning('Inventory photo copy unavailable')
     try:
         result = receive_inventory(repo, key, ingredient_id, quantity, None, unit=unit,
-                                   source_fridge_id=item['fridge_id'], photo_path=uploaded)
+                                   source_fridge_id=item['fridge_id'], photo_path=uploaded, custom_name=custom_name)
         if result and result.pop('used_upload', False):
             uploaded = None
         return result

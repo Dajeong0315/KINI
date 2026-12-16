@@ -324,18 +324,23 @@ def fridge_unknown_objects(repo, account):
     else:
         raise ValueError()
     name = data['name']
-    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 150 or name.strip().casefold() == 'unknown':
+    if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 150
+            or name.strip().casefold() == 'unknown' or not name.strip().isprintable()):
         return jsonify(error='등록할 식재료 이름을 입력해 주세요.'), 400
+    name = name.strip()
     limit = 1000 if unit == 'kg' else 1000000
     if not quantity.is_finite() or not Decimal('0.001') <= quantity <= limit:
         return jsonify(error=f'수량은 0.001~{limit:,}{unit} 사이로 입력해 주세요.'), 400
     item = unknown_objects(repo).get(data['object_id'])
     if not item:
         return jsonify(error='이미 등록됐거나 촬영 정보가 바뀌었어요.'), 409
-    ingredient = _match_inventory_name(repo, name)
-    if not ingredient:
-        return jsonify(error='등록된 식재료 이름을 입력해 주세요.'), 400
-    result = register_object(repo, data['object_id'], item, ingredient['id'], quantity, unit)
+    # A label such as "우유 (화장품)" must not inherit milk nutrition.
+    matches = repo.db.execute('SELECT id FROM public.ingredients WHERE name=? LIMIT 2', (name,)).fetchall()
+    if not matches and name == '계란':
+        matches = repo.db.execute('SELECT id FROM public.ingredients WHERE name=? LIMIT 2', ('달걀',)).fetchall()
+    ingredient = matches[0] if len(matches) == 1 else None
+    result = register_object(repo, data['object_id'], item, ingredient['id'] if ingredient else None,
+                             quantity, unit, custom_name=None if ingredient else name)
     if result is None:
         return jsonify(error='이미 다른 내용으로 등록된 식재료예요.'), 409
     return jsonify(result)
@@ -741,7 +746,8 @@ def speech(repo,account):
 @scoped
 def inventory(repo,account):
     from .recommendation_context import storage_priority
-    return jsonify(household_id=repo.account_id,items=[{**i,'storage_priority':storage_priority(i)} for i in repo.inventory()])
+    items = repo.inventory(include_nutrition_status=True)
+    return jsonify(household_id=repo.account_id,items=[{**i,'storage_priority':storage_priority(i)} for i in items])
 
 
 INVENTORY_UNITS = {'g', 'kg', 'ml', 'mL', 'L', 'l', '개', '알', '팩', '봉', '통', '병', '모', '장', '줄기', '송이', '쪽'}

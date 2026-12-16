@@ -63,7 +63,10 @@ def test_inventory_photos_use_only_owned_current_same_slot_crops(http, db, monke
     assert len(calls)==1
 
 
-def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, monkeypatch):
+@pytest.mark.parametrize(('label', 'matched_id'), [
+    ('콩', 'ingredient:bean'), ('우리집 순대, 매운맛', None), ('콩 (화장품)', None),
+])
+def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, monkeypatch, label, matched_id):
     from app.services import fridge_photos
     from app.services.private_nonces import nonce_storage
     client, headers = http
@@ -90,15 +93,16 @@ def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, m
     assert client.get(url+'?photo='+second,headers=headers).status_code == 503
     assert client.get(url+'?photo='+str(uuid4()),headers=headers).status_code == 409
     assert signed == ['F000001/capture-1/obj_0.jpg']
-    body = {'object_id':first, 'name':'콩', 'count':3}
-    for changes in ({'count':0},{'count':True},{'count':1.5},{'name':'unknown'},{'name':'없는식재료'},{'path':'bad'}):
+    body = {'object_id':first, 'name':' '+label+' ', 'count':3}
+    for changes in ({'count':0},{'count':True},{'count':1.5},{'name':'unknown'},{'name':'  '},
+                    {'name':'가'*151},{'name':'악성\x00입력'},{'path':'bad'}):
         assert client.post(url,headers=headers,json={**body,**changes}).status_code == 400
     execute = db.execute
     def journal(sql, params=()):
         if 'apply_inventory_event(' not in sql:
             return execute(sql, params)
         owner, key, digest, _, lot, ingredient, unit, after, delta = params
-        assert (owner,key,ingredient,unit,after,delta) == (ACCOUNT,first,'ingredient:bean','개',3,3)
+        assert (owner,key,ingredient,unit,after,delta) == (ACCOUNT,first,matched_id,'개',3,3)
         execute("UPDATE kini_private.inventory_items SET quantity=3 WHERE id=?", (lot,))
         execute("INSERT INTO kini_private.inventory_events(id,account_id,request_key,status,event_type,items) "
                 "VALUES (?,?,?,'applied','stock_in',?)",
@@ -107,6 +111,12 @@ def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, m
     monkeypatch.setattr(db, 'execute', journal)
     saved = client.post(url,headers=headers,json=body)
     assert saved.status_code == 200 and saved.json['status'] == 'applied'
+    saved_item = next(i for i in client.get('/api/data/inventory', headers=headers).json['items']
+                      if i['id'] == saved.json['inventory_item_id'])
+    assert (saved_item['name'], saved_item['ingredient_id'], saved_item['quantity'], saved_item['unit']) == (label, matched_id, 3, '개')
+    assert saved_item['has_nutrition'] is bool(matched_id)
+    if not matched_id:
+        assert db.execute('SELECT id FROM public.ingredients WHERE name=?', (label,)).fetchone() is None
     assert db.execute('SELECT fridge_id FROM kini_private.inventory_items WHERE id=?',
                       (saved.json['inventory_item_id'],)).fetchone()[0] == 'F000001'
     assert client.get(url,headers=headers).json['objects'] == [second]
@@ -179,8 +189,8 @@ def test_unknown_fridge_shared_queue_survives_capture_and_is_consumed_once(http,
                 (ACCOUNT,params[1]))
         return execute("SELECT 'E000001' AS event_id")
     monkeypatch.setattr(db,'execute',journal)
-    lot = post(a,name='콩',quantity=0.75,unit='kg').json['inventory_item_id']
-    assert post(a,name='콩',quantity=0.75,unit='kg').status_code == 409
+    lot = post(a,name='집에서 만든 콩자반',quantity=0.75,unit='kg').json['inventory_item_id']
+    assert post(a,name='집에서 만든 콩자반',quantity=0.75,unit='kg').status_code == 409
     assert listing()['objects']==[] and len(deleted)==1 and len(uploaded)==2
     assert client.get(url+'?photo='+a,headers=headers).status_code == 409
     monkeypatch.setattr(photos,'sign_crops',lambda paths:{p:'signed:'+p for p in paths})
@@ -191,7 +201,7 @@ def test_unknown_fridge_shared_queue_survives_capture_and_is_consumed_once(http,
     frame['capture_id'] = 'c2'
     db.execute('UPDATE kini_private.fridges SET latest_objects=? WHERE account_id=?',(json.dumps(frame),ACCOUNT))
     new_key = listing()['objects'][0]
-    second = post(new_key,name='콩',quantity=0.75,unit='kg').json['inventory_item_id']
+    second = post(new_key,name='집에서 만든 콩자반',quantity=0.75,unit='kg').json['inventory_item_id']
     assert second != lot
     stocks = db.execute("SELECT id,quantity FROM kini_private.inventory_items WHERE id IN (?,?)",(lot,second))
     assert {r['id']:r['quantity'] for r in stocks} == {lot:0.75, second:0.75}
@@ -1222,6 +1232,16 @@ def test_inventory_join_matches_supplied_catalog_including_unmatched_lots(db):
     catalog = repo.ingredients()
     assert repo.inventory() == repo.inventory(ingredient_catalog=catalog)
     assert all(not any(key.startswith('catalog_') for key in row) for row in repo.inventory())
+
+
+@pytest.mark.parametrize(('nutrition', 'shown'), [({},False), ({'energy_kcal':None},False), ({'energy_kcal':0},True)])
+def test_inventory_nutrition_status_distinguishes_zero_from_missing(http, db, nutrition, shown):
+    client, headers = http
+    db.execute("UPDATE public.ingredients SET nutrition=? WHERE id='ingredient:bean'", (json.dumps(nutrition),))
+    lot = purchase_lot(db, quantity=250)
+    item = next(i for i in client.get('/api/data/inventory', headers=headers).json['items'] if i['id']==lot)
+    assert item['has_nutrition'] is shown
+    assert 'catalog_nutrition' not in item
 
 
 @pytest.mark.parametrize(('term','offset'), [('',0),('',100),('콩',0),('%',0)])

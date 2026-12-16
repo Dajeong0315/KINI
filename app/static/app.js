@@ -740,6 +740,9 @@
     if (!s.inventory.items.length) return connectionState("empty", "등록된 식재료가 없어요.");
     return null;
   }
+  function inventoryDisplayName(item) {
+    return item.ingredient_id === null ? item.name : formatIngredientName(item.name);
+  }
   function storageOverview(root) {
     const state = inventoryState();
     if (state) {
@@ -751,7 +754,7 @@
       root.append(connectionState("empty", "보유 중인 식재료가 없어요."));
       return;
     }
-    const dated = stock.map(item => ({ name: formatIngredientName(item.name), storage: storageInfo(item.received_at) }))
+    const dated = stock.map(item => ({ name: inventoryDisplayName(item), storage: storageInfo(item.received_at) }))
       .filter(item => item.storage).sort(oldestStorageFirst);
     if (!dated.length) {
       root.append(connectionState("insufficient", "보관일이 확인된 식재료가 없어요."));
@@ -3439,6 +3442,7 @@
       ["영양 조회", () => showNutrition(item)],
     ];
     for (const [label, action] of lgKini ? [controls[2]] : controls) {
+      if (label === "영양 조회" && (item.has_nutrition === false || item.ingredient_id === null)) continue;
       const control = button(label, action, "text-button");
       if (label !== "영양 조회") {
         control.setAttribute("aria-label", `${item.displayName} ${label}`);
@@ -3496,7 +3500,7 @@
       return;
     }
     const query = inventoryView.query.trim().toLocaleLowerCase("ko-KR");
-    const items = s.inventory.items.map(item => ({ ...item, displayName: formatIngredientName(item.name) })).filter((item) =>
+    const items = s.inventory.items.map(item => ({ ...item, displayName: inventoryDisplayName(item) })).filter((item) =>
       item.quantity_g !== 0 &&
       [item.name, item.displayName].some(name => name.toLocaleLowerCase("ko-KR").includes(query)) &&
       (inventoryView.category === "all" || inventoryCategory(item.category) === inventoryView.category),
@@ -3701,7 +3705,7 @@
     const actions = node('div', undefined, 'fridge-object-actions');
     actions.append(later, save);
     const skip = button('식재료로 등록하지 않기', () => reviewAction(state, id, 'dismiss'), 'skip-object');
-    form.append(photo, note('식재료라면 이름과 수량을 입력해 주세요. 완성된 음식이나 다른 물건은 등록하지 않아도 돼요.'), name.wrap, amount, actions, skip);
+    form.append(photo, note('원하는 이름과 수량을 입력해 주세요. 목록에 없는 물건도 등록할 수 있어요.'), name.wrap, amount, actions, skip);
     if (!state.shared) form.append(note('나중에 선택 시 다음 촬영 전까지만 식재료 화면에서 확인할 수 있어요.'));
     openDialog('사진 속 물건을 확인해 주세요', form);
     const visible = () => state.session === s.session && form.isConnected && dialog.open;
@@ -3902,7 +3906,8 @@
       const v = await api.nutrition(item.name, item.ingredient_id);
       const content = node("div");
       content.append(node("h3", formatIngredientName(v.food_name)));
-      nutrition(content, v);
+      const available = recipeDetailNutrients.filter(([key]) => v[key] != null);
+      nutrition(content, v, available);
       content.append(note(`출처: ${v.source || "미제공"}`), note(v.match_note || ""), note(`기준량: ${v.serving_size || "미제공"}`));
       openDialog("영양 조회", content);
     });

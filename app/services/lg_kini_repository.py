@@ -28,12 +28,14 @@ RECIPE_RELEASE_SQL = '''SELECT a.release_id,a.cache_version,s.rights_status,r.st
     FROM sources.active_data_releases a JOIN sources.registry s ON s.code=a.source_code
     JOIN sources.releases r ON r.id=a.release_id AND r.source_code=a.source_code
     WHERE a.source_code=? AND a.release_status='published' '''
-INVENTORY_CATALOG_SQL = '''SELECT i.*, c.id AS catalog_id,
+_INVENTORY_SELECT = '''SELECT i.*, c.id AS catalog_id,
     c.name AS catalog_name,c.category AS catalog_category,c.details AS catalog_details,
-    c.storage_type AS catalog_storage_type,c.image_url AS catalog_image_url
+    c.storage_type AS catalog_storage_type,c.image_url AS catalog_image_url{extra}
     FROM kini_private.inventory_items i
     LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
     WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id'''
+INVENTORY_CATALOG_SQL = _INVENTORY_SELECT.format(extra='')
+INVENTORY_DISPLAY_SQL = _INVENTORY_SELECT.format(extra=',c.nutrition AS catalog_nutrition')
 
 PUBLIC_RECIPE_SOURCES = frozenset({'mfds_recipe', '10000recipe'})
 MANRE_CANDIDATE_LIMIT = 80
@@ -501,16 +503,18 @@ class Repository:
             (self.account_id,))
         return [row['ingredient_id'] for row in rows]
 
-    def inventory(self, *, ingredient_catalog=None):
+    def inventory(self, *, ingredient_catalog=None, include_nutrition_status=False):
         if ingredient_catalog is None:
-            rows = self.db.execute(INVENTORY_CATALOG_SQL, (self.account_id,))
+            query = INVENTORY_DISPLAY_SQL if include_nutrition_status else INVENTORY_CATALOG_SQL
+            rows = self.db.execute(query, (self.account_id,))
         else:
             rows = self.db.execute(
                 'SELECT * FROM kini_private.inventory_items WHERE account_id=? AND quantity>0 ORDER BY id',
                 (self.account_id,))
-        return self._inventory_rows(rows, ingredient_catalog=ingredient_catalog)
+        return self._inventory_rows(rows, ingredient_catalog=ingredient_catalog,
+                                    include_nutrition_status=include_nutrition_status)
 
-    def _inventory_rows(self, rows, *, ingredient_catalog=None):
+    def _inventory_rows(self, rows, *, ingredient_catalog=None, include_nutrition_status=False):
         if hasattr(self, 'account_settings'):
             settings = self.account_settings
         else:
@@ -541,6 +545,9 @@ class Repository:
             item['canonical_name'] = ingredient.get('name') or item['name']
             item['category']=ingredient.get('category')
             item['image_url'] = ingredient.get('image_url')
+            if include_nutrition_status:
+                facts, _, _ = nutrients(ingredient.get('nutrition'))
+                item['has_nutrition'] = any(value is not None for value in facts.values())
             stock.append(item)
         return stock
 

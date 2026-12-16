@@ -393,12 +393,17 @@ def event_create(repo,data):
 
 
 def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *, unit='g', source_fridge_id=None,
-                      photo_path=None):
+                      photo_path=None, custom_name=None):
+    if ingredient_id is None and (source_fridge_id is None or not custom_name):
+        raise ValueError()
+    if ingredient_id is not None and custom_name is not None:
+        raise ValueError()
     amount = str(quantity.normalize())
     # Preserve fingerprints for clients retrying the original quantity_g request.
     quantity_key = {'quantity_g': amount} if unit == 'g' else {'quantity': amount, 'unit': unit}
     fingerprint = digest({
         'action': 'stock_in', 'ingredient_id': ingredient_id,
+        **({'custom_name': custom_name} if custom_name is not None else {}),
         **quantity_key,
         'expiry_date': expiry_date.isoformat() if expiry_date else None,
     })
@@ -420,9 +425,12 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
             item_id = inventory_item_id(obj(prior['items'], list)[0]['inventory_item_id'])
             return {'status': 'applied', 'inventory_item_id': item_id, 'event_id': inventory_event_id(prior['id'])}
 
-        ingredient = repo.db.execute('SELECT name FROM public.ingredients WHERE id=?', (ingredient_id,)).fetchone()
-        if not ingredient:
-            raise ValueError()
+        lot_name = custom_name
+        if ingredient_id is not None:
+            ingredient = repo.db.execute('SELECT name FROM public.ingredients WHERE id=?', (ingredient_id,)).fetchone()
+            if not ingredient:
+                raise ValueError()
+            lot_name = ingredient['name']
         fridge_id = source_fridge_id
         if fridge_id is None:
             fridges = repo.db.execute(
@@ -433,7 +441,7 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
             """INSERT INTO kini_private.inventory_items
                    (account_id,ingredient_id,name,quantity,unit,expires_on,received_at,fridge_id)
                VALUES (?,?,?,0,?,?,CURRENT_TIMESTAMP,?) RETURNING id""",
-            (repo.account_id, ingredient_id, ingredient['name'], unit, expiry_date, fridge_id),
+            (repo.account_id, ingredient_id, lot_name, unit, expiry_date, fridge_id),
         ).fetchone()
         item_id = inventory_item_id(lot['id'])
         event = repo.db.execute(
