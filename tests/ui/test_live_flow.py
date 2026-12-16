@@ -2714,6 +2714,13 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
         add.click()
         page.get_by_role('button', name='카메라로 찍기').click()
         dialog = page.get_by_role('dialog')
+        photo = dialog.get_by_label('음식 사진', exact=True)
+        expect(photo).to_have_attribute('capture', 'environment')
+        dialog.get_by_role('button', name='입력 방법 변경').click()
+        with page.expect_file_chooser():
+            dialog.get_by_role('button', name='갤러리에서 선택').click()
+        expect(photo).to_have_attribute('accept', 'image/*')
+        assert photo.get_attribute('capture') is None
         menu = dialog.get_by_label('메뉴 이름', exact=True)
         menu.fill('돈가스')
         pixel = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6F0AAAAASUVORK5CYII=')
@@ -2733,6 +2740,26 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
             dialog.get_by_role('button', name='외식 기록 저장').click()
         assert saved.value.post_data_json['input_method'] == 'text'
         assert saved.value.post_data_json['menu_name'] == '돈가스'
+        page.locator('body[aria-busy=false]').wait_for()
+        # Retry the gallery photo with a successful identification and a liquid serving.
+        food = {'food_id': 'milk', 'release_id': account, 'name': '우유', 'basis_unit': 'ml',
+                'basis_amount': 100, 'nutrition': {'energy_kcal': 60}}
+        replies['external-meals/catalog/nutrition'] = {
+            'foods': [food], 'selected': food, 'nutrition_storage_available': True, 'suggested_amount': 225}
+        page.route('**/api/external-meals/catalog/identify', lambda route: route.fulfill(json={'menu_name': '우유'}))
+        with page.expect_request('**/api/external-meals/catalog/identify') as recognized:
+            dialog.get_by_role('button', name='사진으로 메뉴 찾기').click()
+        assert recognized.value.headers['content-type'] == 'image/jpeg'
+        expect(menu).to_have_value('우유')
+        dialog.get_by_text('1인분 약 225mL 기준', exact=True).wait_for()
+        dialog.get_by_role('button', name='0.5인분').click()
+        dialog.get_by_text('약 67.8 kcal', exact=True).wait_for()
+        with page.expect_request('**/api/external-meals/catalog/records') as saved:
+            dialog.get_by_role('button', name='외식 기록 저장').click()
+        record = saved.value.post_data_json
+        assert record['input_method'] == 'photo' and record['menu_name'] == '우유'
+        assert record['servings'] == [{'member_id': 'M000001', 'quantity': 0.5}]
+        assert record['portions'] == [{'member_id': 'M000001', 'unit': 'ml', 'amount': 113, 'source': 'estimated'}]
         page.locator('body[aria-busy=false]').wait_for()
         page.keyboard.press('Escape')
     page.goto(base + '/fridge#report')

@@ -4371,8 +4371,9 @@
   }
 
   function openExternalMeal() {
-    const choices = node("div", undefined, "button-row");
+    const choices = node("div", undefined, "external-meal-methods");
     choices.append(button("카메라로 찍기", () => externalMealForm("photo"), "outline"),
+      button("갤러리에서 선택", () => externalMealForm("gallery"), "outline"),
       button("메뉴 이름 입력", () => externalMealForm("text"), "outline"));
     openDialog("외식 기록", choices);
   }
@@ -4410,90 +4411,85 @@
     const rows = node("div", undefined, "external-meal-amounts");
     amounts.append(node("summary", "개인별 섭취량"), rows);
     root.append(find, status, candidates.wrap, estimate, amounts);
-    const portions = new Map();
-    const servingCounts = new Map();
+    const servingFields = new Map();
     let options = [], food = null, suggested = null, pending = null;
     const foodRef = item => ({ food_id: item.food_id, release_id: item.release_id });
-    const amountFor = id => portions.get(id) || { amount: suggested, source: "estimated" };
     const unit = () => food.basis_unit === "ml" ? "mL" : food.basis_unit;
     const selectedMembers = () => participants.filter(person => person.input.checked);
-    const savedPortions = () => selectedMembers().map(person => ({
-      member_id: person.id, unit: food.basis_unit, ...amountFor(person.id),
-    }))
-      .filter(item => Number.isInteger(item.amount) && item.amount >= 1 && item.amount <= 5000);
+    // The API accepts whole g/mL. Use the same rounded amount for the preview and save.
+    const amountFor = quantity => Math.round(suggested * Math.round(quantity * 100) / 100);
+    const calories = amount => formatAmount(food.nutrition.energy_kcal * amount / food.basis_amount, "kcal");
 
     function showEstimate() {
-      if (!food) return;
       const selected = selectedMembers();
-      const chosen = savedPortions();
-      const totalAmount = chosen.reduce((sum, item) => sum + item.amount, 0);
-      if (!selected.length) estimate.textContent = "먹은 사람을 선택해 주세요.";
-      else if (!chosen.length) estimate.textContent = "먹은 양을 입력하면 영양값을 확인할 수 있어요.";
-      else {
-        const equal = chosen.length === selected.length && chosen.every(item =>
-          item.amount === chosen[0].amount && item.source === chosen[0].source);
-        const quantities = equal
-          ? `${chosen.length > 1 ? "각 " : ""}${chosen[0].amount}${unit()}${chosen[0].source === "estimated" ? " (추정)" : ""}`
-          : selected.map(person => {
-              const amount = chosen.find(item => item.member_id === person.id);
-              return amount ? `${person.name} ${amount.amount}${unit()}${amount.source === "estimated" ? " (추정)" : ""}`
-                : `${person.name} 양 미기록`;
-            }).join(" · ");
-        const kcal = food.nutrition.energy_kcal * totalAmount / food.basis_amount;
-        estimate.textContent = `${quantities} · 열량 추정 합계 ${formatAmount(kcal, "kcal")}`;
+      let total = 0;
+      for (const person of selected) {
+        const { input, result } = servingFields.get(person.id);
+        input.setCustomValidity("");
+        result.textContent = "";
+        if (!suggested || !input.validity.valid) continue;
+        const amount = amountFor(input.valueAsNumber);
+        if (amount < 1 || amount > 5000) {
+          result.textContent = `환산량이 1~5,000${unit()} 범위에 들도록 인분을 조정해 주세요.`;
+          input.setCustomValidity(result.textContent);
+          continue;
+        }
+        result.textContent = `약 ${calories(amount)}`;
+        total += amount;
       }
+      estimate.hidden = !suggested || !selected.length;
+      if (estimate.hidden) return;
+      const complete = selected.every(person => servingFields.get(person.id).input.validity.valid);
+      estimate.textContent = `1인분 약 ${suggested}${unit()} 기준` +
+        (complete && selected.length > 1 ? ` · 합계 약 ${calories(total)}` : "");
+    }
+
+    function servingField(person) {
+      const line = node("div", undefined, "external-meal-amount");
+      const { wrap, input } = field(`${person.name} · 먹은 인분 (필수)`,
+        { type: "number", min: 0.01, max: 100, step: 0.01, value: 1 });
+      input.inputMode = "decimal";
+      input.required = true;
+      input.oninput = showEstimate;
+      input.oninvalid = () => { amounts.open = true; };
+      const result = note("");
+      result.setAttribute("aria-live", "polite");
+      const preset = quantity => button(`${quantity}인분`, () => {
+        input.value = quantity;
+        showEstimate();
+      });
+      line.append(wrap, preset(0.5), preset(1), result);
+      return { line, input, result };
     }
 
     function showAmounts() {
-      const selected=selectedMembers();
-      estimate.hidden=!food;
-      amounts.hidden=!selected.length;
-      if (selected.length && !food) amounts.open = true;
-      rows.replaceChildren();
-      for(const person of selected) {
-        const line=node('div',undefined,'external-meal-amount');
-        if(food) {
-          const current=amountFor(person.id);
-          const input=field(`${person.name} · 먹은 양 (${unit()})`,{type:'number',min:1,max:5000,step:1,value:current.amount ?? ''});
-          input.input.inputMode='numeric';
-          input.input.oninput=()=>{portions.set(person.id,{amount:input.input.valueAsNumber,source:'user_entered'});showEstimate();};
-          line.append(input.wrap);
-          if(suggested) {
-            const choose=amount=>{portions.set(person.id,{amount,source:'estimated'});input.input.value=amount;showEstimate();};
-            line.append(button('절반',()=>choose(Math.max(1,Math.round(suggested/2)))),button('기본',()=>choose(suggested)));
-          }
-        }
-        const servingInput=field(`${person.name} · 먹은 인분 (${food ? '선택' : '필수'})`,{type:'number',min:0.01,max:100,step:0.01,value:servingCounts.get(person.id) ?? ''});
-        servingInput.input.required = !food;
-        servingInput.input.oninput=()=>{
-          const value=servingInput.input.valueAsNumber;
-          if(Number.isFinite(value)&&value>0&&value<=100) servingCounts.set(person.id,value);
-          else servingCounts.delete(person.id);
-        };
-        line.append(servingInput.wrap,note(food ? '인분을 모르면 비워 두세요. 영양값은 입력한 중량으로 계산해요.' : '중량 영양 기준을 선택하지 않았다면 실제 먹은 인분을 입력해 주세요. 영양값은 미확정으로 남아요.'));
-        rows.append(line);
-      }
+      const selected = selectedMembers();
+      amounts.hidden = !selected.length;
+      amounts.open = true;
+      rows.replaceChildren(...selected.map(person => {
+        if (!servingFields.has(person.id)) servingFields.set(person.id, servingField(person));
+        return servingFields.get(person.id).line;
+      }));
       showEstimate();
     }
 
-    function reset({preserveServings=false}={}) {
+    function reset() {
       pending?.abort();
       pending = null;
       options = [];
       food = null;
       suggested = null;
-      portions.clear();
-      if(!preserveServings) servingCounts.clear();
       candidates.wrap.hidden = true;
       status.textContent = "";
+      find.hidden = false;
       find.disabled = !menu.input.value.trim();
-      showAmounts();
+      showEstimate();
     }
 
     async function lookup(ref) {
       const name = menu.input.value.trim();
       if (!name || pending) return;
-      reset({preserveServings:true});
+      reset();
       const request = new AbortController();
       pending = request;
       find.disabled = true;
@@ -4503,7 +4499,7 @@
         if (pending !== request || !root.isConnected) return;
         options = reply.foods;
         food = reply.nutrition_storage_available ? reply.selected : null;
-        suggested = food ? reply.suggested_amount : null;
+        suggested = food && reply.suggested_amount > 0 ? reply.suggested_amount : null;
         candidates.input.replaceChildren();
         const empty = node("option", "음식을 선택해 주세요");
         empty.value = "";
@@ -4518,15 +4514,16 @@
         if (food) candidates.input.value = String(options.findIndex(item =>
           item.food_id === food.food_id && item.release_id === food.release_id));
         candidates.wrap.hidden = !reply.nutrition_storage_available || options.length === 0 || (options.length === 1 && !!food);
-        status.textContent = !options.length ? "식품 영양 DB에서 이 메뉴를 찾지 못했어요."
-          : !reply.nutrition_storage_available ? "외식 영양 저장소가 준비되면 먹은 양을 저장할 수 있어요."
-          : food ? `영양 기준 · ${food.name} · ${displayNumber.format(food.basis_amount)}${unit()}당 ${formatAmount(food.nutrition.energy_kcal, "kcal")}`
-          : "먹은 음식과 가까운 영양 기준을 선택해 주세요.";
-        if (food && !suggested) amounts.open = true;
-        showAmounts();
+        find.hidden = !!suggested;
+        status.textContent = !options.length ? "메뉴를 찾지 못했어요. 인분만 기록할 수 있어요."
+          : !reply.nutrition_storage_available ? "영양 정보를 저장할 수 없어 인분만 기록해요."
+          : !food ? "영양을 계산하려면 먹은 음식과 가까운 영양 기준을 선택해 주세요."
+          : !suggested ? "1인분 기준량을 알 수 없어 영양값 없이 인분만 기록해요."
+          : candidates.wrap.hidden ? `영양 기준 · ${food.name} · ${displayNumber.format(food.basis_amount)}${unit()}당 ${calories(food.basis_amount)}` : "";
+        showEstimate();
       } catch (error) {
         if (pending !== request || !root.isConnected) return;
-        status.textContent = error.message || "메뉴의 영양 정보를 불러오지 못했어요.";
+        status.textContent = (error.message || "메뉴의 영양 정보를 불러오지 못했어요.") + " 인분만 기록할 수 있어요.";
         if (!s.session) {
           closeDialog();
           render();
@@ -4546,15 +4543,20 @@
     menu.input.addEventListener("input", reset);
     menu.input.addEventListener("change", () => lookup());
     for (const person of participants) person.input.addEventListener("change", showAmounts);
+    showAmounts();
     reset();
     return {
       root, lookup, reset,
       loading: () => !!pending,
       payload() {
-        const servings=selectedMembers().filter(p=>servingCounts.has(p.id)).map(p=>({member_id:p.id,quantity:servingCounts.get(p.id)}));
-        if (!food) return {servings};
-        const portions = savedPortions();
-        return portions.length ? { food_ref: foodRef(food), portions, servings } : {servings};
+        const servings = selectedMembers().map(person => ({
+          member_id: person.id, quantity: servingFields.get(person.id).input.valueAsNumber,
+        }));
+        if (!suggested) return { servings };
+        const portions = servings.map(({ member_id, quantity }) => ({
+          member_id, amount: amountFor(quantity), unit: food.basis_unit, source: "estimated",
+        }));
+        return { food_ref: foodRef(food), portions, servings };
       },
     };
   }
@@ -4580,10 +4582,11 @@
     const mealNutrition = externalMealNutrition(menu, participants);
     let inputMethod = "text";
     let photo = null;
-    if (method === "photo") {
-      const pick = field("음식 사진", { type: "file" });
+    let pick;
+    if (method === "photo" || method === "gallery") {
+      pick = field("음식 사진", { type: "file" });
       pick.input.accept = "image/*";
-      pick.input.setAttribute("capture", "environment");
+      if (method === "photo") pick.input.setAttribute("capture", "environment");
       const preview = node("canvas", undefined, "external-meal-photo");
       preview.hidden = true;
       preview.setAttribute("aria-label", "선택한 음식 사진 미리보기");
@@ -4660,6 +4663,7 @@
       }, actions);
     };
     openDialog("외식 기록", form);
+    pick?.input.click();
   }
 
   function report(root) {

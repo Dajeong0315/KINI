@@ -1231,21 +1231,25 @@
   .dialog-body { padding: 16px; }
   #dialog-error { margin-inline: 16px; }
 }
-.external-meal-photo-status:empty { display: none; }
-.external-meal-nutrition, .external-meal-amounts {
+.external-meal-photo-status:empty, .external-meal-nutrition .data-note:empty { display: none; }
+.external-meal-methods, .external-meal-nutrition, .external-meal-amounts {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .external-meal-nutrition { padding-block: 12px; }
 .external-meal-nutrition > button { justify-self: start; }
 .external-meal-amounts { margin-top: 8px; }
 .external-meal-amount {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: end;
   gap: 8px;
 }
-.external-meal-amount .scenario-field { flex: 1 1 11rem; }
+.external-meal-amount .scenario-field { min-width: 0; }
+.external-meal-amount .data-note { grid-column: 1 / -1; }
+.external-meal-amount + .external-meal-amount { border-top: 1px solid var(--line); padding-top: 10px; }
+.external-meal-amount button { padding-inline: 10px; }
 .external-meal-nutrition [hidden] { display: none; }
 
 .purchase-suggestion-summary {
