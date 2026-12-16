@@ -4028,7 +4028,7 @@
     if (stored) reading.append(nutritionAmount(energy, "kcal"));
     else reading.append(node("p", "저장된 식사 없음", "energy-report-empty"));
     content.append(reading);
-    if (hasTarget || stored) {
+    if (hasTarget || hasEnergy) {
       const reference = node("div", undefined, "energy-report-reference");
       if (hasTarget) reference.append(note(comparison ? "기록한 끼니 기준" : "열량 목표"),
         node("strong", formatAmount(target, "kcal")));
@@ -4098,7 +4098,7 @@
         } else if (consumed != null) {
           card.append(note("일부 기록 미제공"));
         }
-      } else card.append(note(targetShare > 0 && key !== "fiber_g" ? "기준 미설정" : "비교 기준 없음"));
+      } else card.append(note(targetShare > 0 && consumed != null && key !== "fiber_g" ? "기준 미설정" : "비교 기준 없음"));
       cards.append(card);
     }
     section.append(cards);
@@ -4188,9 +4188,11 @@
     if (summary.external_nutrition_count)
       root.append(note("외식에서 환산한 영양값을 포함한 기록 기준 합계예요."));
     const comparison = summary.members.some(member => member.meal_comparison);
-    root.append(scroll, note(comparison ? "외식을 포함해 기록한 한 끼마다 하루 기준의 1/3을 적용한 합계와 비교해요."
+    root.append(scroll, note(comparison ? nutritionBasisNote
       : "수치는 조회 기간에 기록한 섭취량 합계예요. 목표와 범위는 아침·점심·저녁을 모두 기록한 날의 하루 평균과 비교해요. 나트륨은 한 끼 또는 하루 기준 초과도 표시해요."));
   }
+
+  const nutritionBasisNote = "영양소별로 값이 있는 음식만 합산하고, 해당 끼니마다 하루 기준의 1/3을 적용해요.";
 
   function familyMenu(root) {
     const memberIds = s.household.members.map(member => member.id);
@@ -4784,10 +4786,10 @@
     reportEnergy(chart, summary, person.targets?.energy_kcal, targetShare, comparison);
     reportNutritionRows(chart, totals, person, targetShare, today, comparison);
     if (totals || mealCount) {
-      if (comparison) chart.append(note("외식을 포함해 기록한 한 끼마다 하루 기준의 1/3을 적용해요."));
+      if (comparison) chart.append(note(nutritionBasisNote));
       else if (!today) chart.append(note(`${reportRangeLabel()} 중 식사를 기록한 날만 목표에 포함돼요.`));
       if (summary.external_nutrition_count) chart.append(note("외식에서 환산한 영양값을 포함한 기록 기준 합계예요."));
-      if (totals && Object.values(totals).includes(null))
+      if (!comparison && totals && Object.values(totals).includes(null))
         chart.append(note("일부 기록의 영양 정보가 누락되어 해당 합계를 표시할 수 없어요."));
     }
     if (summary.excluded_invalid_timestamp_count)

@@ -944,7 +944,7 @@ def nutrition_report(repo,account):
     start,end=period(); value=report(repo,start,end,request.args.get('member_id'),**options)
     value['period']=request.args.get('period','week')
     if request.path.endswith('/needs'):
-        value.update(date=str(end),notice='오늘 기록한 한 끼마다 하루 영양 기준의 1/3을 적용합니다.')
+        value.update(date=str(end),notice='영양소별로 값이 있는 끼니마다 하루 기준의 1/3을 적용합니다.')
         for person in value['members']:
             comparison = person['meal_comparison']
             nutrients = {}
@@ -953,8 +953,8 @@ def nutrition_report(repo,account):
                 bounds = comparison['target_ranges'].get(name)
                 nutrients[name] = {'target':target,'recorded_intake':intake,
                     'remaining':round(max(0,target-intake),2) if intake is not None and target is not None else None,
-                    'status':'no_records' if not comparison['meal_count'] else 'no_target' if target is None and not bounds
-                             else 'unavailable' if intake is None else 'recorded',
+                    'status':'no_records' if not comparison['meal_count'] else 'unavailable' if intake is None
+                             else 'no_target' if target is None and not bounds else 'recorded',
                     'target_range':bounds,
                     'remaining_range':{key:round(max(0,value-intake),2) for key,value in bounds.items()}
                                       if bounds and intake is not None else None,

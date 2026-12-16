@@ -494,9 +494,9 @@ def report_summary(regular, outside):
 
     summary = reporting._summary(regular + outside)
     summary["external_nutrition_count"] = len(outside)
+    totals = recorded_totals([item for record in regular + outside for item in record["items"]])
+    summary["nutrition_totals"] = totals
+    summary["known_nutrition_totals"] = totals
     if outside:
-        totals = recorded_totals([item for record in regular + outside for item in record["items"]])
-        summary["nutrition_totals"] = totals
-        summary["known_nutrition_totals"] = totals
         summary["total_servings"] = reporting._sum(item["servings"] for record in regular for item in record["items"])
     return summary
