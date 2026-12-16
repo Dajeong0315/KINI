@@ -15,6 +15,237 @@ from app.services.recommendation_refinement import refine, pending_base
 ACCOUNT=str(uuid4()); OTHER=str(uuid4()); PERSON=str(uuid4()); RELEASE=str(uuid4())
 
 
+def test_inventory_photos_use_only_owned_current_same_slot_crops(http, db, monkeypatch):
+    from app.services import fridge_photos as photos
+    client, headers = http
+    url = '/api/fridges/inventory-photos'
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT,account_id TEXT,latest_objects TEXT)')
+    for field in ('fridge_id','loc_x','loc_y'):
+        db.execute(f'ALTER TABLE kini_private.inventory_items ADD COLUMN {field} TEXT')
+    crop = dict(name='콩', ingredient_id='ingredient:bean', loc='L,2', unknown=False,
+                change='added', path='F000001/c1/obj_1.jpg')
+    frame = dict(capture_id='c1', bucket='fridge-photos', objects=[
+        {**crop, 'unknown':True, 'path':'F000001/c1/obj_2.jpg'},
+        {**crop, 'path':'F000002/c1/obj_3.jpg'}, {**crop, 'path':'F000001/old/obj_4.jpg'},
+        {**crop, 'change':'removed', 'path':'F000001/c1/obj_5.jpg'}, crop,
+        {**crop, 'name':'두유', 'ingredient_id':None, 'change':'kept', 'path':'F000001/c1/obj_6.jpg'}])
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', ('F000001',ACCOUNT,json.dumps(frame)))
+    for n in range(1,9):
+        db.execute('''INSERT INTO kini_private.inventory_items
+            (id,account_id,fridge_id,ingredient_id,name,loc_x,loc_y,quantity,unit)
+            VALUES (?,?,?,?,?,?,?,?,?)''', (f'I{n:06}', OTHER if n==3 else ACCOUNT,
+            'F000002' if n==4 else 'F000001', None if n==8 else 'other' if n==5 else 'ingredient:bean',
+            '두유' if n==8 else '콩', 'R' if n==6 else 'L', 2, 0 if n==7 else 1, '개'))
+    ids = ','.join(f'I{n:06}' for n in range(1,9))
+    # Two lots of the same food and slot, received in different captures.
+    for n in range(1,9):
+        lines = [{'inventory_item_id':f'I{n:06}', 'capture_id':'older' if n == 1 else 'c1'}]
+        db.execute("INSERT INTO kini_private.inventory_events(account_id,source,event_type,status,items) "
+                   "VALUES (?,'vision','stock_in','applied',?)", (ACCOUNT, json.dumps(lines)))
+    db.execute("INSERT INTO kini_private.inventory_events(account_id,source,event_type,status,items) "
+               "VALUES (?,'vision','stock_in','applied',?)",
+               (OTHER, json.dumps([{'inventory_item_id':'I000001','capture_id':'c1'}])))
+    assert client.get(url+'?items='+ids).status_code == 401
+    for query in ('','?items=bad','?items=I000001&path=other','?items='+','.join(['I000001']*11)):
+        assert client.get(url+query, headers=headers).status_code == 400
+    calls = []
+    def sign(paths):
+        calls.append(paths)
+        return {path: 'signed'+str(i) for i,path in enumerate(paths)}
+    monkeypatch.setattr(photos,'sign_crops',sign)
+    result = client.get(url+'?items='+ids,headers=headers)
+    assert result.headers['Cache-Control']=='no-store'
+    assert result.json == {'photos':{'I000002':'signed0','I000008':'signed1'}}
+    assert calls == [[crop['path'],'F000001/c1/obj_6.jpg']]
+    assert client.get(url+'?items=I000001',headers=headers).json == {'photos':{}}
+    db.execute('UPDATE kini_private.fridges SET latest_objects=NULL')
+    assert client.get(url+'?items='+ids,headers=headers).json == {'photos':{}}
+    assert len(calls)==1
+
+
+def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, monkeypatch):
+    from app.services import fridge_photos
+    from app.services.private_nonces import nonce_storage
+    client, headers = http
+    url = '/api/fridges/unknown-objects'
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_objects TEXT)')
+    for field in ('fridge_id','loc_x','loc_y'):
+        db.execute(f'ALTER TABLE kini_private.inventory_items ADD COLUMN {field} TEXT')
+    frame = {'capture_id':'capture-1','bucket':'fridge-photos', 'captured_at':'2026-12-15T00:00:00Z',
+             'objects':[{'unknown':True, 'name':None, 'object_id':'a', 'path':'F000001/capture-1/obj_0.jpg'},
+                        {'unknown':False, 'name':'콩', 'object_id':'b'},
+                        {'name':'Unknown', 'object_id':'c','path':'F000002/capture-1/obj_2.jpg'},
+                        {'name':'unknown', 'change':'removed', 'object_id':'d'}]}
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', ('F000002', OTHER, json.dumps(frame)))
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=headers).json['objects'] == []
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', ('F000001', ACCOUNT, json.dumps(frame)))
+    signed = []
+    monkeypatch.setattr(fridge_photos, 'sign_photo', lambda path: signed.append(path) or 'signed')
+    result = client.get(url,headers=headers)
+    assert result.headers['Cache-Control'] == 'no-store'
+    first, second = result.json['objects']
+    assert not signed
+    assert client.get(url+'?photo='+first,headers=headers).json == {'url':'signed'}
+    assert client.get(url+'?photo='+second,headers=headers).status_code == 503
+    assert client.get(url+'?photo='+str(uuid4()),headers=headers).status_code == 409
+    assert signed == ['F000001/capture-1/obj_0.jpg']
+    body = {'object_id':first, 'name':'콩', 'count':3}
+    for changes in ({'count':0},{'count':True},{'count':1.5},{'name':'unknown'},{'name':'없는식재료'},{'path':'bad'}):
+        assert client.post(url,headers=headers,json={**body,**changes}).status_code == 400
+    execute = db.execute
+    def journal(sql, params=()):
+        if 'apply_inventory_event(' not in sql:
+            return execute(sql, params)
+        owner, key, digest, _, lot, ingredient, unit, after, delta = params
+        assert (owner,key,ingredient,unit,after,delta) == (ACCOUNT,first,'ingredient:bean','개',3,3)
+        execute("UPDATE kini_private.inventory_items SET quantity=3 WHERE id=?", (lot,))
+        execute("INSERT INTO kini_private.inventory_events(id,account_id,request_key,status,event_type,items) "
+                "VALUES (?,?,?,'applied','stock_in',?)",
+                ('E000001', owner, nonce_storage(key), json.dumps([{'inventory_item_id':lot}])))
+        return execute("SELECT 'E000001' AS event_id")
+    monkeypatch.setattr(db, 'execute', journal)
+    saved = client.post(url,headers=headers,json=body)
+    assert saved.status_code == 200 and saved.json['status'] == 'applied'
+    assert db.execute('SELECT fridge_id FROM kini_private.inventory_items WHERE id=?',
+                      (saved.json['inventory_item_id'],)).fetchone()[0] == 'F000001'
+    assert client.get(url,headers=headers).json['objects'] == [second]
+    assert client.post(url,headers=headers,json=body).status_code == 409
+    lot = saved.json['inventory_item_id']
+    db.execute("INSERT INTO kini_private.inventory_items(id,account_id,fridge_id,ingredient_id,name,quantity,unit) "
+               "VALUES ('I000055',?,'F000001','ingredient:bean','콩',2,'개')", (ACCOUNT,))
+    monkeypatch.setattr(fridge_photos,'sign_crops',lambda paths:{p:'signed:'+p for p in paths})
+    thumbnails = '/api/fridges/inventory-photos?items=I000055,' + lot
+    # An old manual registration retains its catalog image even if its raw frame still exists.
+    assert client.get(thumbnails,headers=headers).json['photos'] == {}
+    db.execute('UPDATE kini_private.fridges SET latest_objects=NULL WHERE account_id=?',(ACCOUNT,))
+    assert client.post(url,headers=headers,json={**body,'object_id':second}).status_code == 409
+
+
+def test_unknown_fridge_shared_queue_survives_capture_and_is_consumed_once(http, db, monkeypatch):
+    from app.services import fridge_photos as photos
+    client, headers = http
+    url = '/api/fridges/unknown-objects'
+    db.execute("CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_objects TEXT, pending_objects TEXT DEFAULT '{}')")
+    for field in ('fridge_id','loc_x','loc_y'):
+        db.execute(f'ALTER TABLE kini_private.inventory_items ADD COLUMN {field} TEXT')
+    frame = {'capture_id':'c1','captured_at':'2026-12-15T10:00:00Z','objects':[
+        {'unknown':True, 'object_id':i, 'image':'data:image/jpeg;base64,/9j/dGVzdP/Z'} for i in range(3)]}
+    db.execute('INSERT INTO kini_private.fridges(id,account_id,latest_objects) VALUES (?,?,?)',
+               ('F000001', ACCOUNT, json.dumps(frame)))
+    db.execute('INSERT INTO kini_private.fridges(id,account_id,latest_objects) VALUES (?,?,?)',
+               ('F000002', OTHER, json.dumps(frame)))
+    def listing():
+        return client.get(url,headers=headers).json
+    def post(key, **fields):
+        return client.post(url, headers=headers,json={'object_id':key,**fields})
+    a, b, c = listing()['objects']
+    assert post(a,action='defer').status_code == 503
+    monkeypatch.setattr(photos,'shared_queue',lambda repo: True)
+    monkeypatch.setattr(photos,'storage_config',lambda: ('https://synthetic.supabase.co',{}))
+    uploaded, deleted = [], []
+    def upload(target, **kw):
+        assert kw['data'].startswith(b'\xff\xd8\xff')
+        uploaded.append(target)
+        return type('Response', (), {'status_code':200})()
+    monkeypatch.setattr(photos.requests, 'post', upload)
+    monkeypatch.setattr(photos.requests, 'delete', lambda *args,**kw: deleted.extend(kw['json']['prefixes']) or
+                        type('Response', (), {'status_code':200})())
+    monkeypatch.setattr(photos, 'sign_photo',lambda path:'signed' if uploaded[0].endswith(path) else None)
+    for key in (a,a,b):
+        assert post(key,action='defer').status_code == 200
+    assert len(uploaded)==2
+    assert post(c,action='dismiss').status_code == 200
+    assert c not in listing()['objects']
+    assert not deleted
+    assert db.execute('SELECT pending_objects FROM kini_private.fridges WHERE account_id=?',(OTHER,)).fetchone()[0]=='{}'
+    db.execute('UPDATE kini_private.fridges SET latest_objects=NULL WHERE account_id=?',(ACCOUNT,))
+    assert set(listing()['deferred']) == {a,b}
+    assert listing()['captured_at'][a] == frame['captured_at']
+    assert client.get(url+'?photo='+a,headers=headers).json == {'url':'signed'}
+    assert post(b,action='dismiss').status_code == 200
+    assert post(b,action='dismiss').status_code == 409
+    assert post(b,name='콩',quantity=1,unit='개').status_code == 409
+    assert len(deleted)==1 and uploaded[1].endswith(deleted[0])
+    for value, unit in [(0,'g'),(True,'개'),(1001,'kg'),(-1,'팩'),(1,'bad')]:
+        assert post(a,name='콩',quantity=value,unit=unit).status_code == 400
+    execute = db.execute
+    def journal(sql, params=()):
+        if 'apply_inventory_event(' not in sql:
+            return execute(sql,params)
+        assert params[6]=='kg' and float(params[7])==0.75
+        execute("UPDATE kini_private.inventory_items SET quantity=0.75 WHERE id=?", (params[4],))
+        execute("INSERT INTO kini_private.inventory_events(account_id,request_key,status) VALUES (?,?,'applied')",
+                (ACCOUNT,params[1]))
+        return execute("SELECT 'E000001' AS event_id")
+    monkeypatch.setattr(db,'execute',journal)
+    lot = post(a,name='콩',quantity=0.75,unit='kg').json['inventory_item_id']
+    assert post(a,name='콩',quantity=0.75,unit='kg').status_code == 409
+    assert listing()['objects']==[] and len(deleted)==1 and len(uploaded)==2
+    assert client.get(url+'?photo='+a,headers=headers).status_code == 409
+    monkeypatch.setattr(photos,'sign_crops',lambda paths:{p:'signed:'+p for p in paths})
+    thumbnails = '/api/fridges/inventory-photos?items=' + lot
+    first = client.get(thumbnails,headers=headers).json['photos'][lot]
+    assert uploaded[0].endswith(first.removeprefix('signed:'))
+    # The same ingredient in a subsequent capture gets its own durable copy.
+    frame['capture_id'] = 'c2'
+    db.execute('UPDATE kini_private.fridges SET latest_objects=? WHERE account_id=?',(json.dumps(frame),ACCOUNT))
+    new_key = listing()['objects'][0]
+    second = post(new_key,name='콩',quantity=0.75,unit='kg').json['inventory_item_id']
+    assert second != lot
+    stocks = db.execute("SELECT id,quantity FROM kini_private.inventory_items WHERE id IN (?,?)",(lot,second))
+    assert {r['id']:r['quantity'] for r in stocks} == {lot:0.75, second:0.75}
+    assert len(uploaded)==3 and len(deleted)==1
+    db.execute('UPDATE kini_private.fridges SET latest_objects=NULL WHERE account_id=?',(ACCOUNT,))
+    thumbnails += ',' + second
+    both = client.get(thumbnails,headers=headers).json['photos']
+    assert set(both)=={lot,second} and both[lot]==first
+    assert uploaded[2].endswith(both[second].removeprefix('signed:'))
+    db.execute("UPDATE kini_private.inventory_items SET quantity=0 WHERE id=?", (lot,))
+    assert client.get(thumbnails,headers=headers).json['photos']=={second:both[second]}
+    frame['capture_id'] = 'c3'
+    db.execute('UPDATE kini_private.fridges SET latest_objects=? WHERE account_id=?',(json.dumps(frame),ACCOUNT))
+    third, fourth, _ = listing()['objects']
+    assert post(third,name='콩',quantity=0.75,unit='kg').status_code == 200
+    assert len(deleted)==2 and uploaded[0].endswith(deleted[1])
+    assert client.get(thumbnails,headers=headers).json['photos']=={second:both[second]}
+    def unavailable():
+        raise photos.PhotoUnavailable()
+    monkeypatch.setattr(photos,'storage_config',unavailable)
+    assert post(fourth,name='콩',quantity=0.75,unit='kg').status_code == 200
+    assert fourth not in listing()['objects']
+
+
+def test_unknown_fridge_inline_crop_is_private_and_validated(http, db, monkeypatch):
+    import base64
+    from app.services import fridge_photos
+    client, headers = http
+    url = '/api/fridges/unknown-objects'
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_objects TEXT)')
+    monkeypatch.setattr(fridge_photos, 'sign_photo', lambda _: pytest.fail('unexpected Storage call'))
+    jpeg = 'data:image/jpeg;base64,' + base64.b64encode(b'\xff\xd8\xfftest\xff\xd9').decode()
+    crop = {'unknown': True, 'name': None, 'object_id': 'obj-1', 'image': jpeg, 'change': 'added'}
+    frame = {'capture_id': 'capture-1', 'objects': [crop]}
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', ('F000001', ACCOUNT, json.dumps(frame)))
+    listing = client.get(url, headers=headers)
+    assert jpeg not in listing.text
+    key, = listing.json['objects']
+    photo = url + '?photo=' + key
+    assert client.get(photo).status_code == 401
+    result = client.get(photo, headers=headers)
+    assert result.headers['Cache-Control'] == 'no-store'
+    assert result.json == {'url': jpeg}
+    for value in ['https://other.invalid/', 'data:image/svg+xml;base64,AAAA',
+                  'data:image/jpeg;base64,AAAA', jpeg + '!', None]:
+        crop['image'] = value
+        db.execute('UPDATE kini_private.fridges SET latest_objects=?', (json.dumps(frame),))
+        assert client.get(photo, headers=headers).status_code == 503
+    monkeypatch.setattr(fridge_photos, 'MAX_CROP_BYTES', 5)
+    crop['image'] = jpeg
+    db.execute('UPDATE kini_private.fridges SET latest_objects=?', (json.dumps(frame),))
+    assert client.get(photo, headers=headers).status_code == 503
+
+
 def test_fridge_photos_are_scoped_and_never_cache_links(http, db, monkeypatch):
     from app.services import fridge_photos
     fridge, other_fridge = str(uuid4()), str(uuid4())
@@ -1151,7 +1382,7 @@ def test_recommendation_reads_only_needed_ingredient_fields_once_per_pass(http, 
     catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
     # Initial ranking and fresh validation each use one catalog read.
     assert catalog_queries == [
-        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients '
+        'SELECT id,name,category,nutrition,storage_type FROM public.ingredients '
         "WHERE id IN ('ingredient:bean') ORDER BY id",
     ] * 2
 

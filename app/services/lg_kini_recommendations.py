@@ -109,10 +109,10 @@ def recommendation_recipes(repo, req, stock_ids, only_recipe_id):
                         release=release,required_names=req.get('required_ingredients',()),cuisine=req.get('cuisine'))
 
 
-def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
-    """Assume ambient ingredients are on hand; verify refrigerated/frozen stock."""
+def _stock_index(stock, today=None):
+    """Build once per ranking pass. Revalidation always reads new inventory."""
     today=today or kst_today()
-    quantities=defaultdict(float); matched=set(); ages=[]
+    quantities=defaultdict(float); priorities=[]
     for item in stock:
         if number(item.get('quantity')) is None or item['quantity']<=0: continue
         if item.get('expires_on') and date.fromisoformat(str(item['expires_on'])) < today:
@@ -120,7 +120,14 @@ def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
         weight=verified_grams(item)
         if item.get('ingredient_id') and weight is not None:
             quantities[item['ingredient_id']]+=weight
-        if item.get('ingredient_id'): matched.add(item['ingredient_id'])
+        if item.get('ingredient_id'):
+            priorities.append((item['ingredient_id'], storage_priority(item,today)))
+    return dict(quantities), {iid for iid, _ in priorities}, priorities
+
+
+def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None, stock_index=None):
+    """Assume ambient ingredients are on hand; verify refrigerated/frozen stock."""
+    quantities, matched, priorities = stock_index if stock_index is not None else _stock_index(stock,today)
     requirements=defaultdict(float); pending=False; ids=set()
     scale=servings/recipe['servings'] if recipe['servings'] and recipe['servings']>0 else None
     for ingredient in recipe['ingredients']:
@@ -137,12 +144,9 @@ def stock_for(recipe, stock, servings, *, today=None, storage_catalog=None):
         if not iid or weight is None or scale is None:
             pending=True
         else: requirements[iid]+=weight*scale
-    missing=[{'ingredient_id':iid,'missing_g':round(max(0,g-quantities[iid]),3)}
-        for iid,g in requirements.items() if quantities[iid]<g]
-    for item in stock:
-        if item.get('ingredient_id') in ids and number(item.get('quantity')) is not None and item['quantity']>0:
-            if item.get('expires_on') and date.fromisoformat(str(item['expires_on']))<today: continue
-            ages.append(storage_priority(item,today))
+    missing=[{'ingredient_id':iid,'missing_g':round(max(0,g-quantities.get(iid,0)),3)}
+        for iid,g in requirements.items() if quantities.get(iid,0)<g]
+    ages=[priority for iid,priority in priorities if iid in ids]
     status='unverified' if pending or not recipe['ingredients'] else 'purchase_required' if missing else 'complete'
     return {'status':status,'missing':missing,'matched':len(ids & matched),'storage':ages,
         'storage_age_days':max((a['ranking_days'] for a in ages),default=0)}
@@ -216,7 +220,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     stock = repo.inventory()
     stock_ids = sorted({item['ingredient_id'] for item in stock if item.get('ingredient_id') is not None})
     recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id)
-    ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)))
+    ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)), ranking=True)
     # Revalidation compares current safety, stock, recipe and nutrition facts.
     # Meal-history scores only affect ranking and were already calculated for
     # the selected candidates; loading the full history twice can exhaust the
@@ -225,11 +229,15 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
              'learned':[], 'participants':[]} if revalidate_only else weekly_memory(repo,people))
     candidates,excluded=[],[]
     if ranker is None: report('candidate_filtering')
+    stock_index = _stock_index(stock)
+    selected_ids = {only_recipe_id} if isinstance(only_recipe_id,str) else set(only_recipe_id or ())
+    desired = canonical(req['desired_menu']) if req.get('desired_menu') else None
+    excluded_terms = [canonical(t) for t in req.get('excluded_ingredients',[])]
     for recipe in recipes:
         if recipe.get('_adaptation_draft'):continue  # Select through the source's reviewed-change flow only.
-        if only_recipe_id is not None and recipe['id'] not in ({only_recipe_id} if isinstance(only_recipe_id,str) else set(only_recipe_id)): continue
+        if only_recipe_id is not None and recipe['id'] not in selected_ids: continue
         if recipe['id'] in req.get('excluded_catalog_recipe_ids',[]): continue
-        if req.get('desired_menu') and canonical(req['desired_menu']) not in canonical(recipe['name']): continue
+        if desired and desired not in canonical(recipe['name']): continue
         conflicts = mentioned_allergies(recipe, ingredients, allergies) if allergies else []
         # Keep conflicting menus for replacement review, outside the ranked
         # recommendations. Other hard conditions still apply to both lists.
@@ -242,14 +250,13 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
             reasons.append('레시피 영양의 1인분 기준 확인 필요')
         else:
             nutrition={k:(v/basis['amount'] if v is not None else None) for k,v in nutrition.items()}
-        nutrition['fiber_g']=nutrition.get('fiber_g') if nutrition.get('fiber_g') is not None else fiber_from_ingredients(recipe,ingredients)
         if req.get('cuisine') and recipe.get('cuisine') and recipe['cuisine'] != req['cuisine']:
             reasons.append('요청한 음식 유형과 분류가 다름')
         elif not matches_cuisine(recipe['name'], req.get('cuisine')):
             reasons.append('요청한 음식 유형 확인 필요')
-        required=missing_required(req.get('required_ingredients',[]),names)
+        required=missing_required(req['required_ingredients'],names) if req.get('required_ingredients') else []
         if required: reasons.append('필수 재료 확인 불가: '+', '.join(required))
-        featured=featured_ingredient_evidence(recipe['name'],recipe.get('role_ingredients',recipe['ingredients']),req.get('featured_ingredients',[]))
+        featured=featured_ingredient_evidence(recipe['name'],recipe.get('role_ingredients',recipe['ingredients']),req['featured_ingredients']) if req.get('featured_ingredients') else []
         if req.get('featured_ingredients') and not featured:
             reasons.append('주재료 근거 확인 불가: '+', '.join(req['featured_ingredients']))
         if not recipe.get('_instructions_available', bool(recipe['steps'])) or not names:
@@ -264,7 +271,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
             if 4*(nutrition['protein_g']+nutrition['carbohydrate_g'])+9*nutrition['fat_g']>nutrition['energy_kcal']*2+50:
                 reasons.append('영양값 일관성 확인 필요')
         text=canonical(' '.join(names))
-        if any(canonical(t) in text for t in req.get('excluded_ingredients',[])): reasons.append('사용자 제외 재료')
+        if any(t in text for t in excluded_terms): reasons.append('사용자 제외 재료')
         for person in people:
             if person['allergy_status']=='unknown': reasons.append(ALLERGY_STATUS_UNKNOWN_REASON)
             for limit in person['constraints']:
@@ -282,7 +289,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         minutes=recipe['cook_time_minutes']
         if minutes is None: reasons.append('조리 시간 확인 필요')
         elif req.get('cook_time_limit_minutes') and minutes>req['cook_time_limit_minutes']: reasons.append('조리 시간 초과')
-        inventory=stock_for(recipe,stock,len(people),storage_catalog=ingredients)
+        if not reasons or not req.get('purchase_allowed'):
+            inventory=stock_for(recipe,stock,len(people),storage_catalog=ingredients,stock_index=stock_index)
         if not req.get('purchase_allowed') and inventory['status']!='complete': reasons.append('구매 불가: 보유 중량·레시피 인분 확인 필요')
         if reasons:
             entry = {'catalog_recipe_id':recipe['id'],'name':recipe['name'],'reasons':sorted(set(reasons))}
@@ -290,6 +298,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
                 entry['allergen_conflicts'] = conflicts
             excluded.append(entry)
             continue
+        if nutrition.get('fiber_g') is None:
+            nutrition['fiber_g']=fiber_from_ingredients(recipe,ingredients)
         dislikes=sum(canonical(p['value']) in text for person in people for p in person['preferences']
             if isinstance(p,dict) and p.get('kind')=='dislike' and isinstance(p.get('value'),str))
         likes=sum(canonical(p['value']) in text for person in people for p in person['preferences']

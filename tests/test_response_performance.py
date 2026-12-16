@@ -79,6 +79,7 @@ def test_read_pool_cannot_dispatch_writes_or_unknown_routes(data):
 
 @pytest.mark.parametrize('path', [
     '/api/meal-reminders', '/api/members', '/api/households', '/api/fridges/latest-photos',
+    '/api/fridges/inventory-photos',
     '/api/households/A-01357/members', '/api/meal-records/ME-05555/feedback',
     '/api/meal-records/00000000-0000-0000-0000-000000000001',
     '/api/cooking-sessions/00000000-0000-0000-0000-000000000001',

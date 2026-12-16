@@ -8,16 +8,16 @@ from test_substitution_controls import ui_server
 def test_external_servings_visible_required_and_preserved_during_lookup(ui_server, width):
     pw = pytest.importorskip('playwright.sync_api')
     script = r'''globalThis.KINI_DB_CONTRACT='lg_kini_v2';
-    globalThis.lookupFood=false;globalThis.externalSaves=[];
+    globalThis.lookupFood=false;globalThis.externalSaves=[];globalThis.suggestion=200;
     globalThis.KINIAPI={createClient(){
-      const state={household:{id:'house',members:[{id:'mom',name:'엄마'}]},selected:[],
+      const state={household:{id:'house',members:[{id:'mom',name:'엄마'},{id:'son',name:'아들'}]},selected:[],
         session:{role:'owner',expiresAt:Date.now()+100000},dataErrors:[],receipts:[],
         recentMeals:{status:'idle',records:[]},inventoryRecipes:{status:'idle'}};
-      const food={food_id:'food',release_id:'release',name:'테스트 음식',category:'요리',basis_amount:100,basis_unit:'g',nutrition:{energy_kcal:200}};
+      const food={food_id:'food',release_id:'release',name:'테스트 음식',category:'요리',basis_amount:100,basis_unit:'g',nutrition:{energy_kcal:280}};
       return {state,restoreSession:async()=>false,clearPreCooking(){},invalidate(){},
         loadReports:async()=>{},newExternalMealId:()=> 'request',
         externalMealNutrition:async()=>({foods:lookupFood?[food]:[],selected:lookupFood?food:null,
-          nutrition_storage_available:true,suggested_amount:lookupFood?200:null}),
+          nutrition_storage_available:true,suggested_amount:lookupFood?suggestion:null}),
         saveExternalMeal:async data=>{externalSaves.push(structuredClone(data));throw Error('테스트 저장 중단');}};
     }};'''
     with pw.sync_playwright() as p:
@@ -37,6 +37,8 @@ def test_external_servings_visible_required_and_preserved_during_lookup(ui_serve
         dialog.get_by_role('checkbox', name='엄마', exact=True).check()
         required = dialog.get_by_role('spinbutton', name='엄마 · 먹은 인분 (필수)', exact=True)
         required.wait_for(state='visible')
+        assert required.input_value() == '1'
+        required.fill('')
         assert required.evaluate('(input)=>input.required && input.validity.valueMissing')
         assert dialog.locator('details').evaluate('(details)=>details.open')
         dialog.get_by_role('button', name='외식 기록 저장', exact=True).click()
@@ -46,15 +48,37 @@ def test_external_servings_visible_required_and_preserved_during_lookup(ui_serve
         required.fill('1.25')
         page.evaluate('lookupFood=true')
         dialog.get_by_role('button', name='영양 정보 찾기', exact=True).click()
-        optional = dialog.get_by_role('spinbutton', name='엄마 · 먹은 인분 (선택)', exact=True)
-        optional.wait_for(state='visible')
-        assert optional.input_value() == '1.25'  # Lookup must not discard explicit servings.
-        assert not optional.evaluate('(input)=>input.required')
-        optional.fill('')
-        assert optional.evaluate('(input)=>input.checkValidity() && !input.validity.valueMissing')
+        dialog.get_by_text('약 700 kcal', exact=True).wait_for()
+        assert required.input_value() == '1.25'
+        required.fill('26')
+        assert required.evaluate('(input)=>input.validity.customError')
+        dialog.get_by_role('button', name='외식 기록 저장', exact=True).click()
+        assert page.evaluate('externalSaves.length') == 0
+        required.fill('1.25')
+        son = dialog.get_by_role('checkbox', name='아들', exact=True)
+        son.check()
+        assert dialog.get_by_role('spinbutton').count() == 2
+        dialog.locator('.external-meal-amount').last.get_by_role('button', name='0.5인분').click()
+        dialog.get_by_text('약 280 kcal', exact=True).wait_for()
+        dialog.get_by_text('1인분 약 200g 기준 · 합계 약 980 kcal', exact=True).wait_for()
+        assert dialog.evaluate('(d)=>d.scrollWidth <= d.clientWidth')
         dialog.get_by_role('button', name='외식 기록 저장', exact=True).click()
         page.wait_for_function('externalSaves.length===1')
-        assert page.evaluate('externalSaves[0].servings') == []  # Unknown servings stay unknown.
-        assert page.evaluate('externalSaves[0].portions[0].amount') == 200
+        saved = page.evaluate('externalSaves[0]')
+        assert saved['servings'] == [{'member_id':'mom','quantity':1.25}, {'member_id':'son','quantity':0.5}]
+        assert saved['portions'] == [
+            {'member_id':'mom','amount':250,'unit':'g','source':'estimated'},
+            {'member_id':'son','amount':100,'unit':'g','source':'estimated'},
+        ]
+        son.uncheck()
+        page.evaluate('suggestion=null')
+        dialog.get_by_label('메뉴 이름', exact=True).fill('다른 음식')
+        required.focus()
+        dialog.get_by_text('1인분 기준량을 알 수 없어', exact=False).wait_for()
+        dialog.get_by_role('button', name='외식 기록 저장', exact=True).click()
+        page.wait_for_function('externalSaves.length===2')
+        saved = page.evaluate('externalSaves[1]')
+        assert saved['servings'] == [{'member_id':'mom','quantity':1.25}]
+        assert 'portions' not in saved and 'food_ref' not in saved
         assert errors == []
         browser.close()

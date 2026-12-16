@@ -1059,7 +1059,7 @@ test('nutrition IDs support preview and production opaque IDs while rejecting em
 });
 
 
-async function storedDialogueClient({lose=false,turnResponse,historyResponse,startResponse,resultResponse,externalDialogue=false,shortIds=false}={}) {
+async function storedDialogueClient({lose=false,turnResponse,lookupResponse,historyResponse,startResponse,resultResponse,externalDialogue=false,shortIds=false}={}) {
   const household='10000000-0000-4000-8000-000000000001',member='10000000-0000-4000-8000-000000000002';
   const first='10000000-0000-4000-8000-000000000003',second='10000000-0000-4000-8000-000000000004';
   const conditions={household_id:household,participant_ids:[member],meal_type:'dinner',cook_time_limit_minutes:20,
@@ -1089,7 +1089,10 @@ async function storedDialogueClient({lose=false,turnResponse,historyResponse,sta
       if(lose && !lost){lost=true;throw Error('synthetic lost response');}
       return response(value);
     }
-    if(path.includes('/turns/'))return turns.has(path.split('/').at(-1)) ? response(turns.get(path.split('/').at(-1))) : response({error:'not found'},404);
+    if(path.includes('/turns/')){
+      const stored=turns.get(path.split('/').at(-1));
+      return lookupResponse?.(stored) || (stored ? response(stored) : response({error:'not found'},404));
+    }
     if(options.method==='DELETE')return response({deleted:true,session_id:sid});
     if(options.method==='GET' && path.startsWith('/api/recommendation-conversations') && historyResponse)
       return historyResponse(path);
@@ -1122,18 +1125,19 @@ test('first text automatically starts storage and voice shares the server revisi
   assert.equal(calls.some(call=>call.path==='/api/recommendations/refine'),false);
 });
 
-test('a lost stored turn blocks new writes and manual status recovery never repeats inference',async()=>{
+test('a lost stored turn is recovered before the next condition without repeating inference',async()=>{
   const {api,calls}=await storedDialogueClient({lose:true});
   await api.startRecommendationConversation();
-  await assert.rejects(api.refineRecommendation('20분으로 해줘'));
-  const pending=api.state.recommendationConversation.pending;
-  await assert.rejects(api.refineRecommendation('30분으로 해줘'));
-  assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,1);
-  const recovered=await api.recoverRecommendationConversation();
-  assert.equal(recovered.turn_id,pending.turn_id);
+  const stages=[];
+  const recovered=await api.refineRecommendation('20분으로 해줘',[],{onStage:x=>stages.push(x)});
+  assert.deepEqual(stages,['recovering']);
+  assert.equal(recovered.turn_id,calls.at(-2).body.turn_id);
   assert.equal(calls.at(-1).method,'GET');
   assert.equal(api.state.recommendationConversation.pending,null);
   assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,1);
+  await api.refineRecommendation('30분으로 해줘');
+  assert.equal(calls.at(-1).body.base_revision,1);
+  assert.equal(calls.at(-1).body.text,'30분으로 해줘');
 });
 
 for (const phrase of ['좋아','아니, 지금 좋아, 이대로 진행해줘','아니요 지금 좋아요 이대로 진행해주세요']) {
@@ -1183,16 +1187,15 @@ test('deleting stored history keeps the recommendation and account clear drops a
 });
 
 
-test('manual stored turn retry requires a 404 lookup and preserves the exact turn payload',async()=>{
-  const {api,calls,turns}=await storedDialogueClient({lose:true});
-  await api.startRecommendationConversation();await assert.rejects(api.refineRecommendation('20분으로 해줘'));
-  const original=calls.find(call=>call.path.endsWith('/turns')).body;
-  await assert.rejects(api.retryRecommendationConversation());
-  turns.delete(original.turn_id);
-  await assert.rejects(api.recoverRecommendationConversation(),error=>error.status===404);
-  assert.equal(api.state.recommendationConversation.retryAllowed,true);
-  await api.retryRecommendationConversation();
-  assert.deepEqual(calls.filter(call=>call.path.endsWith('/turns')).at(-1).body,original);
+test('two missing reads allow a single identical retry of the original turn',async()=>{
+  let attempts=0;
+  const {api,calls}=await storedDialogueClient({turnResponse:()=>++attempts===1 ? response({},504) : null});
+  await api.refineRecommendation('20분으로 해줘');
+  const [first,one,two,last]=calls.slice(-4);
+  assert.equal(one.method,'GET');assert.equal(two.path,one.path);
+  assert.ok(one.path.endsWith('/turns/'+first.body.turn_id));
+  assert.deepEqual(last.body,first.body);
+  assert.equal(attempts,2);
   assert.equal(api.state.recommendationConversation.pending,null);
 });
 
@@ -1218,7 +1221,6 @@ test('definite rejected writes release pending while stale and expired sessions 
   await api.startRecommendationConversation();const previous=api.state.result;
   await assert.rejects(api.refineRecommendation('20분으로 해줘'),error=>error.status===status);
   assert.equal(api.state.recommendationConversation.pending,null);
-  assert.equal(api.state.recommendationConversation.retryAllowed,false);
   if(status!==400) {
    const count=calls.length;
    await assert.rejects(api.refineRecommendation('30분으로 해줘'));
@@ -1230,13 +1232,101 @@ test('definite rejected writes release pending while stale and expired sessions 
  }
 });
 
-test('a stored 503 remains unresolved and cannot be automatically replayed',async()=>{
- const {api,calls}=await storedDialogueClient({turnResponse:()=>response({error:'synthetic unknown outcome'},503)});
- await api.startRecommendationConversation();
- await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+test('a transient 404 then saved response never posts again',async()=>{
+ let reads=0;
+ const {api,calls}=await storedDialogueClient({lose:true,lookupResponse:()=>++reads===1 ? response({},404) : null});
+ await api.refineRecommendation('20분으로 해줘');
+ assert.equal(reads,2);
+ assert.equal(calls.filter(c=>c.path.endsWith('/turns')).length,1);
+ assert.equal(api.state.recommendationConversation.pending,null);
+});
+
+test('voice recovers a lost confirmation through processing and displays its stored menu once',async()=>{
+ let saved,reads=0;
+ const {api,calls,conditions,setText,second}=await storedDialogueClient({shortIds:true,
+   turnResponse:(body,value)=>{
+     if(body.action==='confirm'){saved=value;return response({},504);}
+   },
+   lookupResponse:()=>response(++reads===1 ? {...saved,execution_status:'processing',result_request_id:null} : saved)
+ });
+ await api.refineRecommendation('20분으로 해줘');
+ setText('좋아');
+ const stages=[];
+ const reply=await api.recommendByVoice(undefined,conditions,{recording:new Blob(['test']),signal:new AbortController().signal,
+   onStage:stage=>stages.push(stage)});
+ assert.ok(stages.includes('recovering'));
+ assert.equal(reads,2);
+ assert.equal(api.state.result.request_id,second);
+ assert.equal(reply.recommendation.request_id,second);
+ assert.equal(calls.filter(c=>c.path.endsWith('/turns')&&c.body.action==='confirm').length,1);
+ assert.equal(calls.filter(c=>c.path==='/api/recommendations').length,1);
+ assert.equal(calls.filter(c=>c.path==='/api/recommendations/'+second).length,1);
+ assert.equal(api.state.recommendationConversation.pending,null);
+});
+
+test('unknown confirmation keeps the menu, speaks guidance and allows a fresh conversation',async()=>{
+ let saved;
+ const {api,calls,conditions,setText}=await storedDialogueClient({
+   turnResponse:(body,value)=>{
+     if(body.action==='confirm'){
+       saved={...value,execution_status:'unknown',result_request_id:null};
+       return response(saved);
+     }
+   },lookupResponse:()=>response(saved)
+ });
+ const previous=api.state.result;
+ await api.refineRecommendation('20분으로 해줘');
+ setText('좋아');
+ const reply=await api.recommendByVoice(undefined,conditions,{recording:new Blob(['test']),signal:new AbortController().signal});
+ assert.match(reply.answer,/기존 메뉴/);
+ assert.ok(reply.audio.listen);
+ assert.equal(api.state.result,previous);
+ assert.equal(api.state.recommendationConversation.pending,null);
+ await api.refineRecommendation('30분으로 해줘');
+ assert.equal(calls.filter(c=>c.path==='/api/recommendation-conversations').length,2);
+ assert.equal(calls.filter(c=>c.path.endsWith('/turns')&&c.body.action==='confirm').length,1);
+});
+
+test('stopping during recovery does not resend a turn, even after missing reads',async()=>{
+ const controller=new AbortController();
+ const {api,calls}=await storedDialogueClient({turnResponse:()=>response({},503),
+   lookupResponse:()=>{controller.abort();return response({},404);}});
+ await assert.rejects(api.refineRecommendation('20분으로 해줘',[],{signal:controller.signal}));
  assert.ok(api.state.recommendationConversation.pending);
- const count=calls.length;await assert.rejects(api.refineRecommendation('30분으로 해줘'));
- assert.equal(calls.length,count);
+ await api.recoverRecommendationConversation();
+ assert.equal(calls.filter(c=>c.path.endsWith('/turns')).length,1);
+ assert.equal(api.state.recommendationConversation.pending,null);
+});
+
+test('recovery does not read or write again after a household change', async()=>{
+ const {api,calls}=await storedDialogueClient({lose:true,lookupResponse:()=>{api.clearSession();return response({},404);}});
+ const previous=api.state.result;
+ await assert.rejects(api.refineRecommendation('20분으로 해줘'));
+ assert.equal(api.state.session,null);
+ assert.equal(api.state.result,previous);
+ assert.equal(api.state.recommendationConversation,null);
+ assert.equal(calls.filter(c=>c.path.endsWith('/turns')).length,1);
+});
+
+test('failed status checks never authorize a resend and only a later read restores the menu', async()=>{
+ let readable=false;
+ const {api,calls,second}=await storedDialogueClient({
+   turnResponse:(body,value)=>body.action==='confirm' ? response({...value,result_request_id:null,execution_status:'processing'}) : null,
+   lookupResponse:()=>!readable ? response({},503) : response({
+     session_id:api.state.recommendationConversation.session_id,turn_id:api.state.recommendationConversation.pending.turn_id,
+     revision:2,action:'confirm',status:'clarification_required',execution_status:'succeeded',result_request_id:second,
+     conditions:{cook_time_limit_minutes:20}})
+ });
+ await api.refineRecommendation('20분으로 해줘');
+ const previous=api.state.result;
+ await assert.rejects(api.confirmRecommendationConversation(),/마이크/);
+ assert.equal(api.state.result,previous);
+ assert.ok(api.state.recommendationConversation.pending);
+ assert.equal(calls.filter(c=>c.path.includes('/turns/')).length,4);
+ readable=true;
+ await api.recoverRecommendationConversation();
+ assert.equal(api.state.result.request_id,second);
+ assert.equal(calls.filter(c=>c.body?.action==='confirm').length,1);
 });
 
 test('stored history navigates 31 sessions and 51 turns using read-only cursors and can delete the older session',async()=>{
@@ -1279,13 +1369,10 @@ test('late history page responses cannot overwrite a newer selected page',async(
 });
 
 
-test('a manual retry rejected with 400 releases the original pending payload for a corrected request',async()=>{
+test('a retry rejected with 400 releases the original pending payload for a corrected request',async()=>{
  let count=0;
- const {api,turns}=await storedDialogueClient({lose:true,turnResponse:()=>++count===2 ? response({error:'synthetic rejected retry'},400):null});
- await api.startRecommendationConversation();await assert.rejects(api.refineRecommendation('20분으로 해줘'));
- const id=api.state.recommendationConversation.pending.turn_id;turns.delete(id);
- await assert.rejects(api.recoverRecommendationConversation(),error=>error.status===404);
- await assert.rejects(api.retryRecommendationConversation(),error=>error.status===400);
+ const {api}=await storedDialogueClient({turnResponse:()=>++count===1 ? response({},503) : count===2 ? response({},400):null});
+ await assert.rejects(api.refineRecommendation('20분으로 해줘'),error=>error.status===400);
  assert.equal(api.state.recommendationConversation.pending,null);
  await api.refineRecommendation('30분으로 해줘');
  assert.equal(api.state.recommendationConversation.pending,null);
@@ -1825,10 +1912,9 @@ test('CV and CT responses adopt canonical IDs while pending requests retain UUID
 
 test('lost CT response recovers by immutable UUID nonce without another turn POST',async()=>{
  const {api,calls}=await storedDialogueClient({shortIds:true,lose:true});
- await assert.rejects(api.refineRecommendation('20분으로 해줘'));
- const context=api.state.recommendationConversation;const original=context.pending;
+ const recovered=await api.refineRecommendation('20분으로 해줘');
+ const context=api.state.recommendationConversation;const original=calls.at(-2).body;
  assert.equal(context.session_id,'CV000001');
- const recovered=await api.recoverRecommendationConversation();
  assert.equal(recovered.turn_id,'CT000001');
  assert.equal(recovered.turn_request_key,original.turn_id);
  assert.equal(calls.at(-1).path,'/api/recommendation-conversations/CV000001/turns/'+original.turn_id);
