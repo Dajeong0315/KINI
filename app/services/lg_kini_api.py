@@ -285,6 +285,15 @@ def fridge_inventory_photos(repo, account):
         return jsonify(photos={})
 
 
+def inventory_label(value):
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if not 1 <= len(name) <= 150 or name.casefold() == 'unknown' or not name.isprintable():
+        return None
+    return name
+
+
 @api.route('/api/fridges/unknown-objects', methods=['GET', 'POST'])
 @scoped
 def fridge_unknown_objects(repo, account):
@@ -303,7 +312,7 @@ def fridge_unknown_objects(repo, account):
         try:
             return jsonify(url=object_photo(item))
         except PhotoUnavailable:
-            return jsonify(error='식재료 사진을 불러오지 못했어요.'), 503
+            return jsonify(error='물건 사진을 불러오지 못했어요.'), 503
     data = payload()
     if request.args or not isinstance(data.get('object_id'), str):
         raise ValueError()
@@ -323,26 +332,21 @@ def fridge_unknown_objects(repo, account):
         quantity = inventory_amount(data['quantity'], unit)
     else:
         raise ValueError()
-    name = data['name']
-    if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 150
-            or name.strip().casefold() == 'unknown' or not name.strip().isprintable()):
-        return jsonify(error='등록할 식재료 이름을 입력해 주세요.'), 400
-    name = name.strip()
+    name = inventory_label(data['name'])
+    if not name:
+        return jsonify(error='등록할 물건 이름을 입력해 주세요.'), 400
     limit = 1000 if unit == 'kg' else 1000000
     if not quantity.is_finite() or not Decimal('0.001') <= quantity <= limit:
         return jsonify(error=f'수량은 0.001~{limit:,}{unit} 사이로 입력해 주세요.'), 400
     item = unknown_objects(repo).get(data['object_id'])
     if not item:
         return jsonify(error='이미 등록됐거나 촬영 정보가 바뀌었어요.'), 409
-    # A label such as "우유 (화장품)" must not inherit milk nutrition.
-    matches = repo.db.execute('SELECT id FROM public.ingredients WHERE name=? LIMIT 2', (name,)).fetchall()
-    if not matches and name == '계란':
-        matches = repo.db.execute('SELECT id FROM public.ingredients WHERE name=? LIMIT 2', ('달걀',)).fetchall()
-    ingredient = matches[0] if len(matches) == 1 else None
-    result = register_object(repo, data['object_id'], item, ingredient['id'] if ingredient else None,
-                             quantity, unit, custom_name=None if ingredient else name)
+    from .lg_kini_cooking import inventory_label_id
+    ingredient_id = inventory_label_id(repo, name)
+    result = register_object(repo, data['object_id'], item, ingredient_id,
+                             quantity, unit, custom_name=None if ingredient_id else name)
     if result is None:
-        return jsonify(error='이미 다른 내용으로 등록된 식재료예요.'), 409
+        return jsonify(error='이미 다른 내용으로 등록된 물건이에요.'), 409
     return jsonify(result)
 
 
@@ -797,13 +801,16 @@ def inventory_quantity_update(repo, account, item_id):
     from .lg_kini_cooking import update_inventory_quantity
 
     data = payload()
-    if set(data) - {'quantity', 'unit', 'client_event_id'}:
+    if set(data) - {'quantity', 'unit', 'client_event_id', 'name'}:
         raise ValueError()
+    name = inventory_label(data.get('name'))
+    if 'name' in data and (not name or 'client_event_id' not in data):
+        return jsonify(error='식재료 이름과 수정 요청을 확인해 주세요.'), 400
     quantity = inventory_amount(data['quantity'], data.get('unit', 'g'))
     if not quantity.is_finite() or not 0 < quantity <= 1000000:
         return jsonify(error='수량을 0보다 크고 1,000,000 이하로 입력해 주세요.'), 400
     request_id = uid(data['client_event_id']) if 'client_event_id' in data else None
-    result = update_inventory_quantity(repo, item_id, quantity, unit=data.get('unit'), request_id=request_id)
+    result = update_inventory_quantity(repo, item_id, quantity, unit=data.get('unit'), request_id=request_id, name=name)
     if result is None:
         return jsonify(error='재고가 이미 변경됐어요. 재고를 다시 조회해 주세요.'), 409
     return jsonify(status='saved', inventory_item_id=result)
@@ -1406,6 +1413,8 @@ def cooking_dialogue(repo,account,session_id):
     from .cooking_dialogue import advance
     from .cooking_dialogue_ai import understand,select_step,understand_capture
     draft=session(repo,session_id)
+    if draft['status'] == 'cancelled':
+        return jsonify(error='이미 취소한 조리입니다. 메뉴를 다시 추천받아 주세요.', code='cooking_not_active'), 409
     if draft['status']!='active': return jsonify(error='이미 완료한 조리입니다.',code='cooking_not_active'),409
     if draft.get('cooking_review'):
         return jsonify(error='조리 요약을 이미 저장했어요. 식사 완료를 알려 주세요.',code='cooking_review_saved'),409
@@ -1584,6 +1593,16 @@ def substitution_evidence(repo,account,session_id):
 
 # Register authenticated operational adapters before the blueprint is mounted.
 from . import lg_kini_external_meals, lg_kini_readiness  # noqa: E402,F401
+
+
+@api.post('/api/cooking-sessions/<session_id>/cancel')
+@scoped
+def cooking_cancel(repo, account, session_id):
+    from .lg_kini_cooking_review import CookingReviewError, cancel_cooking
+    try:
+        return jsonify(cancel_cooking(repo, session_id, payload()))
+    except CookingReviewError as error:
+        return jsonify(error=str(error), code=error.code), error.status
 
 
 @api.post('/api/cooking-sessions/<session_id>/review')

@@ -10,7 +10,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Identifier = Annotated[str, Field(min_length=1, max_length=160)] | int
-Unit = Literal['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술']
+Unit = Literal['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술',
+               '스푼', '숟가락', '티스푼', '종이컵']
 
 
 class Change(BaseModel):
@@ -59,11 +60,13 @@ def normalized(text):
 
 
 def is_question(text):
+    if re.search(r'(?:추가|사용)\s*(?:해도|하면|할까|할지|해\s*볼까|하는\s*게|해\s*볼래|하자)', text):
+        return True
     return bool(re.search(r'[?？]|(?:넣어도|써도|바꿔도|먹어도|해도)\s*(?:돼|되|괜찮)|될까|할까|넣을까|쓸까|바꿀까|얼마|몇|왜|어떻|알려\s*줘|뭐야|무엇|넣으면|넣는\s*게|넣자|넣어\s*봐|넣어[.!\s]*$', text))
 
 
 NUMBER_PATTERN = r'(?:\d+(?:\.\d+)?|[일이삼사오육칠팔구십백천]+|반|한|두|세|네)'
-QUANTITY_PATTERN = re.compile(rf'({NUMBER_PATTERN})\s*(킬로그램|kg|그램|g|밀리리터|ml|리터|L|큰술|작은술|송이|줄기|개|모|통|봉|팩|장|알|쪽)', re.I)
+QUANTITY_PATTERN = re.compile(rf'({NUMBER_PATTERN})\s*(킬로그램|kg|그램|g|밀리리터|ml|리터|L|큰\s*술|작은\s*술|숟가락|티\s*스푼|스푼|종이\s*컵|송이|줄기|개|모|통|봉|팩|장|알|쪽)', re.I)
 
 
 def spoken_number(value):
@@ -106,7 +109,8 @@ def quantity(text):
     n = spoken_number(m[1])
     if n is None:
         return None, None
-    unit = {'그램': 'g', '킬로그램': 'kg', '밀리리터': 'ml', '리터': 'L', 'l': 'L'}.get(m[2].lower(), m[2].lower())
+    spoken_unit = re.sub(r'\s+', '', m[2].lower())
+    unit = {'그램': 'g', '킬로그램': 'kg', '밀리리터': 'ml', '리터': 'L', 'l': 'L'}.get(spoken_unit, spoken_unit)
     return (n, unit) if 0 <= n <= 10000 else (None, None)
 
 
@@ -128,15 +132,22 @@ def explicit_egg_count(text, item):
         return None, None
     return float({'하나':1,'둘':2,'셋':3,'넷':4}[matches[0][1]]), '알'
 
+def _mentions(text, item):
+    for alias in item.get('aliases', [item['name']]):
+        if not alias or alias not in text:
+            continue
+        for match in re.finditer(re.escape(alias), text):
+            if match.start() and text[match.start()-1].isalnum():
+                continue
+            # A grain named 조 is not the adverb 조금 or the word 조리.
+            if alias == '조' and text.startswith(('금', '리', '절', '미료'), match.end()):
+                continue
+            yield match
+
+
 def matched(text, ingredients):
     """Longest aliases first, at token starts; do not match '파' inside '양파'."""
-    found = []
-    for item in ingredients:
-        for alias in item.get('aliases', [item['name']]):
-            for m in re.finditer(re.escape(alias), text):
-                if m.start() and text[m.start()-1].isalnum():
-                    continue
-                found.append((m.start(), m.end(), item))
+    found = [(m.start(), m.end(), item) for item in ingredients for m in _mentions(text, item)]
     chosen = []
     for start, end, item in sorted(found, key=lambda x: (-(x[1]-x[0]), x[0])):
         if any(start < b and end > a for a, b, _ in chosen):
@@ -149,9 +160,7 @@ def ingredient_clause(text, item, hits):
     """Keep a source exclusion from masking use of the replacement ingredient."""
     positions = []
     for hit in hits:
-        spans = [m.start() for alias in hit.get('aliases', [hit['name']])
-                 for m in re.finditer(re.escape(alias), text)
-                 if not m.start() or not text[m.start()-1].isalnum()]
+        spans = [m.start() for m in _mentions(text, hit)]
         if spans:
             positions.append((min(spans), hit['ingredient_id']))
     positions.sort()
@@ -162,6 +171,38 @@ def ingredient_clause(text, item, hits):
 
 def is_exclusion(text):
     return bool(re.search(r'빼|뺐|뺄|제외|말고|안\s*넣|안\s*쓸|넣지\s*않|쓰지\s*않|사용하지\s*않', text))
+
+
+def _amount_entry(text, item):
+    """Only a complete named quantity can omit the action verb."""
+    if quantity(text)[0] is None:
+        return False
+    names = '|'.join(re.escape(a) for a in item.get('aliases', [item['name']]))
+    return bool(re.fullmatch(r'(?:' + names + r')(?:은|는|을|를)?\s*' + QUANTITY_PATTERN.pattern
+                             + r'(?:\s*(?:더\s*)?넣어)?[.!。！]*', text, re.I))
+
+
+def _change_reply(changes, ingredients, context):
+    people = {p['id']: p['name'] for p in context.get('participants', [])}
+    entries = []
+    for change in changes:
+        name = ingredients[change.ingredient_id]['name']
+        if change.member_id in people:
+            name = f"{people[change.member_id]} 몫에 {name}"
+        if change.operation == 'exclude':
+            entries.append(f'{name} 제외했어요.')
+            continue
+        amount = f' {change.quantity:g}{change.unit}' if change.quantity is not None else ''
+        if change.planned:
+            entries.append(f'{name}{amount} 사용 예정으로 기록했어요.')
+        elif change.operation == 'add':
+            entries.append(f'{name} 추가량은 총{amount}입니다.' if amount else f'{name} 추가했어요.')
+        else:
+            entries.append(f'{name}{amount} 사용을 기록했어요.')
+    answer = ' '.join(entries)
+    if any(c.quantity is None and c.operation != 'exclude' for c in changes):
+        answer += ' 정확한 양은 조리 완료 후 확인해 주세요.'
+    return answer
 
 
 def review_rows(capture, context):
@@ -259,7 +300,8 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
             effect, answer = 'save_cooking_review', '조리 내용을 저장할게. 식사 기록은 먹었어라고 알려 줄 때 반영할게.'
     elif action == 'utterance':
         hits = matched(text, context['ingredients'])
-        question = is_question(text)
+        amount_entry = len(hits) == 1 and _amount_entry(text, hits[0])
+        question = is_question(text) and not amount_entry
         unsafe = next((i for i in hits if not is_exclusion(ingredient_clause(text, i, hits)) and
                        (i['ingredient_id'] in context.get('blocked_ids', []) or
                        (context.get('safety_check') and context['safety_check'](i)))), None)
@@ -268,6 +310,8 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
         elif question:
             from .cooking_questions import question_reply
             answer, reason = question_reply(text, context, changed=bool(capture.changes), select_step=select_step)
+        elif re.search(r'안\s*추가|추가\s*(?:안|하지|금지|취소|말고|없이)|추가해\s*보지|(?:넣|빼|쓰|사용하)지\s*(?:마|말)', text):
+            answer, reason = '변경하지 않았어요. 기존 기록을 유지할게요.', 'context_required'
         elif (followup := resolve_followup(text, capture, memory, context)) is not None:
             answer = followup
             effect = 'draft_updated' if before != {key(c): c.model_dump(mode='json') for c in capture.changes} else 'none'
@@ -291,7 +335,7 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
             memory.pending_question = None
             answer, effect = '알았어.', 'draft_updated'
         elif (re.search(r'그거|그건|그\s*재료|아까\s*거|방금\s*거', text) or len(hits) > 2 or
-              (len(hits) > 1 and (len(re.findall(r'\d+(?:\.\d+)?\s*(?:g|그램|kg|ml|개|알|모|큰술|작은술)', text, re.I)) > 1 or
+              (len(hits) > 1 and (len(QUANTITY_PATTERN.findall(text)) > 1 or
                not re.search(r'아니라|말고|대신|바꿔|바꾸|교체|변경|정정|빼고|제외하고', text))) or
               (not hits and re.search(r'넣|썼|쓸|사용|추가|더', text))):
             # An unregistered family role cannot be resolved from model output.
@@ -325,7 +369,8 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
                 answer, reason = '남길 양을 전체의 몇 퍼센트인지 알려 줘.', 'leftover_basis_required'
             else:
                 capture.leftover_ratio, capture.leftover_declared, answer = fraction, True, '알았어.'
-        elif hits and (re.search(r'넣|사용|쓸|썼|빼|뺐|뺄|제외|대신|바꿔|바꾸|교체|변경|아니라|말고|고쳐|줄였|정정|양.*몰|모르겠', text) or
+        elif hits and (amount_entry or re.search(r'넣|사용|쓸|썼|빼|뺐|뺄|제외|대신|바꿔|바꾸|교체|변경|아니라|말고|고쳐|줄였|정정|양.*몰|모르겠', text) or
+                       re.search(r'추가(?:\s*(?:해\s*(?:줘|주세요|주라|줄래)?|했(?:어|어요|습니다)?|할게요?|함))?[.!\s。！]*$', text) or
                        (capture.phase == 'review' and quantity(text)[0] is not None)):
             members = [p for p in context.get('participants', []) if p['name'] in text]
             member = members[0]['id'] if len(members) == 1 else None
@@ -353,20 +398,21 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
                 excluded = is_exclusion(ingredient_clause(text, target, hits))
                 operation = 'exclude' if excluded else 'add' if re.search(r'더|추가', text) else 'set'
                 prior = next((c for c in capture.changes if c.ingredient_id == target['ingredient_id'] and c.member_id == member), None)
-                if capture.phase == 'review' and prior and not re.search(r'넣|사용|쓸|썼|빼|뺐|뺄|제외|대신|바꿔|바꾸|교체|변경', text):
+                if capture.phase == 'review' and prior and not re.search(r'넣|사용|쓸|썼|추가|빼|뺐|뺄|제외|대신|바꿔|바꾸|교체|변경', text):
                     operation = prior.operation
                 if corrected and operation == 'set':
                     operation = corrected.operation
                 c = Change(ingredient_id=target['ingredient_id'], member_id=member, target_unknown=target_unknown,
                            operation=operation, quantity=None if excluded else n, unit=None if excluded else unit,
-                           planned=bool(re.search(r'넣을게|쓸게|사용할게', text)) or bool(corrected and corrected.planned),
+                           planned=bool(re.search(r'넣을게|쓸게|사용할게|추가할게', text)) or bool(corrected and corrected.planned),
                            replacement_source_unknown=len(hits) == 1 and bool(re.search(r'바꿔|바꾸|대신|교체', text)))
                 memory.quantity_skipped = [t for t in memory.quantity_skipped if key(t) != key(c)]
                 if capture.phase == 'review' and re.search(r'기록.*지워|취소', text):
                     capture.changes = [x for x in capture.changes if not (x.ingredient_id == c.ingredient_id and x.member_id == member)]
                 else:
                     prior = next((x for x in capture.changes if x.ingredient_id == c.ingredient_id and x.member_id == member), None)
-                    if prior and prior.operation == c.operation == 'add' and re.search(r'더|추가', text):
+                    if prior and prior.operation in {'add', 'set'} and c.operation == 'add' and re.search(r'더|추가', text):
+                        c.operation = prior.operation
                         if prior.quantity is not None and c.quantity is not None and prior.unit == c.unit:
                             c.quantity += prior.quantity
                         else:
@@ -379,11 +425,15 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
             answer, reason = '잘 못 들었어. 재료 이름을 다시 말해 줄래?', 'ingredient_required'
         elif capture.phase == 'review' and re.search(r'모르겠|양.*몰', text):
             answer = '양 미상으로 남길게. 계산이 정확하지 않을 수 있어.'
+        else:
+            answer = '재료와 사용량을 함께 알려 주세요. 예를 들어 “소금 3g 추가해 줘”처럼요.'
     state.capture = capture = Capture.model_validate(capture.model_dump(mode='json'))
     changed = [c for c in capture.changes if before.get(key(c)) != c.model_dump(mode='json')]
     if changed:
         c = changed[-1]
         memory.last_target = Target(ingredient_id=c.ingredient_id, member_id=c.member_id)
+        if answer in {'알았어.', '고쳤어.'}:
+            answer = _change_reply(changed, ingredients, context)
     validate_memory(memory, context, capture)
     if capture.phase == 'review' and memory.pending_question:
         pending = next((c for c in capture.changes if key(c) == key(memory.pending_question)), None)

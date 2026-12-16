@@ -61,7 +61,8 @@ def test_external_servings_visible_required_and_preserved_during_lookup(ui_serve
         son = dialog.get_by_role('checkbox', name='아들', exact=True)
         son.check()
         assert dialog.get_by_role('spinbutton').count() == 2
-        dialog.locator('.external-meal-amount').last.get_by_role('button', name='0.5인분').click()
+        assert dialog.locator('.external-meal-amount button').count() == 0
+        dialog.get_by_role('spinbutton', name='아들 · 먹은 인분 (필수)', exact=True).fill('0.5')
         dialog.get_by_text('약 280 kcal', exact=True).wait_for()
         dialog.get_by_text('1인분 약 200g 기준 · 합계 약 980 kcal', exact=True).wait_for()
         assert dialog.evaluate('(d)=>d.scrollWidth <= d.clientWidth')

@@ -37,7 +37,8 @@ def next_turn(context, response, text='', action='utterance'):
 def test_changes_acknowledge_questions_do_not_mutate_and_amount_waits(context):
     start=turn(context)
     changed=next_turn(context,start,'소금 좀 더 넣었어')
-    assert changed['answer']=='알았어.' and changed['state']['capture']['changes'][0]['quantity'] is None
+    assert '소금 추가' in changed['answer'] and '조리 완료' in changed['answer']
+    assert changed['state']['capture']['changes'][0]['quantity'] is None
     assert changed['reason_code'] is None
     question=next_turn(context,changed,'설탕 넣어도 돼?')
     assert question['answer'] and question['state']['capture']==changed['state']['capture']
@@ -58,6 +59,41 @@ def test_planned_use_summary_correction_and_explicit_confirmation(context):
     result=next_turn(context,result,'맞아, 저장해')
     assert result['effect']=='save_cooking_review' and not result['persisted']
     assert not result['state']['capture']['changes'][0]['planned']
+
+
+@pytest.mark.parametrize('text,operation,amount,unit', [
+    ('소금 3g 추가해줘','add',3,'g'), ('소금 3그램 추가했어','add',3,'g'),
+    ('소금 3g','set',3,'g'), ('소금 3g 넣어','set',3,'g'),
+    ('소금 한 스푼 넣어줘','set',1,'스푼'), ('소금 한 숟가락 추가해 주세요','add',1,'숟가락'),
+    ('소금 반 종이컵 넣었어','set',0.5,'종이컵'), ('소금 조금 넣었어','set',None,None),
+])
+def test_cooking_voice_and_text_entries(context, text, operation, amount, unit):
+    context['ingredients'].append({'ingredient_id':4, 'name':'조'})
+    result = next_turn(context, turn(context), text)
+    change, = result['state']['capture']['changes']
+    assert (change['ingredient_id'],change['operation'],change['quantity'],change['unit']) == (1,operation,amount,unit)
+    assert '소금' in result['answer'] and (unit or '조리 완료') in result['answer']
+    assert not result['persisted']
+
+
+def test_short_additions_and_questions_preserve_prior_amount(context):
+    first = next_turn(context, turn(context), '소금 3g')
+    total = next_turn(context, first, '소금 2g 추가해 줘')
+    assert total['state']['capture']['changes'][0]['quantity'] == 5
+    assert next_turn(context, first, '소금 2g 더 넣어')['state']['capture']['changes'][0]['quantity'] == 5
+    for text in ['소금 2g 추가해도 돼?', '소금 2g 추가하면 어때', '소금 2g 추가하지 마', '소금 3g 넣어?',
+                 '소금 2g 더 넣어?', '소금 넣지 마', '소금 빼지마', '소금']:
+        reply = next_turn(context,total,text)
+        assert reply['answer'] and reply['state']['capture']['changes'] == total['state']['capture']['changes']
+    assert next_turn(context, total, '땅콩 2g 추가해줘')['reason_code'] == 'safety_confirmation_required'
+
+
+def test_ingredient_list_with_one_final_verb(context):
+    context['ingredients'].append({'ingredient_id':4, 'name':'달걀'})
+    result = next_turn(context, turn(context), '계란 두 개랑 소금 3g 추가해줘')
+    assert [(c['ingredient_id'],c['quantity'],c['operation']) for c in result['state']['capture']['changes']] == [
+        (4,2,'add'),(1,3,'add')]
+    assert '달걀' in result['answer'] and '소금' in result['answer']
 
 
 def test_unknown_ingredient_asks_now_safety_warns_now_and_no_raw_text_in_capture(context):

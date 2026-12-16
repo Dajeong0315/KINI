@@ -799,6 +799,39 @@
   text-align: center;
 }
 .inventory-card:hover:not(:disabled) { border-color: var(--accent); background: var(--soft); }
+.inventory-card-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inventory-card-amount { color: var(--muted); font-size: .86rem; font-weight: 600; }
+.inventory-lot-heading, .inventory-lot-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.inventory-lots { margin: 0; padding: 0; list-style: none; }
+.inventory-lots > li {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.inventory-lot-info { overflow-wrap: anywhere; }
+.inventory-lot-info .data-note { margin: 2px 0 0; }
+.inventory-lot-controls .scenario-field { margin: 0; }
+@media (max-width: 540px) {
+  .inventory-lot-controls { grid-column: 1 / -1; }
+  .inventory-lot-info { grid-column: 2 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+}
 .inventory-popup-details {
   grid-template-columns: minmax(0, clamp(2.5rem, 12vw, 4.5rem)) minmax(0, 1fr);
   gap: 10px clamp(8px, 2vw, 14px);
@@ -1232,7 +1265,7 @@
   #dialog-error { margin-inline: 16px; }
 }
 .external-meal-photo-status:empty, .external-meal-nutrition .data-note:empty { display: none; }
-.external-meal-methods, .external-meal-nutrition, .external-meal-amounts {
+.external-meal-methods, .external-meal-nutrition, .external-meal-amounts, .external-meal-amount {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
@@ -1240,16 +1273,8 @@
 .external-meal-nutrition { padding-block: 12px; }
 .external-meal-nutrition > button { justify-self: start; }
 .external-meal-amounts { margin-top: 8px; }
-.external-meal-amount {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: end;
-  gap: 8px;
-}
 .external-meal-amount .scenario-field { min-width: 0; }
-.external-meal-amount .data-note { grid-column: 1 / -1; }
 .external-meal-amount + .external-meal-amount { border-top: 1px solid var(--line); padding-top: 10px; }
-.external-meal-amount button { padding-inline: 10px; }
 .external-meal-nutrition [hidden] { display: none; }
 
 .purchase-suggestion-summary {

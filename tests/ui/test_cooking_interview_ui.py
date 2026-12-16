@@ -51,9 +51,13 @@ def test_end_summary_edit_save_and_meal_completion_are_separate(width, height):
                 portions:[{member_id:'one',name:'첫째',servings:2/3,weight:1.23456,nutrition:{energy_kcal:null}}]};state.cookingDialogue=null;},
             async finishCookingMeal(portions){window.savedIntakes=structuredClone(portions);meals++;state.cooking.status='completed';}, clearSession(){} };
           window.createCookingVoice=config=>{
-            window.changeCarrotByVoice=()=>config.transport({action:'utterance',signal:new AbortController().signal});
+            const run=async action=>{
+              const result=await config.transport({action,signal:new AbortController().signal});
+              config.onReply(result.answer);
+            };
+            window.changeCarrotByVoice=()=>run('utterance');
             return {async start(){
-              await config.transport({action:'start',signal:new AbortController().signal});
+              await run('start');
               config.onStatus('음성 안내 중','');
             },stop(){}};
           };
@@ -96,6 +100,7 @@ def test_end_summary_edit_save_and_meal_completion_are_separate(width, height):
 
         command.fill('입력 중인 내용')
         page.evaluate('changeCarrotByVoice()')
+        expect(page.get_by_role('log',name='최근 대화')).to_contain_text('당근을 45g으로 고쳤어.')
         expect(command).to_be_focused()
         expect(command).to_have_value('입력 중인 내용')
         expect(page.get_by_role('spinbutton',name='당근 사용량')).to_have_value('45')

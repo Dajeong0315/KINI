@@ -187,7 +187,7 @@ def validate_final(repo, ctx, recipe, *, family_source_id=None):
     required = [term for term in conditions.get('required_ingredients', []) if canonical(term) not in original_only]
     featured = [term for term in conditions.get('featured_ingredients', []) if canonical(term) not in original_only]
     required_names = list(names)
-    if recipe is ctx['recipe'] and ctx.get('preparation_token'):
+    if recipe is ctx['recipe'] and (ctx.get('preparation_token') or ctx.get('source_confirmed')):
         # Preparation may display the same linked food under its catalog name
         # (e.g. 참치 -> 참치통조림). Keep the source identity only when its
         # ingredient ID is unchanged; a replacement cannot inherit it.
@@ -828,31 +828,48 @@ def effective_catalog(repo, draft):
 def start(repo, data, *, cache=None):
     from uuid import uuid4
     from .lg_kini_cooking import lock_account, lock_profiles, session, digest
+    inline = 'preparation' in data
     token_field = 'preparation_token' if 'preparation_token' in data else 'confirmation_token'
+    source = inline or token_field == 'preparation_token'
     original_members = data.get('original_member_ids', [])
-    if (set(data) != {'recommendation_request_id', 'recipe_id', 'confirmed', token_field} |
-            ({'original_member_ids'} if 'original_member_ids' in data else set()) or data['confirmed'] is not True
+    if (set(data) != {'recommendation_request_id', 'recipe_id', 'confirmed', 'preparation' if inline else token_field} |
+            ({'original_member_ids'} if not inline and 'original_member_ids' in data else set()) or data['confirmed'] is not True
             or not isinstance(original_members, list) or len(original_members) > 8
             or any(not isinstance(member, str) or not member for member in original_members)
             or len(original_members) != len(set(original_members))):
         raise ValueError('대체안을 확인한 뒤 시작해 주세요.')
-    token = data[token_field]
-    if not isinstance(token, str) or not re.fullmatch('[a-f0-9]{64}', token): raise ValueError('대체안을 다시 확인해 주세요.')
-    confirmation_hash = digest([token, sorted(original_members)]) if original_members else digest(token)
-    cache = cache if cache is not None else PublicEvidenceCache()
+    if inline:
+        from .pre_cooking_preparation import Confirmation, materialize
+        confirmation = Confirmation.model_validate(data['preparation']).model_dump()
+        confirmation_hash = digest(['source', confirmation])
+    else:
+        token = data[token_field]
+        if not isinstance(token, str) or not re.fullmatch('[a-f0-9]{64}', token): raise ValueError('대체안을 다시 확인해 주세요.')
+        confirmation_hash = digest([token, sorted(original_members)]) if original_members else digest(token)
+        cache = cache if cache is not None else PublicEvidenceCache()
     with repo.db:
         lock_account(repo)
         lock_profiles(repo)
-        recommendation = repo.recommendation(data['recommendation_request_id'])
-        rows = repo.db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=?',
+        # Authorize replay before checking the snapshot. Only context() needs
+        # recipe data, and it loads just the selected candidate for an original.
+        recommendation = repo.recommendation_identity(data['recommendation_request_id'])
+        rows = repo.db.execute('SELECT id,status FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=?',
                                (repo.account_id, recommendation['id'])).fetchall()
         for row in rows:
+            if row['status'] == 'cancelled':
+                continue
             old = session(repo, row['id']); metadata = stored_plan(old)
             if metadata and metadata['confirmation_hash'] == confirmation_hash and old['recipe_id'] == data['recipe_id']:
                 return old  # Replay after lost response also works after cache expiry.
         if rows: raise ValueError('이 추천에서 이미 시작한 조리를 확인해 주세요.')
-        if token_field == 'preparation_token':
-            ctx = context(repo, recommendation['id'], data['recipe_id'], allow_pending=True, preparation_token=token, cache=cache)
+        if source:
+            ctx = context(repo, recommendation['id'], data['recipe_id'], allow_pending=True,
+                          preparation_token=None if inline else token, cache=cache, include_recipe_candidates=False)
+            if inline:
+                if ctx['recommendation']['status'] != 'completed' or ctx['candidate'].get('can_start_cooking') is False:
+                    raise ValueError('원본 메뉴로 조리를 시작할 수 없습니다. 추천 조건과 알레르기를 확인해 주세요.')
+                prepared, _ = materialize(repo, ctx, ctx['recipe'], confirmation)
+                ctx.update(recipe=prepared, servings=prepared['_planned_servings'], source_confirmed=True)
             from .pre_cooking_preparation import needed
             if needed(ctx['recipe'], ctx['ingredients']): raise ValueError('실제 재료·분량·식품 영양 항목을 확인해 주세요.')
             ingredients, nutrition = validate_final(repo, ctx, ctx['recipe'])
@@ -948,7 +965,7 @@ def start(repo, data, *, cache=None):
             ingredients[0][META]['family_plans'] = family_plans
         # A reviewed replacement may originate from a no-safe recommendation.
         # Selection becomes completed only after every final-plan safety check.
-        selected = next(c for c in recommendation['candidates'] if c['recipe_id'] == data['recipe_id'])
+        selected = ctx['candidate']
         changed=repo.db.execute("UPDATE kini_private.recommendations SET selected_candidate_id=?,status='completed' WHERE account_id=? AND id=? AND status IN ('completed','no_safe_recommendation')",
                                 (selected['id'],repo.account_id,recommendation['id']))
         if changed.rowcount!=1: raise ValueError('추천 상태가 바뀌었어요. 다시 확인해 주세요.')

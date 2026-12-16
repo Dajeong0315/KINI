@@ -1,21 +1,38 @@
 /* Fridge cooking capture. Bounded recent speech is transient dialogue context; only capture is saved. */
 (() => {
   let voice, options, host, sessionId, status = '', reply = '', commandText = '';
-  let interrupted = false, busy = false, voiceProcessing = false, actionFailed = false;
+  let interrupted = false, busy = false, actionFailed = false;
+  const voiceProcessing = () => ['connecting','transcribing','checking_conditions','thinking'].includes(voice?.display?.phase);
   const servingDrafts = new Map();
   const displayNumber = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 1});
   const changeLabels = {add: '추가', exclude: '제외', set: '사용량 변경'};
-  const units = ['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술'];
+  const units = ['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술', '스푼', '숟가락', '티스푼', '종이컵'];
   const el = (tag, text, cls) => {
     const n = document.createElement(tag);
     if (text != null) n.textContent = text;
     if (cls) n.className = cls;
     return n;
   };
+  // Only presentation is limited to three messages. The server's dialogue
+  // context and the complete ingredient draft have independent lifetimes.
+  function createChat() {
+    const list = el('ol', null, 'kini-chat');
+    list.setAttribute('role', 'log');
+    list.setAttribute('aria-label', '최근 대화');
+    function add(role, text) {
+      if (!text?.trim()) return;
+      const row = el('li', null, 'kini-chat-' + role);
+      row.append(el('strong', role === 'user' ? '나' : 'KINI'), el('p', text.trim()));
+      if (list.childElementCount === 3) list.firstElementChild.remove();
+      list.append(row);
+    }
+    return {list, add, clear: () => list.replaceChildren()};
+  }
+  const chat = createChat();
   const button = (text, handler, style = 'outline') => {
     const b = el('button', text, style); b.type = 'button';
     b.dataset.cookingBlock = text.includes('중지') ? 'false' : 'true';
-    b.disabled = busy || (voiceProcessing && b.dataset.cookingBlock === 'true');
+    b.disabled = busy || (voiceProcessing() && b.dataset.cookingBlock === 'true');
     b.onclick = handler; return b;
   };
   function tone() {
@@ -27,8 +44,8 @@
     } catch { /* The visible alert remains available when sound is blocked. */ }
   }
   function stop() {
-    voice?.stop(); voice = null; reply = ''; interrupted = false; voiceProcessing=false;
-    if (options?.state.session === null) { host?.replaceChildren(); options=null;host=null;sessionId=null; }
+    voice?.stop(); voice = null; reply = ''; interrupted = false;
+    if (options?.state.session === null) { chat.clear();host?.replaceChildren(); options=null;host=null;sessionId=null; }
   }
   function current() { return options && options.isCurrent() && options.state.cooking?.id === sessionId; }
   function clearConversationContext() {
@@ -37,14 +54,16 @@
     if (options?.state.cookingDialogue) options.state.cookingDialogue.conversation_context = null;
   }
   function refreshStatus() {
-    if (current()) options.onVoiceStatus?.({message:status,answer:reply,active:Boolean(voice)});
+    const hasChat = host?.contains(chat.list) && chat.list.childElementCount > 0;
+    if (current()) options.onVoiceStatus?.({message:status,answer:reply,active:Boolean(voice),hasChat});
     const n = host?.querySelector('[data-cooking-status]');
     if (n) {
-      n.hidden = !status && !reply;
+      n.hidden = !status && (!reply || hasChat);
       n.classList.toggle('cooking-review-error', interrupted || actionFailed);
-      n.textContent = [status, reply].filter(Boolean).join(' · ');
+      n.textContent = hasChat ? status : [status, reply].filter(Boolean).join(' · ');
     }
-    const locked = busy || voiceProcessing;
+    const locked = busy || voiceProcessing();
+    if (current()) options.onPhase?.(host.dataset.cookingPhase, locked);
     host?.querySelectorAll('[data-cooking-block="true"], .cooking-review-grid :is(select, input[type="checkbox"])')
       .forEach(control => { control.disabled = locked; });
     host?.querySelectorAll('.cooking-review-grid input[type="number"]')
@@ -54,7 +73,6 @@
     if (!current()) return;
     if (!voice && !interrupted) return;
     voice?.stop(); voice = null;
-    voiceProcessing = false;
     const capture = options.state.cookingDialogue?.capture;
     if (!interrupted && capture) capture.missing_segments = Math.min(10000, capture.missing_segments + 1);
     interrupted = true;
@@ -68,7 +86,7 @@
     reply = ''; tone(); draw();
   }
   async function act(work) {
-    if (busy || voiceProcessing) return;
+    if (busy || voiceProcessing()) return;
     busy = true;
     actionFailed = false;
     refreshStatus();
@@ -88,24 +106,13 @@
     actionFailed = false;
     const {api, state} = options;
     voice = window.createCookingVoice({
-      transport: async packet => {
-        const result = await api.cookingVoiceTurn(packet);
-        if (result.answer) {
-          result.speechTexts = result.answer.match(/[\s\S]{1,450}/g);
-          const source = state.cooking.request_id;
-          result.synthesize = async text => {
-            const audio = await api.request('/api/recommendations/speech', {request_id:source,text},true,undefined,{signal:packet.signal});
-            if (audio.source_request_id !== source || audio.mime_type !== 'audio/wav' ||
-                typeof audio.audio_base64 !== 'string' || !audio.audio_base64 || audio.audio_base64.length > 6000000)
-              throw new Error('음성 응답을 확인할 수 없어요.');
-            return Uint8Array.from(atob(audio.audio_base64), c=>c.charCodeAt(0)).buffer;
-          };
-        }
-        if (current()) {
-          reply = result.answer || '';
-          draw();
-        }
-        return result;
+      onTranscript(text) { if (current()) chat.add('user', text); },
+      transport: api.cookingVoiceTurn,
+      onReply(text) {
+        if (!current()) return;
+        reply = text;
+        chat.add('assistant', text);
+        draw();
       },
       initialState: state.cookingDialogue,
       listenImmediately: Boolean(state.cooking.cooking_review),
@@ -114,12 +121,11 @@
       // noise suppression are active; short playback noise is discarded.
       allowInterruption: true,
       onStatus(message, answer) { if (current()) {
-        voiceProcessing = /음성 인식 중|조건 확인 중|연결 중/.test(message);
         status = message; reply = answer || ''; refreshStatus();
       } },
       onError: gap,
       onUnauthorized() { const previous=host;api.clearSession();stop();previous?.replaceChildren(el('p','다시 로그인해 주세요.')); },
-      onEnd() { voice = null; voiceProcessing=false; reply = ''; status = state.cooking?.status === 'completed' ? '식사 기록에 반영했어요.' : state.cooking?.cooking_review ? '조리 기록을 저장했어요.' : '음성 입력을 종료했어요.'; draw(); },
+      onEnd() { voice = null; reply = ''; status = state.cooking?.status === 'completed' ? '식사 기록에 반영했어요.' : state.cooking?.cooking_review ? '조리 기록을 저장했어요.' : '음성 입력을 종료했어요.'; draw(); },
     });
     voice.start(); draw();
   }
@@ -399,7 +405,7 @@
     const form = el('form', null, 'cooking-review-composer');
     const input = el('input');
     input.maxLength = 500;
-    input.placeholder = '예: 소금 3g 넣었어';
+    input.placeholder = '예: 계란 2개 추가해 줘';
     input.setAttribute('aria-label', '조리 변경 또는 질문');
     input.dataset.cookingFocus = 'command';
     input.value = commandText;
@@ -409,17 +415,23 @@
     form.onsubmit = event => {
       event.preventDefault();
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || busy || voiceProcessing()) return;
+      const owner = sessionId;
+      chat.add('user', text);
+      status = '답변 준비 중';
       act(async () => {
         if (!state.cookingDialogue) await api.cookingCommand('start');
+        if (!current() || owner !== sessionId) return;
         const result = await api.cookingCommand('utterance', text);
+        if (!current() || owner !== sessionId) return;
         reply = result.answer;
+        chat.add('assistant', reply);
         if (commandText.trim() === text) commandText = '';
         if (result.effect === 'save_cooking_review') { await api.saveCookingReview(); stop(); }
       });
     };
     form.append(field('조리 변경 또는 질문', input), send);
-    host.append(form);
+    host.append(form, chat.list);
   }
 
   function renderControls(api, state, capture, phase) {
@@ -449,7 +461,7 @@
       host.append(footer);
       return;
     }
-    const voiceLabel = !capture ? '조리 시작' : voice ? '음성 입력 중지' :
+    const voiceLabel = voice ? '음성 입력 중지' : !capture ? '음성 입력 시작' :
       interrupted ? '연결 후 이어 듣기' : '음성 입력 이어가기';
     tools.append(button(voiceLabel, toggleVoice, capture ? 'outline' : 'primary'),
       button('조리 완료', finishCooking, capture ? 'primary' : 'outline'));
@@ -488,6 +500,7 @@
     host.append(header, message);
 
     if (review) {
+      chat.clear();
       renderSavedReview(cooking, review, api);
     } else if (phase === 'confirmed') {
       host.append(el('p', '새 변경을 저장하기 전에 이전 요청 결과를 확인해 주세요.'),
@@ -506,16 +519,17 @@
     }
   }
   window.KiniCookingReviewUI = {
-    stop,
-    voiceState: () => ({active:Boolean(voice),busy:busy || voiceProcessing}),
+    stop, createChat, clearChat: chat.clear,
+    voiceState: () => ({active:Boolean(voice),busy:busy || voiceProcessing(),display:voice?.display}),
     toggleVoice() {
       if (!current()) return;
       if (voice) { stop();status='음성 입력을 중지했어요.';draw(); }
-      else if (!voiceProcessing) startVoice();
+      else startVoice();
     },
     mount(root, next) {
       if (sessionId !== next.state.cooking.id) {
         stop();
+        chat.clear();
         status = commandText = '';
         actionFailed = false;
         servingDrafts.clear();

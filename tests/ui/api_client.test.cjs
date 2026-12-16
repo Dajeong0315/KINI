@@ -7,6 +7,7 @@ function client(handler, extra = {}, options = {}) {
   const c = vm.createContext({
     ...extra,
     AbortController,
+    DOMException,
     setTimeout,
     clearTimeout,
     crypto: require("node:crypto").webcrypto,
@@ -131,6 +132,37 @@ test('lost meal completion recovers only its original request without another wr
   await assert.rejects(api.finishCookingMeal());
   await api.finishCookingMeal();
   assert.equal(writes,1);assert.equal(api.state.cooking.status,'completed');
+});
+
+test('one cooking utterance updates the draft before speech and never crosses sessions',async()=>{
+  let text='소금 3g 추가해줘', id=11;
+  const {api,calls}=client(path=>{
+    if(identity(path)) return identity(path);
+    if(path.startsWith('/api/recommendations/transcribe?')) return response({source_request_id:id,transcript:text});
+    if(path.endsWith('/dialogue')) return response({state:{mode:'listening'},answer:'소금 3g 추가했어요.',audio:{listen:true}});
+    if(path.endsWith('/speech')) return response({source_request_id:11,audio_base64:'UklGRg==',mime_type:'audio/wav'});
+    throw Error(path);
+  });
+  await api.login('synthetic','synthetic-password',1);
+  api.state.cooking={id:7,request_id:11,status:'active'};
+  const transcripts=[], controller=new AbortController();
+  const packet={action:'utterance',recording:new Blob(['synthetic audio']),signal:controller.signal,
+    onTranscript:t=>transcripts.push(t)};
+  const reply=await api.cookingVoiceTurn(packet);
+  assert.deepEqual(transcripts,[text]);
+  assert.equal(calls.filter(c=>c.path.endsWith('/speech')).length,0);
+  assert.equal(reply.speechTexts[0],reply.answer);
+  assert.ok((await reply.synthesize(reply.speechTexts[0])).byteLength);
+  text='   ';
+  await assert.rejects(api.cookingVoiceTurn(packet));
+  text='달걀 추가해줘';id=12;
+  await assert.rejects(api.cookingVoiceTurn(packet));
+  id=11;
+  await assert.rejects(api.cookingVoiceTurn({...packet,onTranscript:()=>{api.state.cooking={id:8,request_id:11};}}));
+  controller.abort();
+  await assert.rejects(reply.synthesize(reply.answer),{name:'AbortError'});
+  assert.equal(calls.filter(c=>c.path.endsWith('/dialogue')).length,1);
+  assert.equal(calls.filter(c=>c.path.endsWith('/speech')).length,1);
 });
 
 test('capture command keeps one session and saves neither raw speech nor meals', async () => {
@@ -413,6 +445,51 @@ test('a delayed daily-needs response cannot populate a different session', async
   release(response({members:[],basis:'recorded_intake_only'}));
   await assert.rejects(pending);
   assert.equal(api.state.dailyNeeds,null);
+});
+
+test("storage saves update only the chosen lot, including during a slower inventory refresh", async () => {
+  let finishRead, delay = false;
+  const {api, calls} = client((path, options) => {
+    if (identity(path)) return identity(path);
+    if (path === '/api/data/inventory') {
+      const snapshot = response({items:['I000001','I000002'].map(id => ({id, name:'콩', storage_class:'regular'}))});
+      return delay ? new Promise(resolve => {finishRead = () => resolve(snapshot);}) : snapshot;
+    }
+    assert.equal(path, '/api/data/inventory/items/I000001/storage-class');
+    assert.equal(options.method, 'PUT');
+    return response({status:'saved', storage_class:'long_term'});
+  }, {KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  await api.inventory();
+  delay = true;
+  const read = api.inventory();
+  await api.setStorageClass('I000001', 'long_term');
+  assert.equal(api.state.inventory.items[0].storage_class_override, 'long_term');
+  finishRead();
+  await read;
+  assert.equal(api.state.inventory.items[0].storage_class_override, 'long_term');
+  assert.equal(api.state.inventory.items[1].storage_class_override, undefined);
+  assert.equal(calls.filter(c => c.path === '/api/data/inventory').length, 2);
+});
+
+test("late storage responses keep new recommendations and cannot modify another session", async () => {
+  let finish;
+  const {api} = client(path => identity(path) || new Promise(resolve => {
+    finish = () => resolve(response({status:'saved', storage_class:'long_term'}));
+  }), {KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  const save = api.setStorageClass('I000001', 'long_term');
+  api.state.result = {request_id:'RC000123'};
+  finish();
+  await save;
+  assert.equal(api.state.result.request_id, 'RC000123');
+  const pending = api.setStorageClass('I000002', 'long_term');
+  api.clearSession();
+  await api.login('next','synthetic-password',1);
+  api.state.inventory = {items:[{id:'I000002'}]};
+  finish();
+  await assert.rejects(pending, {status:409});
+  assert.equal(api.state.inventory.items[0].storage_class_override, undefined);
 });
 
 test("inventory menus use the household session and discard results after account changes", async () => {
@@ -702,7 +779,6 @@ test("default voice asks needs, proposes a draft, and recommends only after spok
     excluded_ingredients:['새우'],nutrition_focus:['higher_fiber']};
   const {api,calls}=await signedInClient(path => {
     if (path==='/api/recommendations/speech') {
-      assert.equal(stages.at(-1), 'preparing_audio');
       return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
     }
     if (path.startsWith('/api/recommendations/transcribe?')) {
@@ -730,14 +806,15 @@ test("default voice asks needs, proposes a draft, and recommends only after spok
   text='20분 안에 두부 넣고 식이섬유 많은 것으로';
   const second=await api.recommendByVoice(undefined,{}, {...turn,state:first.state});
   assert.match(second.answer,/수정한 조건으로 다시 추천해드릴까요/);
-  assert.ok(second.speech.byteLength>0);
+  assert.equal(calls.some(call => call.path.endsWith('/speech')),false);
+  assert.ok((await second.synthesize(second.speechTexts[0])).byteLength>0);
   assert.equal(recommendCalls,1);
   assert.equal(api.state.result,previous);
   text='좋아';
   const third=await api.recommendByVoice(undefined,{}, {...turn,state:second.state});
   assert.equal(third.audio.listen,false);
   assert.deepEqual(transcripts, ['별로야', '20분 안에 두부 넣고 식이섬유 많은 것으로', '좋아']);
-  assert.deepEqual(stages, Array(3).fill(['transcribing', 'checking_conditions', 'preparing_audio']).flat());
+  assert.deepEqual(stages, Array(3).fill(['transcribing', 'checking_conditions']).flat());
   assert.equal(api.state.result.request_id,2);
   assert.equal(refineCalls,2);
   const changed=calls.filter(call => call.path==='/api/recommendations').at(-1);
@@ -878,7 +955,7 @@ test('unsaved voice confirmation announces empty recommendations as a result',as
     state:{source_request_id:first,pending_conditions:conditions,prior_turns:[],confirmation_offered:true}});
   assert.equal(api.state.result.status,'no_safe_recommendation');
   assert.match(reply.answer,/메뉴를 찾지 못했어요/);
-  assert.ok(reply.speech);
+  assert.ok((await reply.synthesize(reply.speechTexts[0])).byteLength);
 });
 test("stale revalidation prevents meal and cooking writes", async () => {
   const { api, calls } = await signedInClient(() =>
@@ -1116,7 +1193,7 @@ test('first text automatically starts storage and voice shares the server revisi
   const stages=[];
   await api.recommendByVoice(undefined,conditions,{recording:new Blob(['synthetic']),signal:new AbortController().signal,
     onStage:stage=>stages.push(stage)});
-  assert.deepEqual(stages,['transcribing','checking_conditions','preparing_audio']);
+  assert.deepEqual(stages,['transcribing','checking_conditions']);
   const writes=calls.filter(call=>call.path.endsWith('/turns'));
   assert.equal(writes[1].body.base_revision,1);
   assert.equal(writes[1].body.input_mode,'voice');
@@ -1171,7 +1248,7 @@ test('stored voice confirmation speaks a valid empty result and keeps attempted 
   assert.equal(api.state.result.request_id,second);
   assert.equal(reply.conditions.cook_time_limit_minutes,20);
   assert.match(reply.answer,/메뉴를 찾지 못했어요/);
-  assert.ok(reply.speech);
+  assert.ok((await reply.synthesize(reply.speechTexts[0])).byteLength);
   assert.equal(calls.filter(call=>call.path.endsWith('/turns')).length,2);
 });
 
@@ -1605,6 +1682,8 @@ test('time-only edits retain full visible conditions but synthesize a shorter an
   });
   await api.recommend({});
   const reply=await api.recommendByVoice(undefined,{}, {recording:new Blob(['audio']),signal:new AbortController().signal});
+  assert.ok(!spoken);
+  await reply.synthesize(reply.speechTexts[0]);
   assert.match(spoken,/20분/);assert.match(spoken,/다시 추천할까요/);
   assert.ok(spoken.length<reply.answer.length);assert.match(reply.answer,/구매 허용/);
   assert.equal(reply.state.pending_conditions.cook_time_limit_minutes,20);

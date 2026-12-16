@@ -121,6 +121,22 @@ def test_storage_disabled_and_notice_required(setup,monkeypatch):
     assert app.test_client().get('/api/recommendation-conversations').status_code==401
 
 
+def test_voice_egg_exclusion_and_no_shopping_carry_over_in_compact_draft(setup,monkeypatch):
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','openai')
+    monkeypatch.setattr('app.services.recommendation_refinement.local_intent',
+                        lambda *_: pytest.fail('unexpected external request'))
+    sid=start(setup)
+    first=post(setup,sid,turn('계란 빼줘',external_dialogue_consent=True))
+    assert first.status_code == 200
+    assert first.json['conditions']['excluded_ingredients'] == ['계란']
+    second=post(setup,sid,turn('부족한 재료 구매 가능 못해',1,external_dialogue_consent=True))
+    assert second.status_code == 200
+    assert second.json['conditions']['excluded_ingredients'] == ['계란']
+    assert second.json['conditions']['purchase_allowed'] is False
+    assert second.json['changed_fields'] == ['purchase_allowed']
+    assert '계란 제외' in second.json['answer'] and '보유 재료 사용' in second.json['answer']
+
+
 def test_server_accumulation_idempotency_history_and_delete(setup):
     sid=start(setup);first=turn('조리 시간은 20분으로 해줘')
     one=post(setup,sid,first);assert one.status_code==200,one.json

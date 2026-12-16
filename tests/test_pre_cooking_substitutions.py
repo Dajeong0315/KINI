@@ -262,6 +262,49 @@ def test_family_original_is_scoped_to_non_allergic_eater(setup, db):
     assert 'ingredient:shrimp' in food_ids[mother]
 
 
+def test_cancel_cooking_requires_confirmation_and_keeps_history(setup, db):
+    client, headers, rid, *_ = setup
+    body = {'recommendation_request_id': rid, 'recipe_id': 'recipe:shrimp', 'confirmed': True,
+            'confirmation_token': preview(setup)['confirmation_token']}
+    sid = client.post('/api/cooking-sessions', headers=headers, json=body).json['id']
+    path = f'/api/cooking-sessions/{sid}/cancel'
+    def post(data):
+        return client.post(path, headers=headers, json=data)
+
+    for data in ({}, {'confirmed':False}, {'confirmed':1}, {'confirmed':True, 'account_id':ACCOUNT}):
+        assert post(data).status_code == 400
+    assert client.post(f'/api/cooking-sessions/{uuid4()}/cancel', headers=headers, json={'confirmed':True}).status_code == 403
+    revision = db.execute('SELECT revision FROM kini_private.cooking_sessions WHERE id=?', (sid,)).fetchone()[0]
+    for _ in range(2):
+        response = post({'confirmed':True})
+        assert response.status_code == 200, response.json
+        assert response.json == {'id':sid, 'status':'cancelled'}
+    row = db.execute('SELECT * FROM kini_private.cooking_sessions WHERE id=?', (sid,)).fetchone()
+    assert row['status'] == 'cancelled' and row['completed_at'] and row['revision'] == revision + 1
+    assert not db.execute('SELECT id FROM kini_private.inventory_events WHERE cooking_session_id=?', (sid,)).fetchall()
+    assert not db.execute('SELECT id FROM kini_private.meals').fetchall()
+    stale = client.post(f'/api/cooking-sessions/{sid}/dialogue', headers=headers, json={'action':'start'})
+    assert stale.status_code == 409 and '취소' in stale.json['error']
+    assert client.post('/api/cooking-sessions', headers=headers, json=body).status_code == 400
+    assert client.post('/api/recommendations', headers=headers, json=request_conditions()).status_code == 201
+
+
+@pytest.mark.parametrize('status', ['pending', 'applied'])
+def test_cancel_cooking_protects_inventory_events(setup, db, status):
+    client, headers, rid, *_ = setup
+    created = client.post('/api/cooking-sessions', headers=headers, json={
+        'recommendation_request_id':rid, 'recipe_id':'recipe:shrimp', 'confirmed':True,
+        'confirmation_token':preview(setup)['confirmation_token']})
+    sid = created.json['id']
+    with db:
+        db.execute('INSERT INTO kini_private.inventory_events(account_id,cooking_session_id,status) VALUES (?,?,?)',
+                   (ACCOUNT, sid, status))
+    response = client.post(f'/api/cooking-sessions/{sid}/cancel', headers=headers, json={'confirmed':True})
+    assert response.status_code == 409 and response.json['code'] == 'cooking_cancel_conflict'
+    assert db.execute('SELECT status FROM kini_private.cooking_sessions WHERE id=?', (sid,)).fetchone()[0] == 'active'
+    assert db.execute('SELECT status FROM kini_private.inventory_events WHERE cooking_session_id=?', (sid,)).fetchone()[0] == status
+
+
 def test_confirmed_alternative_nutrition_survives_review_and_meal_save(setup, db):
     client, headers, rid, *_ = setup
     db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',
@@ -284,6 +327,7 @@ def test_confirmed_alternative_nutrition_survives_review_and_meal_save(setup, db
         'capture': state['capture'],
     })
     assert saved.status_code == 200, saved.json
+    assert client.post(path + '/cancel', headers=headers, json={'confirmed': True}).status_code == 409
     portion = saved.json['review']['portions'][0]
     assert portion['nutrition'] == plan['nutrition_per_serving']
     assert portion['nutrition_source'] == 'confirmed_cooking_plan'
@@ -754,6 +798,53 @@ def test_confirmed_food_variant_supplies_range_nutrition_but_does_not_clear_alle
     assert prep.complete_nutrition(ctx['recipe']['_nutrition_overrides']['ingredient:shrimp'])
     assert not prep.needed(ctx['recipe'],ctx['ingredients'])
     with pytest.raises(ValueError):subject.validate_final(Repository(db,ACCOUNT),ctx,ctx['recipe'])
+
+
+def test_original_starts_in_one_post_with_only_selected_recipe(setup, monkeypatch):
+    client, headers, rid, cache, *_ = setup
+    recipe_id = 'recipe:chicken'
+    form = client.post(f'/api/recommendations/{rid}/preparation', headers=headers,
+                       json={'recipe_id':recipe_id, 'action':'inspect'}).json['preparation']
+    preparation = {'confirmed':True, 'snapshot':form['snapshot'], 'recipe_servings':1, 'planned_servings':1,
+                   'lines':[{'line_index':row['line_index'], 'ingredient_id':row['ingredient_id'],
+                             'quantity_g':row['quantity_g']} for row in form['lines']]}
+    body = {'recipe_id':recipe_id, 'recommendation_request_id':rid, 'confirmed':True, 'preparation':preparation}
+    def post(**changes):
+        return client.post('/api/cooking-sessions', headers=headers, json={**body, **changes})
+
+    def selected_only(repo, **kwargs):
+        assert kwargs.get('ids') == [recipe_id]
+        return recipes(repo, **kwargs)
+
+    recipes = Repository.recipes
+    monkeypatch.setattr(Repository, 'recipes', selected_only)
+    monkeypatch.setattr(Repository, 'recommendation', lambda *_: pytest.fail('full recommendation reload'))
+    assert post(preparation_token='a'*64).status_code == 400
+    assert post(preparation={**preparation, 'snapshot':'0'*64}).status_code == 400
+    assert post(preparation={**preparation, 'lines':preparation['lines'][:1]}).status_code == 400
+    created = post()
+    assert created.status_code == 201, created.json
+    assert created.json['steps'] == form['steps']
+    assert created.json['nutrition_per_serving']['energy_kcal'] > 0
+    assert post().json['id'] == created.json['id']
+    assert post(preparation={**preparation, 'planned_servings':2}).status_code == 400
+    assert not cache.values
+
+
+def test_inline_start_rejects_changed_profile_and_current_allergy(setup, db):
+    client, headers, rid, *_ = setup
+    def prepare():
+        form = client.post(f'/api/recommendations/{rid}/preparation', headers=headers,
+                           json={'recipe_id':'recipe:chicken', 'action':'inspect'}).json['preparation']
+        return {'recipe_id':'recipe:chicken', 'recommendation_request_id':rid, 'confirmed':True,
+                'preparation':{'confirmed':True, 'snapshot':form['snapshot'], 'recipe_servings':1,
+                               'planned_servings':1, 'lines':[{'line_index':r['line_index'],
+                               'ingredient_id':r['ingredient_id'], 'quantity_g':r['quantity_g']} for r in form['lines']]}}
+    before = prepare()
+    db.execute('UPDATE kini_private.members SET allergies=?', (json.dumps(['닭고기']),))
+    for body in (before, prepare()):
+        assert client.post('/api/cooking-sessions', headers=headers, json=body).status_code == 400
+    assert not db.execute('SELECT id FROM kini_private.cooking_sessions WHERE recommendation_id=?', (rid,)).fetchall()
 
 
 def test_prepared_conflict_free_original_starts_once_and_keeps_food_snapshot(setup):

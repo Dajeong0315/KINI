@@ -332,6 +332,35 @@ def deduct_known_usage(repo, identifier, review, request_id):
     return [inventory_event_id(event['event_id'])], pending
 
 
+def cancel_cooking(repo, identifier, data):
+    if not isinstance(data, dict) or set(data) != {'confirmed'} or data['confirmed'] is not True:
+        raise CookingReviewError('confirmation_required', '조리 취소를 확인해 주세요.')
+    result = {'id': identifier, 'status': 'cancelled'}
+    with repo.db:
+        # Serialize with review saves, meal recording and stock deductions.
+        lock_account(repo)
+        keys = (repo.account_id, identifier)
+        row = repo.db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND id=? FOR UPDATE',
+                              keys).fetchone()
+        if not row:
+            raise PermissionError()
+        if row['status'] == 'cancelled':
+            return result
+        draft = decode_row(row)
+        if (draft['status'] not in ('active', 'paused') or stored_review(draft) is not None
+                or repo.db.execute("""SELECT id FROM kini_private.inventory_events
+                    WHERE account_id=? AND cooking_session_id=? AND status IN ('pending','applied') LIMIT 1""",
+                                   keys).fetchone()
+                or repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND save_request_key=? LIMIT 1',
+                                   (repo.account_id, server_key(cooking_nonce(draft)))).fetchone()):
+            raise CookingReviewError('cooking_cancel_conflict',
+                                     '조리 기록이나 재고 처리가 진행된 조리는 취소할 수 없어요.', 409)
+        repo.db.execute("""UPDATE kini_private.cooking_sessions
+            SET status='cancelled', revision=revision+1, completed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+            WHERE account_id=? AND id=? AND status IN ('active','paused')""", keys)
+    return result
+
+
 def save_review(repo, identifier, data):
     value = ReviewInput.model_validate(data)
     key = uuid_id(value.request_id)

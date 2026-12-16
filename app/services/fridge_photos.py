@@ -12,7 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import requests
 
 from .lg_kini_repository import obj
-from .private_ids import fridge_id as parse_fridge_id
+from .private_ids import fridge_id as parse_fridge_id, inventory_item_id
 from .private_nonces import runtime_key, nonce_storage
 from vision.db.storage_sql import short_inventory
 
@@ -128,6 +128,25 @@ def crop_path(fridge, capture, bucket, path):
     return path
 
 
+def transfer_registered_crop(repo, fridge, old_id, new_id):
+    """Move only the explicit photo link, within the inventory correction transaction."""
+    if not shared_queue(repo):
+        return
+    row = repo.db.execute('SELECT pending_objects FROM kini_private.fridges WHERE account_id=? AND id=? FOR UPDATE',
+                          (repo.account_id, fridge)).fetchone()
+    if not row:
+        return
+    saved = obj(row['pending_objects'])
+    changed = False
+    for entry in saved.values():
+        if isinstance(entry, dict) and entry.get('state') == 'registered' and entry.get('inventory_item_id') == old_id:
+            entry['inventory_item_id'] = new_id
+            changed = True
+    if changed:
+        repo.db.execute('UPDATE kini_private.fridges SET pending_objects=?::jsonb WHERE account_id=? AND id=?',
+                        (json.dumps(saved), repo.account_id, fridge))
+
+
 def registered_crops(lots, frames):
     """Only an explicit lot link can replace the image of a manually registered item."""
     owners = {str(lot['id']): str(lot['fridge_id']) for lot in lots}
@@ -170,7 +189,7 @@ def vision_receipts(repo, ids):
 def inventory_photos(repo, ids):
     """Never share a new photo with an older lot in the same fridge slot."""
     lots = repo.db.execute(
-        'SELECT id,fridge_id,ingredient_id,name,loc_x,loc_y FROM kini_private.inventory_items '
+        'SELECT id,fridge_id,ingredient_id,name,loc_x,loc_y,weight_info FROM kini_private.inventory_items '
         'WHERE account_id=? AND quantity>0 AND id IN (' + ','.join('?' for _ in ids) + ')',
         (repo.account_id, *ids)).fetchall()
     if not lots:
@@ -204,18 +223,35 @@ def inventory_photos(repo, ids):
             key = (fridge, item['loc'], ingredient, None if ingredient else name.strip())
             crops.setdefault(key, set()).add((runtime_key(frame['capture_id']), path))
     matches = registered_crops(lots, frames) if shared else {}
+    # A corrected label may no longer match the name detected in the original frame.
+    sources = {}
+    for lot in lots:
+        original = obj(lot['weight_info']).get('photo_source_id')
+        if original:
+            sources[str(lot['id'])] = inventory_item_id(original)
+    originals = {}
+    if sources:
+        originals = {str(row['id']): row for row in repo.db.execute(
+            'SELECT id,fridge_id,ingredient_id,name,loc_x,loc_y FROM kini_private.inventory_items '
+            'WHERE account_id=? AND quantity=0 AND id IN (' + ','.join('?' for _ in sources) + ')',
+            (repo.account_id, *sources.values()))}
     candidates = {}
     for lot in lots:
         lot_id = str(lot['id'])
         if lot_id in matches or lot['loc_x'] is None or lot['loc_y'] is None:
             continue
+        if lot_id in sources:
+            source = originals.get(sources[lot_id])
+            if not source or any(source[k] != lot[k] for k in ('fridge_id','loc_x','loc_y')):
+                continue
+            lot = source
         slot = f"{lot['loc_x']},{lot['loc_y']}"
         key = (lot['fridge_id'], slot, lot['ingredient_id'], None if lot['ingredient_id'] else lot['name'])
         if len(crops.get(key, ())) == 1:
             candidates[lot_id] = next(iter(crops[key]))
-    receipts = vision_receipts(repo, candidates)
+    receipts = vision_receipts(repo, {sources.get(key, key) for key in candidates})
     for lot_id, (capture, path) in candidates.items():
-        if receipts.get(lot_id) == {capture}:
+        if receipts.get(sources.get(lot_id, lot_id)) == {capture}:
             matches[lot_id] = path
     if not matches:
         return {}

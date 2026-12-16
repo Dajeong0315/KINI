@@ -38,13 +38,21 @@ def key(value):
 def aliases(context):
     """Only reviewed equivalent names; do not merge distinct catalog records."""
     names = {i['name'] for i in context['ingredients']}
+    recipe = {i['ingredient_id']: i['name'] for i in context.get('base_ingredients', [])}
     result = []
     for item in context['ingredients']:
         row = {**item, 'aliases': list(item.get('aliases', [item['name']]))}
+        # Prefer the current recipe when equal label spans compete. Only
+        # accept alternate spacing bound to the same ingredient ID.
+        label = recipe.get(item['ingredient_id'])
+        if label and label not in names and label.replace(' ', '') == item['name'].replace(' ', ''):
+            row['aliases'].append(label)
         alternate = {'달걀': '계란', '계란': '달걀'}.get(item['name'])
         if alternate and alternate not in names and alternate not in row['aliases']:
             row['aliases'].append(alternate)
         result.append(row)
+    if recipe:
+        result.sort(key=lambda item: item['ingredient_id'] not in recipe)
     return {**context, 'ingredients': result}
 
 
