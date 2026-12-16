@@ -392,7 +392,8 @@ def event_create(repo,data):
     return {'event_id':identifier,'status':'pending','requires_confirmation':True}
 
 
-def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *, unit='g'):
+def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *, unit='g', source_fridge_id=None,
+                      photo_path=None):
     amount = str(quantity.normalize())
     # Preserve fingerprints for clients retrying the original quantity_g request.
     quantity_key = {'quantity_g': amount} if unit == 'g' else {'quantity': amount, 'unit': unit}
@@ -403,6 +404,12 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
     })
     with repo.db:
         lock_account(repo)
+        if source_fridge_id is not None:
+            # A second device may have registered the crop while this request waited.
+            from .fridge_photos import unknown_objects, change_queue, remove_copy
+            current = unknown_objects(repo).get(request_id)
+            if not current or current['fridge_id'] != source_fridge_id:
+                return None
         prior = repo.db.execute(
             '''SELECT id,payload_hash,event_type,status,items FROM kini_private.inventory_events
                WHERE account_id=? AND request_key=?''', (repo.account_id, inventory_nonce(request_id)),
@@ -416,10 +423,12 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
         ingredient = repo.db.execute('SELECT name FROM public.ingredients WHERE id=?', (ingredient_id,)).fetchone()
         if not ingredient:
             raise ValueError()
-        fridges = repo.db.execute(
-            'SELECT id FROM kini_private.fridges WHERE account_id=? LIMIT 2', (repo.account_id,),
-        ).fetchall()
-        fridge_id = fridges[0]['id'] if len(fridges) == 1 else None
+        fridge_id = source_fridge_id
+        if fridge_id is None:
+            fridges = repo.db.execute(
+                'SELECT id FROM kini_private.fridges WHERE account_id=? LIMIT 2', (repo.account_id,),
+            ).fetchall()
+            fridge_id = fridges[0]['id'] if len(fridges) == 1 else None
         lot = repo.db.execute(
             """INSERT INTO kini_private.inventory_items
                    (account_id,ingredient_id,name,quantity,unit,expires_on,received_at,fridge_id)
@@ -437,7 +446,16 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
             ) AS event_id""",
             (repo.account_id, request_id, fingerprint, str(uuid4()), item_id, ingredient_id, unit, quantity, quantity),
         ).fetchone()
-        return {'status': 'applied', 'inventory_item_id': item_id, 'event_id': inventory_event_id(event['event_id'])}
+        result = {'status': 'applied', 'inventory_item_id': item_id, 'event_id': inventory_event_id(event['event_id'])}
+        expired = []
+        if source_fridge_id is not None:
+            path = current['path'] if current.get('deferred') else photo_path
+            if path:
+                expired = change_queue(repo, request_id, current, 'registered', path, lot_id=item_id)
+                result['used_upload'] = path == photo_path
+    for copy in expired:
+        remove_copy(*copy)
+    return result
 
 
 def lock_inventory_item(repo, item_id):

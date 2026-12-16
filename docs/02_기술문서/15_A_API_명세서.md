@@ -26,6 +26,8 @@
 
 **API-LGK-PERF-1211 · 세션 복원과 식사 알림 조회** — 상위 API-LGK-ID-1211, SCR-MEAL-CONNECT-02. LG_KINI의 `GET /api/auth/session?include_household=1`은 기존 세션 필드와 `GET /api/households/{household_id}`와 같은 형태의 `household`를 반환한다. 세션 쿠키 확인과 가구 범위 설정을 거친 뒤 구성원을 조회한다. 화면은 기존 응답 형식도 계속 처리한다. 식사 알림 창은 `GET /api/meal-reminders`에서 저장된 목록을 먼저 표시하고, 기존 `POST /api/meal-reminders` 결과로 갱신한다. POST 판정은 가구 범위에서 오늘의 식사 시간·식사 상태·알림 상태를 함께 읽고 기존 중복 방지와 revision 검사를 적용한다. 냉장고 사진 응답은 기존 가구 인증과 `Cache-Control: no-store`를 유지한다.
 
+**API-LGK-FRIDGE-CROP-1216 · 식재료 대표 사진** — 상위 SCR-INVENTORY-STORAGE-01-09~10, API-LGK-ID-1211. `GET /api/fridges/inventory-photos?items=I000001,I000002`는 재고 ID를 1~10개 받는다. 로그인 가구의 잔량이 있는 재고에 대해 같은 냉장고의 `registered` 사진 사본을 입고 ID로 찾는다. 사본이 없는 과거 수동 입고에는 사진을 소급 연결하지 않는다. 자동 인식은 가구 내 해당 재고의 적용 완료된 Vision 입고 이력과 최신 촬영 ID가 같아야 한다. 같은 냉장고·칸·식재료 ID의 `unknown=false`인 `added`·`kept` 사진이 한 장으로 좁혀질 때만 사용하며 양쪽 모두 식재료 ID가 없으면 이름까지 같아야 한다. 응답의 `photos`는 재고 ID별 120초 서명 URL이며 `Cache-Control: no-store`를 적용한다. 누락·불일치·서명 실패 항목은 생략한다. 잘못된 요청은 400, 미인증은 401이다. [화면 동작](58_화면_구현상세.md)과 [Vision 객체 형식](../team-logs/2026-12-15/조민준.md)을 참고한다.
+
 ## API-DELETE-1210 · LG_KINI 개인 데이터 삭제 후보
 
 **DOC-DELETE-1210** — 상위 REQ-22~REQ-26, REQ-20·REQ-CHANGE-04. 2026-12-10 전다정 작업을 지원하는 Codex 작성. `feat/dajeong/deletion-dialogue-completion` 코드 계약이며 운영 활성화 기록이 아니다. 기존 `kini_private` 테이블·settings·재고 journal만 사용하며 컬럼·권한·정책·운영 설정을 변경하지 않는다. 현재 운영 앱 신원은 accounts/members/meals DELETE 권한이 없어 삭제 요청이 503으로 거부된다. 새 관리자 접속이나 권한 우회는 없다.

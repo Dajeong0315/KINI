@@ -1090,10 +1090,52 @@
   border-bottom: 1px solid var(--line);
   background: var(--paper);
 }
-.dialog-heading > .dialog-back + h2 { margin-inline-end: auto; }
 .dialog-body { display: grid; gap: 14px; padding: 20px 24px 24px; }
 #dialog-error { margin: 0 24px 24px; }
 #dialog-body > form { display: grid; gap: 13px; }
+.scenario-dialog:has(.fridge-object-form) { width: min(440px, calc(100% - 28px)); }
+.fridge-object-form { min-width: 0; }
+.fridge-object-photo {
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  height: clamp(140px, 28dvh, 230px);
+  border-radius: var(--radius);
+  background: var(--soft);
+  overflow: hidden;
+}
+.fridge-object-photo:has(img) { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.fridge-object-photo img { width: 100%; height: 100%; object-fit: contain; }
+.fridge-object-count, .fridge-object-actions { display: grid; gap: 8px; }
+.fridge-object-count { grid-template-columns: minmax(0, 3fr) minmax(90px, 2fr); }
+.fridge-object-count > label { min-width: 0; }
+.fridge-object-actions { grid-template-columns: 1fr 2fr; margin-top: 6px; }
+.fridge-object-actions button { min-height: 44px; }
+.fridge-object-form .skip-object { justify-self: center; color: var(--muted); text-decoration: underline; }
+.fridge-review[hidden] { display: none; }
+.fridge-review h2 { display: flex; align-items: center; gap: 8px; }
+.fridge-review-row {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 0;
+}
+.fridge-review-row + .fridge-review-row { border-top: 1px solid var(--line); }
+.fridge-review-thumb {
+  width: 100%; height: 68px; border-radius: 10px;
+  display: grid; place-items: center; overflow: hidden;
+  background: var(--soft); color: var(--muted); font-size: 12px;
+}
+.fridge-review-thumb img { width: 100%; height: 68px; object-fit: contain; }
+.fridge-review-row time { display: block; font-size: 14px; font-weight: 700; }
+.fridge-review-row .button-row { gap: 6px; }
+@container (max-width: 405px) {
+  .fridge-review-row { grid-template-columns: 76px minmax(0, 1fr); gap: 8px 12px; }
+  .fridge-review-thumb { grid-row: span 2; }
+  .fridge-review-row .button-row { grid-column: 2; }
+}
+.fridge-review { container-type: inline-size; }
 .dialog-actions { justify-content: flex-end; }
 .meal-reminder-dialog, .meal-reminder-groups { display: grid; gap: 10px; }
 .meal-reminder-family {

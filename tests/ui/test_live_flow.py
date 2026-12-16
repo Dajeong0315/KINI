@@ -2823,6 +2823,42 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
 
 
 @pytest.mark.parametrize('device', ['fridge', 'mobile'])
+def test_inventory_vision_photos_keep_catalog_fallback(live, browser_page, device):
+    from playwright.sync_api import expect
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    catalog = '/static/images/ingredients/apple.webp'
+    prefix = 'https://synthetic.supabase.co/storage/v1/object/sign/fridge-photos/F000001/c1/'
+    photos = {'I000001':prefix+'obj_1.jpg?token=test', 'I000002':prefix+'obj_2.jpg?token=test'}
+    items = [dict(id=f'I{n:06}', ingredient_id='apple', name='사과', quantity=n, unit='개',
+                  received_at='2026-12-06', image_url=catalog) for n in range(1,4)]
+    responses = {
+        'auth/login': {'access_token':'synthetic','household_id':account,'role':'owner','expires_at':4102444800},
+        f'households/{account}': {'id':account,'name':'합성 가구','members':[]},
+        'data/inventory': {'items':items},
+        'fridges/inventory-photos': {'photos':photos},
+    }
+    def handle(route):
+        path = route.request.url.split('/api/',1)[1].split('?',1)[0]
+        route.fulfill(status=401 if path=='auth/session' else 200,json=responses.get(path,{}))
+    page.route('**/api/**',handle)
+    page.route(photos['I000001'], lambda route: route.fulfill(path='app/static/images/ingredients/banana.webp'))
+    page.route(photos['I000002'], lambda route: route.fulfill(status=404))
+    page.goto(f'{base}/{device}#inventory')
+    with page.expect_response(lambda r: r.url == photos['I000002']) as failed:
+        sign_in(page)
+    assert failed.value.status == 404
+    images = page.locator('.inventory-card-grid .inventory-item-photo')
+    expect(images).to_have_count(3)
+    expect(images.first).to_have_attribute('src',photos['I000001'])
+    for i in (1,2):
+        expect(images.nth(i)).to_have_attribute('src',catalog)
+    assert images.first.evaluate('el => el.naturalWidth > 0')
+
+
+@pytest.mark.parametrize('device', ['fridge', 'mobile'])
 def test_operating_inventory_card_and_table_show_lot_details(live, browser_page, device):
     from playwright.sync_api import expect
     base, _ = live
@@ -2895,6 +2931,73 @@ def test_operating_inventory_card_and_table_show_lot_details(live, browser_page,
     expect(row.locator('td[data-label="관리"]').get_by_role('button')).to_have_text(['수정', '삭제', '영양 조회'])
     expect(row.get_by_role('checkbox', name='장기보관 식재료', exact=True)).to_be_checked()
     expect(table.get_by_role('row').filter(has_text='9개').get_by_role('checkbox')).not_to_be_checked()
+
+
+@pytest.mark.parametrize('device', ['mobile', 'fridge'])
+def test_unknown_fridge_popup_delays_and_registers_each_object(live, browser_page, device):
+    from base64 import b64decode
+    from playwright.sync_api import expect
+    base, _ = live
+    page = browser_page
+    page.set_viewport_size({'width':390 if device == 'mobile' else 1024, 'height':820})
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    image_url = 'https://storage.example.test/crop.jpg?token=synthetic'
+    inline_crop = page.evaluate("document.createElement('canvas').toDataURL('image/jpeg')")
+    responses = {
+        'auth/login': {'access_token':'synthetic', 'household_id':account, 'role':'owner', 'expires_at':4102444800},
+        f'households/{account}': {'id':account, 'name':'합성 가구', 'members':[]},
+        'data/inventory': {'items':[]},
+    }
+    objects, writes, deferred = ['crop1', 'crop2', 'crop3'], [], []
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1]
+        if path == 'fridges/unknown-objects' and route.request.method == 'POST':
+            writes.append(route.request.post_data_json)
+            if writes[-1].get('action') == 'defer':
+                deferred.append(writes[-1]['object_id'])
+            else:
+                objects.remove(writes[-1]['object_id'])
+            route.fulfill(json={'status':'applied'})
+        elif path == 'fridges/unknown-objects':
+            route.fulfill(json={'objects':objects,'deferred':deferred,'shared':True,
+                                'captured_at':{key:'2026-12-15T08:00:00Z' for key in objects}})
+        elif path.startswith('fridges/unknown-objects?photo='):
+            route.fulfill(json={'url':inline_crop if path.endswith('crop1') else image_url})
+        else:
+            route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
+    pixel = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6F0AAAAASUVORK5CYII=')
+    page.route('**/api/**', synthetic_api)
+    page.route(image_url, lambda route: route.fulfill(body=pixel, content_type='image/png'))
+    page.goto(f'{base}/{device}#inventory')
+    sign_in(page)
+    popup = page.get_by_role('dialog', name='사진 속 물건을 확인해 주세요')
+    expect(popup.get_by_role('img')).to_be_visible()
+    assert popup.evaluate('(el) => el.scrollWidth <= el.clientWidth')
+    popup.get_by_role('button', name='나중에').click()
+    expect(popup).to_be_hidden()
+    assert writes == [{'object_id':'crop1','action':'defer'}]
+    card = page.locator('#fridge-review')
+    expect(card.get_by_role('img')).to_have_count(3)
+    assert card.evaluate('(el) => el.scrollWidth <= el.clientWidth')
+    card.get_by_role('button',name='삭제',exact=True).last.click()
+    page.get_by_role('button',name='목록에서 삭제',exact=True).click()
+    expect(card.get_by_role('img')).to_have_count(2)
+    for label, quantity, unit in [('양파','2','개'),('콩','0.75','kg')]:
+        if label == '콩':
+            card.get_by_role('button',name='등록',exact=True).first.click()
+        expect(popup.get_by_role('img')).to_be_visible()
+        expect(popup.get_by_role('img')).to_have_js_property('naturalWidth', 300 if label == '콩' else 1)
+        popup.get_by_label('식재료 이름',exact=True).fill(label)
+        popup.get_by_role('spinbutton').fill(quantity)
+        popup.get_by_label('단위',exact=True).select_option(unit)
+        popup.get_by_role('button',name='식재료 등록').click()
+        expect(page.get_by_text(f'{label} {quantity}{unit} 입고 완료')).to_be_visible()
+    expect(popup).to_be_hidden()
+    expect(page.locator('#fridge-review')).to_be_hidden()
+    assert writes[1:] == [{'object_id':'crop3','action':'dismiss'},
+                          {'object_id':'crop2','name':'양파','quantity':2,'unit':'개'},
+                          {'object_id':'crop1','name':'콩','quantity':0.75,'unit':'kg'}]
 
 
 def test_inventory_fridge_photo_popup_displays_latest_image_and_empty_state(live, browser_page):

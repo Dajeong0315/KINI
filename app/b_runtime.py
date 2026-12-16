@@ -639,7 +639,7 @@ def create_app():
                 response.set_data(app.json.dumps(updated))
         if request.endpoint != 'ingredient_images.packaged_thumbnail' or response.status_code not in (200, 304):
             response.headers['Cache-Control'] = 'no-store'
-        if request.path == '/api/fridges/latest-photos':
+        if request.path in {'/api/fridges/latest-photos', '/api/fridges/unknown-objects', '/api/fridges/inventory-photos'}:
             response.headers['Pragma'] = 'no-cache'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         return deliver_static(response)

@@ -1810,6 +1810,28 @@
       latestFridgePhotos() {
         return request('/api/fridges/latest-photos', undefined, true);
       },
+      inventoryPhotos(ids) {
+        return request('/api/fridges/inventory-photos?items=' + encodeURIComponent(ids.join(',')), undefined, true);
+      },
+      unknownFridgeObjects() {
+        return request('/api/fridges/unknown-objects', undefined, true);
+      },
+      unknownFridgePhoto(id) {
+        return request('/api/fridges/unknown-objects?photo=' + encodeURIComponent(id), undefined, true);
+      },
+      reviewFridgeObject(id, action) {
+        unlocked();
+        return request('/api/fridges/unknown-objects', { object_id: id, action }, true);
+      },
+      async registerFridgeObject(id, name, quantity, unit) {
+        unlocked();
+        const result = await request('/api/fridges/unknown-objects', { object_id: id, name, quantity, unit }, true);
+        invalidate();
+        state.inventoryRecipes = { status: "idle" };
+        state.inventory = null;
+        state.inventoryStatus = "idle";
+        return result;
+      },
       async removeInventoryItem(itemId) {
         unlocked();
         await request(`/api/data/inventory/items/${encodeURIComponent(itemId)}`, undefined, true, "DELETE");

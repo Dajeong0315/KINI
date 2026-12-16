@@ -19,7 +19,8 @@ PATHS = frozenset({
     '/api/reports/period/weekly', '/api/reports/period/monthly',
     '/api/members', '/api/households', '/api/meal-reminders',
     '/api/recommendation-conversations',
-    '/api/purchase-suggestions', '/api/nutrition', '/api/fridges/latest-photos',
+    '/api/purchase-suggestions', '/api/nutrition', '/api/fridges/latest-photos', '/api/fridges/unknown-objects',
+    '/api/fridges/inventory-photos',
 })
 SPEECH_AUTH_PATHS = frozenset({'/api/recommendations/transcribe', '/api/recommendations/speech'})
 

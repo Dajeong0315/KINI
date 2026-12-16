@@ -3353,6 +3353,43 @@
     entry.append(card);
     return entry;
   }
+  let inventoryPhotoPage = null;
+  async function showInventoryPhotos(grid, items) {
+    if (window.KINI_DB_CONTRACT !== "lg_kini_v2" || !api.inventoryPhotos || !s.session) return;
+    const {session, inventory} = s;
+    // Skip grids that are immediately replaced while filtering or resizing.
+    await new Promise(resolve => setTimeout(resolve, 120));
+    if (!grid.isConnected || session !== s.session || inventory !== s.inventory) return;
+    const ids = items.map(item => item.id);
+    const key = ids.join(",");
+    if (inventoryPhotoPage?.session !== session || inventoryPhotoPage.inventory !== inventory ||
+        inventoryPhotoPage.key !== key || inventoryPhotoPage.until <= Date.now()) {
+      inventoryPhotoPage = {session, inventory, key, until: Date.now() + 30000, request: api.inventoryPhotos(ids)};
+    }
+    const page = inventoryPhotoPage;
+    try {
+      const {photos} = await page.request;
+      if (!photos || !grid.isConnected || session !== s.session || inventory !== s.inventory) return;
+      ids.forEach((id, index) => {
+        const url = photos[id];
+        if (typeof url !== "string" || !/^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/sign\/fridge-photos\//i.test(url)) return;
+        const thumbnail = grid.children[index]?.querySelector(".inventory-thumbnail");
+        if (!thumbnail) return;
+        const photo = node("img", undefined, "inventory-item-photo");
+        photo.alt = "";
+        photo.referrerPolicy = "no-referrer";
+        photo.decoding = "async";
+        photo.onload = () => {
+          if (thumbnail.isConnected && session === s.session && inventory === s.inventory)
+            thumbnail.replaceChildren(photo);
+        };
+        photo.src = url;
+      });
+    } catch {
+      // The catalog thumbnail stays visible if the optional photo service is offline.
+      if (inventoryPhotoPage === page) inventoryPhotoPage = null;
+    }
+  }
   function compactInventoryColumns(grid) {
     const styles = getComputedStyle(grid);
     const gap = parseFloat(styles.columnGap);
@@ -3484,6 +3521,7 @@
     if (grid) {
       grid.style.setProperty("--inventory-card-columns", columns);
       grid.append(...visibleItems.map(inventoryCard));
+      showInventoryPhotos(grid, visibleItems);
     } else root.append(inventoryTable(visibleItems));
     const pagination = node("div", undefined, "pagination");
     const range = node("span", `${start + 1}–${start + visibleItems.length} / ${items.length}개`, "data-note");
@@ -3499,6 +3537,226 @@
     pagination.append(range, change("이전", -1, inventoryView.page <= 1), change("다음", 1, inventoryView.page >= pages));
     root.append(pagination);
   }
+  let fridgeReview = null;
+  function canReviewFridgeObjects() {
+    return window.KINI_DB_CONTRACT === "lg_kini_v2" && api.unknownFridgeObjects &&
+      s.session && s.household?.id && s.session.role !== 'viewer' && !document.hidden &&
+      !busy && !active() && !cookingGuide && !menuVoice.capture && !document.querySelector('dialog[open]') &&
+      !document.activeElement?.matches('input, textarea, select, [contenteditable=true]');
+  }
+  function fridgeCrop(state, id) {
+    const cached = state.photos.get(id);
+    if (cached && cached.until > Date.now()) return cached.promise;
+    const promise = api.unknownFridgePhoto(id).catch(error => {
+      state.photos.delete(id);
+      throw error;
+    });
+    state.photos.set(id, {promise, until: Date.now() + 90000});
+    return promise;
+  }
+  function removeFridgeReview(state, id) {
+    state.ids = state.ids.filter(key => key !== id);
+    state.photos.delete(id);
+    state.next = 0;
+    renderFridgeReview();
+  }
+  function reviewAction(state, id, action) {
+    if (state !== fridgeReview || state.session !== s.session || busy || active()) return;
+    state.shown.add(id);
+    const dismiss = action === 'dismiss';
+    const submit = () => run(async () => {
+      if (state.shared) {
+        try {
+          await api.reviewFridgeObject(id, action);
+        } catch (error) {
+          if (error.status === 409 && state === fridgeReview) {
+            removeFridgeReview(state, id);
+            closeDialog();
+          }
+          throw error;
+        }
+      }
+      if (state !== fridgeReview) return;
+      if (dismiss) {
+        state.hidden.add(id);
+        removeFridgeReview(state, id);
+        inventoryMessage = '확인 대기 목록에서 제외했어요.';
+      } else {
+        state.deferred.add(id);
+        inventoryMessage = state.shared ? '확인 대기 목록에 저장했어요.' : '다음 촬영 전까지 이 화면에서 다시 확인할 수 있어요.';
+      }
+      closeDialog();
+    });
+    if (!dismiss) return submit();
+    const choices = node('div', undefined, 'fridge-object-actions');
+    choices.append(button('취소', closeDialog), button('목록에서 삭제', submit, 'primary'));
+    openDialog('확인 대기 목록에서 삭제할까요?',
+      note(state.shared ? '이 물건은 식재료로 등록되지 않아요. 보유 재고는 그대로 유지돼요.' :
+        '현재 화면에서만 숨겨져요. 새로고침하면 다시 보일 수 있어요.'), choices);
+  }
+  function renderFridgeReview() {
+    const card = $('#fridge-review');
+    if (!card) return;
+    const state = fridgeReview;
+    card.hidden = state?.session !== s.session || !state?.ids.length;
+    if (card.hidden) { card.replaceChildren(); return; }
+    const total = state.ids.length;
+    const pages = Math.ceil(total / 3);
+    state.page = Math.min(state.page, pages - 1);
+    const title = node('h2', '확인 대기');
+    title.append(badge(`${total}건`));
+    card.replaceChildren(title);
+    if (!state.shared) card.append(note('현재 촬영한 물건만 보여요. 새로 촬영하면 목록이 바뀔 수 있어요.'));
+    for (const id of state.ids.slice(state.page * 3, state.page * 3 + 3)) {
+      const row = node('div', undefined, 'fridge-review-row');
+      const thumb = node('div', '불러오는 중', 'fridge-review-thumb');
+      const info = node('div');
+      const date = new Date(state.times[id] || NaN);
+      const time = node('time', '촬영 시각 미확인');
+      if (Number.isFinite(date.valueOf())) {
+        time.dateTime = date.toISOString();
+        time.textContent = date.toLocaleString('ko-KR', {timeZone:'Asia/Seoul', month:'long',day:'numeric', hour:'numeric',minute:'2-digit'});
+      }
+      info.append(note('촬영 시각'), time);
+      const actions = node('div', undefined, 'button-row');
+      actions.append(button('등록', () => openFridgeObject(id), 'primary'),
+        button('삭제', () => reviewAction(state, id, 'dismiss')));
+      row.append(thumb, info, actions);
+      card.append(row);
+      const failed = () => { thumb.textContent = '사진 없음'; };
+      fridgeCrop(state, id).then(({url}) => {
+        if (!thumb.isConnected || state !== fridgeReview) return;
+        const image = node('img');
+        image.alt = '확인 대기 중인 물건';
+        image.referrerPolicy = 'no-referrer';
+        image.onerror = failed;
+        image.src = url;
+        thumb.replaceChildren(image);
+      }).catch(failed);
+    }
+    if (pages > 1) {
+      const pager = node('nav', undefined, 'recommendation-pager');
+      pager.setAttribute('aria-label', '확인 대기 페이지');
+      const move = step => { state.page += step; renderFridgeReview(); };
+      const prev = button('이전', () => move(-1));
+      const next = button('다음', () => move(1));
+      prev.disabled = busy || !state.page;
+      next.disabled = busy || state.page === pages - 1;
+      pager.append(prev, note(`${state.page + 1} / ${pages}`), next);
+      card.append(pager);
+    }
+  }
+  async function checkFridgeObjects() {
+    if (!canReviewFridgeObjects()) return;
+    if (fridgeReview?.session !== s.session) {
+      fridgeReview = {session: s.session, ids: [], shown: new Set(), hidden: new Set(), photos: new Map(),
+        page: 0, next: 0, loading: false, times: {}, deferred: new Set()};
+    }
+    const state = fridgeReview;
+    if (state.loading || Date.now() < state.next) return;
+    state.loading = true;
+    state.next = Date.now() + 15000;
+    try {
+      const {objects, shared, captured_at, deferred} = await api.unknownFridgeObjects();
+      if (state !== fridgeReview || state.session !== s.session || !Array.isArray(objects)) return;
+      state.shared = Boolean(shared);
+      state.times = captured_at || {};
+      state.deferred = new Set(deferred || []);
+      state.hidden = new Set(objects.filter(id => state.hidden.has(id)));
+      state.ids = objects.filter(id => !state.hidden.has(id)).sort((a,b) =>
+        (Date.parse(state.times[b]) || 0) - (Date.parse(state.times[a]) || 0));
+      state.shown = new Set(objects.filter(id => state.shown.has(id) || state.deferred.has(id)));
+      for (const id of state.photos.keys()) if (!state.ids.includes(id)) state.photos.delete(id);
+      renderFridgeReview();
+      const next = state.ids.find(id => !state.shown.has(id));
+      if (next && canReviewFridgeObjects()) openFridgeObject(next);
+    } catch (error) {
+      if (error.status === 401 && !s.session) render();
+      state.next = Date.now() + 60000;
+    } finally {
+      state.loading = false;
+    }
+  }
+  function openFridgeObject(id) {
+    const state = fridgeReview;
+    if (!id || !state || state.session !== s.session || busy || active()) return;
+    state.shown.add(id);
+    const form = node('form', undefined, 'fridge-object-form');
+    const photo = node('div', undefined, 'fridge-object-photo');
+    const name = field('식재료 이름');
+    name.input.placeholder = '예: 브로콜리';
+    name.input.maxLength = 150;
+    name.input.autocomplete = 'off';
+    const count = field('수량', {type: 'number', value: 1, min: 0.001, max: 1000000, step: 'any'});
+    count.input.inputMode = 'decimal';
+    const unit = field('단위', {value: '개', options: inventoryUnits.map(value => [value, value])});
+    unit.input.onchange = () => { count.input.max = unit.input.value === 'kg' ? '1000' : '1000000'; };
+    name.input.required = count.input.required = true;
+    const amount = node('div', undefined, 'fridge-object-count');
+    amount.append(count.wrap, unit.wrap);
+    const later = state.deferred.has(id) ? button('닫기', closeDialog) :
+      button('나중에', () => reviewAction(state, id, 'defer'));
+    const save = button('식재료 등록', () => {}, 'primary');
+    save.type = 'submit';
+    const actions = node('div', undefined, 'fridge-object-actions');
+    actions.append(later, save);
+    const skip = button('식재료로 등록하지 않기', () => reviewAction(state, id, 'dismiss'), 'skip-object');
+    form.append(photo, note('식재료라면 이름과 수량을 입력해 주세요. 완성된 음식이나 다른 물건은 등록하지 않아도 돼요.'), name.wrap, amount, actions, skip);
+    if (!state.shared) form.append(note('나중에 선택 시 다음 촬영 전까지만 식재료 화면에서 확인할 수 있어요.'));
+    openDialog('사진 속 물건을 확인해 주세요', form);
+    const visible = () => state.session === s.session && form.isConnected && dialog.open;
+    const removePending = () => removeFridgeReview(state, id);
+    const loadPhoto = async () => {
+      photo.replaceChildren(note('사진을 불러오고 있어요.'));
+      const failed = () => {
+        state.photos.delete(id);
+        if (visible()) photo.replaceChildren(note('사진을 불러오지 못했어요.'), button('사진 다시 보기', loadPhoto));
+      };
+      try {
+        const result = await fridgeCrop(state, id);
+        if (!visible()) return;
+        const image = node('img');
+        image.alt = '냉장고에서 촬영한 물건';
+        image.referrerPolicy = 'no-referrer';
+        image.onerror = failed;
+        image.src = result.url;
+        photo.replaceChildren(image);
+      } catch (error) {
+        if (error.status === 401 && !s.session) { closeDialog(); render(); }
+        else if (error.status === 409 && visible()) {
+          removePending();
+          form.replaceChildren(note(error.message), button('닫기', closeDialog));
+        } else failed();
+      }
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (!visible()) return;
+      const label = name.input.value.trim();
+      const quantity = count.input.valueAsNumber;
+      run(async () => {
+        if (!label || label.toLowerCase() === 'unknown') throw Error('식재료 이름을 입력해 주세요.');
+        try {
+          await api.registerFridgeObject(id, label, quantity, unit.input.value);
+        } catch (error) {
+          if (error.status === 409 && visible()) {
+            removePending();
+            closeDialog();
+          }
+          throw error;
+        }
+        if (state.session !== s.session) return;
+        removePending();
+        inventoryMessage = `${label} ${quantity}${unit.input.value} 입고 완료`;
+        closeDialog();
+        await api.inventory();
+      }, actions);
+    };
+    void loadPhoto();
+  }
+  setInterval(checkFridgeObjects, 15000);
+  document.addEventListener('visibilitychange', checkFridgeObjects);
+
   async function openFridgePhotos() {
     const content = node('div', undefined, 'fridge-photos');
     const message = node('p', '최근 사진을 불러오고 있어요.');
@@ -3548,6 +3806,12 @@
     }
     actions.append(add);
     heading(root, "식재료 관리", "냉장고 속 식재료의 수량과 보관일을 확인하세요.", actions);
+    if (window.KINI_DB_CONTRACT === 'lg_kini_v2' && s.session.role !== 'viewer') {
+      const review = node('section', undefined, 'card scenario-section fridge-review');
+      review.id = 'fridge-review';
+      root.append(review);
+      renderFridgeReview();
+    }
     if (inventoryMessage) {
       const confirmation = node("p", inventoryMessage, "inline-success");
       confirmation.setAttribute("role", "status");
@@ -5183,6 +5447,7 @@
 
   function render() {
     inventoryResizeObserver.disconnect();
+    if (!s.session) inventoryPhotoPage = null;
     updateBottomVoice();
     if (!s.session)
       Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "" });
@@ -5229,6 +5494,7 @@
         root.append(button("다시 로그인", signOut));
     }
     if (!s.session) {
+      fridgeReview = null;
       reminderVoice?.stop();reminderVoice=null;reminderVoiceOwner=null;reminderVoiceStatus='';
       mealReminderState.owner = null; mealReminderState.items = []; mealReminderState.request = null;
       stopMenuVoice();
@@ -5241,6 +5507,7 @@
       return;
     }
     ({ home, inventory, recommend: recommendation, recipe, cook, record, report, profile })[current](root);
+    void checkFridgeObjects();
     if (s.household.meal_reminders_enabled && mealReminderState.owner !== s.household.id) refreshMealReminders();
   }
 

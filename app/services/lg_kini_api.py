@@ -42,7 +42,8 @@ def meal_service_no_cache(response):
                             'lg_kini_v2.reminder_voice_result', 'lg_kini_v2.reminder_voice_transcribe',
                             'lg_kini_v2.profile_save', 'lg_kini_v2.deletion_preview',
                             'lg_kini_v2.deletion_confirm','lg_kini_v2.restoration_offers',
-                            'lg_kini_v2.restoration_respond', 'lg_kini_v2.fridge_latest_photos'}:
+                            'lg_kini_v2.restoration_respond', 'lg_kini_v2.fridge_latest_photos',
+                            'lg_kini_v2.fridge_unknown_objects', 'lg_kini_v2.fridge_inventory_photos'}:
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Pragma'] = 'no-cache'
     return response
@@ -267,6 +268,77 @@ def fridge_latest_photos(repo, account):
     except (PhotoUnavailable, PostgresError):
         return jsonify(error='냉장고 사진을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.',
                        code='fridge_photo_unavailable'), 503
+
+
+@api.get('/api/fridges/inventory-photos')
+@scoped
+def fridge_inventory_photos(repo, account):
+    from .fridge_photos import inventory_photos, PhotoUnavailable
+    if set(request.args) != {'items'} or len(request.args.getlist('items')) != 1:
+        raise ValueError()
+    ids = request.args['items'].split(',')
+    if not 1 <= len(ids) <= 10:
+        raise ValueError()
+    try:
+        return jsonify(photos=inventory_photos(repo, [inventory_item_id(i) for i in ids]))
+    except PhotoUnavailable:
+        return jsonify(photos={})
+
+
+@api.route('/api/fridges/unknown-objects', methods=['GET', 'POST'])
+@scoped
+def fridge_unknown_objects(repo, account):
+    from .fridge_photos import unknown_objects, object_photo, PhotoUnavailable, shared_queue, review_object, register_object
+    if request.method == 'GET':
+        if not request.args:
+            items = unknown_objects(repo)
+            return jsonify(objects=list(items), shared=shared_queue(repo),
+                           captured_at={k: v.get('captured_at') for k, v in items.items()},
+                           deferred=[k for k, v in items.items() if v.get('deferred')])
+        if set(request.args) != {'photo'} or len(request.args.getlist('photo')) != 1:
+            raise ValueError()
+        item = unknown_objects(repo).get(request.args['photo'])
+        if not item:
+            return jsonify(error='이미 등록됐거나 촬영 정보가 바뀌었어요.'), 409
+        try:
+            return jsonify(url=object_photo(item))
+        except PhotoUnavailable:
+            return jsonify(error='식재료 사진을 불러오지 못했어요.'), 503
+    data = payload()
+    if request.args or not isinstance(data.get('object_id'), str):
+        raise ValueError()
+    if set(data) == {'object_id', 'action'} and data['action'] in ('defer', 'dismiss'):
+        if not shared_queue(repo):
+            return jsonify(error='이 냉장고의 확인 대기 저장 기능이 아직 연결되지 않았어요.'), 503
+        try:
+            if not review_object(repo, data['object_id'], data['action']):
+                return jsonify(error='이미 처리됐거나 촬영 정보가 바뀌었어요.'), 409
+        except PhotoUnavailable:
+            return jsonify(error='대기 목록에 사진을 저장하지 못했어요. 다시 시도해 주세요.'), 503
+        return jsonify(status='deferred' if data['action'] == 'defer' else 'dismissed')
+    if set(data) == {'object_id', 'name', 'count'} and type(data['count']) is int:
+        quantity, unit = Decimal(data['count']), '개'
+    elif set(data) == {'object_id', 'name', 'quantity', 'unit'}:
+        unit = data['unit']
+        quantity = inventory_amount(data['quantity'], unit)
+    else:
+        raise ValueError()
+    name = data['name']
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 150 or name.strip().casefold() == 'unknown':
+        return jsonify(error='등록할 식재료 이름을 입력해 주세요.'), 400
+    limit = 1000 if unit == 'kg' else 1000000
+    if not quantity.is_finite() or not Decimal('0.001') <= quantity <= limit:
+        return jsonify(error=f'수량은 0.001~{limit:,}{unit} 사이로 입력해 주세요.'), 400
+    item = unknown_objects(repo).get(data['object_id'])
+    if not item:
+        return jsonify(error='이미 등록됐거나 촬영 정보가 바뀌었어요.'), 409
+    ingredient = _match_inventory_name(repo, name)
+    if not ingredient:
+        return jsonify(error='등록된 식재료 이름을 입력해 주세요.'), 400
+    result = register_object(repo, data['object_id'], item, ingredient['id'], quantity, unit)
+    if result is None:
+        return jsonify(error='이미 다른 내용으로 등록된 식재료예요.'), 409
+    return jsonify(result)
 
 
 @api.get('/api/purchase-suggestions')
@@ -1361,23 +1433,27 @@ def ingredient_search(repo,account):
         'canonical_name':r['name'],'category':r['category'],'image_url':r['image_url']} for r in rows])
 
 
+def _match_inventory_name(repo, raw_name):
+    from .recipe_combinations import canonical
+    ingredients=repo.db.execute('SELECT id,name FROM public.ingredients ORDER BY id').fetchall()
+    name=canonical(raw_name)
+    # Preparation labels can share a canonical name (e.g. 양파 and 양파 (건조)).
+    # A user-entered catalog name must select its own ingredient before aliases.
+    rows=[r for r in ingredients if raw_name.strip()==r['name']]
+    if not rows:
+        rows=[r for r in ingredients if name==canonical(r['name'])]
+    if not rows and name=='계란':
+        rows=[r for r in ingredients if r['name']=='달걀']
+    return rows[0] if len(rows)==1 else None
+
+
 @api.post('/api/inventory/normalize')
 @scoped
 def normalize(repo,account):
     from .recommendation_models import InventoryNormalizeRequest
     from .unit_conversion import convert_quantity
-    from .recipe_combinations import canonical
     value=InventoryNormalizeRequest.model_validate(payload())
-    ingredients=repo.db.execute('SELECT id,name FROM public.ingredients ORDER BY id').fetchall()
-    name=canonical(value.name)
-    # Preparation labels can share a canonical name (e.g. 양파 and 양파 (건조)).
-    # A user-entered catalog name must select its own ingredient before aliases.
-    rows=[r for r in ingredients if value.name.strip()==r['name']]
-    if not rows:
-        rows=[r for r in ingredients if name==canonical(r['name'])]
-    if not rows and name=='계란':
-        rows=[r for r in ingredients if r['name']=='달걀']
-    row=rows[0] if len(rows)==1 else None
+    row=_match_inventory_name(repo, value.name)
     conversion=convert_quantity(repo.db,value.quantity,value.unit,row['id'] if row else None,
         package_capacity=value.package_capacity.model_dump() if value.package_capacity else None,
         input_status=value.input_status,preparation_state=value.preparation_state)
