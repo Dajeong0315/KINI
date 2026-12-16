@@ -47,6 +47,68 @@ def test_changes_acknowledge_questions_do_not_mutate_and_amount_waits(context):
     assert silent['answer']=='' and silent['state']['mode']=='listening'
 
 
+@pytest.mark.parametrize('text', [
+    '포장 두부 씻어서 써야해? 아니면 그냥 써도 돼?',
+    '포장두부 씻어야 돼',
+    '두부 안 헹구고 바로 써도 되나요',
+])
+def test_preparation_question_and_followup_do_not_change_draft(context, text):
+    context['ingredients'].append({'ingredient_id':4, 'name':'두부'})
+    changed = next_turn(context, turn(context), '소금 2g 추가했어')
+    answer = next_turn(context, changed, text)
+    assert '헹구지 않아도' in answer['answer'] and '포장수' in answer['answer']
+    followup = next_turn(context, answer, '그럼 포장 안에 물은 어떻게 해?')
+    assert '포장수는 버려' in followup['answer']
+    for result in (answer, followup):
+        assert result['state']['capture'] == changed['state']['capture']
+        assert result['effect'] == 'none' and result['persisted'] is False
+        assert result['reason_code'] is None and result['audio']['speak']
+
+
+def test_help_after_change_uses_relevant_recipe_step_and_record(context):
+    context['steps'] = ['물을 끓여 줘.', '물이 끓으면 설탕을 넣어 줘.']
+    changed = next_turn(context, turn(context), '소금 2g 추가했어')
+    for text, phrase in [('설탕은 언제 넣어', '변경 전 레시피 2단계'),
+                         ('소금 얼마나 추가했지?', '추가 2g'),
+                         ('국물이 너무 짜', '조금씩'),
+                         ('소스가 너무 묽은데?', '졸여')]:
+        result = next_turn(context, changed, text)
+        assert phrase in result['answer']
+        assert result['state']['capture'] == changed['state']['capture']
+        assert result['effect'] == 'none'
+    removed = next_turn(context, changed, '설탕 뺐어')
+    assert '제외' in next_turn(context, removed, '설탕은 언제 넣어?')['answer']
+
+
+def test_question_can_select_evidence_after_change_but_not_generate_instructions(context):
+    context['steps'] = ['중불로 볶아 줘.']
+    changed = next_turn(context, turn(context), '소금 좀 더 넣었어')
+    review = next_turn(context, changed, action='complete')
+    assert '중불' in next_turn(context, review, '불 세기는 어느 정도가 좋아?')['answer']
+    request = DialogueRequest(request_id='heat', purpose='change_tracking', action='utterance',
+                              state=review['state'], text='팬은 얼마나 뜨겁게 해야 해?')
+    for selection in [0, -1, True, 'made-up instruction']:
+        result = advance(context, request, select_step=lambda *_: selection)
+        if type(selection) is int and selection == 0:
+            assert '변경 전' in result['answer'] and '중불' in result['answer']
+        else:
+            assert result['reason_code'] == 'question_not_grounded'
+            assert 'made-up' not in result['answer']
+        assert result['state']['capture'] == review['state']['capture']
+        assert result['state']['conversation_context']['pending_question']['ingredient_id'] == 1
+
+
+def test_safety_is_checked_before_preparation_and_recipe_help(context):
+    context['ingredients'].append({'ingredient_id':4, 'name':'두부'})
+    previous = next_turn(context, turn(context), '소금 2g 추가했어')
+    for text in ['두부에서 쉰내가 나는데 씻어서 써도 돼?', '포장 두부 기한 지났는데 그냥 써도 돼?', '땅콩 물기 빼도 돼?']:
+        result = next_turn(context, previous, text)
+        assert result['reason_code'] == 'safety_confirmation_required'
+        assert result['state']['capture'] == previous['state']['capture']
+    context['blocked_ids'].append(4)
+    assert next_turn(context, previous, '포장두부 씻어야 해')['reason_code'] == 'safety_confirmation_required'
+
+
 def test_planned_use_summary_correction_and_explicit_confirmation(context):
     result=next_turn(context,turn(context),'소금 2g 넣을게')
     assert result['state']['capture']['changes'][0]['planned']

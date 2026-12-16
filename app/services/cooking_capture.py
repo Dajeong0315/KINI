@@ -8,6 +8,7 @@ import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from .cooking_questions import question_reply
 
 Identifier = Annotated[str, Field(min_length=1, max_length=160)] | int
 Unit = Literal['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술',
@@ -60,6 +61,12 @@ def normalized(text):
 
 
 def is_question(text):
+    # Speech transcripts often omit the question mark. Check before parsing a
+    # quantity, correcting a previous change or consuming a pending answer.
+    if re.search(r'언제|어떡|어느\s*단계|무슨\s*순서|괜찮을까|(?:몇|\d+)\s*단계|'
+                 r'(?:해야|써야|씻어야|헹궈야|넣어야|빼야|익혀야|잘라야|볶아야)\s*(?:해|되|돼|할|하|될)|'
+                 r'(?:너무\s*짜|짜요|짠데|싱거워요?|싱거운데|묽은데|되직한데|추가했지|썼지|넣었지)[.!。\s]*$', text):
+        return True
     if re.search(r'(?:추가|사용)\s*(?:해도|하면|할까|할지|해\s*볼까|하는\s*게|해\s*볼래|하자)', text):
         return True
     return bool(re.search(r'[?？]|(?:넣어도|써도|바꿔도|먹어도|해도)\s*(?:돼|되|괜찮)|될까|할까|넣을까|쓸까|바꿀까|얼마|몇|왜|어떻|알려\s*줘|뭐야|무엇|넣으면|넣는\s*게|넣자|넣어\s*봐|넣어[.!\s]*$', text))
@@ -253,9 +260,12 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
     answer, effect, reason = '', 'none', None
     action, text = request.action, request.text.strip()
     body = compact(text)
+    question = action == 'utterance' and is_question(text)
     if action == 'utterance':
-        action = next((key for key, values in COMMANDS.items() if body in values), 'utterance') if not is_question(text) else 'utterance'
-        if capture.phase == 'review' and not is_question(text) and body in {'맞아저장해', '맞아저장해줘', '응저장해', '저장해줘', '저장해주세요', '저장해', '저장', '확인하고저장', '맞아저장'}:
+        command = next((key for key, values in COMMANDS.items() if body in values), 'utterance')
+        if not question or command in {'repeat', 'details', 'next', 'previous'}:
+            action = command
+        if capture.phase == 'review' and not question and body in {'맞아저장해', '맞아저장해줘', '응저장해', '저장해줘', '저장해주세요', '저장해', '저장', '확인하고저장', '맞아저장'}:
             action = 'confirm_review'
     if state.mode == 'ended':
         answer = '대화가 종료됐어요.'
@@ -299,17 +309,17 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
             capture.phase = 'confirmed'
             effect, answer = 'save_cooking_review', '조리 내용을 저장할게. 식사 기록은 먹었어라고 알려 줄 때 반영할게.'
     elif action == 'utterance':
-        hits = matched(text, context['ingredients'])
+        named_text = text.replace('포장두부', '포장 두부') if question else text
+        hits = matched(named_text, context['ingredients'])
         amount_entry = len(hits) == 1 and _amount_entry(text, hits[0])
-        question = is_question(text) and not amount_entry
-        unsafe = next((i for i in hits if not is_exclusion(ingredient_clause(text, i, hits)) and
+        question = question and not amount_entry
+        unsafe = next((i for i in hits if (question or not is_exclusion(ingredient_clause(text, i, hits))) and
                        (i['ingredient_id'] in context.get('blocked_ids', []) or
                        (context.get('safety_check') and context['safety_check'](i)))), None)
         if unsafe:
             answer, reason = f"{unsafe['name']}은 등록된 알레르기나 제한과 충돌해. 사용하지 말고 재료를 확인해 줘.", 'safety_confirmation_required'
         elif question:
-            from .cooking_questions import question_reply
-            answer, reason = question_reply(text, context, changed=bool(capture.changes), select_step=select_step)
+            answer, reason = question_reply(text, context, capture, memory, hits, select_step)
         elif re.search(r'안\s*추가|추가\s*(?:안|하지|금지|취소|말고|없이)|추가해\s*보지|(?:넣|빼|쓰|사용하)지\s*(?:마|말)', text):
             answer, reason = '변경하지 않았어요. 기존 기록을 유지할게요.', 'context_required'
         elif (followup := resolve_followup(text, capture, memory, context)) is not None:
@@ -355,9 +365,8 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
                                             member_id=semantic['changes'][-1].member_id) if semantic['changes'] else None
                 memory.pending_question = None
                 answer, effect = ('알았어.' if semantic['intent'] == 'record' else '고쳤어.'), 'draft_updated'
-            elif semantic and semantic['intent'] == 'question' and not semantic['clarification']:
-                from .cooking_questions import question_reply
-                answer, reason = question_reply(text, context, changed=bool(capture.changes), select_step=select_step)
+            elif semantic and semantic['intent'] == 'question':
+                answer, reason = question_reply(text, context, capture, memory, hits, select_step)
             else:
                 capture.unresolved_ingredient = True
                 answer, reason = ('잘 못 들었어. 재료 이름을 다시 말해 줄래?', 'ingredient_required') if not hits and not memory.last_target else (
