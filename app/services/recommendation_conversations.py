@@ -16,10 +16,29 @@ from .private_ids import uuid_id as uid, recommendation_id
 from .private_nonces import nonce_uuid, server_nonce
 from .recommendation_storage import (enabled as compact_storage, conditions_for_runtime,
     conditions_for_storage, changed_for_storage, changed_for_runtime)
-from .recommendation_refinement import refine
+from .recommendation_refinement import refine, exclude_prior_menus, preference_labels
 
 NOTICE = 'voice-text-30d-v1'
 POLICY = 'voice-text-30d-v1'
+
+
+def assistant_content(answer, before, after):
+    """Store transient ordering context with the assistant reply, not the profile.
+
+    compact_v2 keeps a closed set of hard condition keys. The versioned message
+    expires with its turn. Only server-created assistant messages are decoded.
+    """
+    if not before and not after:
+        return answer
+    return json.dumps({'kini_reply_v1':answer,'before':before,'after':after},
+                      ensure_ascii=False,separators=(',',':'))
+
+
+def read_assistant(content):
+    if not content.startswith('{"kini_reply_v1":'):
+        return content, [], []
+    item = json.loads(content)
+    return item['kini_reply_v1'], item['before'], item['after']
 
 
 def short_ids():
@@ -139,7 +158,7 @@ class Conversations:
         messages = self.db.execute('SELECT role,content FROM kini_private.conversation_messages '
             'WHERE account_id=? AND session_id=? AND turn_id=? AND expires_at>CURRENT_TIMESTAMP '
             'ORDER BY sequence_no', (self.account, str(turn['session_id']), str(turn['id']))).fetchall()
-        answer = next((m['content'] for m in messages if m['role'] == 'assistant'), '')
+        answer, old_prefs, prefs = read_assistant(next((m['content'] for m in messages if m['role'] == 'assistant'), ''))
         status = ('conditions_proposed' if turn['decision_status'] == 'proposed' and
             turn['interpretation_status'] == 'success' else 'clarification_required')
         after = obj(turn['conditions_after'])
@@ -149,6 +168,9 @@ class Conversations:
             before = self.model.model_validate(conditions_for_runtime(turn['conditions_before'], self.account, source['participant_ids'])).model_dump(mode='json')
             after = self.model.model_validate(conditions_for_runtime(after, self.account, source['participant_ids'])).model_dump(mode='json')
             changed = changed_for_runtime(before,after)
+            after['ranking_preferences'] = prefs
+            if prefs != old_prefs:
+                changed.append('ranking_preferences')
         result = {'session_id':str(turn['session_id']), 'turn_id':str(turn['id']),
             'turn_request_key':nonce(turn), 'session_request_key':nonce(parent),
             'revision':turn['revision'], 'action':turn['action'], 'status':status,
@@ -230,7 +252,10 @@ class Conversations:
             answers=self.db.execute("SELECT content FROM kini_private.conversation_messages "
                 "WHERE account_id=? AND session_id=? AND role='assistant' AND expires_at>CURRENT_TIMESTAMP "
                 'ORDER BY sequence_no DESC LIMIT 4',(self.account,sid)).fetchall()
-            answers=[r['content'][:500] for r in reversed(answers)]
+            replies=[read_assistant(r['content']) for r in reversed(answers)]
+            answers=[answer[:500] for answer,_,_ in replies]
+            if replies and 'ranking_preferences' in base:
+                base=self.model.model_validate({**base,'ranking_preferences':replies[-1][2]}).model_dump(mode='json')
         action=data['action']; audit={}; after=deepcopy(base); changed=[]
         interpretation='not_applicable'; decision='not_applicable'; reason=None
         answer='음성 조건 조정을 마쳤어요.'; execution='not_requested'
@@ -259,7 +284,10 @@ class Conversations:
                 answer=result.get('question') or result.get('message')
                 if interpretation=='success':
                     after=result['conditions']; decision='proposed'
-                    if not hold: after={**after,'excluded_recipe_ids':[],'excluded_catalog_recipe_ids':[]}
+                    if not hold:
+                        after={**after,'excluded_recipe_ids':[],'excluded_catalog_recipe_ids':[]}
+                        if 'different' in after.get('ranking_preferences',[]):
+                            exclude_prior_menus(after,self.repo.recommendation(session['source_recommendation_id']))
                     changed=[k for k in after if after[k]!=base.get(k)]
                     if not hold:
                         focus={'higher_protein':'단백질 늘리기','higher_fiber':'식이섬유 늘리기',
@@ -267,6 +295,8 @@ class Conversations:
                         detail=[f"{after['cook_time_limit_minutes']}분 이내" if after['cook_time_limit_minutes'] else '시간 제한 없음',
                             '부족한 재료 구매 허용' if after['purchase_allowed'] else '보유 재료 사용']
                         if after.get('cuisine'): detail.append(CUISINE_LABELS[after['cuisine']]+' 위주')
+                        if after.get('desired_menu'): detail.append(after['desired_menu'])
+                        if after.get('ranking_preferences'): detail.append(preference_labels(after)+' 우선')
                         for key,label in [('required_ingredients','필수 포함'),('featured_ingredients','중심 요리'),('excluded_ingredients','제외')]:
                             if after[key]: detail.append(', '.join(after[key])+' '+label)
                         detail.extend(focus[k] for k in after['nutrition_focus'])
@@ -325,7 +355,8 @@ class Conversations:
                     return self.response(duplicate, session=current)
                 raise ConversationError('turn_id_already_used')
             stored_turn_id = str(inserted['id'])
-            for offset,role,mode,content in ((1,'user',data['input_mode'],data['text']), (2,'assistant','system',answer)):
+            content_text=assistant_content(answer,base.get('ranking_preferences',[]),after.get('ranking_preferences',[]))
+            for offset,role,mode,content in ((1,'user',data['input_mode'],data['text']), (2,'assistant','system',content_text)):
                 self.db.execute('INSERT INTO kini_private.conversation_messages '
                     '(account_id,session_id,turn_id,sequence_no,role,input_mode,content,expires_at) '
                     "VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP+interval '720 hours')",
@@ -372,7 +403,8 @@ class Conversations:
                 (self.account,sid,after_revision*2,turns[-1]['revision']*2 if turns else after_revision*2)).fetchall()
         return {'session_id':sid,'session_request_key':nonce(session),'source_request_id':str(session['source_recommendation_id']) if session['source_recommendation_id'] else None,
             'revision':session['current_revision'],'status':session['status'],'turns':turns,
-            'messages':[dict(m) for m in messages],'has_more':len(rows)>50}
+            'messages':[{**dict(m),'content':read_assistant(m['content'])[0] if m['role']=='assistant' else m['content']}
+                        for m in messages],'has_more':len(rows)>50}
 
     def delete(self, sid):
         with self.db:

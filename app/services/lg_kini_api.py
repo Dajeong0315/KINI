@@ -26,6 +26,7 @@ from .lg_kini_repository import Repository, EntityID, uid, obj, number, recipe_s
 from .lg_kini_repository import profile as stored_profile
 from .recommendation_models import RecommendationRequest, FamilyMealRequest, DiscoveryRequest, DiscoveryPreviewRequest
 from .recommendation_conditions import compact_conditions
+from .recipe_taste_fit import MenuPreference, OPPOSITES
 from .recommendation_repository import open_db
 from .meal_reporting import kst_today
 from .local_identity import AuthenticationError, MIN_PASSWORD_LENGTH
@@ -93,10 +94,14 @@ class Conditions(RecommendationRequest):
     meal_type: Literal['breakfast','lunch','dinner','snack']
     cook_time_limit_minutes: int | None=Field(default=None,ge=1,le=600)
     inventory_recipe_external_id: OpaqueId | None=None
+    ranking_preferences: list[MenuPreference] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode='after')
     def unique_members(self):
         if len(self.participant_ids)!=len(set(self.participant_ids)): raise ValueError('중복 참여자입니다.')
+        prefs = self.ranking_preferences
+        if len(set(prefs)) != len(prefs) or any(OPPOSITES.get(p) in prefs for p in prefs):
+            raise ValueError('이번 추천의 취향 조건이 서로 충돌합니다.')
         return self
 
 
@@ -649,6 +654,9 @@ def refine_recommendation(repo,account):
             external_dialogue_consent=effective_consent)
     except Exception:
         return jsonify(status='refinement_unavailable',message='조건 해석이 지연되고 있어요. 기존 조건은 유지됩니다. 다시 말씀해 주세요.'),503
+    if result['status']=='conditions_proposed' and 'different' in result['conditions'].get('ranking_preferences', []):
+        from .recommendation_refinement import exclude_prior_menus
+        exclude_prior_menus(result['conditions'],source)
     return jsonify(source_request_id=source['id'],**result)
 
 
