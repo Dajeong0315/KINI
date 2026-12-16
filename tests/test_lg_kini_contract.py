@@ -63,7 +63,10 @@ def test_inventory_photos_use_only_owned_current_same_slot_crops(http, db, monke
     assert len(calls)==1
 
 
-def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, monkeypatch):
+@pytest.mark.parametrize(('label', 'matched_id'), [
+    ('콩', 'ingredient:bean'), ('우리집 순대, 매운맛', None), ('콩 (화장품)', None),
+])
+def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, monkeypatch, label, matched_id):
     from app.services import fridge_photos
     from app.services.private_nonces import nonce_storage
     client, headers = http
@@ -90,15 +93,16 @@ def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, m
     assert client.get(url+'?photo='+second,headers=headers).status_code == 503
     assert client.get(url+'?photo='+str(uuid4()),headers=headers).status_code == 409
     assert signed == ['F000001/capture-1/obj_0.jpg']
-    body = {'object_id':first, 'name':'콩', 'count':3}
-    for changes in ({'count':0},{'count':True},{'count':1.5},{'name':'unknown'},{'name':'없는식재료'},{'path':'bad'}):
+    body = {'object_id':first, 'name':' '+label+' ', 'count':3}
+    for changes in ({'count':0},{'count':True},{'count':1.5},{'name':'unknown'},{'name':'  '},
+                    {'name':'가'*151},{'name':'악성\x00입력'},{'path':'bad'}):
         assert client.post(url,headers=headers,json={**body,**changes}).status_code == 400
     execute = db.execute
     def journal(sql, params=()):
         if 'apply_inventory_event(' not in sql:
             return execute(sql, params)
         owner, key, digest, _, lot, ingredient, unit, after, delta = params
-        assert (owner,key,ingredient,unit,after,delta) == (ACCOUNT,first,'ingredient:bean','개',3,3)
+        assert (owner,key,ingredient,unit,after,delta) == (ACCOUNT,first,matched_id,'개',3,3)
         execute("UPDATE kini_private.inventory_items SET quantity=3 WHERE id=?", (lot,))
         execute("INSERT INTO kini_private.inventory_events(id,account_id,request_key,status,event_type,items) "
                 "VALUES (?,?,?,'applied','stock_in',?)",
@@ -107,6 +111,12 @@ def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, m
     monkeypatch.setattr(db, 'execute', journal)
     saved = client.post(url,headers=headers,json=body)
     assert saved.status_code == 200 and saved.json['status'] == 'applied'
+    saved_item = next(i for i in client.get('/api/data/inventory', headers=headers).json['items']
+                      if i['id'] == saved.json['inventory_item_id'])
+    assert (saved_item['name'], saved_item['ingredient_id'], saved_item['quantity'], saved_item['unit']) == (label, matched_id, 3, '개')
+    assert saved_item['has_nutrition'] is bool(matched_id)
+    if not matched_id:
+        assert db.execute('SELECT id FROM public.ingredients WHERE name=?', (label,)).fetchone() is None
     assert db.execute('SELECT fridge_id FROM kini_private.inventory_items WHERE id=?',
                       (saved.json['inventory_item_id'],)).fetchone()[0] == 'F000001'
     assert client.get(url,headers=headers).json['objects'] == [second]
@@ -179,8 +189,8 @@ def test_unknown_fridge_shared_queue_survives_capture_and_is_consumed_once(http,
                 (ACCOUNT,params[1]))
         return execute("SELECT 'E000001' AS event_id")
     monkeypatch.setattr(db,'execute',journal)
-    lot = post(a,name='콩',quantity=0.75,unit='kg').json['inventory_item_id']
-    assert post(a,name='콩',quantity=0.75,unit='kg').status_code == 409
+    lot = post(a,name='집에서 만든 콩자반',quantity=0.75,unit='kg').json['inventory_item_id']
+    assert post(a,name='집에서 만든 콩자반',quantity=0.75,unit='kg').status_code == 409
     assert listing()['objects']==[] and len(deleted)==1 and len(uploaded)==2
     assert client.get(url+'?photo='+a,headers=headers).status_code == 409
     monkeypatch.setattr(photos,'sign_crops',lambda paths:{p:'signed:'+p for p in paths})
@@ -191,7 +201,7 @@ def test_unknown_fridge_shared_queue_survives_capture_and_is_consumed_once(http,
     frame['capture_id'] = 'c2'
     db.execute('UPDATE kini_private.fridges SET latest_objects=? WHERE account_id=?',(json.dumps(frame),ACCOUNT))
     new_key = listing()['objects'][0]
-    second = post(new_key,name='콩',quantity=0.75,unit='kg').json['inventory_item_id']
+    second = post(new_key,name='집에서 만든 콩자반',quantity=0.75,unit='kg').json['inventory_item_id']
     assert second != lot
     stocks = db.execute("SELECT id,quantity FROM kini_private.inventory_items WHERE id IN (?,?)",(lot,second))
     assert {r['id']:r['quantity'] for r in stocks} == {lot:0.75, second:0.75}
@@ -1224,6 +1234,16 @@ def test_inventory_join_matches_supplied_catalog_including_unmatched_lots(db):
     assert all(not any(key.startswith('catalog_') for key in row) for row in repo.inventory())
 
 
+@pytest.mark.parametrize(('nutrition', 'shown'), [({},False), ({'energy_kcal':None},False), ({'energy_kcal':0},True)])
+def test_inventory_nutrition_status_distinguishes_zero_from_missing(http, db, nutrition, shown):
+    client, headers = http
+    db.execute("UPDATE public.ingredients SET nutrition=? WHERE id='ingredient:bean'", (json.dumps(nutrition),))
+    lot = purchase_lot(db, quantity=250)
+    item = next(i for i in client.get('/api/data/inventory', headers=headers).json['items'] if i['id']==lot)
+    assert item['has_nutrition'] is shown
+    assert 'catalog_nutrition' not in item
+
+
 @pytest.mark.parametrize(('term','offset'), [('',0),('',100),('콩',0),('%',0)])
 def test_batched_recipe_count_page_matches_regular_query(db, term, offset):
     repo = Repository(db, ACCOUNT)
@@ -1833,9 +1853,12 @@ def test_report_uses_one_third_per_logged_meal_in_both_periods(http, db, monkeyp
 
     week = client.get(f'/api/reports/nutrition?period=week&member_id={PERSON}', headers=headers).json['members'][0]
     assert week['meal_comparison']['meal_count'] == 2
-    assert week['meal_comparison']['targets']['energy_kcal'] == 1333.33
+    assert week['meal_comparison']['nutrient_meal_counts']['energy_kcal'] == 1
+    assert week['meal_comparison']['targets']['energy_kcal'] == 666.67
+    assert week['meal_comparison']['nutrition_totals']['energy_kcal'] == 560
+    assert week['meal_comparison']['nutrient_meal_counts']['fiber_g'] == 2
     assert week['meal_comparison']['nutrition_totals']['fiber_g'] == 10
-    assert week['nutrition_balance']['energy_kcal'] == 'unavailable'
+    assert week['nutrition_balance']['energy_kcal'] == 'below'
 
     needs = client.get(f'/api/reports/nutrition/needs?period=today&member_id={PERSON}', headers=headers).json['members'][0]
     assert needs['nutrients']['energy_kcal']['remaining'] == 106.67
@@ -1848,9 +1871,81 @@ def test_external_meal_without_nutrition_counts_but_is_not_a_zero_intake():
         'targets': {'protein_g': 50}, 'target_ranges': {},
     })
     assert compared['meal_comparison']['meal_count'] == 1
-    assert compared['meal_comparison']['targets']['protein_g'] == 16.67
+    assert compared['meal_comparison']['nutrient_meal_counts']['protein_g'] == 0
+    assert 'protein_g' not in compared['meal_comparison']['targets']
     assert compared['meal_comparison']['nutrition_totals']['protein_g'] is None
     assert compared['nutrition_balance']['protein_g'] == 'unavailable'
+
+
+def test_report_keeps_partial_foods_and_scopes_shared_external_meals():
+    from app.services.lg_kini_preview_api import report_summary
+    from app.services.lg_kini_reporting import recorded_comparison, summary
+    from app.services.lg_kini_catalog_meals import measured_records
+    from app.services.lg_kini_repository import WEEK_NUTRIENTS
+
+    def food(member, **values):
+        return {'member_id':member, 'nutrition':dict.fromkeys(WEEK_NUTRIENTS) | values, 'portion':{'amount':100},
+                'servings':1, 'data_quality':'incomplete'}
+    regular = [{'status':'confirmed', 'meal_date':'2026-12-16', 'meal_type':'lunch',
+                'data_quality':'incomplete', 'items':[food(PERSON, energy_kcal=300), food(PERSON)]}]
+    outside = [{'meal_date':'2026-12-16', 'data_quality':'incomplete', 'items':[
+        food(PERSON, energy_kcal=200, protein_g=0), food(OTHER, energy_kcal=1200)]}]
+    goals = {'targets':{'energy_kcal':1800, 'protein_g':60}, 'target_ranges':{}}
+    compare = recorded_comparison(regular, outside, PERSON, goals)['meal_comparison']
+    assert compare['targets'] == {'energy_kcal':1200, 'protein_g':20}
+    for build in (summary, report_summary):
+        personal = build(regular, measured_records(outside, PERSON))
+        assert personal['nutrition_totals'] == compare['nutrition_totals']
+        assert personal['nutrition_totals']['energy_kcal'] == 500
+        assert personal['nutrition_totals']['protein_g'] == 0
+        assert build(regular, [])['nutrition_totals']['energy_kcal'] == 300
+        assert build(regular, measured_records(outside))['nutrition_totals']['energy_kcal'] == 1700
+
+
+@pytest.mark.parametrize('period', ['week', 'month'])
+def test_partial_meals_only_skip_missing_nutrients_in_calculations(http, db, period):
+    from app.services.meal_reporting import kst_today
+
+    client, headers = http
+    today = kst_today()
+    def food(name, **amounts):
+        return {'name':name, 'quantity':1, 'quantity_type':'servings',
+                'nutrition':{k:{'status':'calculated','amount':v} for k,v in amounts.items()}}
+    meals = {
+        'breakfast':[food('밥', energy_kcal=200, carbohydrate_g=40, sodium_mg=0),
+                     food('반찬', energy_kcal=50), food('미등록 반찬')],
+        'lunch':[food('외식 메뉴', protein_g=12, sodium_mg=10)],
+        'dinner':[food('직접 입력한 음식')],
+    }
+    db.execute('UPDATE kini_private.members SET age=10,profile=? WHERE id=?',
+               (json.dumps({'reference_sex':'male'}), PERSON))
+    for slot, items in meals.items():
+        insert_meal(db, today, slot)
+        db.execute('UPDATE kini_private.meals SET items=? WHERE member_id=? AND meal_slot=?',
+                   (json.dumps(items), PERSON, slot))
+    db.connection.commit()
+    url = f'/api/reports/nutrition?period={period}&include_history=1'
+    for suffix in ('', f'&member_id={PERSON}'):
+        report = client.get(url+suffix, headers=headers).json
+        member = report['members'][0]
+        comparison = member['meal_comparison']
+        assert report['history']['total'] == report['meal_record_count'] == comparison['meal_count'] == 3
+        assert {r['meal_type']:[i['name'] for i in r['items']] for r in report['history']['records']} == {
+            slot:[item['name'] for item in items] for slot,items in meals.items()}
+        for scope in (report, member, report['daily'][-1], comparison):
+            totals = scope['nutrition_totals']
+            assert totals['energy_kcal'] == 250 and totals['protein_g'] == 12
+            assert totals['sodium_mg'] == 10 and totals['fiber_g'] is None
+        assert comparison['nutrient_meal_counts']['sodium_mg'] == 2
+        assert comparison['nutrient_meal_counts']['energy_kcal'] == 1
+        assert comparison['targets']['energy_kcal'] == 666.67
+        assert comparison['target_ranges']['carbohydrate_g']['max'] == round(member['target_ranges']['carbohydrate_g']['max']/3,2)
+        assert member['nutrition_balance']['energy_kcal'] == 'below'
+    history = client.get(f'/api/meal-records?period={period}',headers=headers).json
+    assert history == report['history']
+    needs = client.get(f'/api/reports/nutrition/needs?period={period}',headers=headers).json['members'][0]['nutrients']
+    assert needs['energy_kcal']['remaining'] == 416.67
+    assert needs['fiber_g']['status'] == 'unavailable'
 
 
 def test_v2_cooking_dialogue_keeps_uuids_and_never_persists_drafts(http,db):

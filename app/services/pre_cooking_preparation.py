@@ -114,6 +114,7 @@ def reviewed_food_options(repo, row):
             JOIN sources.releases r ON r.id=a.release_id AND r.source_code=a.source_code
             JOIN sources.registry s ON s.code=a.source_code
             WHERE f.release_id=? AND f.external_id=? AND a.source_code=ANY(?)
+              AND (f.nutrition->>'basis_estimate') IS NULL
               AND r.status='published' AND s.rights_status='approved' ''',
             (ref.get('release_id'),ref.get('external_id'),list(FOOD_SOURCES))).fetchone()
         if not food: continue

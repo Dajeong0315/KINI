@@ -360,7 +360,9 @@
         if (id !== inventoryEpoch || state.session !== session) return data;
         state.inventory = data;
         state.inventoryStatus = "ready";
-        for (const item of data.items) state.ingredientNames[item.ingredient_id] = item.name;
+        for (const item of data.items) {
+          if (item.ingredient_id != null) state.ingredientNames[item.ingredient_id] = item.name;
+        }
         return data;
       } catch (error) {
         if (id === inventoryEpoch && state.session === session && session) state.inventoryStatus = "error";

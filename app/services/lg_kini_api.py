@@ -324,18 +324,23 @@ def fridge_unknown_objects(repo, account):
     else:
         raise ValueError()
     name = data['name']
-    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 150 or name.strip().casefold() == 'unknown':
+    if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 150
+            or name.strip().casefold() == 'unknown' or not name.strip().isprintable()):
         return jsonify(error='등록할 식재료 이름을 입력해 주세요.'), 400
+    name = name.strip()
     limit = 1000 if unit == 'kg' else 1000000
     if not quantity.is_finite() or not Decimal('0.001') <= quantity <= limit:
         return jsonify(error=f'수량은 0.001~{limit:,}{unit} 사이로 입력해 주세요.'), 400
     item = unknown_objects(repo).get(data['object_id'])
     if not item:
         return jsonify(error='이미 등록됐거나 촬영 정보가 바뀌었어요.'), 409
-    ingredient = _match_inventory_name(repo, name)
-    if not ingredient:
-        return jsonify(error='등록된 식재료 이름을 입력해 주세요.'), 400
-    result = register_object(repo, data['object_id'], item, ingredient['id'], quantity, unit)
+    # A label such as "우유 (화장품)" must not inherit milk nutrition.
+    matches = repo.db.execute('SELECT id FROM public.ingredients WHERE name=? LIMIT 2', (name,)).fetchall()
+    if not matches and name == '계란':
+        matches = repo.db.execute('SELECT id FROM public.ingredients WHERE name=? LIMIT 2', ('달걀',)).fetchall()
+    ingredient = matches[0] if len(matches) == 1 else None
+    result = register_object(repo, data['object_id'], item, ingredient['id'] if ingredient else None,
+                             quantity, unit, custom_name=None if ingredient else name)
     if result is None:
         return jsonify(error='이미 다른 내용으로 등록된 식재료예요.'), 409
     return jsonify(result)
@@ -741,7 +746,8 @@ def speech(repo,account):
 @scoped
 def inventory(repo,account):
     from .recommendation_context import storage_priority
-    return jsonify(household_id=repo.account_id,items=[{**i,'storage_priority':storage_priority(i)} for i in repo.inventory()])
+    items = repo.inventory(include_nutrition_status=True)
+    return jsonify(household_id=repo.account_id,items=[{**i,'storage_priority':storage_priority(i)} for i in items])
 
 
 INVENTORY_UNITS = {'g', 'kg', 'ml', 'mL', 'L', 'l', '개', '알', '팩', '봉', '통', '병', '모', '장', '줄기', '송이', '쪽'}
@@ -938,7 +944,7 @@ def nutrition_report(repo,account):
     start,end=period(); value=report(repo,start,end,request.args.get('member_id'),**options)
     value['period']=request.args.get('period','week')
     if request.path.endswith('/needs'):
-        value.update(date=str(end),notice='오늘 기록한 한 끼마다 하루 영양 기준의 1/3을 적용합니다.')
+        value.update(date=str(end),notice='영양소별로 값이 있는 끼니마다 하루 기준의 1/3을 적용합니다.')
         for person in value['members']:
             comparison = person['meal_comparison']
             nutrients = {}
@@ -947,8 +953,8 @@ def nutrition_report(repo,account):
                 bounds = comparison['target_ranges'].get(name)
                 nutrients[name] = {'target':target,'recorded_intake':intake,
                     'remaining':round(max(0,target-intake),2) if intake is not None and target is not None else None,
-                    'status':'no_records' if not comparison['meal_count'] else 'no_target' if target is None and not bounds
-                             else 'unavailable' if intake is None else 'recorded',
+                    'status':'no_records' if not comparison['meal_count'] else 'unavailable' if intake is None
+                             else 'no_target' if target is None and not bounds else 'recorded',
                     'target_range':bounds,
                     'remaining_range':{key:round(max(0,value-intake),2) for key,value in bounds.items()}
                                       if bounds and intake is not None else None,

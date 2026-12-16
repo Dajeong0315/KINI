@@ -13,7 +13,7 @@ def test_external_servings_visible_required_and_preserved_during_lookup(ui_serve
       const state={household:{id:'house',members:[{id:'mom',name:'엄마'},{id:'son',name:'아들'}]},selected:[],
         session:{role:'owner',expiresAt:Date.now()+100000},dataErrors:[],receipts:[],
         recentMeals:{status:'idle',records:[]},inventoryRecipes:{status:'idle'}};
-      const food={food_id:'food',release_id:'release',name:'테스트 음식',category:'요리',basis_amount:100,basis_unit:'g',nutrition:{energy_kcal:280}};
+      const food={food_id:'food',release_id:'release',name:'테스트 음식',category:'요리',basis_amount:100,basis_unit:'g',basis_estimated:true,nutrition:{energy_kcal:280}};
       return {state,restoreSession:async()=>false,clearPreCooking(){},invalidate(){},
         loadReports:async()=>{},newExternalMealId:()=> 'request',
         externalMealNutrition:async()=>({foods:lookupFood?[food]:[],selected:lookupFood?food:null,
@@ -49,6 +49,9 @@ def test_external_servings_visible_required_and_preserved_during_lookup(ui_serve
         page.evaluate('lookupFood=true')
         dialog.get_by_role('button', name='영양 정보 찾기', exact=True).click()
         dialog.get_by_text('약 700 kcal', exact=True).wait_for()
+        dialog.get_by_text('영양 기준 · 테스트 음식 · 100g당 280 kcal', exact=True).wait_for()
+        assert '추정' not in dialog.inner_text()
+        assert '추정' not in dialog.locator('option[value="0"]').last.inner_text()
         assert required.input_value() == '1.25'
         required.fill('26')
         assert required.evaluate('(input)=>input.validity.customError')

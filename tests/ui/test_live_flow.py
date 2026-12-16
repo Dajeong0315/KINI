@@ -2901,6 +2901,10 @@ def test_operating_inventory_card_and_table_show_lot_details(live, browser_page,
     item = {'id':'10000000-0000-4000-8000-000000000002','ingredient_id':'ingredient:bean',
             'name':'콩','category':'두류','quantity':3,'unit':'개','quantity_g':None,'received_at':'2026-12-06'}
     another_lot = {**item, 'id':'10000000-0000-4000-8000-000000000003', 'quantity':9, 'received_at':'2026-12-09'}
+    custom = {**item, 'id':'10000000-0000-4000-8000-000000000004', 'quantity':2, 'name':'선물, 생것',
+              'ingredient_id':None, 'category':None, 'has_nutrition':False}
+    no_facts = {**item, 'id':'10000000-0000-4000-8000-000000000005', 'quantity':4, 'name':'수제 간식',
+                'ingredient_id':'ingredient:snack', 'has_nutrition':False}
     storage_updates = []
 
     def synthetic_api(route):
@@ -2910,7 +2914,7 @@ def test_operating_inventory_card_and_table_show_lot_details(live, browser_page,
         elif path == f'households/{account}':
             route.fulfill(json={'id':account,'name':'합성 가구','members':[]})
         elif path == 'data/inventory':
-            route.fulfill(json={'items':[item, another_lot]})
+            route.fulfill(json={'items':[item, another_lot, custom, no_facts]})
         elif path == f"data/inventory/items/{item['id']}/storage-class" and route.request.method == 'PUT':
             storage_updates.append(route.request.post_data_json)
             if len(storage_updates) == 1:
@@ -2926,6 +2930,13 @@ def test_operating_inventory_card_and_table_show_lot_details(live, browser_page,
     page.goto(f'{base}/{device}#inventory')
     sign_in(page)
 
+    for lot in (custom, no_facts):
+        page.locator('.inventory-card-grid').get_by_role('button', name=lot['name']).click()
+        popup = page.get_by_role('dialog', name=lot['name'], exact=True)
+        expect(popup).to_be_visible()
+        expect(popup.get_by_role('button', name='영양 조회')).to_have_count(0)
+        expect(popup.get_by_role('button', name='삭제')).to_be_visible()
+        page.locator('#dialog-close').click()
     card = page.locator('.inventory-card-grid').get_by_role('button', name='콩').first
     storage_badge = card.locator('.badge').inner_text()
     card.press('Enter')
@@ -2964,6 +2975,9 @@ def test_operating_inventory_card_and_table_show_lot_details(live, browser_page,
     expect(row.locator('td[data-label="관리"]').get_by_role('button')).to_have_text(['수정', '삭제', '영양 조회'])
     expect(row.get_by_role('checkbox', name='장기보관 식재료', exact=True)).to_be_checked()
     expect(table.get_by_role('row').filter(has_text='9개').get_by_role('checkbox')).not_to_be_checked()
+    for lot in (custom, no_facts):
+        row = table.get_by_role('row').filter(has_text=lot['name'])
+        expect(row.locator('td[data-label="관리"]').get_by_role('button')).to_have_text(['수정', '삭제'])
 
 
 @pytest.mark.parametrize('device', ['mobile', 'fridge'])
