@@ -41,6 +41,39 @@ def payload(**changes):
     return {'household_id': 1, 'participant_ids': [1, 3], 'meal_type': 'dinner', **changes}
 
 
+def test_demo_account_login_resolves_only_a_single_authorized_household(store, monkeypatch):
+    from app.services import local_identity
+    from app.services.recommendation_repository import open_db
+
+    credentials = {'login_name': 'synthetic-b', 'password': 'synthetic-password-only'}
+    client = create_app().test_client()
+    assert client.post('/api/auth/login', json=credentials).status_code == 400
+
+    monkeypatch.setenv('KINI_B_DEMO_ACCOUNT_LOGIN', '1')
+    client = create_app().test_client()
+    assert b'window.KINI_DEMO_ACCOUNT_LOGIN=true' in client.get('/mobile').data
+    assert client.post('/api/auth/login', json={**credentials, 'household_id': None}).status_code == 400
+    assert client.post('/api/auth/login', json={**credentials, 'password': 'wrong'}).status_code == 401
+    response = client.post('/api/auth/login', json=credentials)
+    assert response.status_code == 200
+    assert response.json['household_id'] == 1
+    headers = {'Authorization': 'Bearer ' + response.json['access_token']}
+    assert client.get('/api/households/2/members', headers=headers).status_code == 403
+    other = client.post('/api/auth/login', json={**credentials, 'login_name': 'synthetic-b-other'})
+    assert other.status_code == 200
+    assert other.json['household_id'] == 2
+
+    with closing(open_db()) as db:
+        with db:
+            account = local_identity.authenticate_account(db, credentials['login_name'], credentials['password'])
+            db.execute('INSERT INTO account_households VALUES (?,?,?)', (account['id'], 2, 'owner'))
+        local_identity.create_account(db, 'no-household', credentials['password'])
+
+    assert client.post('/api/auth/login', json=credentials).status_code == 401
+    assert client.post('/api/auth/login', json={**credentials, 'login_name': 'no-household'}).status_code == 401
+    assert login(client)
+
+
 def test_demo_composition_flag_reaches_screen_only_when_enabled(store, monkeypatch):
     monkeypatch.setenv('KINI_DB_CONTRACT', 'lg_kini_v2')
     app = create_app()

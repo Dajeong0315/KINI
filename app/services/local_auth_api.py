@@ -2,7 +2,7 @@
 from contextlib import closing
 import time
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from . import local_identity
 from .recommendation_repository import open_db
@@ -41,23 +41,29 @@ def clear_session_cookie(response):
 @api.post('/api/auth/login')
 def login():
     payload = request.get_json(silent=True)
-    if (not isinstance(payload, dict)
-            or set(payload) != {'login_name', 'password', 'household_id'}
+    if not isinstance(payload, dict):
+        return jsonify({'error': '로그인 요청 형식을 확인해 주세요.'}), 400
+    fields = {'login_name', 'password'}
+    explicit_household = 'household_id' in payload
+    if explicit_household:
+        fields.add('household_id')
+    household_id = payload.get('household_id')
+    if (set(payload) != fields
             or not isinstance(payload['login_name'], str)
             or not payload['login_name'].strip()
             or len(payload['login_name']) > 256
             or not isinstance(payload['password'], str)
             or not payload['password']
             or len(payload['password']) > 4096
-            or type(payload['household_id']) is not int
-            or not 0 < payload['household_id'] <= 9223372036854775807):
+            or (explicit_household and (type(household_id) is not int or not 0 < household_id <= 9223372036854775807))
+            or (not explicit_household and not current_app.config.get('LOCAL_AUTH_AUTO_HOUSEHOLD'))):
         return jsonify({'error': '로그인 요청 형식을 확인해 주세요.'}), 400
 
     issued_at = int(time.time())
     try:
         with closing(open_db()) as db:
             token = local_identity.login(
-                db, payload['login_name'], payload['password'], payload['household_id'],
+                db, payload['login_name'], payload['password'], household_id,
                 ttl_seconds=SESSION_TTL_SECONDS, now=issued_at,
             )
             identity = local_identity.authorize(db, token, now=issued_at)
