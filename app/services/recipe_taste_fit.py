@@ -1,5 +1,58 @@
 """Compare declared tastes with culinary clues in the public recipe, locally."""
+from typing import Literal
+
 from .member_tastes import LEVELS
+
+
+# Per-request preferences only. They never change profiles or safety checks.
+MenuPreference = Literal['mild', 'spicy', 'less_sweet', 'less_salty', 'light',
+                         'hearty', 'soup', 'less_oily', 'lower_calorie', 'quick', 'different']
+PREFERENCE_LABELS = {
+    'mild':'순한 맛', 'spicy':'매운맛', 'less_sweet':'덜 단 맛', 'less_salty':'싱거운 맛',
+    'light':'가벼운 한 끼', 'hearty':'든든한 한 끼', 'soup':'국물 요리',
+    'less_oily':'덜 기름진 요리', 'lower_calorie':'낮은 열량', 'quick':'짧은 조리 시간',
+    'different':'직전 추천 제외',
+}
+OPPOSITES = {'mild':'spicy', 'spicy':'mild', 'light':'hearty', 'hearty':'light'}
+
+
+def menu_preference_score(recipe, nutrition, minutes, preferences):
+    """Order eligible dishes by evidence. No seasoning or nutrition guarantees."""
+    if not preferences:
+        return 0
+    title = ''.join(recipe['name'].split())
+    signals = []
+    if 'mild' in preferences or 'spicy' in preferences:
+        ingredients = ' '.join(line['name'] for line in recipe['ingredients'] if isinstance(line.get('name'), str))
+        mild = any(word in title.replace('단순한','') for word in TITLE_LEVELS['spiciness'][0][1])
+        spicy = any(word in title for word in ('매운','매콤','얼큰','불닭','칼칼')) and not mild
+        chili = any(word in ingredients for word in ('청양고추','고추장','고춧가루','고추가루','캡사이신'))
+        heat = 1 if spicy else 0.5 if chili else -1 if mild else 0
+        signals.append(-heat if 'mild' in preferences else heat)
+    if 'soup' in preferences:
+        signals.append(int(recipe.get('category') in {'국','탕','국물','국&찌개','찌개'} or
+            any(w in title for w in ('찌개','전골','국물','스프','수프','국밥','탕면')) or
+            title.endswith(('국','탕')) and not title.endswith(('맛탕','사탕'))))
+    if 'light' in preferences or 'hearty' in preferences:
+        styles = dish_styles(recipe, {}, title)
+        weight = int('hearty_meal' in styles) - int('light_meal' in styles)
+        signals.append(weight if 'hearty' in preferences else -weight)
+        if nutrition.get('energy_kcal'):
+            # Use energy only as secondary evidence when no style is listed.
+            signals.append((1 if 'hearty' in preferences else -1) * float(nutrition['energy_kcal']) /
+                           (500 + float(nutrition['energy_kcal'])) * 0.25)
+    if 'less_oily' in preferences:
+        signals.append(-int(any(w in title for w in ('튀김','튀긴','돈가스','돈까스','프라이드'))))
+    # Scale unlike units before combining hints. These are not intake targets.
+    for code, key, scale in [('lower_calorie','energy_kcal',500), ('less_salty','sodium_mg',500),
+                            ('less_sweet','sugar_g',10), ('less_oily','fat_g',10), ('quick','minutes',20)]:
+        if code not in preferences:
+            continue
+        value = minutes if key == 'minutes' else nutrition.get(key)
+        # Bounded comparison, never interpret missing values as zero intake.
+        if value is not None and value >= 0:
+            signals.append(scale / (scale + float(value)))
+    return sum(signals)
 
 
 # Ordered from mildest to strongest. Unmarked recipes have unknown seasoning.

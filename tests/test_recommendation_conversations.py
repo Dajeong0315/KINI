@@ -177,6 +177,31 @@ def test_failed_and_clarification_keep_conditions_and_block_confirmation(setup):
     assert third['reason_code']=='interpretation_unavailable' and third['conditions']==first['conditions']
 
 
+def test_soft_preferences_survive_compact_confirmation_but_stay_out_of_history_wire(setup,monkeypatch):
+    sid=start(setup)
+    calls=[]
+    def execute(repo,conditions,*,request_key):
+        calls.append(conditions)
+        return repo.save_recommendation(conditions,{'status':'no_safe_recommendation','recommendations':[]},request_key=request_key)
+    monkeypatch.setattr('app.services.lg_kini_api.publish_recommendation',execute)
+    monkeypatch.setitem(setup[0].config,'B_REFINEMENT_PARSER',lambda *_:{
+        'clarification':'none','excluded_ingredients':['계란'],'ranking_preferences':['mild']})
+    first=post(setup,sid,turn('계란은 빼고 맵지 않은 메뉴로')).json
+    assert '순한 맛' in first['answer'] and 'ranking_preferences' in first['changed_fields']
+    setup[0].config.pop('B_REFINEMENT_PARSER')
+    second=post(setup,sid,turn('20분으로 해줘',1)).json
+    assert second['conditions']['ranking_preferences']==['mild']
+    assert second['conditions']['excluded_ingredients']==['계란']
+    assert second['changed_fields']==['cook_time_limit_minutes']
+    body=turn('확인',2,action='confirm',confirmed_turn_id=second['turn_id'])
+    assert post(setup,sid,body).json['execution_status']=='succeeded'
+    assert post(setup,sid,body).json['execution_status']=='succeeded'
+    assert len(calls)==1 and calls[0]['ranking_preferences']==['mild']
+    history=setup[0].test_client().get(f'/api/recommendation-conversations/{sid}',headers=setup[1])
+    assert history.status_code==200 and 'kini_reply_v1' not in history.text
+    assert history.json['messages'][1]['content']==first['answer']
+
+
 def test_confirmation_executes_once_uses_turn_request_key_and_replay_never_calls_model(setup,monkeypatch):
     sid=start(setup);first=post(setup,sid,turn('20분으로 해줘')).json
     calls=[]

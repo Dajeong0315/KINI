@@ -14,7 +14,7 @@ from .recommendation_context import missing_required, storage_priority, candidat
 from .recipe_combinations import canonical
 from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS
 from .recipe_meal_roles import menu_role, meal_priority
-from .recipe_taste_fit import recipe_taste_score
+from .recipe_taste_fit import recipe_taste_score, menu_preference_score
 
 
 ALLERGY_STATUS_UNKNOWN_REASON = "함께 먹을 가족의 알레르기 정보를 먼저 확인해 주세요."
@@ -228,6 +228,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     memory=({'directions':[], 'recent_recipe_counts':{}, 'ingredient_counts':{},
              'learned':[], 'participants':[]} if revalidate_only else weekly_memory(repo,people))
     candidates,excluded=[],[]
+    preferences = req.get('ranking_preferences', [])
+    preference_scores = {}
     if ranker is None: report('candidate_filtering')
     stock_index = _stock_index(stock)
     selected_ids = {only_recipe_id} if isinstance(only_recipe_id,str) else set(only_recipe_id or ())
@@ -326,6 +328,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         if inventory['status']!='complete': warnings.append('인분·보유 중량 확인이 필요합니다.')
         if allergies: warnings.append('실제 사용할 제품의 알레르기 성분표와 교차접촉 표시를 확인해 주세요.')
         if conflicts: warnings.append('알레르기 충돌 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.')
+        if preferences:
+            preference_scores[recipe['id']] = menu_preference_score(recipe, nutrition, minutes, preferences)
         candidates.append({'recipe_id':recipe['id'],'catalog_recipe_id':recipe['id'],'catalog_release_id':recipe['release_id'],
             'can_start_cooking':not bool(conflicts), 'allergen_conflicts':conflicts,
             '_meal_priority':priority,
@@ -347,7 +351,10 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
         'sodium_management':'lower_sodium','sodium_awareness':'lower_sodium',
         'carbohydrate_control':'lower_carbohydrate','carbohydrate_awareness':'lower_carbohydrate'}
     focus.extend(v for k,v in goal_focus.items() if k in goals and v not in focus)
-    candidates.sort(key=lambda c:(c['_meal_priority'],c['ranking_facts']['disliked_matches'],
+    def preference_order(c):
+        return (c['ranking_facts']['disliked_matches'], -preference_scores.get(c['recipe_id'], 0))
+
+    candidates.sort(key=lambda c:(c['_meal_priority'],*preference_order(c),
         -c['ranking_facts']['ingredient_preference_score'],
         -focus_score(c['nutrition_per_serving'],focus) if focus else 0,
         -c['ranking_facts']['weekly_fit_score'],-c['ranking_facts']['taste_fit_score'],-c['ranking_facts']['learned_preference_score'],
@@ -372,6 +379,10 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     for candidate in [*candidates,*review]:
         candidate.pop('_meal_priority',None)
     shortlist = candidates[:(result_limit or 4) if ranker else 4]
+    # Keep the explicit preference ahead of general ranking. Let the model
+    # break ties, without sending preference text or adding a second call.
+    if preferences and not ranker and len(shortlist)==4 and preference_order(shortlist[0]) < preference_order(shortlist[3]):
+        shortlist = shortlist[:3]
     result={'status':'recommendations_available' if candidates else 'no_safe_recommendation',
         'recommendations':shortlist,'excluded':excluded,'excluded_candidates':excluded,
         'participant_ids':req['participant_ids'],'profile_snapshot':people,'weekly_memory':memory,
@@ -407,7 +418,11 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     # Catalog selectors, ingredient preferences and menu text are consumed locally above.
     # Keep user-entered menu text out of the privacy gate and external ranker.
     ranking_request={k:v for k,v in req.items() if k not in
-                     {'inventory_recipe_external_id','ingredient_preferences','desired_menu'}}
+                     {'inventory_recipe_external_id','ingredient_preferences','desired_menu','ranking_preferences'}}
     ranked=_rank_with_langchain(ranking_request,result)
+    if preferences and ranked['status']=='recommendations_available':
+        ranked['recommendations'].sort(key=preference_order)
+        order={c['recipe_id']:i for i,c in enumerate(ranked['recommendations'])}
+        ranked.get('ai_explanation',{}).get('candidate_explanations',[]).sort(key=lambda e:order[e['recipe_id']])
     ranked['allergy_review_candidates']=review
     return expand_recommendations(ranked,candidates,result_limit)

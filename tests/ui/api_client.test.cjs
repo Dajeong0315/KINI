@@ -776,7 +776,8 @@ test("default voice asks needs, proposes a draft, and recommends only after spok
   let text='별로야', refineCalls=0, recommendCalls=0;
   const transcripts = [], stages = [];
   const draft={cook_time_limit_minutes:20,purchase_allowed:true,required_ingredients:['두부'],
-    excluded_ingredients:['새우'],nutrition_focus:['higher_fiber']};
+    excluded_ingredients:['새우'],nutrition_focus:['higher_fiber'],ranking_preferences:['mild','different'],
+    excluded_catalog_recipe_ids:['recipe:previous']};
   const {api,calls}=await signedInClient(path => {
     if (path==='/api/recommendations/speech') {
       return response({source_request_id:1,audio_base64:'UklGRg==',mime_type:'audio/wav'});
@@ -806,6 +807,7 @@ test("default voice asks needs, proposes a draft, and recommends only after spok
   text='20분 안에 두부 넣고 식이섬유 많은 것으로';
   const second=await api.recommendByVoice(undefined,{}, {...turn,state:first.state});
   assert.match(second.answer,/수정한 조건으로 다시 추천해드릴까요/);
+  assert.match(second.answer,/순한 맛/);
   assert.equal(calls.some(call => call.path.endsWith('/speech')),false);
   assert.ok((await second.synthesize(second.speechTexts[0])).byteLength>0);
   assert.equal(recommendCalls,1);
@@ -821,6 +823,8 @@ test("default voice asks needs, proposes a draft, and recommends only after spok
   assert.deepEqual(Array.from(changed.body.required_ingredients),['두부']);
   assert.deepEqual(Array.from(changed.body.excluded_recipe_ids),[]);
   assert.deepEqual(Array.from(changed.body.nutrition_focus),['higher_fiber']);
+  assert.deepEqual(Array.from(changed.body.ranking_preferences),['mild','different']);
+  assert.deepEqual(Array.from(changed.body.excluded_catalog_recipe_ids),['recipe:previous']);
   const audio=calls.find(call => call.path.startsWith('/api/recommendations/transcribe?'));
   assert.equal(audio.headers['Content-Type'],'audio/webm');
   assert.equal(audio.headers.Authorization,'Bearer synthetic-token');

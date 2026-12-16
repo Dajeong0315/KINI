@@ -1,5 +1,13 @@
 /* Same-origin local API boundary. No demo fallback or external model calls. */
 (() => {
+  const menuPreferenceLabels = {
+    mild:'순한 맛', spicy:'매운맛', less_sweet:'덜 단 맛', less_salty:'싱거운 맛',
+    light:'가벼운 한 끼', hearty:'든든한 한 끼', soup:'국물 요리', less_oily:'덜 기름진 요리',
+    lower_calorie:'낮은 열량', quick:'짧은 조리 시간', different:'직전 추천 제외',
+  };
+  function preferenceSummary(c) {
+    return (c.ranking_preferences || []).map(p=>menuPreferenceLabels[p]).filter(Boolean).join(' · ');
+  }
   class APIError extends Error {
     constructor(message, status = 0, details = {}) {
       super(message);
@@ -491,7 +499,12 @@
       }
       if (c.ingredient_preferences !== undefined) body.ingredient_preferences = c.ingredient_preferences;
       if (c.target_recipe_id !== undefined) body.target_recipe_id = c.target_recipe_id;
+      if (c.ranking_preferences?.length) body.ranking_preferences = [...c.ranking_preferences];
       return body;
+    }
+
+    function previousMenuIds(c) {
+      return c.ranking_preferences?.includes('different') ? c.excluded_catalog_recipe_ids || [] : [];
     }
 
     function storeRecommendation(result) {
@@ -598,7 +611,7 @@
             throw new APIError('먼저 적용할 변경안을 확인해 주세요.',409);
           const expected=recommendationConditions(pendingConditions);
           const recommendation=await request('/api/recommendations',{
-            ...expected,excluded_recipe_ids:[],excluded_catalog_recipe_ids:[]},true,undefined,{signal});
+            ...expected,excluded_recipe_ids:[],excluded_catalog_recipe_ids:previousMenuIds(pendingConditions)},true,undefined,{signal});
           ensureCurrent();validateVoiceRecommendation(recommendation,expected);
           reply={...reply,recommendation,conditions:pendingConditions};
         }
@@ -947,7 +960,7 @@
         const nextConditions = context.pending_conditions;
         onStage?.('checking_conditions');
         const recommendation = await request('/api/recommendations', {
-          ...recommendationConditions(nextConditions), excluded_recipe_ids:[], excluded_catalog_recipe_ids:[],
+          ...recommendationConditions(nextConditions), excluded_recipe_ids:[], excluded_catalog_recipe_ids:previousMenuIds(nextConditions),
         }, true, undefined, {signal});
         ensureCurrent();
         validateVoiceRecommendation(recommendation, conditions);
@@ -981,6 +994,8 @@
       const details = [c.cook_time_limit_minutes ? `${c.cook_time_limit_minutes}분 이내` : '시간 제한 없음',
         c.cuisine ? `${{korean:'한식',western:'양식',chinese:'중식',japanese:'일식',other:'기타'}[c.cuisine]} 위주` : '',
         c.purchase_allowed ? '부족한 재료 구매 허용' : '보유 재료 사용',
+        c.desired_menu || '',
+        c.ranking_preferences?.length ? preferenceSummary(c)+' 우선' : '',
         c.required_ingredients?.length ? `${c.required_ingredients.join(', ')} 필수 포함` : '',
         c.featured_ingredients?.length ? `${c.featured_ingredients.join(', ')} 중심 요리` : '',
         c.excluded_ingredients?.length ? `${c.excluded_ingredients.join(', ')} 제외` : '',
@@ -1006,7 +1021,7 @@
           {
             ...recommendationConditions(c),
             excluded_recipe_ids: seen.filter(Number.isInteger),
-            excluded_catalog_recipe_ids: seen.filter(v => typeof v === "string" && v.startsWith("catalog:")).map(v => v.slice(8)),
+            excluded_catalog_recipe_ids: more ? seen.filter(v => typeof v === "string" && v.startsWith("catalog:")).map(v => v.slice(8)) : previousMenuIds(c),
             ...(recipeExternalId ? { inventory_recipe_external_id: recipeExternalId } : {}),
             ...(resultLimit === undefined ? {} : { result_limit: resultLimit }),
           },
@@ -2160,5 +2175,5 @@
       },
     };
   }
-  globalThis.KINIAPI = { createClient, APIError };
+  globalThis.KINIAPI = { createClient, APIError, preferenceSummary };
 })();

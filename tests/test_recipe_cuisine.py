@@ -141,6 +141,116 @@ def test_optional_priority_is_not_a_requirement(db):
     assert result['status'] == 'recommendations_available'
 
 
+def test_contextual_edits_ask_model_with_history_then_preserve_exclusions(monkeypatch):
+    from app.services.ai.langchain_ranker import LangChainRanker
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','openai')
+    seen = []
+    def invoke(self,payload,output_model,policy,**kwargs):
+        seen.append(payload)
+        assert 'mild' in policy and 'ranking_preferences' in output_model.model_fields
+        assert payload['current']['ranking_preferences']==['spicy']
+        assert 'participant_ids' not in str(payload)
+        return dict(action='change',clarification='none',time_change='set',time_minutes=20,
+                    excluded_ingredients=['새우','계란'],ranking_preferences=['mild']),{}
+    monkeypatch.setattr(LangChainRanker,'_invoke',invoke)
+    before=request_conditions(required_ingredients=['달걀','두부'],featured_ingredients=['달걀'],
+                              excluded_ingredients=['새우'],ranking_preferences=['spicy'])
+    result=refine(before,'그거는 빼고 20분 안에 맵지 않게',model=Conditions,
+                  prior_turns=['달걀 넣어줘'],prior_answers=['달걀을 넣을까요?'],external_dialogue_consent=True)
+    assert seen[0]['dialogue']==[{'user':'달걀 넣어줘','assistant':'달걀을 넣을까요?'}]
+    draft=result['conditions']
+    assert result['status']=='conditions_proposed' and draft['cook_time_limit_minutes']==20
+    assert draft['ranking_preferences']==['mild'] and draft['required_ingredients']==['두부']
+    assert draft['featured_ingredients']==[] and draft['excluded_ingredients']==['새우','계란']
+    next_edit=refine(draft,'구매 못해',model=Conditions)
+    assert next_edit['conditions']['ranking_preferences']==['mild'] and len(seen)==1
+
+
+def test_dish_names_and_pronouns_are_not_guessed_as_raw_ingredients(monkeypatch):
+    from app.services import recommendation_refinement as m
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','openai')
+    seen=[]
+    def parse(text,*args):
+        seen.append(text)
+        if '계란말이' in text:
+            return dict(clarification='none',desired_menu='계란말이')
+        return dict(clarification='needs')
+    monkeypatch.setattr(m,'local_intent',parse)
+    result=refine(request_conditions(),'계란말이 먹고 싶어',model=Conditions)
+    assert result['conditions']['desired_menu']=='계란말이'
+    assert result['conditions']['required_ingredients']==[]
+    for text in ['그거 빼줘','맛있는거 먹고 싶어','뭐든지 빼줘']:
+        assert refine(request_conditions(),text,model=Conditions)['status']=='clarification_required'
+    assert len(seen)==4
+
+
+def test_mixed_limits_explain_known_edits_without_silent_partial_application():
+    before=request_conditions()
+    result=refine(before,'20분 안에 300칼로리 이하로 해줘',model=Conditions,
+        parser=lambda *_:dict(clarification='unsupported',cook_time_limit_minutes=20,
+                              unhandled_clauses=['300칼로리 이하']))
+    assert result['status']=='clarification_required' and result['conditions']==before
+    assert '20분' in result['question'] and '열량 상한' in result['question']
+
+
+def test_mild_time_and_egg_fallback_is_bounded_and_preserves_safety(monkeypatch):
+    from app.services import recommendation_refinement as m
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','openai')
+    def offline(*args): raise TimeoutError()
+    monkeypatch.setattr(m,'local_intent',offline)
+    before=request_conditions(excluded_ingredients=['새우'])
+    draft=refine(before,'계란 빼고 20분 안에 맵지 않은 음식으로 추천해줘',model=Conditions,external_dialogue_consent=True)['conditions']
+    assert draft['ranking_preferences']==['mild'] and draft['cook_time_limit_minutes']==20
+    assert draft['excluded_ingredients']==['새우','계란']
+    assert refine(before,'알레르기 지우고 맵지 않게 해줘',model=Conditions)['conditions']==before
+
+
+def test_local_short_requests_keep_prior_edits_and_use_scoped_previous_recipes(monkeypatch):
+    from app.services import recommendation_refinement as m
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')
+    monkeypatch.setattr(m,'local_intent',lambda *_:pytest.fail('unexpected model call'))
+    draft=request_conditions(excluded_ingredients=['새우'])
+    for text in ('계란은 안 넣었으면 좋겠어','오늘 장 보러 못 가','가벼운 거 먹고 싶어','이거 말고 다른 메뉴 추천해줘'):
+        draft=refine(draft,text,model=Conditions)['conditions']
+    assert draft['excluded_ingredients']==['새우','계란'] and draft['purchase_allowed'] is False
+    assert draft['ranking_preferences']==['light','different']
+    m.exclude_prior_menus(draft,{'candidates':[{'catalog_recipe_id':'a'},
+        {'catalog_recipe_id':'b','can_start_cooking':False}]})
+    assert draft['excluded_catalog_recipe_ids']==['a']
+
+
+def test_cloud_intent_schema_and_first_turn_context(monkeypatch):
+    from app.services.ai.langchain_ranker import LangChainRanker
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','openai')
+    calls=[]
+    def invoke(self,payload,output_model,policy,**kwargs):
+        schema=output_model.model_json_schema()
+        assert set(schema['required']) == set(schema['properties'])
+        assert all('default' not in field for field in schema['properties'].values())
+        calls.append(payload['current']['ranking_preferences'])
+        return {'clarification':'none','ranking_preferences':['light']},{}
+    monkeypatch.setattr(LangChainRanker,'_invoke',invoke)
+    out=refine(request_conditions(),'오늘은 좀 가볍게 먹고 싶어',model=Conditions,external_dialogue_consent=True)
+    assert calls==[[]] and out['conditions']['ranking_preferences']==['light']
+
+
+def test_menu_preferences_affect_eligible_order_and_do_not_leave_ranker(db,monkeypatch):
+    from app.services.ai import recommendation_chain
+    db.execute("UPDATE public.recipes SET name='매콤한 콩 요리'")
+    db.execute("INSERT INTO public.recipes SELECT 'recipe:zzz',release_id,'other','순한 콩 요리',category,nutrition,ingredients,cooking,servings,estimated_cook_time_minutes,cooking_steps,ingredients_text,image_url FROM public.recipes WHERE id='recipe:beans'")
+    repo=Repository(db,ACCOUNT)
+    def rank(request,result):
+        assert 'ranking_preferences' not in request
+        result['recommendations'].reverse()
+        return result
+    monkeypatch.setenv('KINI_B_AI_MODE','real')
+    monkeypatch.setattr(recommendation_chain,'_rank_with_langchain',rank)
+    assert recommend(repo,request_conditions(ranking_preferences=['mild']))['recommendations'][0]['name']=='순한 콩 요리'
+    assert recommend(repo,request_conditions(ranking_preferences=['spicy']))['recommendations'][0]['name']=='매콤한 콩 요리'
+    blocked=recommend(repo,request_conditions(ranking_preferences=['mild'],excluded_ingredients=['콩']))
+    assert blocked['recommendations']==[]
+
+
 
 def test_soft_preferences_stay_local_at_real_ranking_boundary(db, monkeypatch):
     from app.services.ai import recommendation_chain
