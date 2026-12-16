@@ -51,8 +51,16 @@ def login(db, login_name, password, household_id, *, ttl_seconds=3600, now=None)
     token = secrets.token_urlsafe(32)
     issued = int(time.time() if now is None else now)
     with db:
-        db.execute('INSERT INTO auth_sessions(token_hash,account_id,household_id,created_at,expires_at) VALUES (?,?,?,?,?)',
-                   (_digest(token), account['id'], household_id, issued, issued + ttl_seconds))
+        if household_id is None:
+            session = db.execute('''INSERT INTO auth_sessions(token_hash,account_id,household_id,created_at,expires_at)
+                SELECT ?, account_id, MIN(household_id), ?, ? FROM account_households
+                WHERE account_id=? GROUP BY account_id HAVING COUNT(*)=1''',
+                (_digest(token), issued, issued + ttl_seconds, account['id']))
+            if session.rowcount != 1:
+                raise AuthenticationError('로그인 정보를 확인해 주세요.')
+        else:
+            db.execute('INSERT INTO auth_sessions(token_hash,account_id,household_id,created_at,expires_at) VALUES (?,?,?,?,?)',
+                       (_digest(token), account['id'], household_id, issued, issued + ttl_seconds))
     return token
 
 
