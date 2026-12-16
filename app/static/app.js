@@ -1644,6 +1644,19 @@
       updateBottomVoice("음성 서비스 연결 대기 중이에요. 메뉴 조건을 직접 입력해 바꿀 수 있어요.");
       return;
     }
+    if (pendingMenuTurn()) {
+      const session = s.session;
+      return run(async () => {
+        updateBottomVoice("이전 요청을 확인하고 있어요. 잠시만 기다려 주세요.");
+        try {
+          await resumeMenuTurn();
+          if (session === s.session && current === "recommend" && !active()) toggleMenuVoice();
+        } catch (error) {
+          updateBottomVoice(error.message);
+          throw error;
+        }
+      });
+    }
     toggleMenuVoice();
   }
 
@@ -1752,7 +1765,7 @@
         stopMenuVoice({ preserveDialogue: true, preserveTranscript: true });
         menuVoice.message = menuVoiceError(error, stage);
         updateBottomVoice(menuVoice.message);
-        if (s.recommendationConversation?.pending) render();
+        if (pendingMenuTurn()) render();
         else updateMenuVoice();
       },
       onUnauthorized() {
@@ -1929,6 +1942,31 @@
     });
   }
 
+  function pendingMenuTurn() {
+    const stored = s.recommendationConversation;
+    return stored?.source_request_id === s.result?.request_id && stored?.pending;
+  }
+
+  function applyStoredMenu(reply) {
+    for (const key of ['meal_type','cook_time_limit_minutes','purchase_allowed','required_ingredients',
+      'featured_ingredients','excluded_ingredients','nutrition_focus','cuisine','desired_menu','ingredient_preferences'])
+      if (Object.hasOwn(reply.conditions,key)) conditions[key]=reply.conditions[key];
+    finishRecommendationChange(recommendationConversation.changeSummary);
+  }
+
+  async function resumeMenuTurn() {
+    const value = await api.recoverRecommendationConversation();
+    if (!value) return;
+    if (value.recommendation) {
+      applyStoredMenu(value);
+      return;
+    }
+    const proposed = value.action === 'refine' && value.status === 'conditions_proposed';
+    updateRecommendationDraft(proposed ? value.conditions : null, value.changed_fields, proposed);
+    recommendationConversation.question = value.answer;
+    recommendationConversation.awaitingClarification = value.status === 'clarification_required';
+  }
+
   function recommendationRefinement(root) {
     if (!s.result?.request_id) return;
     const conversation = recommendationConversation;
@@ -1951,23 +1989,10 @@
           Object.assign(conversation,{draft:null,changeSummary:"",turns:[],answers:[],question:'저장 대화를 준비했어요. 조건을 다시 입력해 주세요.',awaitingClarification:false});
         }));
         retry.disabled=busy||active();box.append(retry);
-      } else box.append(note(stored?.pending ? '발화 저장·처리 결과 미확인: 자동 재실행하지 않습니다.' :
+      } else box.append(note(stored?.pending ? '마이크를 누르거나 조건을 입력하면 이전 요청을 먼저 확인해요.' :
         stored?.status==='starting' ? '대화 기록 저장을 준비하고 있어요.' :
         stored?.status==='active' ? '대화 기록 자동 저장 중' : '다음 조건 입력부터 대화 기록이 자동으로 저장됩니다.'));
-      if (stored?.pending) box.append(button('미확인 발화 상태 조회',()=>run(async()=>{
-        const value=await api.recoverRecommendationConversation();
-        conversation.question=value.action==='confirm' ? `추천 처리 상태: ${value.execution_status}. 이력에서 결과를 확인해 주세요.` : value.answer;
-        const proposed = value.action==='refine' && value.status==='conditions_proposed';
-        updateRecommendationDraft(proposed ? value.conditions : conversation.draft, value.changed_fields, proposed);
-        conversation.awaitingClarification=value.status==='clarification_required';
-      })));
-      if (stored?.retryAllowed) box.append(button('조회되지 않은 같은 발화 다시 제출',()=>run(async()=>{
-        const value=await api.retryRecommendationConversation();
-        conversation.question=value.action==='confirm' ? `추천 처리 상태: ${value.execution_status}` : value.answer;
-        const proposed = value.action==='refine' && value.status==='conditions_proposed';
-        updateRecommendationDraft(proposed ? value.conditions : conversation.draft, value.changed_fields, proposed);
-        conversation.awaitingClarification=value.status==='clarification_required';
-      })));
+      if (stored?.status==='unresolved') updateRecommendationDraft(null);
       box.append(button('저장한 대화 이력 조회',()=>run(()=>api.conversationHistory())));
       const history=s.conversationHistory;
       if (history?.sessions) {
@@ -1997,19 +2022,31 @@
       : "메뉴 바의 마이크를 누르고 말씀해 주세요. 제가 이해한 조건을 읽어드릴게요. 안내가 끝나 듣는 중으로 바뀌면 말씀해 주세요.")));
     const fallback = node('details');
     fallback.append(node('summary','직접 입력해서 바꾸기'));
-    const text = field("바꾸고 싶은 점", { value: "", placeholder: "예: 20분 안에, 두부는 꼭 넣고 식이섬유가 많은 메뉴로" });
+    const text = field("바꾸고 싶은 점", { value: conversation.unsent || "", placeholder: "예: 20분 안에, 두부는 꼭 넣고 식이섬유가 많은 메뉴로" });
+    if (conversation.unsent) {
+      fallback.open = true;
+      conversation.unsent = "";
+    }
     text.input.maxLength = 1000;
     const ask = button("KINI와 조건 조정", () => run(async () => {
       stopMenuVoice({preserveDialogue:true});
       if (!text.input.value.trim()) throw Error("바꾸고 싶은 점을 입력해 주세요.");
       const utterance = text.input.value.trim();
+      if (pendingMenuTurn()) {
+        ask.textContent = "이전 요청 확인 중…";
+        const session = s.session, source = s.result;
+        try { await resumeMenuTurn(); }
+        catch (error) {
+          if (s.session === session && s.result === source && current === 'recommend') conversation.unsent = utterance;
+          throw error;
+        }
+      }
       ask.textContent = "조건 확인 중…";
       const reply = await api.refineRecommendation(utterance, conversation.turns,{pendingConditions:conversation.draft,
+        onStage:stage=>{ ask.textContent=stage==='recovering' ? "이전 요청 확인 중…" : "조건 확인 중…"; },
         priorAnswers:conversation.answers||[],awaitingClarification:conversation.awaitingClarification,applyConfirmation:true});
       if (reply.recommendation) {
-        for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus','cuisine','desired_menu','ingredient_preferences'])
-          conditions[key]=reply.conditions[key];
-        finishRecommendationChange(conversation.changeSummary);
+        applyStoredMenu(reply);
         return;
       }
       if (reply.action==='cancel') {
@@ -2040,10 +2077,10 @@
       const apply = button("이 조건으로 다시 추천", () => {
         stopMenuVoice();
         if (s.recommendationConversation) return run(async()=>{
-          const reply=await api.confirmRecommendationConversation();
-          for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus','cuisine','desired_menu','ingredient_preferences'])
-            conditions[key]=reply.conditions[key];
-          finishRecommendationChange(changeSummary);
+          const reply=await api.confirmRecommendationConversation({onStage:stage=>{
+            apply.textContent=stage==='recovering' ? "이전 요청 확인 중…" : "추천 중…";
+          }});
+          applyStoredMenu(reply);
         });
         for (const key of ["cook_time_limit_minutes", "purchase_allowed", "required_ingredients", "excluded_ingredients", "nutrition_focus", "cuisine", "desired_menu", "ingredient_preferences"])
           conditions[key] = draft[key];

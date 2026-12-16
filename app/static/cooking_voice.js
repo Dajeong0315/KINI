@@ -6,6 +6,7 @@
     connecting: "음성 안내 연결 중…",
     transcribing: "음성 인식 중",
     checking_conditions: "조건 확인 중",
+    recovering: "이전 요청을 확인하고 있어요. 잠시만 기다려 주세요.",
     preparing_audio: "안내 소리 준비 중",
     playing_audio: "안내 소리 준비 중",
   };

@@ -3258,6 +3258,59 @@ def test_login_failure_and_completion_http_errors(live, browser_page):
     assert not page.evaluate('localStorage.length || sessionStorage.length')
 
 
+def test_menu_voice_recovers_saved_turn_and_processing_confirmation(live, browser_page, monkeypatch):
+    from playwright.sync_api import expect
+    import app.main as main
+    base, _ = live
+    page = browser_page
+    install_test_voice_capture(page)
+    page.add_init_script("window.KINI_VOICE_TEXT_STORAGE=true")
+    spoken, writes, reads, saved = [], [], [], {}
+    monkeypatch.setitem(main.app.config,'B_STT_TRANSCRIBER',lambda _: '네' if writes else '조리시간 20분으로 바꿔줘')
+    monkeypatch.setitem(main.app.config,'B_TTS_SYNTHESIZER',lambda text: spoken.append(text) or b'synthetic')
+    def storage(route):
+        req=route.request
+        if req.method=='GET':
+            reads.append(req.url.split('/')[-1])
+            assert reads[-1]==saved['turn_id']
+            assert '이전 요청을 확인' in page.locator('#menu-voice-status').inner_text()
+            if saved['action']=='confirm' and len(reads)==2:
+                route.fulfill(json={**saved,'execution_status':'processing'})
+            elif saved['action']=='confirm':
+                route.fulfill(json={**saved,'execution_status':'succeeded','result_request_id':12345})
+            else:
+                route.fulfill(json=saved)
+            return
+        body=req.post_data_json
+        if not req.url.endswith('/turns'):
+            route.fulfill(json={'session_id':body['session_id'],'revision':0,'status':'active'})
+            return
+        writes.append(body)
+        saved.update(session_id=req.url.split('/')[-2],turn_id=body['turn_id'],revision=len(writes),
+                     action=body['action'],status='conditions_proposed' if len(writes)==1 else 'clarification_required',
+                     answer='20분으로 바꿀까요?',conditions={'cook_time_limit_minutes':20,'participant_ids':[3]},
+                     changed_fields=['cook_time_limit_minutes'])
+        route.fulfill(status=504,json={'error':'synthetic lost response'})
+    page.route('**/api/recommendation-conversations**',storage)
+    page.route('**/api/recommendations/12345',lambda route:route.fulfill(json={
+        'request_id':12345,'participant_ids':[3],'status':'no_safe_recommendation','recommendations':[]}))
+    open_recommend(page,base,from_home=True)
+    mic=page.get_by_role('button',name='음성 서비스',exact=True)
+    mic.click()
+    for _ in range(2):
+        expect(mic).to_have_attribute('title','듣는 중 · 중지')
+        page.evaluate('''() => {window.testCookingVoice.speaking=true;
+          setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
+        if not writes:
+            page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).wait_for()
+    expect(page.get_by_label('조리 제한 시간 (분)')).to_have_value('20',timeout=10000)
+    assert [body['action'] for body in writes]==['refine','confirm']
+    assert len(reads)==3
+    assert '메뉴를 찾지 못했어요' in spoken[-1]
+    assert page.get_by_text('미확인 발화 상태 조회',exact=True).count()==0
+    assert page.get_by_role('alert').count()==0
+
+
 def test_stored_clarification_disables_confirm_then_accepts_next_condition(live,browser_page):
     base,_=live;page=browser_page;writes=[];sid=None
     page.add_init_script('window.KINI_VOICE_TEXT_STORAGE=true')
