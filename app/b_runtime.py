@@ -81,6 +81,11 @@ def feedback_enabled():
     return value == '1'
 
 
+def demo_account_login_enabled():
+    return (os.getenv('KINI_B_STORAGE') == 'synthetic-sqlite'
+            and os.getenv('KINI_B_DEMO_ACCOUNT_LOGIN') == '1')
+
+
 def failure(code):
     message = {
         'deadline_exceeded': '추천 처리 시간이 초과됐습니다. 선택한 가족과 조건은 유지됩니다. 다시 요청해 주세요.',
@@ -262,6 +267,7 @@ def internal_app(mode, *, authorize_speech=False):
     app.config['B_PRIVACY_GATEWAY'] = PrivacyGateway(inspector, required=True)
     app.config['B_AI_CLIENT'] = external
     app.config['MAX_CONTENT_LENGTH'] = VOICE_MAX_BYTES
+    app.config['LOCAL_AUTH_AUTO_HOUSEHOLD'] = demo_account_login_enabled()
     if authorize_speech:
         app.config['B_STT_TRANSCRIBER'] = lambda data: '__authorized__'
         app.config['B_TTS_SYNTHESIZER'] = lambda text: b'authorized'
@@ -498,6 +504,8 @@ def create_app():
             from app.services.recommendation_conversations import enabled as voice_storage_enabled
             if voice_storage_enabled():
                 page=page.replace('<head>','<head><script>window.KINI_VOICE_TEXT_STORAGE=true;</script>',1)
+        elif demo_account_login_enabled():
+            page = page.replace('<head>', '<head><script>window.KINI_DEMO_ACCOUNT_LOGIN=true;</script>', 1)
         return page
 
     @app.get('/health/live')

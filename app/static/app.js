@@ -475,38 +475,36 @@
       form = node("form");
     const name = field("로그인 ID"),
       password = field("비밀번호", { type: "password" });
-    const household = field("가구 ID", {
-      type: "number",
-      value: s.household?.id || 1,
-      min: 1,
-      step: 1,
-    });
+    const demoAccountLogin = window.KINI_DEMO_ACCOUNT_LOGIN === true;
     name.input.autocomplete = "username";
     password.input.autocomplete = "current-password";
-    name.input.required =
-      password.input.required =
-      household.input.required =
-        true;
-    household.input.readOnly = active();
-    if (window.KINI_DB_CONTRACT === 'lg_kini_v2') {
-      household.wrap.hidden = true;
-      household.input.required = false;
-    }
+    name.input.required = password.input.required = true;
     const submit = button("로그인", () => {}, "primary");
     submit.type = "submit";
     form.append(name.wrap, password.wrap);
-    if (!lgKini) form.append(household.wrap);
+    const revised = window.KINI_DB_CONTRACT === "lg_kini_v2";
+    const household = demoAccountLogin ? null
+      : field("가구 ID", { type: "number", value: s.household?.id || 1, min: 1, step: 1 });
+    if (household) {
+      household.input.required = !revised;
+      household.input.readOnly = active();
+      household.wrap.hidden = revised;
+      if (!lgKini) form.append(household.wrap);
+    }
     form.append(submit);
-    if (window.KINI_DB_CONTRACT === "lg_kini_v2") form.append(button("회원가입", openHouseholdRegistration));
+    if (revised) form.append(button("회원가입", openHouseholdRegistration));
     form.onsubmit = (e) => {
       e.preventDefault();
       run(async () => {
         try {
           const previousHousehold = s.household?.id;
+          let householdId;
+          if (!lgKini && household) householdId = Number(household.input.value);
+          if (demoAccountLogin && active()) householdId = previousHousehold;
           await api.login(
             name.input.value,
             password.input.value,
-            lgKini ? undefined : Number(household.input.value),
+            householdId,
           );
           showDemoLogin = false;
           if (previousHousehold !== s.household.id) {
