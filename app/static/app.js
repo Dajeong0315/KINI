@@ -2210,7 +2210,7 @@
       }
       closeDialog();
       const steps = Array.isArray(session.steps) ? normalizedRecipeSteps(session.steps) : [];
-      const guide = { name: r.name, steps, stepsMessage: steps.length ? "" : "조리 순서를 확인하고 있어요.", cookingSessionId: session.id };
+      const guide = { name: r.name, image_url: r.image_url, steps, stepsMessage: steps.length ? "" : "조리 순서를 확인하고 있어요.", cookingSessionId: session.id };
       openCookingGuide(guide);
       if (!steps.length) loadCookingGuideSteps(guide, r.recipe_id);
     };
@@ -2523,7 +2523,7 @@
                   const session=await api.startCooking(recipe.recipe_id,true,conditions,
                     originalMembers.length ? {confirmation_token:plan.confirmation_token,original_member_ids:originalMembers} : plan.confirmation_token);
                   if(inDialog) closeDialog();
-                  openCookingGuide({name:session.menu_name,steps:session.steps || [],
+                  openCookingGuide({name:session.menu_name,image_url:plan.image_url,steps:session.steps || [],
                     familyPlans:session.family_plans || [],cookingSessionId:session.id});
                 } finally {start.disabled=Boolean(plan.requires_original_member && !originalMembers.length);}
               }),"primary");
@@ -2898,8 +2898,23 @@
     else content.replaceChildren(note(guide.stepsMessage || "제공된 조리 순서가 없어요."));
   }
 
+  function cookingHeading(root, name, guide, action) {
+    const header = node("header", undefined, "cooking-menu");
+    const stage = badge("조리 중");
+    stage.setAttribute("role", "status");
+    header.append(stage);
+    heading(header, name, "", action);
+    appendRecipePhoto(header, { name, image_url: guide?.image_url || guide?.publicRecipe?.image_url }, true);
+    root.append(header);
+    return stage;
+  }
+
   function renderCookingGuide(root, guide) {
-    heading(root, guide.name, "", button("안내 종료", finishCookingGuide));
+    cookingHeading(root, guide.name, guide, button("안내 종료", finishCookingGuide));
+    const steps = node("div");
+    steps.id = "cooking-guide-steps";
+    panel(root, "조리 순서").append(steps);
+    showCookingGuideSteps(guide);
     const voice = panel(root, "음성 안내");
     const status = note("");
     status.id = "cooking-voice-status";
@@ -2912,10 +2927,6 @@
     if (showVoiceTranscript) voice.append(voiceTranscriptBox("cooking-voice-transcript"));
     voice.append(caption, retry);
     showCookingVoiceStatus(guide);
-    const steps = node("div");
-    steps.id = "cooking-guide-steps";
-    panel(root, "조리 순서").append(steps);
-    showCookingGuideSteps(guide);
   }
 
   function cookingIngredientForm(onChange) {
@@ -2979,24 +2990,33 @@
     const guide = cookingGuide;
     if (usesCookingReview()) {
       const exit = button("조리 취소", confirmCookingCancel);
-      heading(root, s.cooking.menu_name || guide?.name || "조리 기록", "", exit);
+      const stage = cookingHeading(root, s.cooking.menu_name || guide?.name || "조리 기록", guide, exit);
+      const instructions = node("details", undefined, "options cooking-review-recipe");
+      if (guide) {
+        const steps = node("div", undefined, "recipe-ingredient-list recipe-steps");
+        steps.id = "cooking-guide-steps";
+        instructions.open = guide.instructionsOpen ?? true;
+        instructions.ontoggle = () => { guide.instructionsOpen = instructions.open; };
+        instructions.append(node("summary", "재료와 조리 순서"), steps);
+        root.append(instructions);
+        showCookingGuideSteps(guide);
+      }
       window.KiniCookingReviewUI.mount(root, {api, state:s, showMenuName:false,
         isCurrent:()=>current === 'cook',
         onPhase:(phase, locked)=>{
-          const saved = phase === "saved" || s.cooking.status === "completed" || Boolean(s.cooking.meal_record_id);
+          const recorded = s.cooking.status === "completed" || Boolean(s.cooking.meal_record_id);
+          const saved = phase === "saved" || recorded;
+          const finished = saved || phase === "review" || phase === "confirmed";
+          const label = recorded ? "식사 기록 완료" : saved ? "식사 완료 대기" :
+            phase === "confirmed" ? "저장 확인 중" : finished ? "조리 완료" : "조리 중";
+          if (stage.textContent !== label) stage.textContent = label;
+          stage.dataset.tone = finished ? "positive" : "neutral";
+          if (finished) instructions.remove();
           exit.textContent = saved ? "메뉴 추천으로" : "조리 취소";
           exit.onclick = saved ? () => go("recommend") : confirmCookingCancel;
           exit.disabled = busy || locked || phase === "confirmed";
         },
         onVoiceStatus:({message,answer,hasChat})=>updateBottomVoice(hasChat ? "" : answer || message)});
-      if (guide) {
-        const instructions = node("details", undefined, "options cooking-review-recipe");
-        const steps = node("div", undefined, "recipe-ingredient-list recipe-steps");
-        steps.id = "cooking-guide-steps";
-        instructions.append(node("summary", "재료와 조리 순서"), steps);
-        root.append(instructions);
-        showCookingGuideSteps(guide);
-      }
       return;
     }
     if (guide) renderCookingGuide(root, guide);

@@ -651,8 +651,14 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     assert instruction_requests == []
     guide = page.locator('details.cooking-review-recipe')
     expect(guide.locator('summary')).to_have_text('재료와 조리 순서')
-    expect(guide.locator('.recipe-ingredient-text')).to_be_hidden()
-    guide.locator('summary').click()
+    cooking = page.locator('[data-view=cook]')
+    expect(cooking.locator('.cooking-menu .badge')).to_have_text('조리 중')
+    dish = cooking.locator('.cooking-menu img')
+    expect(dish).to_have_attribute('src', result['recommendations'][0]['image_url'])
+    expect(dish).to_be_visible()
+    expect(guide.locator('.recipe-ingredient-text')).to_be_visible()
+    assert cooking.locator('h1').bounding_box()['y'] < dish.bounding_box()['y'] < guide.bounding_box()['y']
+    assert guide.bounding_box()['y'] < cooking.locator('.cooking-review').bounding_box()['y']
     expect(guide.locator('h4')).to_have_text(['재료 · 전체 2인분 기준', '조리 순서'])
     expect(guide.locator('.recipe-ingredient-text')).to_have_text('물 20g, 소금 0.5g')
     assert guide.evaluate('(el) => el.scrollWidth <= el.clientWidth')
@@ -660,6 +666,8 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(page.locator('#cooking-guide-steps li').last).to_be_visible()
     guide.locator('summary').click()
     expect(guide.locator('.recipe-ingredient-text')).to_be_hidden()
+    guide.locator('summary').click()
+    expect(guide.locator('.recipe-ingredient-text')).to_be_visible()
     assert instruction_requests == []
     expect(page.get_by_role('button', name='음성 입력 시작', exact=True)).to_be_visible()
     previous_request_count = len(recommendation_requests)
@@ -2137,7 +2145,9 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
     page.wait_for_url(base + '/fridge#cook')
     cooking = page.locator('[data-view=cook]')
     expect(cooking.get_by_text('음성 서비스 연결 대기 중', exact=True)).to_have_count(0)
-    cooking.get_by_text('재료와 조리 순서', exact=True).click()
+    expect(cooking.get_by_text('재료와 조리 순서', exact=True)).to_be_visible()
+    expect(cooking.locator('.cooking-menu img')).to_have_count(0)
+    expect(cooking.locator('#cooking-guide-steps')).to_be_visible()
     expect(cooking.locator('#cooking-guide-steps .recipe-ingredient-text')).to_have_text(
         '두부 100g, 소금 (분량 미입력)' if optional else '두부 100g, 소금 1.25g')
     expect(cooking.get_by_text('두부를 자른다.', exact=True)).to_be_visible()
@@ -2156,6 +2166,8 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
     page.evaluate('() => {window.createCookingVoice=window.originalCookingCapture;}')
     cooking.get_by_role('button', name='조리 완료', exact=True).click()
     expect(cooking.get_by_role('heading', name='조리 종료 요약')).to_be_visible()
+    expect(cooking.locator('.cooking-menu .badge')).to_have_text('조리 완료')
+    expect(cooking.locator('.cooking-review-recipe')).to_have_count(0)
     expect(cooking.get_by_role('button', name='확인하고 조리 기록 저장')).to_be_visible()
     assert writes == ['recommendations', 'cooking-sessions', 'start', 'complete']
     if optional:
@@ -2182,6 +2194,8 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
         expect(leftovers).to_have_value('25')
         save_review.click()
         expect(cooking.get_by_role('button', name='식사 완료', exact=True)).to_be_visible()
+        expect(cooking.locator('.cooking-menu .badge')).to_have_text('식사 완료 대기')
+        expect(cooking.locator('#cooking-guide-steps')).to_have_count(0)
         expect(cooking.get_by_role('button', name='조리 취소', exact=True)).to_have_count(0)
         expect(cooking.get_by_role('button', name='메뉴 추천으로', exact=True)).to_be_visible()
         assert profile_updates == [{'habitual_servings': .5}]

@@ -421,7 +421,22 @@
   background: var(--paper);
 }
 .cooking-review-footer p { flex: 1 1 15rem; color: var(--muted); }
-.cooking-review-recipe { margin-top: 14px; }
+.cooking-menu { display: grid; gap: 10px; min-width: 0; }
+.cooking-menu > .badge { justify-self: start; }
+.cooking-menu > .badge[data-tone="neutral"] { background: var(--selected); }
+.cooking-menu .heading-row { margin: 0; align-items: center; }
+.cooking-menu .heading-row > div { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.cooking-menu > .public-recipe-photo {
+  display: block;
+  height: clamp(155px, 25vh, 270px);
+  object-fit: contain;
+}
+.cooking-menu:has(.badge[data-tone="positive"]) > .public-recipe-photo { height: 135px; }
+.cooking-review-recipe + .cooking-review {
+  padding: clamp(17px, 2.2vw, 27px);
+  background: var(--paper);
+  border-radius: var(--radius);
+}
 @container cooking-review (max-width: 720px) {
   .cooking-review-grid { grid-template-columns: minmax(0, 1fr); }
 }
