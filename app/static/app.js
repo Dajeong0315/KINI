@@ -4225,13 +4225,14 @@
       for (const item of record.items) {
         const portion = item.portion;
         const amount = portion
-          ? `${displayNumber.format(portion.amount)}${portion.unit === "ml" ? "mL" : portion.unit}${portion.source === "estimated" ? " (추정)" : ""}`
+          ? `${portion.source === "estimated" ? "약 " : ""}${displayNumber.format(portion.amount)}${portion.unit === "ml" ? "mL" : portion.unit}`
           : "먹은 양 미기록";
         detail.append(note(`${item.member_name} · ${amount}`));
       }
       if (record.food_reference) {
-        detail.append(note(`영양 기준 · ${record.food_reference.name} · 식품 영양 DB`),
-          node("h3", "외식 영양 추정 합계"));
+        detail.append(note(`영양 기준 · ${record.food_reference.name} · 식품 영양 DB`));
+        if (record.food_reference.basis_estimated) detail.append(note("원자료 100mL를 100g으로 계산했어요."));
+        detail.append(node("h3", "외식 영양 합계"));
         nutrition(detail, record.nutrition_totals, [...reportNutrients, ["fiber_g", "식이섬유", "g"]]);
       }
       appendMealDeletion(detail,record);

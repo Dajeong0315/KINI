@@ -10,6 +10,23 @@ from app.meal_record.meal_analysis import FakeMealAnalyzer
 from app.services import lg_kini_external_meals as module
 
 
+def test_food_basis_estimate_preserves_nutrients_and_is_not_a_nutrient():
+    from app.services.lg_kini_external_nutrition import food_view, calculate_intake
+
+    row = dict(external_id="food", release_id="release", source_code="mfds_food_csv",
+               name="쌀밥", category="밥류", basis_amount=100, basis_unit="g",
+               energy_kcal=150, nutrition={"dietary_fiber_g": 1.5})
+    original = food_view(row)
+    assert not original.get("basis_estimated")
+    row["nutrition"]["basis_estimate"] = "100ml_as_100g"
+    estimated = food_view(row)
+    assert estimated == {**original, "basis_estimated": True}
+    intake = calculate_intake(estimated, 200, "estimated")
+    assert intake["unit"] == "g"
+    assert intake["nutrition"]["energy_kcal"] == 300
+    assert intake["nutrition"]["fiber_g"] == 3
+
+
 def body(**changes):
     return {'household_id':ACCOUNT,'meal_date':'2026-12-01','meal_slot':'lunch',
             'participant_ids':[PERSON], **changes}

@@ -66,7 +66,7 @@ def reviewed_reference(repo,item,references):
     if not row:return None
     if not math.isfinite(float(row['basis_amount'])) or float(row['basis_amount'])<=0:return None
     food=food_view(dict(row))
-    if (food['name']!=ref['food_name'] or food['category']!=ref['food_category']
+    if (food.get('basis_estimated') or food['name']!=ref['food_name'] or food['category']!=ref['food_category']
             or food['basis_unit']!=ref['unit'] or food['basis_amount']!=ref['basis_amount']):
         return None
     facts={}
