@@ -16,6 +16,8 @@ def test_choose_preview_and_start_same_draft(ui_server,generic_case,db,device,wi
     monkeypatch.setenv('KINI_PUBLIC_EVIDENCE_CACHE_FILE',str(tmp_path/'privacy-cache.sqlite'))
     pw=pytest.importorskip('playwright.sync_api')
     client,headers,rid,cache,model,source,target=generic_case
+    # Session restore also checks for unidentified objects before cooking.
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_objects TEXT)')
     result=client.get('/api/recommendations/'+rid,headers=headers).json
     root=Path(__file__).resolve().parents[2]
     script=(root/'app/static/api_client.js').read_text(encoding='utf-8')

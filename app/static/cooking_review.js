@@ -436,8 +436,8 @@
 
   function renderControls(api, state, capture, phase) {
     const tools = el('div', null, 'cooking-review-actions');
-    const toggleVoice = () => voice ? (stop(), draw()) : startVoice();
     if (phase === 'review') {
+      const toggleVoice = () => voice ? (stop(), draw()) : startVoice();
       renderSummary(capture, state);
       renderComposer(api, state);
       tools.append(button(voice ? '음성 입력 중지' : '음성으로 요약 수정·확인', toggleVoice),
@@ -461,12 +461,11 @@
       host.append(footer);
       return;
     }
-    const voiceLabel = voice ? '음성 입력 중지' : !capture ? '음성 입력 시작' :
-      interrupted ? '연결 후 이어 듣기' : '음성 입력 이어가기';
-    tools.append(button(voiceLabel, toggleVoice, capture ? 'outline' : 'primary'),
-      button('조리 완료', finishCooking, capture ? 'primary' : 'outline'));
-    host.append(el('p', '음성이나 텍스트로 재료 변경을 기록할 수 있어요.', 'cooking-review-muted'), tools);
+    host.append(el('p', '음성이나 텍스트로 재료 변경을 기록할 수 있어요.', 'cooking-review-muted'));
     renderComposer(api, state);
+    tools.classList.add('cooking-review-finish');
+    tools.append(button('조리 완료', finishCooking, capture ? 'primary' : 'outline'));
+    host.append(tools);
   }
 
   function draw() {

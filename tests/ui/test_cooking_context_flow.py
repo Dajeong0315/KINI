@@ -51,7 +51,8 @@ def test_pending_voice_context_screen_edit_and_saved_review(http, db, monkeypatc
             with page.expect_response(lambda response: response.url.endswith('/dialogue')):
                 page.get_by_role('button',name='보내기',exact=True).click()
             expect(page.get_by_role('button',name='보내기',exact=True)).to_be_enabled()
-        page.get_by_role('button',name='음성 입력 시작',exact=True).click()
+        # This fixture mounts the cooking panel alone. Use the navigation mic's handler.
+        page.evaluate("KiniCookingReviewUI.toggleVoice()")
         say('콩 2g 추가해줘')
         expect(page.locator('.kini-chat li p')).to_have_text(['콩 2g 추가해줘', '콩 추가량은 총 2g입니다.'])
         say('콩 3g 추가했어')
@@ -59,11 +60,19 @@ def test_pending_voice_context_screen_edit_and_saved_review(http, db, monkeypatc
         assert page.evaluate('state.cookingDialogue.capture.changes[0].quantity') == 5
         assert not writes
         chat = page.get_by_role('log', name='최근 대화')
+        expect(page.get_by_role('button', name='음성 입력 중지', exact=True)).to_have_count(0)
+        finish = page.get_by_role('button', name='조리 완료', exact=True).bounding_box()
+        assert finish['y'] >= chat.bounding_box()['y'] + chat.bounding_box()['height']
         expect(chat.locator('strong')).to_have_text(['KINI', '나', 'KINI'])
         assert chat.locator('li').nth(0).bounding_box()['x'] < chat.locator('li').nth(1).bounding_box()['x']
         page.evaluate("voiceConfig.onTranscript('콩 더 넣었어')")
         expect(chat.locator('strong')).to_have_text(['나', 'KINI', '나'])
         expect(chat.locator('li p').last).to_have_text('콩 더 넣었어')
+        before_question = page.evaluate('state.cookingDialogue.capture')
+        say('포장 두부 씻어서 써야해? 아니면 그냥 써도 돼?')
+        expect(chat.locator('li p').last).to_contain_text('헹구지 않아도')
+        assert page.evaluate('state.cookingDialogue.capture') == before_question
+        assert not writes
         say('콩 더 넣었어')
         say('조리 끝났어')
         expect(page.get_by_role('heading',name='조리 종료 요약')).to_be_visible()

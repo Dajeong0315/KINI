@@ -669,7 +669,12 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     guide.locator('summary').click()
     expect(guide.locator('.recipe-ingredient-text')).to_be_visible()
     assert instruction_requests == []
-    expect(page.get_by_role('button', name='음성 입력 시작', exact=True)).to_be_visible()
+    expect(cooking.get_by_role('button', name='음성 입력 시작', exact=True)).to_have_count(0)
+    expect(page.get_by_role('button', name='음성 서비스', exact=True)).to_be_visible()
+    send = cooking.get_by_role('button', name='보내기', exact=True).bounding_box()
+    finish = cooking.get_by_role('button', name='조리 완료', exact=True).bounding_box()
+    assert finish['y'] >= send['y'] + send['height']
+    assert abs(finish['x'] + finish['width'] - send['x'] - send['width']) < 1
     previous_request_count = len(recommendation_requests)
     cancel = page.locator('.heading-row').get_by_role('button', name='조리 취소', exact=True)
     cancel.click()
@@ -2159,6 +2164,7 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
     nav_voice=page.get_by_role('button',name='음성 서비스',exact=True)
     nav_voice.click()
     expect(nav_voice).to_have_attribute('aria-pressed','true')
+    expect(cooking.get_by_role('button', name='음성 입력 중지', exact=True)).to_have_count(0)
     expect(page.locator('#voice-nav-reply')).to_contain_text('합성 조리 답변')
     nav_voice.click()
     expect(nav_voice).to_have_attribute('aria-pressed','false')

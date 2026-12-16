@@ -75,11 +75,14 @@ def test_startup_gate_requires_the_selected_identity_schema(monkeypatch,compact,
 
 def test_compact_recipe_link_keeps_consumption_and_feedback_memory():
     from datetime import date
+    from types import SimpleNamespace
     from app.services.lg_kini_repository import weekly_memory,recipe_key
     from app.services.lg_kini_recommendations import reference
     recipe={'id':'recipe:one','release_id':'release','version':1,'catalog_source':'10000recipe'}
     item={'name':'식사','quantity':0.8,'recipe_id':'recipe:one','ingredients':[{'name':'브로콜리'}]}
     class Repo:
+        # The fixture exercises in-memory recipe links without a PostgreSQL analysis cache.
+        db = SimpleNamespace(is_postgres=False)
         def meals(self,*args):return [{'id':'ME000001','member_id':'M000001','meal_date':'2026-12-04',
             'meal_slot':'dinner','status':'confirmed','items':[item],'feedback':{'taste':'good'}}]
         def recipes(self,ids):

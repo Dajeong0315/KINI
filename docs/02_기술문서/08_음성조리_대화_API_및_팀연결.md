@@ -130,6 +130,10 @@
 
 응답은 기존 `answer/state/audio`와 `review_rows/ingredient_labels/requires_confirmation`을 반환한다. `complete`는 `effect: "review_usage"`, 명시 확인은 `effect: "save_cooking_review"`이며 **둘 다 대화 endpoint 자체의 저장 성공이 아니다**(`persisted:false`). 질문·제안은 변경 초안(capture)을 변경하지 않고, 변경에는 짧게 답한다. 최근 발화 문맥은 API-CINT-CONTEXT-01에 따라 갱신할 수 있다. 알레르기 판단은 `known_food_conflict` 로컬 규칙을 사용한다. 답변 근거가 부족하면 조리법 확인을 안내하며, guidance의 LLM은 기존 승인 단계 선택 범위를 사용하고, change_tracking의 추가 의미 해석은 AI-CINT-CONTEXT-02의 제한을 따른다.
 
+**API-CINT-HELP-01 · 재료 변경 후 조리 질문** (상위 AI-CINT-03, AI-COOK-002-06, FR-046~FR-048. 2026-12-16 이원준/Codex)
+
+조리 중 음성·텍스트 질문은 `change_tracking`에서 같은 경로로 처리한다. 알레르기·제한 및 식품 상태 확인을 우선한다. 변경한 분량을 물으면 현재 초안을 조회하고, 포장 두부 손질이나 간·농도에 관한 일반적인 질문에는 서버에 준비한 안내를 사용한다. 순서·불 세기 등은 레시피에서 근거를 찾고 변경 이력이 있으면 변경 전 단계임을 밝힌다. 근거가 모호하면 재료나 단계를 되묻는다. 선택적 로컬 모델은 조리 단계만 선택한다. 질문으로 변경 초안이나 대기 중인 수량 질문을 덮어쓰지 않으며 외부 AI 요청과 DB 저장을 추가하지 않는다.
+
 변경 기록 대화의 재고 단위와 재료 이름은 사진을 제외한 동일한 재료 카탈로그를 참조한다. 조리 화면에서 대화 요청이 시간 초과되면 다시 시도할 수 있도록 안내하고, 마지막으로 받은 변경 초안은 유지한다.
 
 ## API-CINT-IMPL-02 · 조리 요약 저장

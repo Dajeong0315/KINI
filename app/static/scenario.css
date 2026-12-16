@@ -407,6 +407,7 @@
 }
 .cooking-review-portions small { flex-basis: 100%; }
 .cooking-review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cooking-review-finish { justify-content: flex-end; }
 .cooking-review-actions button, .cooking-review-composer button, .cooking-review-footer button { min-height: 48px; }
 .cooking-review-composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .cooking-review-footer {
