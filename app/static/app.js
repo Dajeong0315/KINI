@@ -4608,12 +4608,14 @@
             manualEntry = !menu_name;
             status.textContent = menu_name ? "찾은 메뉴 이름을 확인하거나 수정해 주세요." : "음식 이름을 직접 입력해 주세요.";
           } catch (error) {
-            if (error.status !== 503) {
+            if (![429, 503].includes(error.status)) {
               status.textContent = "";
               throw error;
             }
             manualEntry = true;
-            status.textContent = "지금은 사진 인식을 사용할 수 없어요. 아래에 메뉴 이름을 직접 입력해 주세요.";
+            status.textContent = error.status === 429
+              ? "사진 인식 호출 한도에 도달했어요. 아래에 메뉴 이름을 직접 입력해 주세요."
+              : "지금은 사진 인식을 사용할 수 없어요. 아래에 메뉴 이름을 직접 입력해 주세요.";
           }
         }, recognize);
         if (manualEntry && form.isConnected) menu.input.focus();

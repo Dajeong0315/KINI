@@ -340,6 +340,8 @@ def ask_openai(key, model, instructions, content, name, schema, *, permit=None):
         "input": [{"role": "user", "content": content}],
         "text": {"format": {"type": "json_schema", "name": name, "strict": True, "schema": schema}},
     }
+    if model == "gpt-6-luna":
+        job["reasoning"] = {"effort": "none"}
     wire = json.dumps(job, ensure_ascii=False).encode("utf-8")
     if permit:
         permit(len(wire), job["max_output_tokens"])
@@ -391,6 +393,8 @@ def identify_external_meal(image, mimetype, ask):
              "required": ["menu_name"], "additionalProperties": False},
         )
         name = TypeAdapter(MENU_NAME | None).validate_python(reply["menu_name"])
+    except CatalogMealError:
+        raise
     except OPENAI_FAILURES as error:
         raise CatalogMealError("사진으로 음식 이름을 확인하지 못했어요. 메뉴 이름을 직접 입력해 주세요.", 502) from error
     return {"menu_name": name}

@@ -2730,6 +2730,12 @@ def test_external_meal_add_hides_when_switching_to_fridge(live, browser_page, mo
         expect(dialog.get_by_text('지금은 사진 인식을 사용할 수 없어요.', exact=False)).to_be_visible()
         expect(menu).to_have_value('돈가스')
         expect(menu).to_be_focused()
+        page.route('**/api/external-meals/catalog/identify', lambda route: route.fulfill(
+            status=429, json={'error': '외식 AI 호출 한도에 도달했어요.'}), times=1)
+        dialog.get_by_role('button', name='사진으로 메뉴 찾기').click()
+        expect(dialog.get_by_text('사진 인식 호출 한도에 도달했어요.', exact=False)).to_be_visible()
+        expect(menu).to_have_value('돈가스')
+        expect(menu).to_be_focused()
         expect(page.locator('#dialog-error')).to_be_hidden()
         dialog.get_by_label('식사 끼니', exact=True).select_option('lunch')
         dialog.get_by_role('checkbox', name='아들').check()

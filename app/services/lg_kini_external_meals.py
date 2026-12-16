@@ -32,10 +32,16 @@ def external_analysis_model():
     return os.getenv('OPENAI_MEAL_ANALYSIS_MODEL') or os.getenv('OPENAI_RECOMMENDATION_MODEL', '')
 
 
-def external_analysis_enabled():
+def external_analysis_enabled(*, catalog_only=False):
+    mode = os.getenv('KINI_B_AI_MODE')
+    local_catalog = (catalog_only and mode == 'rules-only'
+                     and os.getenv('KINI_LOCAL_MEAL_CATALOG_AI') == '1'
+                     and os.getenv('KINI_DB_CONTRACT') == 'lg_kini_v2'
+                     and os.getenv('KINI_OPENAI_BUDGET_MODE', 'limited') == 'limited'
+                     and bool(os.getenv('OPENAI_MEAL_ANALYSIS_MODEL', '').strip()))
     return (os.getenv('KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED') == '1'
             and os.getenv('KINI_B_EXTERNAL_APPROVED') == '1'
-            and os.getenv('KINI_B_AI_MODE') == 'real'
+            and (mode == 'real' or local_catalog)
             and bool(os.getenv('OPENAI_API_KEY', '').strip()))
 
 
@@ -260,16 +266,18 @@ def external_meal_result(repo, account, request_id):
 
 
 def catalog_ai():
-    if not external_analysis_enabled():
+    if not external_analysis_enabled(catalog_only=True):
         return None
     from .ai.call_budget import reserve
-    from .ai.openai_client import OpenAIClientError
+    from .ai.openai_client import OpenAIBudgetExceeded, OpenAIClientError
 
     model = external_analysis_model()
 
     def reserve_request(input_bytes, output_tokens):
         try:
             reserve(input_bytes, output_tokens, model)
+        except OpenAIBudgetExceeded as error:
+            raise catalog.CatalogMealError("외식 AI 호출 한도에 도달했어요.", 429) from error
         except OpenAIClientError as error:
             raise catalog.CatalogMealError("외식 AI 분석을 사용할 수 없어요.", 503) from error
 
