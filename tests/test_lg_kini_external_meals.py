@@ -97,6 +97,52 @@ def test_cross_household_and_participants_denied_before_analysis_or_save(http,db
     assert client.get('/api/external-meals/'+str(uuid4()),headers=headers).status_code == 404
 
 
+def test_local_catalog_requires_opt_in_and_shares_a_limited_budget(http, monkeypatch, tmp_path):
+    from io import BytesIO
+
+    client, headers = http
+    for key, value in {
+        'KINI_B_AI_MODE': 'rules-only', 'KINI_DB_CONTRACT': 'lg_kini_v2',
+        'KINI_B_EXTERNAL_APPROVED': '1', 'KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED': '1',
+        'OPENAI_API_KEY': 'synthetic', 'OPENAI_MEAL_ANALYSIS_MODEL': 'gpt-6-luna',
+        'KINI_OPENAI_BUDGET_FILE': str(tmp_path / 'budget.db'),
+        'KINI_OPENAI_BUDGET_MODE': 'limited', 'KINI_OPENAI_TEST_MAX_USD': '1',
+        'KINI_OPENAI_TEST_MAX_CALLS': '2',
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv('KINI_LOCAL_MEAL_CATALOG_AI', raising=False)
+    assert module.catalog_ai() is None
+    monkeypatch.setenv('KINI_LOCAL_MEAL_CATALOG_AI', '1')
+    assert not module.external_analysis_enabled()
+    calls = []
+
+    def recognize(request, timeout):
+        job = json.loads(request.data)
+        assert job['store'] is False and timeout < 20
+        assert job['reasoning'] == {'effort': 'none'}
+        calls.append(job['text']['format']['name'])
+        answer = {'menu_name': '바나나'} if calls[-1] == 'meal_name' else {'amount': 120}
+        return BytesIO(json.dumps({'status': 'completed', 'output': [{'type': 'message', 'content': [
+            {'type': 'output_text', 'text': json.dumps(answer)}]}]}).encode())
+
+    monkeypatch.setattr(module.catalog, 'urlopen', recognize)
+    def identify():
+        return client.post('/api/external-meals/catalog/identify', headers=headers,
+                           content_type='image/jpeg', data=b'\xff\xd8\xfftest\xff\xd9')
+
+    assert identify().json == {'menu_name': '바나나'}
+    food = {'name': '바나나', 'basis_unit': 'g'}
+    assert module.catalog.suggest_portion(food, module.catalog_ai()) == 120
+    assert identify().status_code == 429
+    assert module.catalog.suggest_portion(food, module.catalog_ai()) is None
+    assert calls == ['meal_name', 'portion_amount']
+    monkeypatch.setenv('KINI_OPENAI_BUDGET_MODE', 'unlimited')
+    assert module.catalog_ai() is None
+    monkeypatch.setenv('KINI_OPENAI_BUDGET_MODE', 'limited')
+    monkeypatch.setenv('KINI_B_EXTERNAL_APPROVED', '0')
+    assert identify().status_code == 503
+
+
 def test_photo_validation_and_metadata_removal(http,db):
     client,headers = http
     class Inspect(FakeMealAnalyzer):

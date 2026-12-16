@@ -182,6 +182,8 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 **API-ENV-LG-EXT-01 · 운영 외식 카탈로그** — 상위는 API-LG-KINI-02-02다. 앱 버전의 외식 영양 저장은 `lg_kini_v2`와 TBL-LGK-EXT-01 스키마를 사용한다. 사진 메뉴명과 1인분 양 추정은 기존 `KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED=1`, real 모드, 외부 호출 승인과 모델별 호출 예산이 갖춰져야 동작한다. 설정이나 예산이 없을 때는 메뉴명과 g·mL 양을 직접 입력해 저장할 수 있다. 후보 조회와 영양 환산은 공개 카탈로그와 저장한 양을 사용한다.
 
+**API-ENV-LG-EXT-01-LOCAL · 로컬 외식 사진과 1인분 추정** — 상위는 API-ENV-LG-EXT-01이다. 로컬 LG_KINI 실행기에서 추천을 `rules-only`로 유지하면서 외식 카탈로그의 사진 식별과 1인분 추정만 쓰려면 `KINI_LOCAL_MEAL_CATALOG_AI=1`, `KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED=1`, `KINI_B_EXTERNAL_APPROVED=1`, 서버 전용 키와 `OPENAI_MEAL_ANALYSIS_MODEL`을 지정한다. 기본값은 비활성이다. 운영 배포에는 로컬 옵션을 넣지 않는다. `KINI_OPENAI_BUDGET_MODE=limited`와 재시작 후에도 유지되는 절대 경로의 예산 파일을 사용한다. 이 PC의 5005 실행기는 누적 100회와 앱의 예상 비용 1달러 중 먼저 도달하는 한도를 적용한다. 사진 식별과 분량 추정은 각각 한 번씩 집계한다. 사진 인식 버튼을 눌러 메뉴 이름을 확인한 뒤 영양 기준이 일치하면 1인분 추정치를 확인한다. 한도에 도달하면 사진 식별은 HTTP 429로 안내하며 메뉴 이름과 인분은 직접 입력할 수 있다. 분량 추정이 없으면 영양값은 기록하지 않는다. 로컬 설정을 끄려면 `KINI_LOCAL_MEAL_CATALOG_AI=0`으로 실행기를 다시 시작한다.
+
 ## API-ENV-VOICE-001 · 추천 대화 저장의 명시적 활성화
 
 상위: 96번 API-VOICE-04·DEC-VOICE-03. 공통 .env.example에 `KINI_VOICE_TEXT_STORAGE=0`, `KINI_VOICE_RETENTION_READY=0`을 추가했다. LG_KINI 계약에서 두 값이 모두1일 때만 대화 저장 API·화면 시작 버튼을 활성화한다. 일반 앱/구형 계약은 활성화하지 않는다. runtime.env·DB 접속·세션 키·운영 플래그는 이번 구현에서 변경하지 않았다.
