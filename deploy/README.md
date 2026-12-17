@@ -63,11 +63,39 @@ python deploy/api/runpod_full.py check --env "$HOME/kini-private/runpod.env"
 python deploy/api/runpod_full.py start --env "$HOME/kini-private/runpod.env"
 ```
 
-다른 터미널에서 같은 경로의 `.venv/bin/python deploy/api/runpod_full.py verify`를 실행한다. Live·Ready는 HTTP 200과 real/postgres, 모바일·냉장고는 200과 LG_KINI 계약, 비로그인 재고는 401이어야 한다. 실패하면 공개하지 않는다. VRAM 사용은 전체 GPU 오프로딩이나 처리 속도를 보장하지 않는다.
+다른 터미널에서 같은 경로의 `.venv/bin/python deploy/api/runpod_full.py verify`를 실행한다. Live·Ready는 HTTP 200과 real/postgres, 모바일·냉장고는 200과 LG_KINI 계약, 비로그인 재고는 401이어야 한다. 실패하면 공개하지 않는다. GPU 초기 모델 준비에는 최대 180초를 허용하고 일반 개인정보 검사 준비 제한은 유지한다. `ollama ps`에서 두 포트의 모델별 `PROCESSOR`를 추가 확인한다.
 
 **5. 전환과 복구**  팀 승인 후 기존 시연 주소와 다른 사설 HTTPS 경로를 `127.0.0.1:5111`에 연결한다. 프록시가 오디오·전사·인증 정보를 기록하지 않게 설정한다. 새 주소에서 다시 로그인하여 두 테스트 계정의 가구 격리, 식재료·가족·영양 조회, 한국어 인식 및 지연을 확인한다. 추천 생성과 유료 호출은 별도 승인 범위에서만 시험한다. 현재 Gunicorn의 모델 처리 동시성 제한은 유지된다.
 
-AWS와 RunPod는 같은 DB를 사용한다. 두 곳의 저장이 모두 반영되므로 실사용 주소는 하나로 정한다. 식사 알림·음성 보관 정리·감시 예약 작업은 AWS에서만 유지한다. 이 패키지는 예약 작업을 설치하지 않는다. AWS 전체 종료 전에는 예약 작업과 보관 정책을 별도로 이전하고 단일 실행을 검증한다. 장애 시 새 경로의 유입을 멈추고 기존 AWS 주소로 돌아간다. 진행 중인 요청을 확인한 뒤 이 후보의 프로세스만 종료한다. DB나 기존 AWS 릴리스는 되돌리지 않는다.
+AWS와 RunPod는 같은 DB를 사용한다. 두 곳의 저장이 모두 반영되므로 실사용 주소는 하나로 정한다. 식사 알림·음성 보관 정리·감시 예약 작업은 운영 승인 전 AWS에서만 유지한다. 아래 절차로 예약 작업을 준비하고 단일 실행을 검증한다.
+
+## API-DEPLOY-GPU-CUTOVER-1217 · GPU 예약 작업 인수 및 복구
+
+상위 API-DEPLOY-A4000-1216, API-ENV-GPU-CUTOVER-1217. 2026-12-17 김재웅 작업 브랜치/Codex. 대상은 AWS B 운영 담당자와 GPU 서버 담당자다.
+
+1. GPU 후보는 별도 일반 사용자로 전체 서비스 `check → start → verify`를 통과해야 한다. 영속 스토리지, 프로세스 재실행, 모델 재준비, 사설 HTTPS와 백업 접속 주소를 실제 운영 후보에서 확인한다. 전환 전에는 AWS의 서비스와 예약 작업을 계속 운영한다.
+2. `deploy/api/runpod_jobs.py`는 기존 식사 알림·음성 보관 정리·감시를 호출한다. `deploy/api/runpod-crontab.example`은 UTC 호스트용 예시다. 별도 `kini-reminders`, `kini-retention` OS 사용자와 [보호 설정](../docs/03_실행가이드/66_environment.md)의 파일을 구성한다. 후보 검사에서는 해당 사용자로 cron 예시의 각 명령에서 `--apply`를 빼고 실행한다. 정리 전용 DB 로그인과 TLS 검사, 알림 계정 범위, `*-dry-run.json`의 완료 상태를 확인한다. 감시는 당일 03:00 이후 실제 정리 완료 기록을 검사하므로 후보에서 성공 기록이 없으면 경고한다.
+3. [먼저 결정] 실제 운영 GPU/영속 저장소 및 접속 주소와 운영 승인. 그 뒤 기존 AWS 세 타이머(`kini-meal-reminders.timer`, `kini-voice-retention.timer`, `kini-voice-retention-monitor.timer`)의 활성/다음 실행 상태를 기록하고 중지·비활성화한다. 연결 이용을 GPU로 전환하기 전에 세 서비스의 진행 작업이 모두 종료됐는지 확인한다. 정리 실행 시간과 겹치면 완료 후 이전한다.
+4. 두 GPU 작업의 상태 디렉터리에 소유자 전용 0600 `active` 파일(내용 `enabled`)을 생성한 후 검토한 cron 예시를 설치한다. UTC 기준 알림 매분, 정리 18:00, 감시 18:30(한국시간 03:00/03:30)이다. 서비스와 예약 실행의 재시작 자동 복구를 검증하고 알림·정리·감시 결과를 확인한다. 음성 보관 플래그는 정책과 실제 정리 운영이 확인된 경우에만 활성화한다. 인증 및 아이패드 실제 기능도 통과한 뒤 기존 AWS EC2는 Stop으로 전환한다. 상시 운영 전 실제 적용과 재시작 검증은 [확인 필요].
+5. 롤백은 GPU 공개 경로 유입을 차단하고 cron을 비활성화하며 두 `active` 파일을 제거한다. 시작된 GPU 예약 작업이 모두 종료된 것을 확인한 후 기존 AWS EC2를 Start한다. 기존 EBS·릴리스·환경을 보존하고 AWS 웹/개인정보 서비스 및 세 타이머를 이전 상태로 복원한다. 접속 주소, 인증, DB·AI 연결, 타이머 다음 실행과 기록을 확인한다. 공유 Supabase의 업무 데이터는 현재 상태를 유지한다. GPU 운영 후보의 접속과 AWS 재기동 실측은 [확인 필요].
+
+**GPU 영속 실행 준비** — 상위 API-DEPLOY-GPU-CUTOVER-1217. RunPod PyTorch Ubuntu 24.04 기준 `/workspace/kini-runpod`에 릴리스, Python 가상환경, 모델, Ollama·Tailscale 바이너리와 보호 설정을 유지한다. 보호 파일의 실제 UID/GID 및 0600·0700 모드, SQLite와 `flock` 동작을 스토리지에서 검사한다. 2026-12-17 검증에서는 Network Volume의 FUSE 마운트가 해당 파일 권한을 지원하지 않아 XFS Volume Disk를 선택했다. Volume Disk는 Pod 중지·재시작 후 유지되며 Pod 삭제 시 제거된다. `current` 심볼릭 링크로 검증된 릴리스를 지정하고 `deploy/api/runpod_boot.sh`를 `/workspace/kini-runpod/boot.sh`에 소유자 전용 실행 파일로 설치한다. 시작 명령은 다음과 같다.
+
+```sh
+/bin/bash -c 'if [ -x /workspace/kini-runpod/boot.sh ]; then /workspace/kini-runpod/boot.sh >/workspace/kini-runpod/boot.log 2>&1 & fi; exec /start.sh'
+```
+
+지정된 OS 사용자 UID, CUDA 12 cuBLAS·cuDNN 9, UTC cron, 루프백 Ollama 11434·11435와 영속 Tailscale 상태 경로를 확인한다. GPU 후보를 먼저 실행하고 AWS가 유지되는 동안 `enable-cron` 및 두 작업의 `active` 파일을 만들지 않는다. 후보의 음성 원문 보관은 예약 작업 인수 전까지 비활성화한다. 기존 Supabase 인증과 가구 데이터는 그대로 사용하며, HTTPS 주소에서 기존 계정으로 로그인한다. 기존 AWS와 GPU의 운영 예산 장부 합산·인수는 실제 전환 시 수행한다. GPU의 영속 스토리지는 별도 비용이 발생하고 기존 EC2는 팀장 운영 담당자의 승인으로 중지한다.
+
+**개인 AWS CPU 백업** — 상위 API-DEPLOY-GPU-CUTOVER-1217. 2026-12-17 개인 계정에 Sydney `m7i-flex.large`, Ubuntu 24.04, 암호화된 gp3 60GB 서버를 준비했다. GPU와 같은 릴리스·모델을 사용하고 기존 Supabase·세션·OpenAI를 연동해 인증, 사설 HTTPS, 재시작 복구, 예약 작업 dry-run을 검증했다. 개인 CPU는 검증 뒤 Stop 상태 및 디스크 보존을 확인했으며 재사용 시 개인 AWS EC2에서 Start하고 기존 Tailscale 주소의 Ready·계정·DB/AI를 검수한다. CPU와 GPU 후보의 예약 실제 적용은 팀장 운영 인수 시 단일 활성 서버를 확정한다. 자세한 비교는 [검수 기록](../docs/03_실행가이드/69_시연_및_검수.md#kpi-qa-aws-owner-1217--개인-aws-cpu-및-gpu-동일-입력-비교)을 따른다.
+
+**개인 AWS CPU 운영 인계** — 상위 API-DEPLOY-GPU-CUTOVER-1217, KPI-QA-AWS-OWNER-CUTOVER-1217. 2026-12-17 팀장과 운영 인계 합의를 확인하고 개인 CPU를 Start해 KINI 운영으로 전환했다. 기존 EC2의 `kini-b.service` 및 세 예약 타이머는 중지·비활성화하고 EC2는 복구용으로 유지했다. 개인 CPU에서는 기존 제한 역할의 보호 환경과 계정 목록을 유지하고 `deploy/api/runpod_jobs.py`를 전용 사용자별 systemd 서비스로 실행한다. 사용자별 `state/active` 및 제한된 쓰기 디렉터리, 실제 적용·감시 결과와 세 타이머 enabled 상태를 검증했다. 기존 OpenAI·Tavily 원장과 공개 근거 캐시를 인계하고 개인 CPU 검증 사용량을 합산했다. GPU는 별도 성능 검증 후보이며 전환 시 운영 원장·예약 작업의 단일 인계를 다시 수행한다.
+
+복구할 때는 개인 AWS의 세 타이머를 중지·비활성화하고 진행된 작업 및 웹 서비스 종료를 확인한다. 최신 승인된 운영 원장과 보호 환경을 기존 실행 서버에 복구한 다음 해당 서버의 웹 서비스 및 세 타이머를 시작·활성화한다. 공유 Supabase 데이터는 유지하고 인증·Ready·다음 예약 및 실행 결과를 확인한다. 개인 AWS 보호 환경·원장 변경 전 백업과 기존 EC2를 복구 수단으로 유지한다.
+
+**개인 AWS 원본 환경 일치** — 상위 KPI-QA-AWS-OWNER-PARITY-1217. 2026-12-17 기존 팀장 AWS main `53c9ff24`의 실제 `app/` 파일 2,210개, 설치된 OS 패키지 663개, Python 패키지 65개 및 정규화한 운영 설정 58개를 개인 CPU에서 모두 일치시켰다. 기존 서버와 같은 커널 `7.0.0-1018-aws`, Ollama 0.40.18, Tailscale 1.104.7 및 Whisper·Piper 모델을 사용하고 실제 재부팅 후 KINI와 예약 타이머의 자동 복구를 확인했다. 예약 작업의 실행 래퍼와 보호 경로는 개인 서버에서 구성한 것을 사용하며 기존 팀장 AWS 앱·타이머는 비활성 상태다. GPU 후보는 Stop 상태로 전환하고 영속 디스크를 보존했다. 대화 확정 제한 후보 변경은 운영 서버에 미적용 상태다. [검수 결과](../docs/03_실행가이드/69_시연_및_검수.md#kpi-qa-aws-owner-parity-1217--기존-팀장-aws와-개인-aws-환경-일치)를 참조한다.
+
+**신규 접속 경로** — 상위 SCR-TEAM-ACCESS-1217. 2026-12-17 17:44 KST, 김재웅 확인. RunPod GPU 및 개인 AWS CPU의 새 Tailscale HTTPS 주소와 현재 확인 상태는 [97번 팀원 접속 안내](../docs/03_실행가이드/97_운영서버_팀원접속안내.md)를 기준으로 한다. GPU 단독 검수 결과는 [69번 검수](../docs/03_실행가이드/69_시연_및_검수.md#kpi-qa-gpu-only-1217--gpu-단독-운영-이전과-실측)를 참고한다. GPU의 현재 예약 작업 단일 활성화와 실제 기기 로그인은 [확인 필요]다.
 
 ## API-DEPLOY-GPU-STT-1216 · 별도 RTX 4000 음성 인식 서버
 

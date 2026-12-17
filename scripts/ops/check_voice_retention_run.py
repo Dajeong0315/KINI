@@ -27,11 +27,15 @@ def evaluate(lines, *, not_before):
                 latest, last_timestamp = message, timestamp
         except (ValueError, TypeError, KeyError):
             continue
+    return evaluate_completion(latest)
+
+
+def evaluate_completion(latest, *, expected_mode='apply'):
     if latest is None:
         return {'status': 'missing', 'code': 'no_retention_run_after_deadline'}
     expected = latest.get('accounts_expected')
     ok = (latest.get('event') == 'run_completed' and latest.get('status') == 'succeeded'
-          and latest.get('mode') == 'apply' and type(expected) is int and expected >= 0
+          and latest.get('mode') == expected_mode and type(expected) is int and expected >= 0
           and latest.get('discovery_source') == 'database_function'
           and latest.get('discovery_completed') is True
           and type(latest.get('failures')) is int and latest['failures'] == 0

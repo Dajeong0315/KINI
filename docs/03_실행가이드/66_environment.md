@@ -125,6 +125,21 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 상위 API-ENV-002, API-DEPLOY-GUIDE-001. 2026-12-16 이원준/Codex. RunPod와 B 담당자는 `deploy/api/runpod.env.example`을 보호 경로에 복사하고 [전체 서버 실행 절차](../../deploy/README.md)의 API-DEPLOY-A4000-1216을 따른다. `KINI_GPU_STT_ENABLED=0`, `LOCAL_STT_DEVICE=cuda`, `LOCAL_STT_COMPUTE_TYPE=float16`으로 같은 GPU 호스트에서 Whisper를 사용한다. `KINI_RUNPOD_STATE_DIR`는 릴리스 외부의 전용 쓰기 경로다. 실제 GPU 실행과 운영 전환은 [확인 필요].
 
+## API-ENV-GPU-CUTOVER-1217 · 예약 작업 보호 환경
+
+상위 API-ENV-A4000-1216, API-DEPLOY-GPU-CUTOVER-1217. 2026-12-17 김재웅 작업 브랜치/Codex. GPU 후보의 식사 알림과 음성 보관 정리는 서로 다른 일반 OS 사용자 및 DB 권한으로 실행한다. 보호 환경은 릴리스 외부에 준비한다.
+
+| 경로 예시 | 설정 |
+| --- | --- |
+| `/opt/kini-runpod/private/reminders.env` | 알림에 필요한 기존 제한 DB 로그인과 알림 설정, 0600 소유자 전용 |
+| `/opt/kini-runpod/private/reminders.accounts` | 운영에서 승인한 알림 대상 목록, 0600 |
+| `/opt/kini-runpod/private/retention.env` | 기존 정리 전용 DB 로그인과 보관 설정, 0600 |
+| `/opt/kini-runpod/state/reminders`, `/opt/kini-runpod/state/retention` | 해당 작업 사용자 소유 0700 상태 디렉터리. 실행 기록과 잠금 파일 저장 |
+
+두 환경은 `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, `KINI_SEED_DEMO=0`과 `sslmode=verify-full` 및 해당 OS 사용자에게 읽기 가능한 CA 경로를 가진 `KINI_DATABASE_URL`이 필요하다. 기존 알림·정리 구성에서 해당 작업에 필요한 KINI 변수만 이전한다. 외부 AI 키와 웹 세션 비밀은 예약 환경에 넣지 않는다. 감시는 정리 상태 파일을 읽으며 별도 DB 환경이 필요 없다. 상태 디렉터리의 0600 `active` 파일은 AWS 예약 작업 종료 및 운영 승인 후에만 생성한다. 재시작에도 보호 설정과 상태를 유지할 영속 경로와 cron의 UTC 시간대를 확인한다. 운영 이전 검증은 [확인 필요].
+
+2026-12-17 영속 GPU 후보는 `/workspace/kini-runpod` 내 `private/runpod.env`, `reminders-private/job.env`, `retention-private/job.env`와 각각의 사용자 소유 상태 디렉터리를 사용한다. 웹 환경에는 기존 운영의 제한 DB 로그인, 기존 세션 서명 비밀, Supabase·외부 AI 설정을 보호된 경로로 이전한다. 웹·알림·정리 사용자는 순서대로 UID 1901·1902·1903을 사용한다. 기존 AWS의 세 타이머가 활성인 동안 GPU의 실제 예약 작업을 비활성 상태로 유지하며 GPU 후보의 별도 검증 예산은 제한 모드로 운영한다. GPU 컨테이너 재시작용 [부팅 절차](../../deploy/README.md#api-deploy-gpu-cutover-1217--gpu-예약-작업-인수-및-복구)를 따른다.
+
 ## API-ENV-GPU-STT-1216 · 선택형 GPU 음성 인식
 
 상위 API-ENV-002, API-VOICE-TURN-1216. 2026-12-16 이원준/Codex. B와 별도 RTX 4000 음성 서버를 연결하는 후보 설정이다. 실제 GPU와 서버 간 연결은 [확인 필요].
@@ -402,7 +417,7 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 
 ## ENV-RECOMMEND-DEADLINE-20261215 · 운영 추천 처리 상한
 
-상위 API-PRE-SUB-10, KPI-PEANUT-SCENARIO-FIX-20261215. 대상은 운영 `kini-b`의 `POST /api/recommendations`이며 관리 책임은 AI·추천 엔진 담당이다. 2026-12-15 Chrome 검수에서 35초 상한을 초과한 요청이 후보 재검증, 이후 결과 저장 단계에서 관측됐다. 운영 환경 파일의 `KINI_B_DEADLINE_SECONDS=60`과 추천 API의 브라우저 대기 70초를 사용한다. 다른 일반 API의 서버 상한은 최대 35초, 음성 지정 경로는 최대 15초로 유지한다. 서버 설정을 바꾼 뒤 서비스 재시작, live/ready 200, Chrome에서 실제 추천 응답과 가족별 메뉴 변경 미리보기를 확인한다. 다시 504가 나오면 응답의 지연 단계와 시각을 기록하고 해당 단계의 DB·외부 호출을 조사한다. 운영 재검증 결과는 69번 검수와 팀 기록에 별도 남긴다.
+상위 API-PRE-SUB-10, KPI-PEANUT-SCENARIO-FIX-20261215. 대상은 `POST /api/recommendations` 및 대화 확정 요청이며 관리 책임은 AI·추천 엔진 담당이다. 2026-12-15 Chrome 검수에서 35초 상한을 초과한 요청이 후보 재검증, 이후 결과 저장 단계에서 관측됐다. 2026-12-17 개인 AWS CPU·GPU 실제 음성 요청에서도 대화 확정이 같은 결과 저장 단계에서 HTTP 504를 반환했다. 개인 CPU의 `KINI_B_DEADLINE_SECONDS=60`과 브라우저 대기 70초 설정을 보존했다. GPU 검증 환경은 `KINI_B_DEADLINE_SECONDS=90` 및 서버가 화면에 주입하는 추천·확정 브라우저 대기 100초를 사용한다. RunPod 실행기는 60 또는 90초를 허용한다. 저장된 발화 상태·결과 조회 브라우저 제한은 25초다. GPU의 90초 설정에서는 재료 준비 요청의 서버 상한을 60초, 브라우저 대기를 70초로 조정한다. 일반 API의 서버 상한은 최대 35초, 음성 지정 경로는 최대 15초다. 대화 시작·조건 조회의 전체 후보 복원을 제거한 뒤 실제 GPU 음성 요청의 추천 확정 53.366초와 결과 조회 12.409초를 확인했다. 서버 설정을 바꾼 뒤 서비스 재시작, live/ready 200, 실제 추천 응답과 가족별 메뉴 변경 미리보기를 확인한다. 다시 504가 나오면 응답의 지연 단계와 시각을 기록하고 해당 단계의 DB·외부 호출을 조사한다. 자세한 실측은 [69번 검수](69_시연_및_검수.md#kpi-qa-gpu-only-1217--gpu-단독-운영-이전과-실측)를 참조한다.
 
 ## ENV-DEMO-COMPOSITION-20261215 · 미확인 성분 경고 없는 시연
 

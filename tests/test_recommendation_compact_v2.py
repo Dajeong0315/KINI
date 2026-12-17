@@ -204,6 +204,9 @@ def test_conversation_v2_proposal_confirm_and_replay_keep_eight_key_storage(v2, 
         account_id TEXT,session_id TEXT,turn_id TEXT,sequence_no INTEGER,role TEXT,input_mode TEXT,
         content TEXT,expires_at TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
     repo=Repository(v2,ACCOUNT);initial=save(repo);executions=[]
+    def unexpected_hydration(_):
+        pytest.fail('Conversation condition reads must not hydrate prior candidates')
+    monkeypatch.setattr(repo, 'recommendation', unexpected_hydration)
     def run(conditions,key):
         executions.append(key)
         return repo.save_recommendation(conditions,recommend(repo,conditions,ranker=rules),request_key=key)

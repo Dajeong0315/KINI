@@ -143,7 +143,7 @@ class SchedulerTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix', 'child liveness check requires Linux/POSIX')
     def test_real_child_timeout_kills_and_waits_for_child(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory); (root / 'scripts').mkdir()
+            root = Path(directory); (root / 'scripts/ops').mkdir(parents=True)
             pidfile = root / 'pid'
             (root / 'scripts/ops/purge_recommendation_conversations.py').write_text(
                 'import os,time\nfrom pathlib import Path\n'
