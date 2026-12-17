@@ -11,7 +11,8 @@ from flask import g, jsonify, request
 from .lg_kini_preview_api import ScopeError, api, query_integer, session_required
 from .lg_kini_preview_inventory import inventory_rows, quantity_grams
 from .inventory_recipes import (
-    COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, grams_from_unit, is_inventory_dessert, match_catalog_recipe_stock,
+    COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, grams_from_unit, inventory_review_key, is_inventory_dessert,
+    match_catalog_recipe_stock,
 )
 from .meal_reporting import kst_today
 from .recipe_ingredient_display import recipe_ingredient_display
@@ -145,10 +146,11 @@ def inventory_recipes():
         match = match_catalog_recipe_stock(recipe_lines, available, unknown_weight)
         item = {**public_recipe(recipe_lines[0]), **match}
         if match["missing"] or match["unverified"]:
-            needs_review.append(item)
+            needs_review.append((inventory_review_key(item, recipe_lines[0]["category"]), item))
         else:
             ranked.append((is_inventory_dessert(item["name"], recipe_lines[0]["category"]), item))
     ranked.sort(key=lambda pair: (pair[0], -len(pair[1]["matched"])))
     ready = [item for _, item in ranked[:6]]
-    needs_review.sort(key=lambda item: (len(item["missing"]) + len(item["unverified"]), -len(item["matched"])))
-    return jsonify(catalog_available=True, ready=ready, needs_review=needs_review[:12 - len(ready)])
+    needs_review.sort(key=lambda pair: pair[0])
+    review = [item for _, item in needs_review[:12 - len(ready)]]
+    return jsonify(catalog_available=True, ready=ready, needs_review=review)

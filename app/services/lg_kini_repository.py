@@ -367,8 +367,8 @@ class Repository:
         meals = [cat for cat, role in CATEGORY_ROLES.items() if role in {'main', 'side', 'soup'}]
         stock_marks = ','.join('?' for _ in stock_ids)
         meal_marks = ','.join('?' for _ in meals)
-        # Scan only IDs and categories. Extra meals must have no obviously absent
-        # cold ingredient. The API still checks mappings, expiry and exact amounts.
+        # Give each list a bounded set of extra meals. Stock presence is a
+        # prefilter only: the API still checks mappings, expiry and amounts.
         sql = f'''WITH candidates AS MATERIALIZED (
             SELECT id, category FROM public.recipes r WHERE release_id=? AND EXISTS (
                 SELECT 1 FROM public.recipe_ingredients i
@@ -376,18 +376,24 @@ class Repository:
             ) ORDER BY id LIMIT ?
         ), initial AS (
             SELECT id FROM candidates ORDER BY id LIMIT ?
-        ), extra AS (
-            SELECT id FROM candidates c WHERE id > (SELECT max(id) FROM initial)
-              AND category IN ({meal_marks}) AND NOT EXISTS (
+        ), later_meals AS NOT MATERIALIZED (
+            SELECT c.id, EXISTS (
                 SELECT 1 FROM public.recipe_ingredients i JOIN public.ingredients p ON p.id=i.ingredient_id
                 WHERE i.recipe_id=c.id AND p.storage_type IN ('refrigerated','frozen')
                   AND i.ingredient_id NOT IN ({stock_marks}) LIMIT 1 OFFSET 0
-              ) ORDER BY id LIMIT ?
+            ) AS missing_cold
+            FROM candidates c WHERE c.id > (SELECT max(id) FROM initial) AND c.category IN ({meal_marks})
+        ), extra AS (
+            SELECT id FROM later_meals WHERE NOT missing_cold ORDER BY id LIMIT ?
+        ), extra_review AS (
+            SELECT id FROM later_meals WHERE missing_cold ORDER BY id LIMIT ?
         )
-        SELECT * FROM public.recipes WHERE id IN (SELECT id FROM initial UNION ALL SELECT id FROM extra)
+        SELECT * FROM public.recipes WHERE id IN (
+            SELECT id FROM initial UNION ALL SELECT id FROM extra UNION ALL SELECT id FROM extra_review
+        )
         ORDER BY id'''
         args = (release['release_id'], *stock_ids, INVENTORY_SCAN_LIMIT, MANRE_CANDIDATE_LIMIT,
-                *meals, *stock_ids, INVENTORY_EXTRA_MEALS)
+                *stock_ids, *meals, INVENTORY_EXTRA_MEALS, INVENTORY_EXTRA_MEALS)
         return [recipe(row, release['version'], release['source']) for row in self.db.execute(sql, args)]
 
     def recipes(self, *, ids=None, term='', max_minutes=None, limit=None, offset=0,

@@ -35,6 +35,7 @@ def test_inventory_recipe_matches_account_scope_weights_and_expiry(monkeypatch, 
         examples = {
             'complete': '감자(50g), 포테이토 0.05kg',
             '감자 쿠키': '감자 10g, 우유 20g',
+            'A 만주': '감자 10g, 치즈 20g',
             'short': '감자 10g, 우유 60g',
             'volume': '감자 10g, 우유 10ml',
             'different': '감자가루 1g',
@@ -86,23 +87,25 @@ def test_inventory_recipe_matches_account_scope_weights_and_expiry(monkeypatch, 
     assert second['needs_review'][0]['missing'] == [{'name': '감자', 'missing_g': 10.0, 'available_g': 0.0}]
 
 
-def test_preview_uses_categories_without_adding_them_to_ready_response(monkeypatch):
+def test_preview_uses_categories_without_adding_them_to_inventory_response(monkeypatch):
     from flask import Flask, g
     from app.services import lg_kini_preview_catalog as preview
 
     class DB:
         def execute(self, sql, args):
             assert 'r.category' in sql
-            dishes = [('녹차카라멜', '과자'), ('생크림 코코넛 파운드', '빵'), ('토스트', '빵')]
+            dishes = [('녹차카라멜', '과자'), ('생크림 코코넛 파운드', '빵'), ('토스트', '빵'),
+                      ('달걀 간식', '후식'), ('호두팥만주', '빵'), ('달걀말이', '반찬')]
             return [dict(id=str(n), name=name, category=category, image_url=None, cooking={},
                          estimated_cook_time_minutes=10, servings=1, ingredient_id='egg',
                          ingredient_label='달걀', storage_type='refrigerated',
-                         mapping_status='이름 일치', quantity_g=30)
+                         mapping_status='이름 일치', quantity_g=30 if n < 3 else 130)
                     for n, (name, category) in enumerate(dishes)]
 
     monkeypatch.setattr(preview, 'recipe_stock', lambda: ({'egg': 100}, set()))
     with Flask('inventory-preview').test_request_context():
         g.db = DB()
-        items = preview.inventory_recipes.__wrapped__().json['ready']
-    assert [item['name'] for item in items] == ['토스트', '녹차카라멜', '생크림 코코넛 파운드']
-    assert all('category' not in item for item in items)
+        result = preview.inventory_recipes.__wrapped__().json
+    assert [item['name'] for item in result['ready']] == ['토스트', '녹차카라멜', '생크림 코코넛 파운드']
+    assert [item['name'] for item in result['needs_review']] == ['달걀말이', '달걀 간식', '호두팥만주']
+    assert all('category' not in item for item in result['ready'] + result['needs_review'])
