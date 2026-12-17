@@ -39,6 +39,8 @@ INVENTORY_DISPLAY_SQL = _INVENTORY_SELECT.format(extra=',c.nutrition AS catalog_
 
 PUBLIC_RECIPE_SOURCES = frozenset({'mfds_recipe', '10000recipe'})
 MANRE_CANDIDATE_LIMIT = 80
+INVENTORY_SCAN_LIMIT = 1200
+INVENTORY_EXTRA_MEALS = 20
 NUTRIENT_KEYS = {'energy_kcal':'열량_kcal', 'protein_g':'단백질_g',
     'carbohydrate_g':'탄수화물_g', 'fat_g':'지방_g', 'sodium_mg':'나트륨_mg',
     'sugar_g':'당류_g', 'fiber_g':'식이섬유_g'}
@@ -351,6 +353,42 @@ class Repository:
             (RECIPE_RELEASE_SQL, (source,)),
         ])
         return self._inventory_rows(stock), self._release_row(release.fetchone(), source)
+
+    def inventory_recipe_candidates(self, stock_ids, release):
+        """Keep the original inventory list and look beyond early runs of sweets."""
+        from .recipe_meal_roles import CATEGORY_ROLES
+
+        if not release:
+            return []
+        if release['source'] != '10000recipe':
+            return self.recipes(release=release)
+        if not stock_ids:
+            return []
+        meals = [cat for cat, role in CATEGORY_ROLES.items() if role in {'main', 'side', 'soup'}]
+        stock_marks = ','.join('?' for _ in stock_ids)
+        meal_marks = ','.join('?' for _ in meals)
+        # Scan only IDs and categories. Extra meals must have no obviously absent
+        # cold ingredient. The API still checks mappings, expiry and exact amounts.
+        sql = f'''WITH candidates AS MATERIALIZED (
+            SELECT id, category FROM public.recipes r WHERE release_id=? AND EXISTS (
+                SELECT 1 FROM public.recipe_ingredients i
+                WHERE i.recipe_id=r.id AND i.ingredient_id IN ({stock_marks})
+            ) ORDER BY id LIMIT ?
+        ), initial AS (
+            SELECT id FROM candidates ORDER BY id LIMIT ?
+        ), extra AS (
+            SELECT id FROM candidates c WHERE id > (SELECT max(id) FROM initial)
+              AND category IN ({meal_marks}) AND NOT EXISTS (
+                SELECT 1 FROM public.recipe_ingredients i JOIN public.ingredients p ON p.id=i.ingredient_id
+                WHERE i.recipe_id=c.id AND p.storage_type IN ('refrigerated','frozen')
+                  AND i.ingredient_id NOT IN ({stock_marks}) LIMIT 1 OFFSET 0
+              ) ORDER BY id LIMIT ?
+        )
+        SELECT * FROM public.recipes WHERE id IN (SELECT id FROM initial UNION ALL SELECT id FROM extra)
+        ORDER BY id'''
+        args = (release['release_id'], *stock_ids, INVENTORY_SCAN_LIMIT, MANRE_CANDIDATE_LIMIT,
+                *meals, *stock_ids, INVENTORY_EXTRA_MEALS)
+        return [recipe(row, release['version'], release['source']) for row in self.db.execute(sql, args)]
 
     def recipes(self, *, ids=None, term='', max_minutes=None, limit=None, offset=0,
                 stock_ids=(), require_stock=False, release=None, summary=False, required_names=(), cuisine=None,
