@@ -10,7 +10,9 @@ from flask import g, jsonify, request
 
 from .lg_kini_preview_api import ScopeError, api, query_integer, session_required
 from .lg_kini_preview_inventory import inventory_rows, quantity_grams
-from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, grams_from_unit, match_catalog_recipe_stock
+from .inventory_recipes import (
+    COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, grams_from_unit, is_inventory_dessert, match_catalog_recipe_stock,
+)
 from .meal_reporting import kst_today
 from .recipe_ingredient_display import recipe_ingredient_display
 
@@ -125,7 +127,7 @@ def inventory_recipes():
     if not ids:
         return jsonify(catalog_available=True, ready=[], needs_review=[])
     lines = g.db.execute(
-        """SELECT r.id,r.name,r.image_url,r.estimated_cook_time_minutes,r.servings,r.cooking,i.ingredient_id,
+        """SELECT r.id,r.name,r.category,r.image_url,r.estimated_cook_time_minutes,r.servings,r.cooking,i.ingredient_id,
                   coalesce(c.name,i.ingredient_name,i.original_text) AS ingredient_label,
                   c.storage_type,i.mapping_status,i.quantity_g,i.quantity,i.unit
            FROM public.recipes r
@@ -137,12 +139,16 @@ def inventory_recipes():
            ) ORDER BY r.name,r.id,i.line_no""",
         (list(ids), *UNCONFIRMED_LINKS),
     )
-    ready, needs_review = [], []
+    ranked, needs_review = [], []
     for _, group in groupby(lines, key=lambda line: line["id"]):
         recipe_lines = list(group)
         match = match_catalog_recipe_stock(recipe_lines, available, unknown_weight)
-        target = needs_review if match["missing"] or match["unverified"] else ready
-        target.append({**public_recipe(recipe_lines[0]), **match})
-    ready.sort(key=lambda item: -len(item["matched"]))
+        item = {**public_recipe(recipe_lines[0]), **match}
+        if match["missing"] or match["unverified"]:
+            needs_review.append(item)
+        else:
+            ranked.append((is_inventory_dessert(item["name"], recipe_lines[0]["category"]), item))
+    ranked.sort(key=lambda pair: (pair[0], -len(pair[1]["matched"])))
+    ready = [item for _, item in ranked[:6]]
     needs_review.sort(key=lambda item: (len(item["missing"]) + len(item["unverified"]), -len(item["matched"])))
-    return jsonify(catalog_available=True, ready=ready[:6], needs_review=needs_review[:12 - min(len(ready), 6)])
+    return jsonify(catalog_available=True, ready=ready, needs_review=needs_review[:12 - len(ready)])

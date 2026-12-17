@@ -9,6 +9,7 @@ import unicodedata
 from .freshness import assess_inventory
 from .ingredient_normalization import is_reviewed_alias, normalize_text
 from .meal_reporting import kst_today
+from .recipe_meal_roles import menu_role
 
 
 INGREDIENT_WEIGHT = re.compile(
@@ -19,6 +20,18 @@ INGREDIENT_WEIGHT = re.compile(
 COLD_STORAGE_TYPES = {"refrigerated", "frozen"}
 SECTION_LABELS = {"재료 구분 제목", "인분 안내 제목"}
 UNCONFIRMED_LINKS = ("연결 확인 필요", "기존 연결 확인 필요")
+
+
+def is_inventory_dessert(name, category=None):
+    """Defer sweets in the ready list without changing personalized meal ranking."""
+    role = menu_role(category or '기타', name)
+    if role == 'dessert':
+        return True
+    # Some bakeries list pound cakes as bread. Keep savory breads in place.
+    return role in {'bread', 'other'} and any(word in name for word in (
+        '파운드', '구겔호프', '브라우니', '비스코티', '마카롱', '쇼콜라', '칙촉',
+        '카라멜', '캐러멜', '케잌', '다쿠아즈', '스콘', '티라미수', '도너츠',
+    ))
 
 
 def grams_from_unit(quantity, unit):
@@ -167,7 +180,8 @@ def recipes_from_inventory(db, catalog, household_id):
         if match:
             category = 'needs_review' if match['missing'] or match['unverified'] else 'ready'
             result[category].append(match)
-    result['ready'].sort(key=lambda match: (-len(match['matched']), match['name'], match['external_id']))
+    result['ready'].sort(key=lambda match: (is_inventory_dessert(match['name']), -len(match['matched']),
+                                            match['name'], match['external_id']))
     result['needs_review'].sort(key=lambda match: (len(match['missing']) + len(match['unverified']),
                                                   -len(match['matched']), match['name'], match['external_id']))
     result['ready'] = result['ready'][:6]

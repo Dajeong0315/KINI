@@ -11,7 +11,7 @@ from app.services.lg_kini_repository import Repository, recipe
 from app.services.lg_kini_recommendations import recommend
 from app.services.recipe_meal_roles import menu_role, meal_priority
 from app.services.recipe_cuisine import matches_cuisine
-from test_lg_kini_contract import db, ACCOUNT, PERSON, request_conditions
+from test_lg_kini_contract import db, http, purchase_lot, ACCOUNT, PERSON, request_conditions
 
 
 @pytest.mark.parametrize('value,expected', [
@@ -159,6 +159,47 @@ def seed_manre(db, monkeypatch):
             (identifier,release,identifier.split(':')[-1],name,category,nutrition,minutes))
         db.execute('INSERT INTO public.recipe_ingredients VALUES (?,?)',(identifier,'ingredient:bean'))
     return add
+
+
+@pytest.mark.parametrize('view', ['full', 'summary'])
+def test_inventory_ready_orders_desserts_last_before_limit(http, db, monkeypatch, view):
+    add = seed_manre(db, monkeypatch)
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated' WHERE id='ingredient:bean'")
+    purchase_lot(db, quantity=250)
+    client, headers = http
+
+    def inventory():
+        response = client.get('/api/data/inventory/recipes?view=' + view, headers=headers)
+        assert response.status_code == 200
+        return {key: [r['name'] for r in response.json[key]] for key in ('ready', 'needs_review')}
+
+    desserts = [('모카칙촉', '과자'), ('생크림 코코넛 파운드', '빵'), ('녹차카라멜', '과자'),
+                ('콩 푸딩', '후식'), ('모카 비스코티', '디저트'), ('초코 머핀', '빵')]
+    desserts += [(f'쿠키 {n}', '과자') for n in range(4)]
+    for n, (name, category) in enumerate(desserts):
+        add(f'10000recipe:{100001+n}', name, category)
+    names = [name for name, _ in desserts]
+    assert inventory()['ready'] == names
+
+    add('10000recipe:100020', '고구마감자 참깨 볼', '밑반찬')
+    add('10000recipe:100021', '달걀 샌드위치', '빵')
+    add('10000recipe:100022', '토스트', '빵')
+    add('10000recipe:100023', '콩 쿠키', '과자')
+    add('10000recipe:100024', '콩밥', '밥')
+    db.execute("UPDATE public.recipes SET servings=NULL WHERE id IN ('10000recipe:100023','10000recipe:100024')")
+    assert inventory() == {
+        'ready': ['고구마감자 참깨 볼', '달걀 샌드위치', '토스트', *names[:7]],
+        'needs_review': ['콩 쿠키', '콩밥'],
+    }
+    for n in range(100025, 100105):
+        add(f'10000recipe:{n}', '초코 케이크', '디저트')
+    add('10000recipe:100105', '분량 미확정 콩국', '국/탕')
+    db.execute("UPDATE public.recipes SET servings=NULL WHERE id='10000recipe:100105'")
+    add('10000recipe:100106', '콩 덮밥', '밥/죽/떡')
+    assert inventory() == {
+        'ready': ['고구마감자 참깨 볼', '달걀 샌드위치', '토스트', '콩 덮밥', *names[:6]],
+        'needs_review': ['콩 쿠키', '콩밥'],
+    }
 
 
 def test_meal_beyond_old_eighty_recipe_cutoff_is_found(db, monkeypatch):

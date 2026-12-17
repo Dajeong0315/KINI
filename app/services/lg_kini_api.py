@@ -1243,7 +1243,7 @@ def quality(repo,account):
 @api.get('/api/data/inventory/recipes')
 @scoped
 def inventory_recipes(repo,account):
-    from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, match_catalog_recipe_stock
+    from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, is_inventory_dessert, match_catalog_recipe_stock
     from .lg_kini_recommendations import verified_grams
     from .lg_kini_repository import recipe_ingredient_ids
 
@@ -1266,13 +1266,9 @@ def inventory_recipes(repo,account):
     stock_ids = available.keys() | unknown_weight
 
     ready, review = [], []
-    recipes = []
-    if release:
-        recipes = (repo.recipes(limit=MANRE_CANDIDATE_LIMIT, stock_ids=sorted(stock_ids),
-                                require_stock=True, release=release)
-                   if recipe_source() == '10000recipe' else repo.recipes(release=release))
+    recipes = repo.inventory_recipe_candidates(sorted(stock_ids), release)
     catalog = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)))
-    for recipe in recipes:
+    for index, recipe in enumerate(recipes):
         lines = []
         for line in recipe['ingredients']:
             ingredient = catalog.get(line['ingredient_id'], {})
@@ -1287,10 +1283,13 @@ def inventory_recipes(repo,account):
         scale = Decimal(1) / Decimal(str(recipe['servings'])) if recipe['servings'] else None
         match = match_catalog_recipe_stock(lines, available, unknown_weight, scale=scale)
         target = review if match['missing'] or match['unverified'] else ready
+        if target is review and release['source'] == '10000recipe' and index >= MANRE_CANDIDATE_LIMIT:
+            continue
         if view == 'summary':
             from .lg_kini_repository import recipe_summary
             recipe = recipe_summary(recipe)
         target.append({**recipe, 'external_id': recipe['id'], **match})
+    ready.sort(key=lambda item: is_inventory_dessert(item['name'], item.get('category')))
     return jsonify(catalog_available=bool(recipes), ready=ready[:10], needs_review=review[:10])
 
 
