@@ -667,6 +667,18 @@ class Repository:
     def recommendation(self, request_id):
         return self._restore_recommendation(self._stored_recommendation(request_id))
 
+    def recommendation_conditions(self, request_id):
+        """Read saved conditions without hydrating recipes, inventory or outcomes."""
+        from .recommendation_storage import conditions_for_runtime
+        row = self.db.execute('SELECT conditions,participant_ids FROM kini_private.recommendations WHERE account_id=? AND id=?',
+            (self.account_id, recommendation_id(request_id))).fetchone()
+        if not row:
+            raise PermissionError('추천에 접근할 수 없습니다.')
+        conditions = obj(row['conditions'])
+        if 'menu' in conditions:
+            return conditions_for_runtime(conditions, self.account_id, obj(row['participant_ids'], list))
+        return conditions
+
     def preparation_inputs(self, request_id, recipe_id):
         """Load the selected candidate and its current evidence once per request."""
         result = self._stored_recommendation(request_id)

@@ -96,7 +96,7 @@
         throw new APIError("다시 로그인해 주세요.", 401);
       }
       const c = new AbortController(),
-        timer = setTimeout(() => c.abort(), timeoutMs ?? (path === '/api/recommendations' ? 70000 :
+        timer = setTimeout(() => c.abort(), timeoutMs ?? (path === '/api/recommendations' ? (globalThis.KINI_RECOMMENDATION_WAIT_MS || 70000) :
           path.includes('/pre-cooking-substitutions') || path.startsWith('/api/meal-plans/') || path.startsWith('/api/recommendation-conversations/') ? 40000 : 20000));
       const cancel = () => c.abort();
       if (signal?.aborted) cancel();
@@ -690,7 +690,8 @@
 
     async function submitConversationTurn(context,body,signal) {
       try {
-        return await request(`/api/recommendation-conversations/${context.session_id}/turns`,body,true,undefined,{signal});
+        return await request(`/api/recommendation-conversations/${context.session_id}/turns`,body,true,undefined,
+          {signal, timeoutMs:body.action==='confirm' ? (globalThis.KINI_RECOMMENDATION_WAIT_MS || 70000) : undefined});
       } catch(error) {
         // These responses explicitly reject this write. Network/5xx errors
         // remain pending until a status lookup establishes the outcome.
@@ -794,7 +795,7 @@
           value=null;
           try {
             value=await request(`/api/recommendation-conversations/${context.session_id}/turns/${body.turn_id}`,
-              undefined,true,undefined,{signal,timeoutMs:4000});
+              undefined,true,undefined,{signal,timeoutMs:25000});
           } catch(error) {
             check();
             if (error.status===404 && !error.code && !found) {
@@ -847,7 +848,7 @@
 
     async function loadConversationResult(reply,previous,epoch,signal) {
       if (!validPrivateId(reply.result_request_id)) throw new APIError('추천 결과를 확인하지 못했어요.',409);
-      const result=await request(`/api/recommendations/${reply.result_request_id}`,undefined,true,undefined,{signal,timeoutMs:6000});
+      const result=await request(`/api/recommendations/${reply.result_request_id}`,undefined,true,undefined,{signal,timeoutMs:25000});
       if (state.result!==previous || epoch!==sessionEpoch || signal?.aborted)
         throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
       if (!['recommendations_available','no_safe_recommendation'].includes(result.status) ||
@@ -1164,7 +1165,8 @@
       const result=await request(`/api/recommendations/${scope.requestId}/preparation`,{
         recipe_id:recipeId,...body,
         ...(target === 'alternative' && state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken
-          ? {preparation_token:state.preCooking.preparationToken}: {})},true).catch(error => {
+          ? {preparation_token:state.preCooking.preparationToken}: {})},true,undefined,
+        {timeoutMs:globalThis.KINI_RECOMMENDATION_WAIT_MS ? 70000 : 40000}).catch(error => {
         if (error.code === 'deadline_exceeded' || error.code === 'request_timeout')
           throw new APIError('재료·인분 확인 시간이 초과됐어요. 다시 시도해 주세요.', error.status, {code: error.code});
         throw error;

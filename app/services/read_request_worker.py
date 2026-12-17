@@ -160,7 +160,9 @@ class ReadPool:
     def call(self, data, *, timeout):
         if not accepts(data, allow_login=True):
             raise ValueError('unsupported_read')
-        deadline = time.monotonic() + max(0, min(timeout, 30))
+        preparation = data[0] == 'POST' and data[1].endswith('/preparation')
+        limit = 60 if preparation and timeout > 60 else 30
+        deadline = time.monotonic() + max(0, min(timeout, limit))
         try:
             worker = self.available.get(timeout=max(0, deadline - time.monotonic()))
         except queue.Empty:
