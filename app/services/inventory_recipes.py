@@ -23,15 +23,21 @@ UNCONFIRMED_LINKS = ("연결 확인 필요", "기존 연결 확인 필요")
 
 
 def is_inventory_dessert(name, category=None):
-    """Defer sweets in the ready list without changing personalized meal ranking."""
+    """Defer sweets in inventory lists without changing personalized meal ranking."""
     role = menu_role(category or '기타', name)
     if role == 'dessert':
         return True
     # Some bakeries list pound cakes as bread. Keep savory breads in place.
     return role in {'bread', 'other'} and any(word in name for word in (
         '파운드', '구겔호프', '브라우니', '비스코티', '마카롱', '쇼콜라', '칙촉',
-        '카라멜', '캐러멜', '케잌', '다쿠아즈', '스콘', '티라미수', '도너츠',
+        '카라멜', '캐러멜', '케잌', '다쿠아즈', '스콘', '티라미수', '도너츠', '만주', '만쥬',
     ))
+
+
+def inventory_review_key(item, category=None):
+    """Prefer meals, then fewer gaps, then more usable ingredients."""
+    return (is_inventory_dessert(item['name'], category or item.get('category')),
+            len(item['missing']) + len(item['unverified']), -len(item['matched']))
 
 
 def grams_from_unit(quantity, unit):
@@ -182,8 +188,7 @@ def recipes_from_inventory(db, catalog, household_id):
             result[category].append(match)
     result['ready'].sort(key=lambda match: (is_inventory_dessert(match['name']), -len(match['matched']),
                                             match['name'], match['external_id']))
-    result['needs_review'].sort(key=lambda match: (len(match['missing']) + len(match['unverified']),
-                                                  -len(match['matched']), match['name'], match['external_id']))
+    result['needs_review'].sort(key=lambda match: (inventory_review_key(match), match['name'], match['external_id']))
     result['ready'] = result['ready'][:6]
     result['needs_review'] = result['needs_review'][:3]
     shown = result['ready'] + result['needs_review']

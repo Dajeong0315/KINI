@@ -189,7 +189,7 @@ def test_inventory_ready_orders_desserts_last_before_limit(http, db, monkeypatch
     db.execute("UPDATE public.recipes SET servings=NULL WHERE id IN ('10000recipe:100023','10000recipe:100024')")
     assert inventory() == {
         'ready': ['고구마감자 참깨 볼', '달걀 샌드위치', '토스트', *names[:7]],
-        'needs_review': ['콩 쿠키', '콩밥'],
+        'needs_review': ['콩밥', '콩 쿠키'],
     }
     for n in range(100025, 100105):
         add(f'10000recipe:{n}', '초코 케이크', '디저트')
@@ -198,8 +198,48 @@ def test_inventory_ready_orders_desserts_last_before_limit(http, db, monkeypatch
     add('10000recipe:100106', '콩 덮밥', '밥/죽/떡')
     assert inventory() == {
         'ready': ['고구마감자 참깨 볼', '달걀 샌드위치', '토스트', '콩 덮밥', *names[:6]],
-        'needs_review': ['콩 쿠키', '콩밥'],
+        'needs_review': ['콩밥', '분량 미확정 콩국', '콩 쿠키'],
     }
+
+
+@pytest.mark.parametrize('view', ['full', 'summary'])
+def test_inventory_review_ranks_meals_then_fewer_gaps_then_more_matches(http, db, monkeypatch, view):
+    add = seed_manre(db, monkeypatch)
+    client, headers = http
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated' WHERE id='ingredient:bean'")
+    for key in ('egg', 'milk', 'butter'):
+        db.execute("INSERT INTO public.ingredients(id,name,storage_type) VALUES (?,?,'refrigerated')", (key, key))
+    purchase_lot(db, quantity=250)
+    purchase_lot(db, 'egg', quantity=100)
+
+    def dish(index, name, category, *extras):
+        rid = f'10000recipe:{200000+index}'
+        add(rid, name, category)
+        lines = [{'식자재ID':key, '이름':key, '중량_g':30, '연결상태':'이름 일치'}
+                 for key in ('ingredient:bean', *extras)]
+        if 'butter' in extras:
+            lines[-1]['중량_g'] = None
+        db.execute('UPDATE public.recipes SET ingredients=? WHERE id=?', (json.dumps(lines), rid))
+        for key in extras:
+            db.execute('INSERT INTO public.recipe_ingredients VALUES (?,?)', (rid, key))
+
+    def names():
+        response = client.get('/api/data/inventory/recipes?view=' + view, headers=headers)
+        assert response.status_code == 200 and response.json['ready'] == []
+        return [item['name'] for item in response.json['needs_review']]
+
+    sweets = ['호두팥만주', '초코칩 소보로머핀', '레이즌 크레이프 케이크']
+    for n in range(80):
+        dish(n, sweets[n] if n < len(sweets) else f'쿠키 {n}', '빵', 'egg', 'milk')
+    desserts = names()
+    assert len(desserts) == 10 and desserts[:3] == sweets
+
+    # All qualifying meals follow the original 80. A shortage and an unknown
+    # quantity count separately, even if more ingredients are already usable.
+    dish(81, '콩 수프', '스프', 'egg', 'milk', 'butter')
+    dish(82, '콩 볶음', '밑반찬', 'milk')
+    dish(83, '콩 달걀 덮밥', '밥', 'egg', 'milk')
+    assert names() == ['콩 달걀 덮밥', '콩 볶음', '콩 수프', *desserts[:7]]
 
 
 def test_meal_beyond_old_eighty_recipe_cutoff_is_found(db, monkeypatch):

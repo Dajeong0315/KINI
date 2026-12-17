@@ -22,7 +22,7 @@ from typing import Annotated,Literal
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .lg_kini_ids import entity_id
-from .lg_kini_repository import Repository, EntityID, uid, obj, number, recipe_source, CONTRACT, MANRE_CANDIDATE_LIMIT
+from .lg_kini_repository import Repository, EntityID, uid, obj, number, recipe_source, CONTRACT
 from .lg_kini_repository import profile as stored_profile
 from .recommendation_models import RecommendationRequest, FamilyMealRequest, DiscoveryRequest, DiscoveryPreviewRequest
 from .recommendation_conditions import compact_conditions
@@ -1243,7 +1243,9 @@ def quality(repo,account):
 @api.get('/api/data/inventory/recipes')
 @scoped
 def inventory_recipes(repo,account):
-    from .inventory_recipes import COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, is_inventory_dessert, match_catalog_recipe_stock
+    from .inventory_recipes import (
+        COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, inventory_review_key, is_inventory_dessert, match_catalog_recipe_stock,
+    )
     from .lg_kini_recommendations import verified_grams
     from .lg_kini_repository import recipe_ingredient_ids
 
@@ -1268,7 +1270,7 @@ def inventory_recipes(repo,account):
     ready, review = [], []
     recipes = repo.inventory_recipe_candidates(sorted(stock_ids), release)
     catalog = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)))
-    for index, recipe in enumerate(recipes):
+    for recipe in recipes:
         lines = []
         for line in recipe['ingredients']:
             ingredient = catalog.get(line['ingredient_id'], {})
@@ -1283,13 +1285,12 @@ def inventory_recipes(repo,account):
         scale = Decimal(1) / Decimal(str(recipe['servings'])) if recipe['servings'] else None
         match = match_catalog_recipe_stock(lines, available, unknown_weight, scale=scale)
         target = review if match['missing'] or match['unverified'] else ready
-        if target is review and release['source'] == '10000recipe' and index >= MANRE_CANDIDATE_LIMIT:
-            continue
         if view == 'summary':
             from .lg_kini_repository import recipe_summary
             recipe = recipe_summary(recipe)
         target.append({**recipe, 'external_id': recipe['id'], **match})
     ready.sort(key=lambda item: is_inventory_dessert(item['name'], item.get('category')))
+    review.sort(key=inventory_review_key)
     return jsonify(catalog_available=bool(recipes), ready=ready[:10], needs_review=review[:10])
 
 
