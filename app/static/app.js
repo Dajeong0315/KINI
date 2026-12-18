@@ -138,6 +138,7 @@
     reminderVoiceMuted(false);
     reminderVoiceOwner=s.household.id;
     const voice=window.createReminderVoice({api,eligible:reminderVoiceEligible,
+      onPhase:()=>{if(reminderVoice===voice)updateBottomVoice();},
       onStatus:text=>{if(reminderVoice===voice)updateReminderVoiceStatus(text);},
       onAction:(reminder,action)=>{
         const member=s.household.members.find(p=>p.id===reminder.member_id);
@@ -149,7 +150,7 @@
         }
       }});
     reminderVoice=voice;
-    updateReminderVoiceStatus('마이크와 소리 권한을 확인하고 있어요.');
+    updateReminderVoiceStatus('알림 소리를 준비하고 있어요.');
     try {
       await voice.enable();
       if (reminderVoice !== voice) return;
@@ -160,9 +161,7 @@
       if (reminderVoice !== voice) return;
       reminderVoice=null;reminderVoiceOwner=null;
       updateReminderVoiceToggle();
-      updateReminderVoiceStatus(error.name==='NotAllowedError'
-        ? '주소창 옆 사이트 설정에서 마이크 권한을 허용해 주세요.'
-        : '마이크·소리 권한을 확인해 주세요.');
+      updateReminderVoiceStatus('이 기기의 소리 재생 권한을 확인해 주세요.');
     }
   }
   // Stored service consent survives sessions. A browser gesture merely unlocks
@@ -1683,29 +1682,32 @@
   const voicePhaseLabels = {
     permission: "권한 확인", connecting: "연결 중", listening: "듣는 중",
     transcribing: "인식 중", checking_conditions: "조건 확인", recovering: "요청 확인",
-    thinking: "답변 준비", preparing_audio: "재생 준비", speaking: "말하는 중",
+    thinking: "답변 준비", preparing_audio: "재생 준비", speaking: "말하는 중", reminder: "눌러서 답하기",
   };
   function updateBottomVoice(text) {
     if (text !== undefined) bottomVoiceText = text;
     if (!s.session) bottomVoiceText = "";
     const review = current === "cook" && usesCookingReview()
       ? window.KiniCookingReviewUI.voiceState() : null;
-    const display = menuVoice.capture?.display ?? review?.display ?? cookingGuide?.voice?.display;
-    const engaged = Boolean(s.session && (menuVoice.capture || cookingGuide?.voice || review?.active) && display?.phase !== "idle");
-    const phase = engaged ? display?.phase : null;
+    const display = menuVoice.capture?.display ?? review?.display ?? cookingGuide?.voice?.display ?? reminderVoice?.display;
+    const engaged = Boolean(s.session && display?.phase && display.phase !== "idle");
+    const phase = engaged ? display.phase : null;
     const control = $(".nav-voice");
-    control.disabled = !s.session || ((busy || review?.busy) && !engaged);
+    const processing = engaged && !["permission", "listening", "speaking", "reminder"].includes(phase);
+    control.disabled = !s.session || processing || ((busy || review?.busy) && !engaged);
     control.setAttribute("aria-pressed", String(engaged));
     const label = voicePhaseLabels[phase] || "";
     const indicator = $("#voice-nav-phase");
     if (indicator.textContent !== label) indicator.textContent = label;
     control.dataset.voicePhase = phase || "idle";
-    control.title = engaged
-      ? `${menuVoice.label || label || "음성 입력"} · 중지`
-      : "현재 메뉴 또는 조리 음성 시작";
+    control.title = phase === "speaking" ? "안내를 끊고 말하기"
+      : phase === "reminder" ? "마이크를 눌러 식사 알림에 답하기"
+      : processing ? menuVoice.label || label
+      : engaged ? `${menuVoice.label || label} · 중지` : "눌러서 한 번 말하기";
     const bubble = $("#voice-nav-reply");
-    if (!engaged) navChat.clear();
-    const hasChat = navChat.list.childElementCount > 0;
+    if (!s.session) navChat.clear();
+    const hasChat = engaged && navChat.list.childElementCount > 0;
+    navChat.list.hidden = !hasChat;
     bubble.classList.toggle("has-chat", hasChat);
     bubble.hidden = !s.session || (!hasChat && (!bottomVoiceText || (phase === "listening" && bottomVoiceText === "듣는 중")));
     const reply = $("#voice-nav-reply-text");
@@ -1713,12 +1715,23 @@
     if (reply.textContent !== feedback) reply.textContent = feedback;
   }
   function toggleBottomVoice() {
-    if (!s.session) return;
-    if (menuVoice.capture) { stopMenuVoice({preserveDialogue:true,preserveTranscript:true}); updateBottomVoice("음성 입력을 중지했어요."); return; }
+    if (!s.session || $(".nav-voice").disabled) return;
+    if (reminderVoice?.handleMic()) return;
+    if (menuVoice.capture) {
+      const speaking = menuVoice.capture.display?.phase === "speaking";
+      stopMenuVoice({preserveDialogue:true,preserveTranscript:true});
+      if (speaking) toggleMenuVoice();
+      else updateBottomVoice("음성 입력을 중지했어요.");
+      return;
+    }
     if (current === "cook" && usesCookingReview()) {
       window.KiniCookingReviewUI.toggleVoice(); return;
     }
-    if (cookingGuide?.voice) { stopCookingVoice(); updateBottomVoice("음성 입력을 중지했어요."); return; }
+    if (cookingGuide?.voice) {
+      if (cookingGuide.voice.display?.phase === "speaking") startCookingVoice(cookingGuide);
+      else { stopCookingVoice(); updateBottomVoice("음성 입력을 중지했어요."); }
+      return;
+    }
     if (!s.session || busy) return;
     reminderVoice?.interrupt();
     if (active() || hasStandaloneGuide()) {
@@ -1744,7 +1757,8 @@
         updateBottomVoice("이전 요청을 확인하고 있어요. 잠시만 기다려 주세요.");
         try {
           await resumeMenuTurn();
-          if (session === s.session && current === "recommend" && !active()) toggleMenuVoice();
+          if (session === s.session && current === "recommend" && !active())
+            updateBottomVoice("확인했어요. 말씀하시려면 마이크를 눌러 주세요.");
         } catch (error) {
           updateBottomVoice(error.message);
           throw error;
@@ -1765,7 +1779,7 @@
   }
 
   function stopMenuVoice({ preserveDialogue = false, preserveTranscript = false } = {}) {
-    if (!preserveDialogue) { recommendationConversation.turns=[]; recommendationConversation.answers=[]; }
+    if (!preserveDialogue) { recommendationConversation.turns=[]; recommendationConversation.answers=[]; navChat.clear(); }
     if (!menuVoice.capture && !menuVoice.message && !menuVoice.transcript) return;
     menuVoice.capture?.stop();
     Object.assign(menuVoice, { capture: null, label: "", message: "" });
@@ -1797,10 +1811,7 @@
     menuVoice.message = "";
     menuVoice.transcript = "";
     menuVoice.capture = window.createCookingVoice({
-      listenImmediately: true,
       turnTimeoutMs: 60000,
-      // Speaker echo must not cancel a menu proposal or confirm it as speech.
-      allowInterruption: false,
       async transport(turn) {
         const state = turn.state || {source_request_id:s.result?.request_id,
           prior_turns:[...recommendationConversation.turns],prior_answers:[...(recommendationConversation.answers||[])],pending_conditions:recommendationConversation.draft,
@@ -1851,7 +1862,10 @@
         menuVoice.message = warning ? message : "";
         updateBottomVoice(warning ? message : answer || message);
         if (finished) {
-          stopMenuVoice({ preserveTranscript: true });
+          stopMenuVoice({ preserveDialogue: true, preserveTranscript: true });
+          menuVoice.message = message;
+          updateBottomVoice(message);
+          updateMenuVoice();
           return;
         }
         menuVoice.label = message;
@@ -2117,7 +2131,7 @@
     }
     if (!conversation.changeSummary || s.result?.status === 'no_safe_recommendation') box.append(note(conversation.question || (lgKini
       ? "바꾸고 싶은 메뉴 조건을 직접 입력해 주세요."
-      : "메뉴 바의 마이크를 누르고 말씀해 주세요. 제가 이해한 조건을 읽어드릴게요. 안내가 끝나 듣는 중으로 바뀌면 말씀해 주세요.")));
+      : "마이크를 한 번 누르고 말씀해 주세요. 다시 누르면 안내를 끊고 바로 말할 수 있어요.")));
     const fallback = node('details');
     fallback.append(node('summary','직접 입력해서 바꾸기'));
     const text = field("바꾸고 싶은 점", { value: conversation.unsent || "", placeholder: "예: 20분 안에, 두부는 꼭 넣고 식이섬유가 많은 메뉴로" });
@@ -2812,7 +2826,10 @@
     cookingGuide = guide;
     existingOutflows = lastAnswer = "";
     go("cook");
-    if (!usesCookingReview()) startCookingVoice(guide);
+    if (!usesCookingReview() && !window.KiniCookingVoiceApi && !window.KiniInventoryCookingVoiceApi) {
+      guide.voiceStatus = { message: "음성 서비스 연결 대기 중", answer: "" };
+      showCookingVoiceStatus(guide);
+    }
   }
 
   async function loadCookingGuideSteps(guide, recipeId) {
@@ -2839,7 +2856,7 @@
     if (!guide.voice) return;
     guide.voice.stop();
     guide.voice = null;
-    guide.voiceStatus = { message: "음성 안내가 중지되었어요.", answer: "", canRetry: true };
+    guide.voiceStatus = { message: "음성 안내가 중지되었어요.", answer: "" };
     showCookingVoiceStatus(guide);
   }
 
@@ -2853,7 +2870,6 @@
       guide.voiceStatus = {
         message: "음성 안내가 종료되었어요.",
         answer: "",
-        canRetry: typeof window.KiniCookingVoiceApi === "function",
       };
     }
     go("recommend");
@@ -2870,7 +2886,17 @@
       return;
     }
     guide.voice = window.createCookingVoice({
-      transport,
+      async transport(packet) {
+        // The standalone guide needs a step cursor before the first utterance.
+        if (!guide.voiceState) {
+          const initial = await transport({...packet, action:"start", recording:undefined});
+          if (packet.signal.aborted) return;
+          guide.voiceState = initial.state;
+        }
+        const result = await transport({...packet, state:guide.voiceState});
+        if (!packet.signal.aborted) guide.voiceState = result.state;
+        return result;
+      },
       apiRequest: api.request,
       recipeExternalId: guide.recipeExternalId,
       cookingSessionId: guide.cookingSessionId,
@@ -2882,8 +2908,9 @@
         displayVoiceTranscript("cooking-voice-transcript", text);
       },
       onReply: text => { if (cookingGuide === guide) addVoiceMessage("assistant", text); },
-      onStatus(message, answer, canRetry = false) {
-        guide.voiceStatus = { message, answer, canRetry };
+      onStatus(message, answer, finished = false) {
+        if (finished) guide.voice = null;
+        guide.voiceStatus = { message:message || "마이크를 누르면 다시 들을게요.", answer };
         showCookingVoiceStatus(guide);
       },
       onEnd: finishCookingGuide,
@@ -2901,13 +2928,12 @@
     if (cookingGuide === guide) updateBottomVoice(guide.voiceStatus?.answer || guide.voiceStatus?.message || "");
     const status = $("#cooking-voice-status");
     if (!status || cookingGuide !== guide) return;
-    const { message = "음성 안내를 준비하고 있어요.", answer, canRetry } = guide.voiceStatus || {};
+    const { message = "말씀하시려면 마이크를 눌러 주세요.", answer } = guide.voiceStatus || {};
     status.textContent = message;
     displayVoiceTranscript("cooking-voice-transcript", guide.voiceTranscript || "");
     const caption = $("#cooking-voice-answer");
     caption.textContent = answer || "";
     caption.hidden = !answer;
-    $("#cooking-voice-retry").hidden = !canRetry || (guide.cookingSessionId && !active());
   }
 
   function cookingIngredientText(lines) {
@@ -2963,11 +2989,9 @@
     status.setAttribute("role", "status");
     const caption = note("");
     caption.id = "cooking-voice-answer";
-    const retry = button("음성 다시 시작", () => startCookingVoice(guide));
-    retry.id = "cooking-voice-retry";
     voice.append(status);
     if (showVoiceTranscript) voice.append(voiceTranscriptBox("cooking-voice-transcript"));
-    voice.append(caption, retry);
+    voice.append(caption);
     showCookingVoiceStatus(guide);
   }
 
@@ -3012,7 +3036,7 @@
 
   function confirmCookingCancel() {
     const id = s.cooking.id;
-    if (window.KiniCookingReviewUI.voiceState().active) window.KiniCookingReviewUI.toggleVoice();
+    if (window.KiniCookingReviewUI.voiceState().active) window.KiniCookingReviewUI.stop();
     const actions = node("div", undefined, "button-row");
     actions.append(
       button("계속 조리하기", closeDialog),
@@ -5691,7 +5715,7 @@
     });
   }
   const featureConsentNotices = {
-    voice_reminders: ['음성 식사 알림', '식사 기록 안내와 응답을 위해 마이크 음성을 서버의 로컬 음성 인식으로 처리해요. OpenAI로 원음·전사를 보내거나 저장하지 않아요. 안내 뒤 10초 동안만 발화 시작을 기다리고, 조리·다른 대화 중에는 안내하지 않아요.'],
+    voice_reminders: ['음성 식사 알림', '알림 중이나 안내 후 10초 안에 마이크를 누르면 한 번만 들어요. 서버에서 음성을 인식하고 OpenAI로 원음·전사를 보내거나 저장하지 않아요. 조리·다른 대화 중에는 안내하지 않아요.'],
     report_ai: ['보고서 AI 해설', '영양 집계·메뉴·알레르기 및 기피 음식 정보를 OpenAI에 보내 보고서 해설을 만들어요. 이름·ID·질환명·원본 음성은 전송 항목에서 제외해요.'],
   };
   const featureConsentRenewalNotice = '최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.';
@@ -5916,8 +5940,13 @@
   };
   window.addEventListener("hashchange", handleLocation);
   window.addEventListener("popstate", handleLocation);
-  window.addEventListener("pagehide", stopCookingVoice);
-  window.addEventListener("pagehide", stopMenuVoice);
+  function suspendVoiceInput() {
+    reminderVoice?.interrupt();
+    stopMenuVoice({preserveDialogue:true, preserveTranscript:true});
+    stopCookingVoice();
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) suspendVoiceInput(); });
+  window.addEventListener("pagehide", suspendVoiceInput);
   const dialog = $("#scenario-dialog");
   $("#dialog-close").onclick = closeDialog;
   $("#home-settings").onclick = openHouseholdSettings;

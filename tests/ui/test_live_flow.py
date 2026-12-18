@@ -983,12 +983,8 @@ def test_header_groups_meal_reminders_without_requiring_microphone(live, browser
 
     enable = popup.get_by_role('button', name='이 기기 음성 알림 켜기', exact=True)
     enable.click()
-    expect(page.get_by_text('주소창 옆 사이트 설정에서 마이크 권한을 허용해 주세요.', exact=True)).to_be_visible()
-    assert page.evaluate('window.testMicAttempts') == 1
-
-    page.evaluate('window.testMicAllowed = true')
-    enable.click()
     expect(popup.get_by_role('button', name='이 기기 음성 알림 끄기', exact=True)).to_be_visible()
+    assert page.evaluate('window.testMicAttempts') == 0
 
     groups.last.get_by_role('button', name='기록하기', exact=True).click()
     form = page.get_by_role('dialog', name='식사 기록 확인')
@@ -1815,8 +1811,9 @@ def test_menu_voice_egg_and_shopping_changes_reach_confirmed_request(live,browse
     request_recommend(page)
     page.evaluate('window.testCookingVoice.autoFinish = true')
     mic=page.get_by_role('button',name='음성 서비스',exact=True)
-    mic.click()
     def speak():
+        expect(mic).to_have_attribute('aria-pressed','false')
+        mic.click()
         expect(mic).to_have_attribute('title', '듣는 중 · 중지')
         page.evaluate('''() => {window.testCookingVoice.speaking=true;
           setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
@@ -1849,7 +1846,9 @@ def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,bro
     mic = page.get_by_role('button', name='음성 서비스', exact=True)
     page.on('request',lambda r:posts.append(r.post_data_json) if r.method=='POST' and r.url.endswith('/api/recommendations') else None)
     def check_stage(route, label):
-        assert mic.get_attribute('title') == f'{label} · 중지'
+        assert mic.get_attribute('title') == label
+        assert mic.is_disabled()
+        assert page.evaluate('testCookingVoice.opened === testCookingVoice.stopped')
         assert page.locator('#menu-voice-status').inner_text() == label
         assert mic.locator('#voice-nav-phase').inner_text() == {
             '음성 인식 중':'인식 중', '조건 확인 중':'조건 확인', '안내 소리 준비 중':'재생 준비',
@@ -1865,6 +1864,9 @@ def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,bro
     page.evaluate('''() => {window.testCookingVoice.speaking=true;
       setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
     page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).wait_for()
+    expect(mic).to_have_attribute('aria-pressed','false')
+    assert page.evaluate('testCookingVoice.opened === testCookingVoice.stopped && testCookingVoice.opened === 1')
+    mic.click()
     expect(mic).to_have_attribute('title', '듣는 중 · 중지')
     assert len(posts)==1
     assert page.get_by_label('조리 제한 시간 (분)').input_value()=='30'
@@ -1873,13 +1875,13 @@ def test_default_menu_voice_asks_and_confirms_before_new_recommendation(live,bro
         page.evaluate('''() => {window.testCookingVoice.speaking=true;
           setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
     assert changed.value.status==201
-    expect(mic).to_have_attribute('title', '음성 안내 중 · 중지')
+    expect(mic).to_have_attribute('title', '안내를 끊고 말하기')
     page.evaluate('window.testCookingVoice.finishPlayback()')
     expect(mic).to_have_attribute('aria-pressed', 'false')
     assert len(posts)==2 and posts[-1]['required_ingredients']==['두부']
     assert posts[-1]['nutrition_focus']==['higher_fiber'] and posts[-1]['excluded_recipe_ids']==[]
     assert page.get_by_label('조리 제한 시간 (분)').input_value()=='20'
-    assert page.evaluate('window.testCookingVoice.stopped')==1
+    assert page.evaluate('window.testCookingVoice.stopped')==2
 
 
 def test_menu_voice_empty_result_speaks_and_shows_attempted_conditions(live,browser_page,monkeypatch):
@@ -1900,6 +1902,9 @@ def test_menu_voice_empty_result_speaks_and_shows_attempted_conditions(live,brow
       setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
     page.get_by_role('button',name='이 조건으로 다시 추천',exact=True).wait_for()
     utterance['text']='좋아'
+    expect(mic).to_have_attribute('aria-pressed','false')
+    mic.click()
+    expect(mic).to_have_attribute('title', '듣는 중 · 중지')
     with page.expect_response(lambda r:r.url.endswith('/api/recommendations') and r.request.method=='POST') as changed:
         page.evaluate('''() => {window.testCookingVoice.speaking=true;
           setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
@@ -1951,7 +1956,7 @@ def test_menu_voice_failures_keep_visible_recommendations_and_draft(live, browse
     }))
     page.route('**/api/recommendations/speech', lambda route: route.fulfill(status=503, json={'error': 'unavailable'}))
     speak()
-    expect(page.locator('#menu-voice-status')).to_contain_text('안내 소리를 재생하지 못했어요. 화면의 변경안을 확인하고 말씀해 주세요.')
+    expect(page.locator('#menu-voice-status')).to_contain_text('안내 소리를 재생하지 못했어요. 화면에서 답변을 확인해 주세요.')
     page.get_by_role('button', name='이 조건으로 다시 추천', exact=True).wait_for()
     assert results.all_text_contents() == initial
     page.unroute(refinements)
@@ -2057,6 +2062,9 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
         assert not writes
         return
 
+    assert page.evaluate('window.testCookingVoice.opened') == 0
+    page.evaluate('window.testCookingVoice.welcomeHeard = true')
+    page.get_by_role('button', name='음성 서비스', exact=True).click()
     cooking.get_by_text('듣는 중', exact=True).wait_for()
     assert page.evaluate('window.testCookingVoice.opened') == 1
     page.evaluate("""
@@ -2206,7 +2214,18 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
     page.evaluate('''() => {
       window.bottomCookingCapture={opened:0,stopped:0};
       window.originalCookingCapture=window.createCookingVoice;
-      window.createCookingVoice=options=>({start(){bottomCookingCapture.opened++;options.onStatus('듣는 중','합성 조리 답변');},stop(){bottomCookingCapture.stopped++;}});
+      window.createCookingVoice=options=>({
+        display:{phase:'listening'},
+        start(){
+          bottomCookingCapture.opened++;
+          window.simulateCookingVoice=(phase,label)=>{
+            this.display.phase=phase;
+            options.onStatus(label,'합성 조리 답변');
+          };
+          simulateCookingVoice('listening','듣는 중');
+        },
+        stop(){bottomCookingCapture.stopped++;}
+      });
     }''')
     nav_voice=page.get_by_role('button',name='음성 서비스',exact=True)
     nav_voice.click()
@@ -3754,8 +3773,9 @@ def test_menu_voice_recovers_saved_turn_and_processing_confirmation(live, browse
         'request_id':12345,'participant_ids':[3],'status':'no_safe_recommendation','recommendations':[]}))
     open_recommend(page,base,from_home=True)
     mic=page.get_by_role('button',name='음성 서비스',exact=True)
-    mic.click()
     for _ in range(2):
+        expect(mic).to_have_attribute('aria-pressed','false')
+        mic.click()
         expect(mic).to_have_attribute('title','듣는 중 · 중지')
         page.evaluate('''() => {window.testCookingVoice.speaking=true;
           setTimeout(()=>{window.testCookingVoice.speaking=false;},180);}''')
@@ -3953,18 +3973,27 @@ def test_bottom_voice_reuses_menu_capture_shows_reply_and_stops(live,browser_pag
     expect(mic.locator('.icon-mic')).to_be_hidden()
     expect(page.locator('#voice-nav-reply .kini-chat-user')).to_contain_text('두부로 바꿔줘')
     expect(page.locator('#voice-nav-reply')).to_contain_text('합성 음성 응답')
-    page.evaluate('window.testCookingVoice.finishPlayback()')
+    assert page.evaluate('testCookingVoice.stopped') == 1
+    # A single tap cuts the answer short and starts exactly one new capture.
+    mic.click()
     expect(phase).to_have_text('듣는 중')
-    expect(mic.locator('.icon-mic')).to_be_visible()
-    mic.click();expect(mic).to_have_attribute('aria-pressed','false')
+    assert page.evaluate('[testCookingVoice.playing,testCookingVoice.opened]') == [0,2]
+    page.evaluate('window.testCookingVoice.speaking=true;setTimeout(()=>window.testCookingVoice.speaking=false,180)')
+    expect(phase).to_have_text('말하는 중')
+    page.evaluate('window.testCookingVoice.finishPlayback()')
+    expect(mic).to_have_attribute('aria-pressed','false')
     expect(phase).to_be_hidden()
-    expect(page.locator('#voice-nav-reply .kini-chat')).to_be_empty()
-    assert page.evaluate('window.testCookingVoice.stopped')==1
+    expect(page.locator('#voice-nav-reply')).to_be_hidden()
+    page.evaluate("""() => {
+        window.dispatchEvent(new Event('online'));
+        navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+    }""")
+    assert page.evaluate('[testCookingVoice.opened,testCookingVoice.stopped]') == [2,2]
     mic.click();expect(mic).to_have_attribute('title', '듣는 중 · 중지')
     page.locator('[data-view-link=inventory]:visible').click()
     expect(mic).to_have_attribute('aria-pressed','false')
     expect(page.locator('#voice-nav-reply')).to_be_hidden()
-    assert page.evaluate('window.testCookingVoice.stopped')==2
+    assert page.evaluate('window.testCookingVoice.stopped')==3
 
 
 def test_bottom_voice_consent_denial_never_opens_microphone(live,browser_page):

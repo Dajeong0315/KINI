@@ -46,8 +46,10 @@
     } catch { /* The visible alert remains available when sound is blocked. */ }
   }
   function stop() {
+    const wasActive = Boolean(voice);
     voice?.stop(); voice = null; reply = ''; interrupted = false;
     if (options?.state.session === null) { chat.clear();host?.replaceChildren(); options=null;host=null;sessionId=null; }
+    else if (wasActive && current()) { status = ''; refreshStatus(); }
   }
   function current() { return options && options.isCurrent() && options.state.cooking?.id === sessionId; }
   function clearConversationContext() {
@@ -122,17 +124,14 @@
         draw();
       },
       initialState: state.cookingDialogue,
-      listenImmediately: Boolean(state.cooking.cooking_review),
       turnTimeoutMs: 60000,
-      // Shared capture requires sustained speech while echo cancellation and
-      // noise suppression are active; short playback noise is discarded.
-      allowInterruption: true,
-      onStatus(message, answer) { if (current()) {
+      onStatus(message, answer, finished) { if (current()) {
+        if (finished) voice = null;
         status = message; reply = answer || ''; refreshStatus();
       } },
       onError: gap,
       onUnauthorized() { const previous=host;api.clearSession();stop();previous?.replaceChildren(el('p','다시 로그인해 주세요.')); },
-      onEnd() { voice = null; reply = ''; status = state.cooking?.status === 'completed' ? '식사 기록에 반영했어요.' : state.cooking?.cooking_review ? '조리 기록을 저장했어요.' : '음성 입력을 종료했어요.'; draw(); },
+      onEnd() { voice = null; reply = ''; status = '음성 입력을 종료했어요.'; draw(); },
     });
     voice.start(); draw();
   }
@@ -545,6 +544,7 @@
       event.preventDefault();
       const text = input.value.trim();
       if (!text || busy || voiceProcessing()) return;
+      if (voice) stop();
       const owner = sessionId;
       chat.add('user', text);
       status = '답변 준비 중';
@@ -661,8 +661,6 @@
     },
   };
   window.addEventListener('offline',gap);
-  window.addEventListener('online',()=>{if(interrupted&&current())startVoice();});
-  navigator.mediaDevices?.addEventListener?.('devicechange',()=>{if(interrupted&&current())startVoice();});
   window.visualViewport?.addEventListener('resize', () => {
     const input = document.activeElement;
     if (!current() || !host?.contains(input) || !input.matches('input:not([type="checkbox"])')) return;
@@ -670,5 +668,4 @@
     const {offsetTop, height} = window.visualViewport;
     if (top < offsetTop + 12 || bottom > offsetTop + height - 12) input.scrollIntoView({block: 'center'});
   });
-  window.addEventListener('pagehide',stop);
 })();
