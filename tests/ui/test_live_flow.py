@@ -593,6 +593,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     nutrition_labels = ['열량', '단백질', '탄수화물', '지방', '나트륨', '당류', '식이섬유']
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
     detail = page.get_by_role('dialog', name='식혜 팥빙수', exact=True)
+    expect(detail.get_by_text('재료·분량 기준 · 1인분 영양', exact=True)).to_be_visible()
     expect(detail.locator('.recipe-nutrition dt')).to_have_text(nutrition_labels)
     assert detail.evaluate('(dialog) => dialog.scrollWidth <= dialog.clientWidth')
     start = detail.get_by_role('button', name='이 재료로 조리 시작')

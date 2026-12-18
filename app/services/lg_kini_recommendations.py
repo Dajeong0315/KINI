@@ -209,6 +209,7 @@ def expand_recommendations(result, candidates, limit):
 def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_review=False,
               result_limit=None, revalidate_only=False, recheck_ingredient_ids=None):
     from .ai.private_ranking import profile_goal_codes
+    from .lg_kini_cooking import ingredient_based_recipes
     from .recommendation_progress import report
     # Revalidation has its own stage; it must not look like an initial search.
     if ranker is None: report('candidate_loading')
@@ -258,7 +259,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     # The recipe feed mixes 계란 and 달걀, sometimes only in the original line.
     # Apply this only to this request's exclusions, never to a member's profile.
     exclude_egg = any(t in {'계란','달걀'} for t in excluded_terms)
-    for recipe in recipes:
+    for recipe in ingredient_based_recipes(recipes, ingredients):
         if recipe.get('_adaptation_draft'):continue  # Select through the source's reviewed-change flow only.
         if only_recipe_id is not None and recipe['id'] not in selected_ids: continue
         if recipe['id'] in req.get('excluded_catalog_recipe_ids',[]): continue
@@ -325,7 +326,7 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
                 entry['allergen_conflicts'] = conflicts
             excluded.append(entry)
             continue
-        if nutrition.get('fiber_g') is None:
+        if nutrition.get('fiber_g') is None and recipe.get('nutrition_status') != 'estimated':
             nutrition['fiber_g']=fiber_from_ingredients(recipe,ingredients)
         dislikes=sum(canonical(p['value']) in text for person in people for p in person['preferences']
             if isinstance(p,dict) and p.get('kind')=='dislike' and isinstance(p.get('value'),str))

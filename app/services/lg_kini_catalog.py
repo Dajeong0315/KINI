@@ -4,6 +4,18 @@ from .public_catalog import ReadResult, PublicRecordMissing, _recipe_image_url
 from .recipe_ingredient_display import recipe_ingredient_display
 
 
+def display_recipes(db, recipes):
+    """Fetch only the public facts needed by the current page or detail."""
+    from .lg_kini_cooking import ingredient_based_recipes
+    ids = sorted(recipe_ingredient_ids(r for r in recipes if r.get('nutrition_status') == 'estimated'))
+    catalog = {}
+    if ids:
+        marks = ','.join('?' for _ in ids)
+        rows = db.execute(f'SELECT id,nutrition FROM public.ingredients WHERE id IN ({marks})', ids)
+        catalog = {row['id']: row for row in rows}
+    return ingredient_based_recipes(recipes, catalog)
+
+
 class LGPublicCatalog:
     def pointer(self,db,source):
         # The inspected project's nutrition release code is mfds_food_csv.
@@ -27,7 +39,8 @@ class LGPublicCatalog:
             'external_id':external_id,'name':raw['name']}
         if kind=='recipe':
             from .lg_kini_cooking import missing_cooking_weights
-            r=recipe(raw,p['version'],p['source']); basis=r['nutrition_basis']
+            r, = display_recipes(db, [recipe(raw,p['version'],p['source'])])
+            basis=r['nutrition_basis']
             item.update(servings=r['servings'],cook_time_minutes=r['cook_time_minutes'],
                 cook_time_status=r['cook_time_status'],ingredients_text=r['ingredients_text'],steps=r['steps'],
                 missing_cooking_weights=missing_cooking_weights(r['ingredients']),
@@ -73,15 +86,13 @@ class LGPublicCatalog:
 
 def family_context(db,recipe_id, *, draft=None):
     from .family_meals import NUTRIENTS,food_category
-    from .lg_kini_cooking import cooking_ingredient_lines
+    from .lg_kini_cooking import cooking_ingredient_lines, ingredient_based_recipes
     source=obj(draft.get('recipe_ref')).get('source') if draft else None
     catalog=LGPublicCatalog(); p=catalog.pointer(db,source if source in PUBLIC_RECIPE_SOURCES else recipe_source())
     if not p: raise ValueError('공개 레시피 출처 확인 필요')
     raw=db.execute('SELECT * FROM public.recipes WHERE id=? AND release_id=?',(recipe_id,p['release_id'])).fetchone()
     if not raw: raise ValueError('선택한 레시피가 현재 공개 릴리스에 없습니다.')
-    r=recipe(raw,p['version'],p['source']); basis=r['nutrition_basis']; values=dict.fromkeys(NUTRIENTS)
-    if basis['unit']=='serving' and basis['amount']:
-        values={k:(r['nutrition'][k]/basis['amount'] if r['nutrition'][k] is not None else None) for k in NUTRIENTS}
+    r=recipe(raw,p['version'],p['source'])
     lines=cooking_ingredient_lines(draft) if draft else r['ingredients']
     ingredient_ids = recipe_ingredient_ids([r]).union(line['ingredient_id'] for line in lines if line.get('ingredient_id'))
     ingredient_rows = {}
@@ -89,6 +100,10 @@ def family_context(db,recipe_id, *, draft=None):
         marks = ','.join('?' for _ in ingredient_ids)
         rows = db.execute(f'SELECT id,name,nutrition FROM public.ingredients WHERE id IN ({marks})', sorted(ingredient_ids))
         ingredient_rows = {row['id']:dict(row) for row in rows}
+    r, = ingredient_based_recipes([r], ingredient_rows)
+    basis=r['nutrition_basis']; values=dict.fromkeys(NUTRIENTS)
+    if basis['unit']=='serving' and basis['amount']:
+        values={k:(r['nutrition'][k]/basis['amount'] if r['nutrition'][k] is not None else None) for k in NUTRIENTS}
     entries=[]; gaps=[]; tags=['allergen_label_confirmation_required']
     servings=draft.get('planned_servings') if draft else r['servings']
     for index,line in enumerate(lines,1):

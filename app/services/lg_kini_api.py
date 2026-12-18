@@ -878,6 +878,9 @@ def catalog(repo,account):
     if view == 'summary':
         from .lg_kini_repository import recipe_summary
         rows=[recipe_summary(row) for row in rows]
+    else:
+        from .lg_kini_catalog import display_recipes
+        rows=display_recipes(repo.db, rows)
     return jsonify(items=[{**r,'external_id':r['id'],'source_external_id':r['external_id'],
         'estimated_cook_time_minutes':r['cook_time_minutes'] if r['cook_time_status']=='estimated' else None}
         for r in rows],total=total,release=release,offset=offset,limit=limit,has_more=offset+limit<total)
