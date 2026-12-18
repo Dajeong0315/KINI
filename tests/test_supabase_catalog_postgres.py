@@ -11,7 +11,7 @@ def test_private_migration_and_read_adapter_with_restricted_role(monkeypatch):
     from app.services.postgres_repository import connect_postgres
     from app.services.supabase_catalog import SupabasePublicCatalog
     from app.services.recommendation_provider import RecommendationNutritionProvider
-    from scripts.run_migrations import main
+    from scripts.database.run_migrations import main
 
     # This test owns an empty Docker database. Do not point this variable at a
     # Supabase project: it creates synthetic public tables and a test role.

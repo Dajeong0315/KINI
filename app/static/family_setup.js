@@ -3,7 +3,7 @@
   const memberSteps = [
     ["기본 정보", "가족의 기본 정보를 알려주세요", "가족 관리에서 부를 이름과 나이, 성별을 입력해 주세요."],
     ["알레르기", "알레르기가 있나요?", "해당하는 식품을 모두 선택하거나 직접 입력해 주세요."],
-    ["건강 상태", "확인하고 싶은 건강 상태가 있나요?", "해당하는 항목을 선택해 주세요."],
+    ["건강 상태", "현재 건강 상태를 알려주세요", "해당하는 항목을 모두 선택해 주세요."],
     ["식습관 목표", "집중할 목표를 골라주세요", "이 구성원에게 우선할 식습관 목표를 선택해 주세요."],
     ["맛 취향", "평소 어떤 맛을 좋아하세요?", "좋아하는 맛과 식사 스타일을 알려주세요."],
   ];
@@ -12,20 +12,24 @@
     ["식사 시간", "우리 집은 보통 언제 식사하나요?", "집에서 식사하는 끼니와 평소 시간을 선택해 주세요."],
   ];
   const allergens = ["달걀", "우유", "땅콩", "견과류", "밀", "대두", "메밀", "생선", "게", "새우", "조개류", "돼지고기"];
-  const conditions = ["고혈압", "당뇨", "이상지질혈증", "심혈관 질환", "신장 질환", "간 질환", "위장 질환", "통풍"];
+  const conditions = [["hypertension", "고혈압"], ["diabetes", "당뇨병"], ["dyslipidemia", "이상지질혈증"],
+    ["cardiovascular_disease", "심혈관질환"], ["kidney_disease", "신장질환"], ["liver_disease", "간질환"],
+    ["gastrointestinal_disease", "위장질환"], ["gout", "통풍"]];
   const goals = [
-    ["영양 균형", "영양 균형 개선", "여러 식품군을 고르게 먹고 싶어요."],
-    ["체중·열량 관리", "체중·열량 관리", "평소 섭취하는 열량을 살피고 싶어요."],
-    ["나트륨 줄이기", "나트륨 섭취 관리", "짠 음식의 섭취 빈도를 줄이고 싶어요."],
-    ["단백질 관리", "단백질 섭취 관리", "끼니마다 단백질 섭취량을 살피고 싶어요."],
-    ["채소 섭취 확대", "채소 섭취 개선", "식단에 채소를 더 자주 넣고 싶어요."],
+    ["영양 균형", "영양 균형 개선", "여러 식품군을 고르게 먹고 싶어요.", "balanced_nutrition"],
+    ["체중·열량 관리", "체중·열량 관리", "평소 섭취하는 열량을 살피고 싶어요.", "weight_energy_management"],
+    ["나트륨 줄이기", "나트륨 섭취 관리", "짠 음식의 섭취 빈도를 줄이고 싶어요.", "sodium_management"],
+    ["단백질 관리", "단백질 섭취 관리", "끼니마다 단백질 섭취량을 살피고 싶어요.", "protein_management"],
+    ["채소 섭취 확대", "채소 섭취 개선", "식단에 채소를 더 자주 넣고 싶어요.", "vegetable_intake"],
   ];
+  const goalLabels = Object.fromEntries(goals.flatMap(([value, label, , code]) => [[value, label], [code, label]]));
   const tastes = [
-    ["spice", "매운 정도", ["순한 맛", "약간 매움", "매운맛"]],
-    ["salt", "간의 정도", ["싱겁게", "보통", "짭짤하게"]],
-    ["sweet", "단맛", ["단맛 적게", "보통", "단맛 선호"]],
+    ["spiciness", "매운 정도", [["mild", "순한 맛"], ["medium", "약간 매콤"], ["hot", "매운맛"]]],
+    ["saltiness", "간의 정도", [["light", "싱겁게"], ["normal", "보통"], ["salty", "짭짤하게"]]],
+    ["sweetness", "단맛", [["low", "단맛 적게"], ["normal", "보통"], ["sweet", "단맛 선호"]]],
   ];
-  const styles = ["담백한 식사", "가벼운 한 끼", "든든한 한 끼", "채소 중심", "육류 중심", "해산물 중심", "밥 중심", "빵·면 중심"];
+  const styles = [["lightly_seasoned", "담백한 식사"], ["light_meal", "가벼운 한 끼"], ["hearty_meal", "든든한 한 끼"],
+    ["vegetable_based", "채소 중심"], ["meat_based", "육류 중심"], ["seafood_based", "해산물 중심"], ["rice_based", "밥 중심"], ["bread_noodle_based", "빵·면 중심"]];
   const mealDefaults = [["breakfast", "아침", "08:00"], ["lunch", "점심", "12:00"], ["dinner", "저녁", "18:00"]];
   const sexLabels = { male: "남성", female: "여성" };
   const activityHint = "평소 일주일을 떠올려 보세요. 출퇴근, 집안일, 업무 중 움직임과 운동을 모두 포함해 주세요.";
@@ -160,6 +164,7 @@
       const choice = button(title, () => {
         choose(value);
         sync();
+        group.dispatchEvent(new Event("input", { bubbles: true }));
       }, "outline");
       if (description) choice.append(node("span", description, "family-setup-choice-note"));
       return [value, choice];
@@ -178,11 +183,67 @@
   }
 
   const foodList = value => [...new Set((value ?? "").split(",").map(item => item.trim()).filter(Boolean))];
-  const newMember = () => ({ allergies: [], health: [], styles: [] });
+  function healthDraft(profile = {}) {
+    const items = profile.health_status === "declared" ? profile.health_conditions || [] : [];
+    const other = items.filter(item => item.condition_code === "other").map(item => item.other_text);
+    return {
+      health: profile.health_status === "none" ? ["none"] : items.filter(item => item.condition_code !== "other").map(item => item.condition_code),
+      otherHealth: other.length ? other : [""],
+    };
+  }
+  function healthValues(draft) {
+    const items = draft.health.filter(code => code !== "none").map(condition_code => ({ condition_code }));
+    for (const text of draft.otherHealth.map(value => value.trim()).filter(Boolean)) {
+      items.push({ condition_code: "other", other_text: text });
+    }
+    return { health_status: items.length ? "declared" : draft.health.includes("none") ? "none" : "unknown", health_conditions: items };
+  }
+  function healthSummary(profile) {
+    if (profile.health_status === "none") return "해당 없음";
+    const labels = Object.fromEntries(conditions);
+    return (profile.health_conditions || []).map(item => item.condition_code === "other" ? item.other_text
+      : item.condition_name || labels[item.condition_code]).filter(Boolean).join(" · ") || "미확인";
+  }
+  function healthFields(draft) {
+    const other = draft.otherHealth.map((_, index) => field(index ? `기타 건강 상태 ${index + 1}` : "기타 건강 상태",
+      draft.otherHealth, index, { maxLength: 100, placeholder: "직접 입력해 주세요" }));
+    const options = choices("건강 상태 선택", [["none", "해당 없음"], ...conditions], code => draft.health.includes(code), code => {
+      if (code === "none") {
+        draft.health = draft.health.includes("none") ? [] : ["none"];
+        other.forEach(({ input }, index) => { input.value = draft.otherHealth[index] = ""; });
+      } else {
+        draft.health = toggle(draft.health.filter(item => item !== "none"), code);
+      }
+    });
+    for (const { input } of other) input.addEventListener("input", () => {
+      if (input.value.trim() && draft.health.includes("none")) {
+        draft.health = [];
+        options.querySelector("button").setAttribute("aria-pressed", "false");
+      }
+    });
+    return [options, ...other.map(item => item.wrap)];
+  }
+  function tasteValues(profile = {}) {
+    return { spiciness: profile.spiciness ?? null, saltiness: profile.saltiness ?? null,
+      sweetness: profile.sweetness ?? null, meal_styles: [...(profile.meal_styles || [])] };
+  }
+  function tasteSummary(profile) {
+    const labels = tastes.flatMap(([key, label, options]) => {
+      const option = options.find(([code]) => code === profile[key]);
+      return option ? [`${label} ${option[1]}`] : [];
+    });
+    return [...labels, ...styles.filter(([code]) => profile.meal_styles?.includes(code)).map(([, label]) => label)].join(" · ");
+  }
+  function tasteFields(draft) {
+    return [...tastes.map(([key, label, options]) => choices(label, options, code => draft[key] === code,
+      code => { draft[key] = draft[key] === code ? null : code; })),
+      choices("식사 스타일", styles, code => draft.meal_styles.includes(code),
+        code => { draft.meal_styles = toggle(draft.meal_styles, code); })];
+  }
+  const newMember = () => ({ allergies: [], ...healthDraft(), ...tasteValues() });
 
   function memberProfile(member) {
     const allergies = [...new Set([...member.allergies, ...foodList(member.otherAllergies)])];
-    const goals = [...new Set([member.goal, ...foodList(member.otherGoals)].filter(Boolean))];
     return {
       name: (member.name ?? "").trim(),
       age: Number(member.age),
@@ -192,7 +253,9 @@
       ...(member.activity && { activity_level: member.activity }),
       ...(member.servings && { habitual_servings: Number(member.servings) }),
       ...((member.noAllergies || allergies.length) && { allergies }),
-      nutrition_goals: goals,
+      ...healthValues(member),
+      ...tasteValues(member),
+      nutrition_goals: member.goal ? [member.goal] : [],
       likes: foodList(member.likes),
       dislikes: foodList(member.dislikes),
       ...(member.fiber && { nutrition_targets: { fiber_g: Number(member.fiber) } }),
@@ -210,35 +273,13 @@
     return times;
   }
 
-  function create({ firstRun = false, preview = false, household, onHome, onHouseholdSave, onCancel, onSave, nutritionPreview } = {}) {
-    const root = node("section", undefined, "family-setup");
-    const editingHousehold = Boolean(onHouseholdSave);
+  function createMealSchedule(savedTimes) {
     const meals = mealDefaults.map(([key, label, time]) => {
-      const saved = household?.meal_times?.[key];
+      const saved = savedTimes?.[key];
       return { key, label, time: saved?.time ?? time, enabled: saved?.enabled ?? true };
     });
-    const house = { name: household?.name ?? "" };
-    const people = [];
-    let member = newMember();
-    let memberIndex = 0;
-
-    function householdSettings() {
-      return {
-        name: house.name.trim(),
-        meal_times: Object.fromEntries(meals.map(({ key, enabled, time }) => [key, { enabled, time: time || null }])),
-      };
-    }
-
-    function goHome() {
-      onHome(householdSettings());
-    }
-
-    function formFields(key) {
-      const text = (label, name, properties) => field(label, member, name, properties).wrap;
-      if (key === "우리 집") return [field("우리 집 이름", house, "name", {
-        required: true, maxLength: 100, placeholder: "예: 햇살네 집", pattern: ".*\\S.*",
-      }).wrap];
-      if (key === "식사 시간") return meals.map(meal => {
+    function fields() {
+      return meals.map(meal => {
         const card = node("div", undefined, "family-setup-meal");
         const controls = node("div", undefined, "family-setup-meal-controls");
         const time = field(`${meal.label} 시간`, meal, "time", { type: "time", required: true, disabled: !meal.enabled });
@@ -251,6 +292,36 @@
         card.append(node("strong", meal.label), controls);
         return card;
       });
+    }
+    function values() {
+      return Object.fromEntries(meals.map(({ key, enabled, time }) => [key, { enabled, time: time || null }]));
+    }
+    return { fields, values };
+  }
+
+  function create({ firstRun = false, preview = false, household, onHome, onHouseholdSave, onCancel, onSave, nutritionPreview } = {}) {
+    const root = node("section", undefined, "family-setup");
+    const editingHousehold = Boolean(onHouseholdSave);
+    const schedule = createMealSchedule(household?.meal_times);
+    const house = { name: household?.name ?? "" };
+    const people = [];
+    let member = newMember();
+    let memberIndex = 0;
+
+    function householdSettings() {
+      return { name: house.name.trim(), meal_times: schedule.values() };
+    }
+
+    function goHome() {
+      onHome(householdSettings());
+    }
+
+    function formFields(key) {
+      const text = (label, name, properties) => field(label, member, name, properties).wrap;
+      if (key === "우리 집") return [field("우리 집 이름", house, "name", {
+        required: true, maxLength: 100, placeholder: "예: 햇살네 집", pattern: ".*\\S.*",
+      }).wrap];
+      if (key === "식사 시간") return schedule.fields();
       if (key === "기본 정보") {
         const demographics = node("div", undefined, "family-setup-pair");
         demographics.append(text("나이", "age", { type: "number", required: true, min: 0, max: 130, placeholder: "만 나이" }),
@@ -283,20 +354,16 @@
         });
         return [options, other.wrap, node("p", "선택 없이 넘어가면 알레르기를 미확인으로 표시해요.", "data-note")];
       }
-      if (key === "건강 상태") return [choices("건강 상태 선택", ["해당 없음", ...conditions],
-        value => member.health.includes(value), value => {
-          member.health = value === "해당 없음" ? toggle(member.health.filter(item => item === value), value)
-            : toggle(member.health.filter(item => item !== "해당 없음"), value);
-        }), text("기타 건강 상태", "otherHealth", { maxLength: 100, placeholder: "직접 입력해 주세요" }),
-        node("p", "건강 상태는 미리보기 항목이며 프로필 저장에는 포함되지 않아요.", "family-setup-note")];
+      if (key === "건강 상태") {
+        const fields = healthFields(member);
+        if (!preview) fields.push(node("p", "선택한 내용은 이 구성원의 프로필에 저장돼요. 입력하지 않고 넘어갈 수 있어요.", "family-setup-note"));
+        return fields;
+      }
       if (key === "식습관 목표") return [choices("목표 선택", goals, value => member.goal === value,
         value => { member.goal = member.goal === value ? "" : value; }, true),
-        panel("다른 영양 목표 입력 (선택)", text("직접 입력한 영양 목표", "otherGoals", { maxLength: 320, placeholder: "예: 식이섬유 섭취 확대" }),
+        panel("식이섬유 목표 (선택)",
           text("하루 식이섬유 목표 (g)", "fiber", { type: "number", min: 0, max: 1000000, step: "any" }))];
-      return [...tastes.map(([name, label, options]) => choices(label, options, value => member[name] === value,
-        value => { member[name] = member[name] === value ? "" : value; })),
-        choices("식사 스타일", styles, value => member.styles.includes(value), value => { member.styles = toggle(member.styles, value); }),
-        node("p", "맛의 정도와 식사 스타일은 미리보기 항목이며 저장에는 포함되지 않아요.", "family-setup-note"),
+      return [...tasteFields(member),
         panel("좋아하거나 피하는 음식 (선택)", text("좋아하는 음식", "likes", { maxLength: 320, placeholder: "여러 개면 쉼표로 구분" }),
           text("비선호 음식", "dislikes", { maxLength: 320, placeholder: "여러 개면 쉼표로 구분" }))];
     }
@@ -304,11 +371,10 @@
     function invalidMessage(key) {
       if (key === "기본 정보" && member.servings !== undefined && member.servings !== "" && Number(member.servings) <= 0)
         return "평소 식사량은 0보다 커야 해요.";
-      const fields = { "알레르기": ["otherAllergies"], "식습관 목표": ["otherGoals"], "맛 취향": ["likes", "dislikes"] };
+      const fields = { "알레르기": ["otherAllergies"], "맛 취향": ["likes", "dislikes"] };
       if ((fields[key] || []).some(name => foodList(member[name]).some(value => value.length > 100)))
         return "직접 입력한 항목 하나는 100자 이내로 적어 주세요.";
       if (key === "알레르기" && memberProfile(member).allergies?.length > 32) return "알레르기는 32개까지 입력할 수 있어요.";
-      if (key === "식습관 목표" && memberProfile(member).nutrition_goals.length > 32) return "영양 목표는 32개까지 입력할 수 있어요.";
       if (key === "맛 취향" && [member.likes, member.dislikes].some(value => foodList(value).length > 32))
         return "좋아하는 음식과 비선호 음식은 각각 32개까지 입력할 수 있어요.";
       return "";
@@ -328,6 +394,7 @@
       progressText.append(node("span", key), node("span", `${index + 1} / ${steps.length}`));
       const form = node("form", undefined, "family-setup-form");
       const fields = node("div", undefined, "family-setup-fields");
+      if (key === "건강 상태") fields.classList.add("family-setup-health");
       fields.append(...formFields(key));
       if (key === "기본 정보" && nutritionPreview) {
         fields.querySelector("details").append(nutritionPreview(form, () => memberProfile(member)));
@@ -396,13 +463,13 @@
         const avatar = node("span", Array.from(person.name)[0], "family-setup-avatar");
         avatar.setAttribute("aria-hidden", "true");
         const copy = node("div");
-        copy.append(node("strong", person.name), node("p", `만 ${person.age}세 · ${sexLabels[person.reference_sex]} · ${person.nutrition_goals[0] || "목표 미설정"}`, "data-note"));
+        copy.append(node("strong", person.name), node("p", `만 ${person.age}세 · ${sexLabels[person.reference_sex]}`, "data-note"));
         const allergy = person.allergies?.join(", ") || (draft.noAllergies ? "없음" : "미확인");
         copy.append(node("p", `알레르기 ${allergy}`, "data-note"));
-        const health = [...draft.health, draft.otherHealth?.trim()].filter(Boolean);
-        if (health.length) copy.append(node("p", health.join(" · "), "data-note"));
-        const preferences = [...tastes.map(([key]) => draft[key]), ...draft.styles].filter(Boolean);
-        if (preferences.length) copy.append(node("p", preferences.join(" · "), "data-note"));
+        copy.append(node("p", `건강 상태 · ${healthSummary(person)}`, "data-note"));
+        if (draft.goal) copy.append(node("p", `식습관 목표 · ${goalLabels[draft.goal]}`, "data-note"));
+        const preferences = tasteSummary(draft);
+        if (preferences) copy.append(node("p", preferences, "data-note"));
         entry.append(avatar, copy);
         list.append(entry);
       }
@@ -429,5 +496,6 @@
     return root;
   }
 
-  window.KiniFamilySetup = { create, mealSummary, activityField, activityLevels, activityHint };
+  window.KiniFamilySetup = { create, createMealSchedule, mealSummary, activityField, activityLevels, activityHint, goalLabels,
+    healthDraft, healthFields, healthValues, healthSummary, tasteValues, tasteFields, tasteSummary };
 })();

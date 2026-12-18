@@ -1,10 +1,32 @@
 # A 데이터 플랫폼 API 명세서
 
+**API-LGK-MEMBER-TASTE-1215 · 구성원 맛 취향과 식사 스타일** — 상위 SCR-FAMILY-01, CODEBOOK-MEMBERS-01. LG_KINI 구성원 추가·수정·조회 API는 `spiciness`, `saltiness`, `sweetness`, `meal_styles`를 구성원 객체의 필드로 주고받는다. DB는 `kini_private.members.preferences` JSONB에 같은 키로 보관한다. 매운맛은 `mild/medium/hot`, 간은 `light/normal/salty`, 단맛은 `low/normal/sweet` 중 하나를 선택한다. 식사 스타일은 구성원 코드북의 여덟 코드 중 여러 개를 선택할 수 있다. PATCH에서 생략한 값은 유지하며 맛은 null, 스타일은 빈 배열로 해제한다. 잘못된 코드나 중복 스타일은 400을 반환한다. 좋아하는 음식과 비선호 음식은 기존 `likes`와 `dislikes`로 주고받으며 compact DB에서는 같은 JSONB의 `food_preferences`에 저장한다.
+
+맞춤 메뉴는 알레르기·요청 조건을 통과한 후보에서 선택한 참여자의 취향을 비교한다. 메뉴명의 맛 표현, 음식 분류, 재료의 분류와 주재료·제목 근거를 사용한다. 맛을 판단할 단서가 없으면 해당 항목 점수는 0이다. 식사 스타일은 선택한 스타일 중 하나 이상에 맞을 때 한 번 가점한다. 참여자별로 선택한 항목의 점수를 평균한 다음, 취향을 설정한 참여자끼리 평균한다. 로컬 정렬에서는 영양 목표·주간 영양 적합도를 먼저 비교하며, 외부 순위 요청에는 이 취향 비교의 후보별 합산 점수 `taste_fit_score`만 추가한다.
+
+**API-LGK-MEMBER-HEALTH-1215 · 구성원 건강 상태** — 상위 SCR-FAMILY-01, CODEBOOK-MEMBERS-01. 구성원 추가(POST)·수정(PATCH)에서 건강 상태를 변경할 때 `health_status`와 `health_conditions`를 함께 보낸다. 미선택은 `unknown`, ‘해당 없음’은 `none`이며 두 경우 모두 빈 배열이다. `declared`에는 하나 이상의 항목이 필요하다. 서버는 구성원 코드북의 `condition_code`에 맞춰 `condition_name`을 저장한다. `other`는 직접 입력한 `other_text`를 포함하며 다른 항목에서는 이 값이 null이다. 구성원 수정 시 두 필드를 생략하면 기존 값을 보존한다. 이전 스키마에 두 컬럼이 없다면 [호환 SQL](../../app/db/lg_kini_member_health.sql)을 적용한다.
+
+추천은 참여자의 `diabetes`를 탄수화물 비교, `hypertension`을 나트륨 비교에 연결한다. 비교는 같은 열량에서의 영양소 양을 기준으로 후보 순서에 반영한다. 질환별 섭취 상한은 설정하지 않는다. 그 밖의 코드와 직접 입력한 문구에는 별도 비교 규칙이 없다. 외부 순위 요청에는 기존의 비교 관심 코드만 전달한다.
+
+**API-LGK-LOGIN-ID-1215 · 가구 가입 ID 중복 확인** — 상위 SCR-FAMILY-SIGNUP-1214, API-LGK-SIGNUP-1214. 가입 첫 화면에서 **다음**을 누르면 LG_KINI의 `POST /api/auth/login-name-availability`에 `{"login_name":"입력한 ID"}`를 보낸다. 앞뒤 공백을 제거한 1~100자 ID를 대소문자 구분 없이 조회해 `200`과 `{"available":true}` 또는 `{"available":false}`를 반환한다. 이 확인은 계정을 생성하거나 ID를 예약하지 않는다. 확인 이후 다른 가입이 먼저 완료되면 최종 가입 API는 `409`와 `code: login_name_taken`을 반환한다.
+
+**API-REC-MEAL-1215 · 식사 목적에 맞는 후보** — 상위 FR-032-MEAL-01·API-RECOMMEND-PAGE-1211. `POST /api/recommendations`의 요청 형식과 `result_limit` 3~30 계약은 유지한다. 저장된 가족 목표를 현재 추천 코드에 연결하고, 일반 식사는 적격 주식·메인 요리를 먼저 추천한다. 해당 후보가 없으면 국·반찬, 다음으로 미분류 후보를 검토하며 디저트·과자·음료·양념으로 일반 식사 개수를 채우지 않는다. 간식·아침 빵·명시 메뉴·개별 레시피 선택의 의도를 구분하되 모든 안전·재고·시간 조건과 개인정보 검사는 유지한다. 식사 후보가 없으면 `no_safe_recommendation`과 조건 확인 안내를 반환한다. 활성 릴리스 전체 검색 자료에서 후보를 평가하며 외부 익명 AI 후보 전송량은 기존 4개다. 내부 `menu_role`은 `main/side/soup/other/dessert/bread/drink/condiment`를 구분한다. 구현 근거는 [50번](50_실제_DB_가족맞춤추천_연결_2026-12-01.md#ai-rec-meal-1215--가족-목표식사-분류전체-후보-검색), 검증 범위는 [69번](../03_실행가이드/69_시연_및_검수.md#kpi-rec-meal-1215--가족-목표식사-우선-추천-검수)을 따른다. 운영 반영은 아직 [확인 필요]다.
+
+**API-LGK-SIGNUP-1214 · 가구 계정 가입** — 상위 SCR-FAMILY-SIGNUP-1214, SCR-CONSENT-01. LG_KINI의 `POST /api/auth/register`는 `login_name`, `household_name`, `password`와 선택 필드 `meal_times`를 받는다. `meal_times`를 보내는 경우 집 설정과 같이 `breakfast`, `lunch`, `dinner`의 `enabled`와 `time`을 보낸다. 켜진 끼니는 24시간제 `HH:MM`이 필요하고, 끈 끼니는 `null` 시간을 허용한다. 식사 시간은 가구 계정 생성과 같은 트랜잭션에서 저장한다. `201`과 식사 시간이 포함된 가구·세션을 반환한다. 입력 오류는 `400`, 사용할 수 없는 로그인 ID는 `409`, 등록 함수 또는 쓰기 권한이 없는 연결은 `503`이다. [가입 DB 함수](../../app/db/lg_kini_household_signup.sql)
+
+**API-LGK-MEMBER-CONSENT-1214 · 구성원 선택 동의** — 상위 SCR-CONSENT-1210-01, API-REPORT-COMPLETE-01, API-REMINDER-VOICE-01. `PATCH /api/households/{household_id}/members/{member_id}`의 선택 필드 `feature_consents`는 `voice_reminders`, `report_ai`에 JSON 불리언을 받는다. 전달한 항목만 `members.profile.feature_consents`에 저장한다. 구성원 수정 응답과 가구·구성원 조회의 각 구성원에서 유효한 동의 여부, 버전, 만료일, 갱신 필요 여부를 제공한다. 음성 알림과 보고서 AI는 대상 `member_id`의 유효한 동의를 확인한다. 가구 단위로 과거에 받은 동의와 구성원 동의는 별도로 기록한다.
+
+**API-CUTOVER-1214 · 축소 저장과 외식 섭취** — 상위 TBL-CUTOVER-1214·API-MEAL-CONNECT-03~06. 내부 compact_v2 저장은 어댑터로 기존 추천/조리 화면 응답을 복원한다. 현재 카탈로그에서 사라진 연결은 `catalog_reference_status: archived_unavailable`로 표시하고 후보 시작을 허용하지 않는다. 해당 조리의 변경·완료 POST는 재고 쓰기 전에 409 `historical_recipe_unavailable`을 반환한다. 기존 확정 요청은 원래 hash 기반 재요청 검증을 유지한다. 과거 식사의 영양·섭취 자료를 바꾸지 않는 개인 평가 갱신과 개인정보 삭제는 허용한다.
+
+`POST /api/external-meals/catalog/records`는 선택적 `servings:[{member_id,quantity}]`로 개인의 실제 먹은 인분을 받는다(양수, 최대100). 음식 영양 기준이 없으면 인분을 직접 입력해야 한다. 기준 음식과 g/ml 측정량이 있으면 인분을 모르는 상태도 보존한다. 끼니·참여자·가구를 검증하며 같은 사람/날짜/끼니에 이미 식사가 있으면 409로 전체 저장을 취소한다. 동일 요청은 같은 외식과 개인 식사를 반환하며, 삭제된 요청은 다시 생성하지 않는다. 세부 전환/검증 범위는 [109번](../03_실행가이드/109_로컬_DB_운영전환.md)을 따른다. 운영 배포 결과는 아직 [확인 필요].
+
 **API-RECOMMEND-PAGE-1211 · 맞춤 메뉴 일괄 조회** — 상위 SCR-RECOMMEND-CARDS-01, SCR-RECOMMEND-01. `POST /api/recommendations`의 `result_limit`은 생략하거나 3~30 사이 정수로 보낼 수 있다. LG_KINI 앱과 냉장고는 한 번에 최대 30개를 요청한다. 상위 AI 순위와 기존의 외부 후보 전송량을 유지하며, 나머지는 같은 조건을 통과한 로컬 순위로 채운다. 후보가 적으면 확인된 수만 반환한다. 추천을 저장하기 전 전체 선택 후보를 같은 데이터와 조건으로 재검증한다. 알레르기 대체 검토 대상은 기존 배열에 유지한다. 각 후보의 조리법과 사진 주소는 기존 응답 형식을 사용한다.
 
 **API-LGK-ID-1211 · 가구·구성원·식사 기록 ID** — 상위 API-DELETE-1210-01, SCR-MEAL-CONNECT-02, API-FRIDGE-PHOTO-01. 2026-12-11 읽기 전용 DB 대조에서 `accounts.id`, `members.id`, `meals.id` 및 해당 참조 열은 `text`로 확인했다. `lg_kini_v2` 로그인 응답과 세션 복원은 `household_id`를 문자열로 유지하며 가구·구성원·식사 URL 및 요청 본문에서도 같은 값을 사용한다. ID의 대소문자를 보존한다. `external_meals.id`, 냉장고, 재고, 추천, 조리 세션 및 중복 방지용 요청 키는 UUID다. 새 구성원·개인 식사 레코드의 ID는 DB 기본값으로 발급한다. 서버는 기존 UUID 데이터도 읽고, 저장된 가구 ID를 기준으로 범위를 검사한다.
 
 **API-LGK-PERF-1211 · 세션 복원과 식사 알림 조회** — 상위 API-LGK-ID-1211, SCR-MEAL-CONNECT-02. LG_KINI의 `GET /api/auth/session?include_household=1`은 기존 세션 필드와 `GET /api/households/{household_id}`와 같은 형태의 `household`를 반환한다. 세션 쿠키 확인과 가구 범위 설정을 거친 뒤 구성원을 조회한다. 화면은 기존 응답 형식도 계속 처리한다. 식사 알림 창은 `GET /api/meal-reminders`에서 저장된 목록을 먼저 표시하고, 기존 `POST /api/meal-reminders` 결과로 갱신한다. POST 판정은 가구 범위에서 오늘의 식사 시간·식사 상태·알림 상태를 함께 읽고 기존 중복 방지와 revision 검사를 적용한다. 냉장고 사진 응답은 기존 가구 인증과 `Cache-Control: no-store`를 유지한다.
+
+**API-LGK-FRIDGE-CROP-1216 · 식재료 대표 사진** — 상위 SCR-INVENTORY-STORAGE-01-09~10, API-LGK-ID-1211. `GET /api/fridges/inventory-photos?items=I000001,I000002`는 재고 ID를 1~10개 받는다. 로그인 가구의 잔량이 있는 재고에 대해 같은 냉장고의 `registered` 사진 사본을 입고 ID로 찾는다. 사본이 없는 과거 수동 입고에는 사진을 소급 연결하지 않는다. 자동 인식은 가구 내 해당 재고의 적용 완료된 Vision 입고 이력과 최신 촬영 ID가 같아야 한다. 같은 냉장고·칸·식재료 ID의 `unknown=false`인 `added`·`kept` 사진이 한 장으로 좁혀질 때만 사용하며 양쪽 모두 식재료 ID가 없으면 이름까지 같아야 한다. 응답의 `photos`는 재고 ID별 120초 서명 URL이며 `Cache-Control: no-store`를 적용한다. 누락·불일치·서명 실패 항목은 생략한다. 잘못된 요청은 400, 미인증은 401이다. [화면 동작](58_화면_구현상세.md)과 [Vision 객체 형식](../team-logs/2026-12-15/조민준.md)을 참고한다.
 
 ## API-DELETE-1210 · LG_KINI 개인 데이터 삭제 후보
 
@@ -27,6 +49,7 @@
 - **API-INV-DETAIL-02:** `POST /api/data/inventory/events/{event_id}/confirm`은 생성 시 선택한 재고·재료·수량 형식을 그대로 확인한다. 현재 잔량을 다시 검사하고 확정 시 기존 journal trigger로 한 번 차감한다. 같은 확정의 재요청·동시 요청은 같은 이벤트를 반환한다. 단위 불일치·초과·음수·미확인값은 400, 다른 가구 재고는 403이다. 원단위 확정이 g 영양·무구매 보장을 새로 확정하지는 않는다.
 - **API-INV-DETAIL-03:** `PATCH /api/data/inventory/items/{item_id}`는 같은 단위 수정 및 단위 생략에도 `client_event_id`를 허용한다. 동일 키·동일 본문은 기존 결과를 반환하며 그 뒤 변경된 잔량을 덮어쓰지 않는다. 같은 키의 다른 수량·단위는 409다. 값이 같은 수정도 요청 키를 기록한다. 단위 변경의 새 lot·기존 출처 보존 계약은 유지한다.
 - **API-INV-DETAIL-04:** 화면 수동 출고는 원래 수량·단위를 표시하고 확인 체크 뒤 요청한다. 응답 유실에는 같은 요청 키를 유지하며 성공 후 재고 및 재고 기반 메뉴 캐시를 무효화한다. 구형 중량 출고 계약은 유지한다. 자동 조리 차감은 만료·0 이하·추정 재고를 사용하지 않고 근거 부족 시 `inventory_pending`을 유지한다.
+- **API-INV-DETAIL-05** (상위 API-INV-DETAIL-03, API-INVENTORY-STORAGE-01-05) `PATCH /api/data/inventory/items/{item_id}`에 `quantity`, `client_event_id`와 선택 항목인 `name`, `unit`을 보낸다. 이름 수정은 요청 키가 필요하며 앞뒤 공백을 뺀 1~150자의 표시 가능한 이름만 허용한다. `unknown`은 대소문자와 무관하게 거절한다. 이름 또는 단위 변경 시 기존 이력의 이름과 단위를 유지하고 한 트랜잭션에서 원래 입고 건의 잔량을 0으로 조정한 뒤 새 입고 건에 반영한다. 응답의 `inventory_item_id`가 수정 후 식별자다. 같은 요청 키로 이름을 다르게 보내면 409를 반환한다.
 
 검증·한계는 [69번 KPI-INV-DETAIL-20261209](../03_실행가이드/69_시연_및_검수.md#kpi-inv-detail-20261209--재고-세부-동작-검수)를 따른다. 추가 사람 결정은 없으며 커밋·push는 팀 확인 절차를 따른다.
 
@@ -253,14 +276,14 @@ sample_count는 1 이상 정수, total_value는 0 이상 유한값. 지연 total
 
 ## 5. CLI 운영 명세
 
-`scripts/init_database.py [--path PATH] [--demo]`: 새 DB만 생성. 기본은 빈 private DB.
+`scripts/database/init_database.py [--path PATH] [--demo]`: 새 DB만 생성. 기본은 빈 private DB.
 기존 파일 덮어쓰기는 거절한다. DB 파일·백업은 Git에서 제외한다.
 
 ```powershell
-python scripts/import_catalog.py --db app/data/kini.sqlite3 stage --source mfds_nutrition --revision 2026-11-25 --input public-foods.json
-python scripts/import_catalog.py --db app/data/kini.sqlite3 validate --release RELEASE_UUID
-python scripts/import_catalog.py --db app/data/kini.sqlite3 publish --release RELEASE_UUID
-python scripts/import_catalog.py --db app/data/kini.sqlite3 rollback --source mfds_nutrition --release PREVIOUS_RELEASE_UUID
+python scripts/catalog/import_catalog.py --db app/data/kini.sqlite3 stage --source mfds_nutrition --revision 2026-11-25 --input public-foods.json
+python scripts/catalog/import_catalog.py --db app/data/kini.sqlite3 validate --release RELEASE_UUID
+python scripts/catalog/import_catalog.py --db app/data/kini.sqlite3 publish --release RELEASE_UUID
+python scripts/catalog/import_catalog.py --db app/data/kini.sqlite3 rollback --source mfds_nutrition --release PREVIOUS_RELEASE_UUID
 ```
 
 stage source: mfds_nutrition/mfds_recipe/10000recipe. format 기본 normalized,
@@ -288,3 +311,16 @@ tests/test_inventory_events.py, tests/test_data_platform.py.
 동시 잔량 초과 차단, release/누락값, 지표 개인정보 차단.
 전체 실행 결과는 [개발 현황](../04_작업기록/60_A_개발현황_이력.md)에 기록한다.
 C의 화면 mock은 `tests/fixtures/api_contract/a_*.json`을 사용한다. 실제 API 연결 성공 증거로 취급하지 않는다.
+
+
+## API-CUISINE-1213 · 음식 유형 조건과 compact 조건 호환
+
+**API-CUISINE-1213-01** — 상위 API-RECOMMEND-PAGE-1211, SCR-RECOMMEND-01. 2026-12-13 전다정 작업을 지원하는 Codex 작성. 요청 `cuisine`은 `korean`(한식), `western`(양식), `chinese`(중식), `japanese`(일식), `other`(기타), `null`이다. 기존 평면 요청을 유지하며, LG_KINI HTTP 경계에서 `menu:{name:null,cuisine:"japanese"}`를 `desired_menu/cuisine`으로 변환한다. 음식 유형은 후보 조회의 LIMIT 이전과 최종 후보 검증에서 같은 이름 근거를 사용하며, `public.recipes.cuisine`이 채워진 운영 데이터에서는 저장 분류를 우선한다. 중식은 마파·짬뽕·짜장·탕수 등, 일식은 초밥·우동·소바·규동·라멘 등 명시적 이름 근거로 제한한다. 일반 볶음밥·카레·라면만으로는 분류하지 않는다. `category`는 식사 용도, `cuisine`은 음식 계열로 분리하며, 2026-12-15 운영 DB의 읽기 전용 조회에서 `public.recipes.cuisine` 컬럼·검증 제약·조회 인덱스와 분류 데이터가 확인됐다. 런타임 역할로는 Supabase 마이그레이션 이력 등록 여부를 확인할 수 없었다. 새 DB에는 `deploy/lg-kini-greenfield/20261215090000_kini_recipe_cuisine.sql`을 승인된 마이그레이션 역할로 적용한다. 누락 가능성이 있는 보수적 규칙이며 완전한 음식 문화 분류를 보장하지 않는다.
+
+**API-CUISINE-1213-02** — 상위 API-CUISINE-1213-01. compact 조건의 8개 항목은 `meal_type`, `cook_time_limit_minutes`, `menu`, `purchase_allowed`, `nutrition_focus`, `ingredient_rules`, `excluded_catalog_recipe_ids`, `target_recipe_id`다. 가구·참여자는 기존 인증·요청 범위로 따로 유지한다. `target_recipe_id`는 기존 `inventory_recipe_external_id`로 변환한다. `ingredient_rules`의 `exclude/required/main`은 기존 제외/필수/주재료로 변환하며 main은 필수 포함이다. `optional`과 `priority`는 내부 `ingredient_preferences`에 보존하여 로컬 후보 순위에만 반영하고 필수 조건으로 승격하지 않는다. 우선 활용은 `reason:user_priority/user_confirmed_storage_age`, `use_within_days:null 또는 0~365`를 받는다. 이름·역할이 중복되거나 제외와 우선 활용이 충돌하면 400이다. 평면 값과 compact 값이 충돌해도 400이며, 내부 저장·대화 응답은 기존 정규화 형식을 사용한다. 기존 저장 행의 일괄 변환은 수행하지 않는다.
+
+**API-CUISINE-1213-03** — 상위 API-CUISINE-1213-01~02. 새 요청에서 구매 허용을 생략하면 false다. 화면의 초기 체크도 해제한다. 명시적 true와 기존 저장 값은 유지한다. 기존 상온 기본 재료 취급은 변경하지 않으며, 냉장 재료의 중량·보유량을 확인할 수 없는 경우 구매 불가 조건을 통과시키지 않는다. 조건에 맞는 추천이 없으면 `no_safe_recommendation`과 조건 완화 확인 안내를 반환한다. 다른 음식 유형으로 자동 대체하지 않는다. 알레르기 대체 검토 후보는 기존 정책에 따른 별도 목록이다.
+
+**API-CUISINE-1213-04** — 상위 API-CUISINE-1213-01. 텍스트·음성의 양식/중식/일식 변경은 제안→명시적 확인→재추천 순서를 유지한다. 저장 대화와 일반 대화 모두 음식 유형을 요약에 표시하고 재요청·이후 요청에 보존한다. 다른 미지원 조건이 섞인 발화는 일부만 반영하지 않고 확인 질문을 한다. 외부 AI로 전달하는 프로필·대화 동의 정책은 기존과 같다. 새 재료 선택·우선 활용의 이름과 ID는 로컬에서 소비하고 외부 순위 payload에 추가하지 않는다.
+
+**NFR-CUISINE-1213** — 상위 위 API ID. 운영 DB 데이터·DDL·권한 변경 없음. 운영 적용은 [배포 기준](../../deploy/README.md)을 따르며 이 문서는 배포 완료 기록이 아니다. 운영 서버 적용·실제 마이크 검증은 [확인 필요]. 격리 검증은 [시연·검수](../03_실행가이드/69_시연_및_검수.md)의 CUISINE-1213 항목을 따른다.

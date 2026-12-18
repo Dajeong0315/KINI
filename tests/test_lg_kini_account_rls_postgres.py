@@ -31,6 +31,7 @@ def isolated_accounts():
                          '20261204080908_kini_ingredient_images.sql'):
             db.execute((root / 'deploy/lg-kini-greenfield' / filename).read_text(encoding='utf-8'))
         db.execute('GRANT SELECT (settings) ON kini_private.accounts TO kini_app')
+        db.execute((root / 'app/db/lg_kini_household_signup.sql').read_text(encoding='utf-8'))
         for index, account_id in enumerate(ids):
             db.execute('INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name,active) '
                        'VALUES (%s,%s,%s,%s,%s)',
@@ -104,6 +105,82 @@ def test_http_login_session_and_household_isolation_under_real_rls(isolated_acco
     assert client.get('/api/members', headers={'Authorization':'Bearer forged'}).status_code == 401
 
 
+@pytest.mark.parametrize('storage', ['legacy', 'compact_v2'])
+def test_household_signup_saves_meal_times_without_member_consents(isolated_accounts, monkeypatch, storage):
+    from contextlib import closing
+    from psycopg.errors import InsufficientPrivilege
+    from werkzeug.security import check_password_hash
+    from app.services import lg_kini_api
+
+    ids, connect = isolated_accounts
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-household-signup-secret-at-least-32')
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', storage)
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('household_signup'); app.register_blueprint(lg_kini_api.api)
+    client = app.test_client()
+    login = f'new-family-{storage}'
+    registration = {'login_name': f' {login.upper()} ', 'household_name': '시연 가구',
+                    'password': '1234'}
+    meal_times = {'breakfast': {'enabled': True, 'time': '08:20'},
+                  'lunch': {'enabled': False, 'time': None},
+                  'dinner': {'enabled': True, 'time': '19:30'}}
+    path = '/api/auth/register'
+    assert lg_kini_api.permitted_route('POST', path)
+    check = '/api/auth/login-name-availability'
+    assert lg_kini_api.permitted_route('POST', check)
+    assert client.post(check, json={'login_name': registration['login_name']}).json == {'available': True}
+    for taken in (' RLS-FAMILY-0 ', 'rls-family-2'):
+        unavailable = client.post(check, json={'login_name': taken})
+        assert unavailable.json == {'available': False}
+        assert unavailable.headers['Cache-Control'] == 'no-store'
+        assert 'Set-Cookie' not in unavailable.headers
+    for invalid in ({'login_name': ' '}, {'login_name': 'x' * 101}, {'login_name': 'x\x00'},
+                    {'login_name': login, 'password': '1234'}):
+        assert client.post(check, json=invalid).status_code == 400
+    assert client.post(path, json={**registration, 'feature_consents': {'report_ai': True}}).status_code == 400
+    assert client.post(path, json={**registration, 'feature_consents': {'unknown': True}}).status_code == 400
+    assert client.post(path, json={**registration, 'password': '123'}).status_code == 400
+    assert client.post(path, json={**registration, 'meal_times': {'breakfast': meal_times['breakfast']}}).status_code == 400
+    without_time = {**meal_times, 'dinner': {'enabled': True, 'time': None}}
+    assert client.post(path, json={**registration, 'meal_times': without_time}).status_code == 400
+    with closing(connect()) as db:
+        db.set_lg_scope(login_name=login)
+        assert db.execute('SELECT id FROM kini_private.accounts').fetchone() is None
+        with pytest.raises(InsufficientPrivilege):
+            db.execute("INSERT INTO kini_private.accounts(login_name,password_hash,household_name) VALUES ('direct','synthetic-password-hash','direct')")
+
+    unscheduled = client.post(path, json={**registration, 'login_name': f'{login}-no-schedule'})
+    assert unscheduled.status_code == 201, unscheduled.json
+    assert unscheduled.json['household']['meal_times'] == {}
+    created = client.post(path, json={**registration, 'meal_times': meal_times})
+    assert created.status_code == 201, created.json
+    assert created.headers['Cache-Control'] == 'no-store'
+    assert created.json['household']['name'] == '시연 가구'
+    assert created.json['household']['members'] == []
+    assert 'feature_consents' not in created.json['household']
+    assert created.json['household']['meal_times'] == meal_times
+    assert client.post(check, json={'login_name': login}).json == {'available': False}
+    duplicate = client.post(path, json={**registration, 'login_name': login})
+    assert duplicate.status_code == 409 and duplicate.json['code'] == 'login_name_taken'
+    headers = {'Authorization': 'Bearer ' + created.json['access_token']}
+    assert client.get('/api/households/' + str(ids[0]), headers=headers).status_code == 403
+    restored = client.get('/api/auth/session?include_household=1').json['household']
+    assert restored['name'] == '시연 가구' and restored['meal_times'] == meal_times
+    assert client.post('/api/auth/login', json={key: registration[key] for key in ('login_name', 'password')}).status_code == 200
+    with closing(connect()) as db:
+        db.set_lg_scope(account_id=created.json['household_id'])
+        stored = db.execute('SELECT settings,password_hash FROM kini_private.accounts').fetchone()
+        assert check_password_hash(stored['password_hash'], registration['password'])
+        if storage == 'compact_v2':
+            assert stored['settings']['household_meals'] == [
+                {'meal_type': key, 'enabled': value['enabled'], 'meal_time': value['time']}
+                for key, value in meal_times.items()
+            ]
+        else:
+            assert stored['settings']['household_setup'] == {'name': '시연 가구', 'meal_times': meal_times}
+        assert not stored['settings'].get('feature_consents')
+
+
 @pytest.fixture(scope='module')
 def inventory_accounts(isolated_accounts):
     import psycopg
@@ -113,6 +190,108 @@ def inventory_accounts(isolated_accounts):
         db.execute((root / 'deploy/lg-kini-greenfield/20261204005957_kini_app_runtime_permissions.sql')
                    .read_text(encoding='utf-8'))
     return isolated_accounts
+
+
+@pytest.mark.parametrize('storage', ['legacy', 'compact_v2'])
+def test_health_round_trip_and_household_scope(isolated_accounts, monkeypatch, storage):
+    import psycopg
+    from app.services import lg_kini_api
+
+    ids, connect = isolated_accounts
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
+        admin.execute((Path(__file__).resolve().parents[1] / 'app/db/lg_kini_member_health.sql').read_text(encoding='utf-8'))
+        admin.execute('ALTER TABLE kini_private.members ADD COLUMN IF NOT EXISTS diet_goal text')
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-health-test-secret-at-least-32')
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', storage)
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('health'); app.register_blueprint(lg_kini_api.api)
+    client = app.test_client()
+    token = client.post('/api/auth/login', json={'login_name': 'rls-family-0', 'password': 'isolated-only-password'}).json['access_token']
+    headers = {'Authorization': 'Bearer ' + token}
+    path = f'/api/households/{ids[0]}/members'
+    health = {'health_status': 'declared', 'health_conditions': [
+        {'condition_code': 'diabetes'}, {'condition_code': 'other', 'other_text': '  예시 메모  '}]}
+    tastes = {'saltiness':'normal', 'spiciness':'mild', 'sweetness':'normal',
+              'meal_styles':['vegetable_based','light_meal','rice_based']}
+    foods = {'likes':['닭가슴살','달걀'], 'dislikes':['애호박']}
+    created = client.post(path, headers=headers, json={'name':'테스트', 'age':30, **health, **tastes, **foods})
+    assert created.status_code == 201, created.json
+    member_id = created.json['id']
+    resource = f'{path}/{member_id}'
+    saved = [{'condition_code': 'diabetes', 'condition_name': '당뇨병', 'other_text': None},
+             {'condition_code': 'other', 'condition_name': '기타', 'other_text': '예시 메모'}]
+    assert created.json['health_conditions'] == saved
+    assert {key: created.json[key] for key in tastes} == tastes
+    updated = client.patch(resource, headers=headers, json={'age':31})
+    assert updated.json['health_conditions'] == saved
+    restored = next(row for row in client.get(path, headers=headers).json['members'] if row['id'] == member_id)
+    assert restored['health_conditions'] == saved
+    assert {key: restored[key] for key in tastes} == tastes
+    for invalid in ({'spiciness':'unknown'}, {'sweetness':[]}, {'saltiness':1},
+                    {'meal_styles':'rice_based'}, {'meal_styles':['other']}, {'meal_styles':['rice_based']*2}):
+        assert client.patch(resource, headers=headers, json=invalid).status_code == 400
+    changes = {'spiciness':None, 'meal_styles':[]}
+    assert client.patch(resource, headers=headers, json=changes).status_code == 200
+    for invalid in ({'health_status':'unknown', 'health_conditions':saved},
+                    {'health_status':'declared', 'health_conditions':[]}, {'health_conditions': []},
+                    {'health_status':'declared', 'health_conditions':[{'condition_code':'other'}]},
+                    {'health_status':'declared', 'health_conditions':[saved[0], saved[0]]}):
+        assert client.patch(resource, headers=headers, json=invalid).status_code == 400
+    clear = {'health_status':'none', 'health_conditions':[]}
+    assert client.patch(f'/api/households/{ids[1]}/members/{member_id}', headers=headers, json=clear).status_code == 403
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
+        assert admin.execute('SELECT health_status,health_conditions FROM kini_private.members WHERE id=%s',
+                             (member_id,)).fetchone() == ('declared', saved)
+        raw = admin.execute('SELECT preferences FROM kini_private.members WHERE id=%s', (member_id,)).fetchone()[0]
+        assert {key: raw[key] for key in tastes} == {**tastes, **changes}
+        if storage == 'compact_v2':
+            assert raw['food_preferences'] == foods
+        else:
+            assert {pref['value'] for pref in raw['food']} == set(foods['likes'] + foods['dislikes'])
+    for status in ('none', 'unknown'):
+        response = client.patch(resource, headers=headers, json={**clear, 'health_status':status})
+        assert response.status_code == 200 and response.json['health_status'] == status
+        assert response.json['health_conditions'] == []
+
+
+def test_concurrent_member_consent_changes_preserve_both_scopes(inventory_accounts, monkeypatch):
+    from threading import Barrier
+    from flask import request
+    from app.services import lg_kini_api
+
+    _, connect = inventory_accounts
+    monkeypatch.setenv('KINI_SESSION_SECRET', 'isolated-consent-test-secret-at-least-32')
+    monkeypatch.setattr(lg_kini_api, 'open_db', connect)
+    app = Flask('account_consent'); app.register_blueprint(lg_kini_api.api)
+    client = app.test_client()
+    created = client.post('/api/auth/register', json={'login_name': 'parallel-consents',
+                          'household_name': '합성 가구', 'password': 'isolated-consent-password'})
+    assert created.status_code == 201
+    headers = {'Authorization': 'Bearer ' + created.json['access_token']}
+    household_id = created.json['household_id']
+    path = f'/api/households/{household_id}/members'
+    person = client.post(path, headers=headers, json={'name': '합성 사용자', 'age': 38})
+    assert person.status_code == 201, person.json
+    path += '/' + person.json['id']
+    barrier = Barrier(2, timeout=5)
+    identity = lg_kini_api.identity
+
+    def read_identity(db, token=None):
+        account = identity(db, token)
+        if request.method == 'PATCH':
+            barrier.wait()
+        return account
+
+    monkeypatch.setattr(lg_kini_api, 'identity', read_identity)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        voice = threads.submit(app.test_client().patch, path,
+                               headers=headers, json={'feature_consents': {'voice_reminders': True}})
+        report = threads.submit(app.test_client().patch, path,
+                                headers=headers, json={'feature_consents': {'report_ai': True}})
+        assert voice.result().status_code == report.result().status_code == 200
+
+    household = client.get(f"/api/households/{created.json['household_id']}", headers=headers).json
+    assert all(choice['granted'] for choice in household['members'][0]['feature_consents'].values())
 
 
 def test_native_unit_outflow_and_quantity_retries_preserve_actual_balance(inventory_accounts, monkeypatch):

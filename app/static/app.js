@@ -98,13 +98,16 @@
     }catch{}
     return reminderVoiceDeviceMuted;
   }
-  function featureConsent(scope) {
-    const value=s.household?.feature_consents?.[scope];
-    return value?.granted===true && Date.parse(value.expires_at)>Date.now();
+  function featureConsent(scope, memberId) {
+    return s.household?.members?.some(member => {
+      const value = member.feature_consents?.[scope];
+      return (memberId === undefined || member.id === memberId) &&
+        value?.granted === true && Date.parse(value.expires_at) > Date.now();
+    }) === true;
   }
-  function reminderVoiceEligible() {
+  function reminderVoiceEligible(memberId) {
     return Boolean(s.session && s.household?.id===reminderVoiceOwner && !document.hidden &&
-      featureConsent('voice_reminders') &&
+      featureConsent('voice_reminders', memberId) &&
       !busy && current==='home' && !active() && !hasStandaloneGuide() && !menuVoice.capture &&
       !cookingGuide?.voice && !document.querySelector('dialog[open]'));
   }
@@ -135,6 +138,7 @@
     reminderVoiceMuted(false);
     reminderVoiceOwner=s.household.id;
     const voice=window.createReminderVoice({api,eligible:reminderVoiceEligible,
+      onPhase:()=>{if(reminderVoice===voice)updateBottomVoice();},
       onStatus:text=>{if(reminderVoice===voice)updateReminderVoiceStatus(text);},
       onAction:(reminder,action)=>{
         const member=s.household.members.find(p=>p.id===reminder.member_id);
@@ -146,7 +150,7 @@
         }
       }});
     reminderVoice=voice;
-    updateReminderVoiceStatus('마이크와 소리 권한을 확인하고 있어요.');
+    updateReminderVoiceStatus('알림 소리를 준비하고 있어요.');
     try {
       await voice.enable();
       if (reminderVoice !== voice) return;
@@ -157,9 +161,7 @@
       if (reminderVoice !== voice) return;
       reminderVoice=null;reminderVoiceOwner=null;
       updateReminderVoiceToggle();
-      updateReminderVoiceStatus(error.name==='NotAllowedError'
-        ? '주소창 옆 사이트 설정에서 마이크 권한을 허용해 주세요.'
-        : '마이크·소리 권한을 확인해 주세요.');
+      updateReminderVoiceStatus('이 기기의 소리 재생 권한을 확인해 주세요.');
     }
   }
   // Stored service consent survives sessions. A browser gesture merely unlocks
@@ -178,7 +180,7 @@
     needs_review: { title: "재료가 부족하거나 확인이 필요한 메뉴", empty: "재료가 부족하거나 확인이 필요한 메뉴가 없어요." },
   };
   const menuVoice = { capture: null, label: "", message: "", transcript: "" };
-  const sharedRecipeId = query.get('recipe');
+  const sharedRecipeId = (query.get('recipe') || '').match(/^[A-Za-z0-9][A-Za-z0-9_:.-]{0,159}$/)?.[0];
   const showVoiceTranscript = query.get("voice_test") === "1";
   let showDemoLogin = query.get("demo_login") === "1";
   const screenNames = { home: "홈", inventory: "식재료", recommend: "메뉴 추천", report: "영양 관리", profile: "가족 관리" };
@@ -203,6 +205,8 @@
     familyMessage = "",
     reportMember = "all",
     reportPeriod = "week",
+    reportMealOffset = 0,
+    cookingNotice = "",
     profileOptionsOpen = false,
     dialogTrigger = null,
     cookingGuide = null,
@@ -210,24 +214,23 @@
   const conditions = {
     meal_type: "dinner",
     cook_time_limit_minutes: 30,
-    purchase_allowed: true,
+    purchase_allowed: false,
+    cuisine: null,
+    desired_menu: null,
+    ingredient_preferences: [],
     excluded_ingredients: [],
     required_ingredients: [],
     featured_ingredients: [],
     nutrition_focus: [],
   };
   const recommendationConversation = { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "", awaitingClarification:false };
-  const preferenceLabels = {
-    protein_management: "단백질 관리",
-    vegetable_intake: "채소 섭취 늘리기",
-    weight_energy_management: "체중·열량 관리",
-    balanced_nutrition: "균형 잡힌 식사",
+  const goalLabels = {
+    ...window.KiniFamilySetup.goalLabels,
     weight_management: "체중 관리",
     inventory_efficiency: "재고 우선",
     nutrition_balance: "영양 균형",
     child_custom_diet: "어린이 식사",
     senior_healthy_diet: "어르신 식사",
-    sodium_management: "나트륨 관리",
   };
   const messages = {
     no_safe_recommendation:
@@ -296,7 +299,6 @@
     if (!dialog.open) dialog.showModal();
   }
   function closeDialog() {
-    $("#recipe-steps-dialog").close();
     $("#scenario-dialog").close();
   }
   function button(text, action, cls = "outline") {
@@ -407,7 +409,10 @@
         dialogErrorAfter.after(dialogError);
     } finally {
       busy = false;
-      controls.forEach((n, i) => (n.disabled = disabled[i] || n.dataset.requestLocked === 'true'));
+      controls.forEach((n, i) => {
+        if (n.hasAttribute("data-storage-lot")) syncStorageToggle(n);
+        else n.disabled = disabled[i] || n.dataset.requestLocked === 'true';
+      });
       document.body.setAttribute("aria-busy", "false");
       if (s.session && current === "home" && s.purchasesStatus === "idle") refreshHomePurchases();
       render();
@@ -415,6 +420,7 @@
   }
   function screenUrl(device, view) {
     const params = new URLSearchParams();
+    if (sharedRecipeId) params.set("recipe", sharedRecipeId);
     if (showVoiceTranscript) params.set("voice_test", "1");
     if (showDemoLogin) params.set("demo_login", "1");
     return `/${device}${params.size ? `?${params}` : ""}#${view}`;
@@ -429,9 +435,14 @@
     const next = resolveView(name);
     const changed = current !== next;
     if (changed) {
+      if (current === "home") { cookingNotice = ""; reminderVoice?.interrupt(); }
+      navChat.clear();
       if (current === "recommend")
         Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "" });
-      if (current === "cook") stopCookingVoice();
+      if (current === "cook") {
+        stopCookingVoice();
+        window.KiniCookingReviewUI.clearChat();
+      }
       if (current === "recommend") {
         stopMenuVoice();
         openInventoryRecipeGroups.clear();
@@ -454,7 +465,7 @@
       return;
     }
     if (next === "inventory" && s.inventoryStatus !== "loading") loadViewData(() => api.inventory());
-    if (next === "report") refreshNutritionReport();
+    if (next === "report") return refreshNutritionReport();
   }
   function loginView(root) {
     heading(
@@ -464,39 +475,38 @@
     );
     const p = panel(root, "가구 계정"),
       form = node("form");
-    const name = field("로그인 이름"),
+    const name = field("로그인 ID"),
       password = field("비밀번호", { type: "password" });
-    const household = field("가구 ID", {
-      type: "number",
-      value: s.household?.id || 1,
-      min: 1,
-      step: 1,
-    });
+    const demoAccountLogin = window.KINI_DEMO_ACCOUNT_LOGIN === true;
     name.input.autocomplete = "username";
     password.input.autocomplete = "current-password";
-    name.input.required =
-      password.input.required =
-      household.input.required =
-        true;
-    household.input.readOnly = active();
-    if (window.KINI_DB_CONTRACT === 'lg_kini_v2') {
-      household.wrap.hidden = true;
-      household.input.required = false;
-    }
+    name.input.required = password.input.required = true;
     const submit = button("로그인", () => {}, "primary");
     submit.type = "submit";
     form.append(name.wrap, password.wrap);
-    if (!lgKini) form.append(household.wrap);
+    const revised = window.KINI_DB_CONTRACT === "lg_kini_v2";
+    const household = demoAccountLogin ? null
+      : field("가구 ID", { type: "number", value: s.household?.id || 1, min: 1, step: 1 });
+    if (household) {
+      household.input.required = !revised;
+      household.input.readOnly = active();
+      household.wrap.hidden = revised;
+      if (!lgKini) form.append(household.wrap);
+    }
     form.append(submit);
+    if (revised) form.append(button("회원가입", openHouseholdRegistration));
     form.onsubmit = (e) => {
       e.preventDefault();
       run(async () => {
         try {
           const previousHousehold = s.household?.id;
+          let householdId;
+          if (!lgKini && household) householdId = Number(household.input.value);
+          if (demoAccountLogin && active()) householdId = previousHousehold;
           await api.login(
             name.input.value,
             password.input.value,
-            lgKini ? undefined : Number(household.input.value),
+            householdId,
           );
           showDemoLogin = false;
           if (previousHousehold !== s.household.id) {
@@ -511,6 +521,144 @@
       });
     };
     p.append(form);
+  }
+  function openHouseholdRegistration() {
+    const content = node("section", undefined, "family-setup signup-flow");
+    const progress = node("progress", undefined, "family-setup-progress");
+    progress.max = 2;
+    progress.setAttribute("aria-label", "회원가입 진행률");
+    const step = node("p", undefined, "family-setup-progress-text");
+    const inputs = node("form", undefined, "family-setup-form");
+    const house = field("우리 집 이름"), name = field("로그인 ID"),
+      password = field("비밀번호", { type: "password" }), repeat = field("비밀번호 확인", { type: "password" });
+    for (const { input } of [house, name, password, repeat]) input.required = true;
+    house.input.maxLength = name.input.maxLength = 100;
+    house.input.placeholder = "예: 우리 집";
+    name.input.autocomplete = "username";
+    for (const { input } of [password, repeat]) {
+      input.autocomplete = "new-password";
+      input.minLength = 4;
+      // HTML minlength counts UTF-16 units; the API counts Unicode code points.
+      input.pattern = `[\\s\\S]{${input.minLength},}`;
+      input.maxLength = 4096;
+      input.addEventListener("input", () => repeat.input.setCustomValidity(""));
+    }
+    password.input.placeholder = `${password.input.minLength}자 이상`;
+    const nameError = node("p", undefined, "inline-warning");
+    nameError.id = `${name.input.getAttribute("aria-labelledby")}-error`;
+    nameError.setAttribute("role", "alert");
+    nameError.hidden = true;
+    name.input.setAttribute("aria-describedby", nameError.id);
+    function clearNameError() {
+      nameError.hidden = true;
+      name.input.removeAttribute("aria-invalid");
+    }
+    function showNameError(message, taken) {
+      nameError.textContent = message;
+      nameError.hidden = false;
+      if (taken) {
+        name.input.setAttribute("aria-invalid", "true");
+        name.input.focus();
+      }
+    }
+    name.input.addEventListener("input", clearNameError);
+    const next = button("다음", () => {}, "primary");
+    next.type = "submit";
+    const inputActions = node("div", undefined, "family-setup-actions");
+    inputActions.append(button("닫기", closeDialog), next);
+    inputs.append(house.wrap, name.wrap, nameError, password.wrap, repeat.wrap,
+      note("우리 집 이름과 로그인 ID는 계정에 저장돼요. 비밀번호는 해시로 보관해요."), inputActions);
+
+    const schedule = window.KiniFamilySetup.createMealSchedule();
+    const mealForm = node("form", undefined, "family-setup-form");
+    const mealTitle = node("h3", "우리 집은 보통 언제 식사하나요?", "family-setup-heading");
+    mealTitle.tabIndex = -1;
+    const status = node("p", undefined, "inline-warning");
+    status.setAttribute("role", "alert");
+    status.hidden = true;
+    const submit = button("가구 계정 만들기", () => {}, "primary");
+    submit.type = "submit";
+    const mealActions = node("div", undefined, "family-setup-actions");
+    mealActions.append(button("이전", showAccountDetails), submit);
+    mealForm.append(mealTitle, note("아침·점심·저녁에 집에서 식사하는지 선택하고 시간을 정해 주세요."),
+      ...schedule.fields(), status, mealActions);
+
+    function showStep(index, label, form, focusTarget) {
+      step.textContent = `${label} · ${index} / ${progress.max}`;
+      progress.value = index;
+      content.replaceChildren(step, progress, form);
+      focusTarget.focus({ preventScroll: true });
+      content.closest("dialog")?.scrollTo(0, 0);
+    }
+    function showAccountDetails() {
+      showStep(1, "가구 계정 정보", inputs, house.input);
+    }
+    function showMealSchedule() {
+      showStep(2, "식사 시간", mealForm, mealTitle);
+    }
+    inputs.onsubmit = async event => {
+      event.preventDefault();
+      if (next.disabled) return;
+      clearNameError();
+      for (const { input } of [house, name]) input.value = input.value.trim();
+      if (!inputs.reportValidity()) return;
+      if (repeat.input.value !== password.input.value) {
+        repeat.input.setCustomValidity("비밀번호가 일치하지 않아요.");
+        repeat.input.reportValidity();
+        return;
+      }
+      next.disabled = true;
+      next.textContent = "로그인 ID 확인 중…";
+      const fields = [house, name, password, repeat];
+      for (const { input } of fields) input.readOnly = true;
+      try {
+        const available = await api.loginNameAvailable(name.input.value);
+        if (!inputs.closest("dialog[open]")) return;
+        if (available) showMealSchedule();
+        else showNameError("이미 사용 중인 로그인 ID예요. 다른 ID를 입력해 주세요.", true);
+      } catch (error) {
+        if (inputs.closest("dialog[open]")) showNameError(error.message, false);
+      } finally {
+        for (const { input } of fields) input.readOnly = false;
+        next.disabled = false;
+        next.textContent = "다음";
+      }
+    };
+    mealForm.onsubmit = async event => {
+      event.preventDefault();
+      let registered = false;
+      await run(async () => {
+        status.hidden = true;
+        try {
+          await api.registerHousehold({
+            household_name: house.input.value, login_name: name.input.value,
+            password: password.input.value, meal_times: schedule.values(),
+          });
+        } catch (error) {
+          if (error.code === "login_name_taken") {
+            showAccountDetails();
+            showNameError(error.message, true);
+            return;
+          }
+          status.textContent = error.message;
+          status.hidden = false;
+          return;
+        }
+        password.input.value = repeat.input.value = "";
+        registered = true;
+        showDemoLogin = false;
+        closeDialog();
+        resetScreenContext();
+        current = "home";
+        await loadSignedInData();
+      });
+      if (registered && s.session) {
+        openDialog("가구 계정을 만들었어요", note("식사 시간을 저장했어요. 상단의 집 설정에서 바꿀 수 있어요."),
+          button("홈으로", closeDialog, "primary"));
+      }
+    };
+    openDialog("가구 계정 회원가입", content);
+    showAccountDetails();
   }
   async function loadSignedInData() {
     if (current === "profile") return;
@@ -598,6 +746,33 @@
     if (!s.inventory.items.length) return connectionState("empty", "등록된 식재료가 없어요.");
     return null;
   }
+  function inventoryDisplayName(item) {
+    return item.ingredient_id === null ? item.name : formatIngredientName(item.name);
+  }
+  function groupInventoryLots(items) {
+    if (window.KINI_DB_CONTRACT !== "lg_kini_v2") return items;
+    const groups = new Map(), rows = [];
+    for (const item of items) {
+      if (!item.storage || !Number.isFinite(item.quantity) || !item.unit) {
+        rows.push(item);
+        continue;
+      }
+      const key = JSON.stringify([item.fridge_id, item.ingredient_id, item.name.trim(),
+        item.unit.toLowerCase(), item.storage.date]);
+      const row = groups.get(key);
+      if (!row) {
+        const first = { ...item };
+        groups.set(key, first);
+        rows.push(first);
+      } else {
+        // Keep the actual lots intact for edits, photos, and cooking deductions.
+        row.lots ??= [{ ...row }];
+        row.lots.push(item);
+        row.quantity += item.quantity;
+      }
+    }
+    return rows;
+  }
   function storageOverview(root) {
     const state = inventoryState();
     if (state) {
@@ -609,7 +784,7 @@
       root.append(connectionState("empty", "보유 중인 식재료가 없어요."));
       return;
     }
-    const dated = stock.map(item => ({ name: formatIngredientName(item.name), storage: storageInfo(item.received_at) }))
+    const dated = stock.map(item => ({ name: inventoryDisplayName(item), storage: storageInfo(item.received_at) }))
       .filter(item => item.storage).sort(oldestStorageFirst);
     if (!dated.length) {
       root.append(connectionState("insufficient", "보관일이 확인된 식재료가 없어요."));
@@ -678,7 +853,8 @@
       summary.append(node("h3", record.recipe_name || "식사"), note(when));
       for (const item of record.items) {
         const amount = item.servings == null ? "섭취량 미기록" : `${displayNumber.format(item.servings)}인분`;
-        summary.append(note(record.meal_type === "external" ? item.member_name : `${item.member_name} · ${amount}`));
+        summary.append(note(record.meal_type === "external" ? item.member_name :
+          [item.member_name, record.items.length > 1 && item.name, amount].filter(Boolean).join(" · ")));
       }
       row.append(summary);
       if (record.meal_type === "external")
@@ -764,6 +940,8 @@
         await api.saveReminderMeal(reminder, menu.input.value.trim(), amount.input.valueAsNumber, requestKey);
         removeMealReminder(reminder);
         closeDialog();
+        if (current === "home") await api.loadRecentMeals();
+        if (current === "report") await reloadReports();
       });
     };
     openDialog('식사 기록 확인', form);
@@ -881,6 +1059,17 @@
   }
 
   function home(root) {
+    if (cookingNotice) {
+      const notice = node("div", undefined, "pending-cooking-notice");
+      notice.setAttribute("role", "status");
+      notice.append(node("span", cookingNotice), button("식사 기록하기", async () => {
+        const session = s.session;
+        await go("report");
+        if (current === "report" && s.session === session)
+          $(".pending-intakes")?.scrollIntoView({ block: "center" });
+      }));
+      root.append(notice);
+    }
     heading(root, "오늘은 무엇을 먹을까요?", "냉장고 속 재료와 최근 식사 기록을 확인해 보세요.");
     const browse = button("", () => go("recommend"), "home-recommendation-link");
     const image = node("img");
@@ -964,14 +1153,40 @@
     }
     recentMeals(root);
   }
-  function requestRecommendation(more, changeSummary = null) {
+  let preparationTimer, preparationSession, preparationSelection = '', preparing = false;
+  function scheduleRecommendationPreparation() {
+    if (!window.KINI_PREPARE_RECOMMENDATIONS) return;
+    const selected = current === 'recommend' && s.session && !active() && s.selected.length
+      ? JSON.stringify([...s.selected].sort()) : '';
+    if (preparationSession === s.session && preparationSelection === selected) return;
+    clearTimeout(preparationTimer);
+    preparationSession = s.session;
+    preparationSelection = selected;
+    if (!selected || preparing) return;
+    preparationTimer = setTimeout(async () => {
+      if (busy || current !== 'recommend' || !s.session) return;
+      preparing = true;
+      const session = s.session;
+      try { await api.prepareRecommendation(); }
+      finally {
+        preparing = false;
+        if (session !== s.session || selected !== preparationSelection) {
+          preparationSelection = '';
+          scheduleRecommendationPreparation();
+        }
+      }
+    }, 350);
+  }
+
+  function requestRecommendation(more, changeSummary = null, draft = null) {
+    clearTimeout(preparationTimer);
     stopMenuVoice();
     return run(async () => {
       const minutes = conditions.cook_time_limit_minutes;
       if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240)
         throw Error("조리 제한 시간은 1~240분으로 입력해 주세요.");
       const batched = lgKini || window.KINI_DB_CONTRACT === "lg_kini_v2";
-      const pending = api.recommend(conditions, more, batched ? { resultLimit: 30 } : undefined);
+      const pending = api.recommend(draft || conditions, more, batched ? { resultLimit: 30 } : undefined);
       render();
       await pending;
       if (changeSummary !== null && s.result?.request_id &&
@@ -982,7 +1197,15 @@
   }
 
   function recommendation(root) {
-    heading(root, "메뉴 추천", "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요.");
+    let previewLink;
+    if (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
+      previewLink = node("a", "음성 대화 미리보기");
+      previewLink.href = `/${isMobile() ? "mobile" : "fridge"}?voice_preview=original#recommend`;
+      previewLink.target = "_blank";
+      previewLink.rel = "noopener";
+      previewLink.setAttribute("aria-label", "음성 대화 미리보기 (새 탭)");
+    }
+    heading(root, "메뉴 추천", "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요.", previewLink);
     const picker = panel(root, "식사 대상");
     const pickerHeading = node("div", undefined, "recommendation-picker-heading");
     pickerHeading.append(picker.firstElementChild);
@@ -1010,46 +1233,63 @@
     submit.disabled = busy || active() || !s.selected.length;
     actions.append(submit, note(`${s.selected.length}명 선택`));
     if (active() || hasStandaloneGuide()) actions.append(button("진행 중인 조리 보기", () => go("cook")));
-    picker.append(pickerHeading, memberChoices, actions);
+    picker.append(pickerHeading, memberChoices);
 
     const options = node("section", undefined, "recommendation-conditions");
     const optionsTitle = node("h3", "추천 조건");
     optionsTitle.id = "recommendation-conditions-title";
     options.setAttribute("aria-labelledby", optionsTitle.id);
     const controls = node("div", undefined, "recommendation-controls");
+    const meal = node("fieldset", undefined, "recommendation-meal");
+    meal.append(node("legend", "식사 끼니"));
+    const mealChoices = node("div", undefined, "meal-choices");
+    meal.append(mealChoices);
+    meal.disabled = busy || active();
+    for (const value of ["breakfast", "lunch", "dinner"]) {
+      const choice = node("label");
+      const radio = node("input");
+      radio.type = "radio";
+      radio.name = "recommendation-meal";
+      radio.value = value;
+      radio.checked = conditions.meal_type === value;
+      radio.onchange = () => {
+        conditions.meal_type = value;
+        updateConditions();
+      };
+      choice.append(radio, node("span", mealLabels[value]));
+      mealChoices.append(choice);
+    }
     const time = field("조리 제한 시간 (분)", { type: "number", value: conditions.cook_time_limit_minutes, min: 1, max: 240 });
     const purchase = checkbox("부족한 재료 구매 가능");
     purchase.input.checked = conditions.purchase_allowed;
     const required = field("반드시 포함할 재료 (쉼표로 구분)", { value: conditions.required_ingredients.join(", ") });
     const featured = field("주재료로 원하는 재료 (쉼표로 구분)", { value: (conditions.featured_ingredients || []).join(", ") });
     const results = node("div", undefined, "recommendation-results");
+    function updateConditions() {
+      stopMenuVoice();
+      conditions.cook_time_limit_minutes = Number(time.input.value);
+      conditions.purchase_allowed = purchase.input.checked;
+      conditions.required_ingredients = required.input.value.split(",").map(value => value.trim()).filter(Boolean);
+      conditions.featured_ingredients = featured.input.value.split(",").map(value => value.trim()).filter(Boolean);
+      if (!s.result) return;
+      api.invalidate();
+      submit.textContent = "맞춤 메뉴 추천받기";
+      recommendationResult(results);
+    }
     for (const f of [time, purchase, required, featured]) {
       f.input.disabled = busy || active();
-      f.input.oninput = () => {
-        stopMenuVoice();
-        conditions.cook_time_limit_minutes = Number(time.input.value);
-        conditions.purchase_allowed = purchase.input.checked;
-        conditions.required_ingredients = required.input.value.split(",").map(value => value.trim()).filter(Boolean);
-        conditions.featured_ingredients = featured.input.value.split(",").map(value => value.trim()).filter(Boolean);
-        if (f === required)
-          conditions.featured_ingredients = conditions.featured_ingredients.filter(value => conditions.required_ingredients.includes(value));
-        conditions.required_ingredients = [...new Set([...conditions.required_ingredients, ...conditions.featured_ingredients])];
-        required.input.value = conditions.required_ingredients.join(", ");
-        featured.input.value = conditions.featured_ingredients.join(", ");
-        if (!s.result) return;
-        api.invalidate();
-        submit.textContent = "맞춤 메뉴 추천받기";
-        recommendationResult(results);
-      };
-      controls.append(f.wrap);
+      f.input.oninput = updateConditions;
     }
-    options.append(optionsTitle, controls);
-    picker.append(options);
+    const optionsHeading = node("div", undefined, "recommendation-options-heading");
+    optionsHeading.append(optionsTitle, purchase.wrap);
+    controls.append(meal, time.wrap, required.wrap, featured.wrap);
+    options.append(optionsHeading, controls);
+    picker.append(options, actions);
     root.append(results);
     recommendationResult(results);
     for (const [group, { title }] of Object.entries(inventoryRecipeGroups))
       inventoryRecipeSection(root, group, title);
-    if (sharedRecipeId && /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,159}$/.test(sharedRecipeId)) {
+    if (sharedRecipeId) {
       const shared = node("div", undefined, "button-row");
       shared.append(button("공유받은 레시피 보기", () => showPublicRecipe(sharedRecipeId)));
       root.append(shared);
@@ -1098,7 +1338,7 @@
       return;
     }
     if (!data.catalog_available) {
-      body.append(connectionState("empty", "재고와 비교할 식약처 레시피가 없어요."), retry);
+      body.append(connectionState("empty", "현재 재고와 비교할 레시피가 없어요."), retry);
       return;
     }
     if (lgKini) body.append(note("상온 재료는 재고 비교에서 제외해요. 조리 전 전체 재료와 알레르기 조건을 확인해 주세요."));
@@ -1194,11 +1434,35 @@
     publicRecipeNutrition(content, item.nutrition, metrics, item);
     const steps = normalizedRecipeSteps(item.steps);
     content.append(node("h3", "재료"), note(item.ingredients_display_text || item.ingredients_text));
-    if (allergyReview) content.append(node("p", "성분표 확인 필요 · 실제 제품의 성분과 조리 중 교차접촉을 확인해 주세요.", "inline-warning"));
+    if (allergyReview) content.append(node("p", "성분표 확인 필요 · 제품 자료를 확인해 주세요. 실제 조리 시에는 사용할 제품의 표시와 교차접촉도 확인해야 합니다.", "inline-warning"));
     if (inventoryMatch) appendInventoryRecipeNotes(content, inventoryMatch);
+    const actions = node("div", undefined, "recipe-detail-actions");
+    async function inventoryCandidate() {
+      const result = await api.recommend(conditions, false, { recipeExternalId: id });
+      const candidate = result.recommendations[0] || result.allergy_review_candidates?.[0];
+      if (!candidate) {
+        const reasons = (result.excluded || []).flatMap(entry => entry.reasons || []);
+        throw Error(reasons.join(" · ") || messages[result.status] || "조리를 시작할 수 없어요.");
+      }
+      return candidate;
+    }
     if (inventoryMatch && !allergyReview) {
       if (active() || hasStandaloneGuide()) {
-        content.append(button("진행 중인 조리 보기", () => go("cook"), "primary"));
+        actions.append(button("진행 중인 조리 보기", () => go("cook"), "primary"));
+      } else if (cookingAvailable && item.source === "10000recipe" && window.KINI_DB_CONTRACT === "lg_kini_v2") {
+        const prepare = button("재료 확인", async () => {
+          let candidate;
+          await run(async () => { candidate = await inventoryCandidate(); }, prepare);
+          if (!candidate || !content.isConnected || !s.session || current !== "recommend") return;
+          s.picked = candidate.recipe_id;
+          const detail = node("div", undefined, "recipe-detail");
+          const ingredients = recipe(detail, true);
+          openDialog(candidate.name, detail);
+          if (ingredients) ingredients.open = true;
+        }, "primary");
+        prepare.disabled = !s.selected.length;
+        if (!s.selected.length) actions.append(note("조리할 식사 대상을 메뉴 화면에서 먼저 선택해 주세요."));
+        actions.append(prepare);
       } else if (steps.length || cookingAvailable) {
         const confirmed = checkbox("사용할 재료·분량과 알레르기 조건을 확인했습니다");
         const weightFields = (cookingAvailable ? item.missing_cooking_weights || [] : []).map(entry => {
@@ -1235,12 +1499,7 @@
           }
           let replacementReview = null;
           await run(async () => {
-            const result = await api.recommend(conditions, false, { recipeExternalId: id });
-            const candidate = result.recommendations[0] || result.allergy_review_candidates?.[0];
-            if (!candidate) {
-              const reasons = (result.excluded || []).flatMap(entry => entry.reasons || []);
-              throw Error(reasons.join(" · ") || messages[result.status] || "조리를 시작할 수 없어요.");
-            }
+            const candidate = await inventoryCandidate();
             if (candidate.can_start_cooking === false) {
               replacementReview = candidate;
               return;
@@ -1268,15 +1527,14 @@
         for (const { input } of weightFields) input.oninput = updateStart;
         updateStart();
         if (cookingAvailable && !s.selected.length) {
-          content.append(note("조리할 식사 대상을 메뉴 화면에서 먼저 선택해 주세요."));
+          actions.append(note("조리할 식사 대상을 메뉴 화면에서 먼저 선택해 주세요."));
         }
-        content.append(confirmed.wrap, start);
-      } else {
-        content.append(note("제공된 조리 단계가 없어요."));
+        actions.append(confirmed.wrap, start);
       }
     }
-    content.append(node("h3", "조리 순서"), recipeStepList(steps));
+    content.append(recipeStepsDisclosure({ steps }));
     if (!lgKini) mealAssistance(content, {catalog_recipe_id:id});
+    if (actions.childElementCount) content.append(actions);
     openDialog(item.name, content);
   }
 
@@ -1288,6 +1546,69 @@
     const list = node("ol", undefined, "cooking-instructions");
     for (const step of steps) list.append(node("li", step));
     return list;
+  }
+
+  const recipeGrams = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
+  function recipeIngredientLabel(name, grams) {
+    if (!(grams > 0)) return name;
+    return `${name} ${grams < 0.01 ? "0.01g 미만" : recipeGrams.format(grams) + "g"}`;
+  }
+
+  function recipeOverview(root, text, steps, servings, emptyMessage) {
+    const heading = servings ? `재료 · 전체 ${displayNumber.format(servings)}인분 기준` : "재료";
+    const ingredients = node("p", text, "recipe-ingredient-text");
+    const instructions = normalizedRecipeSteps(steps || []).filter(Boolean);
+    root.append(node("h4", heading), ingredients, node("h4", "조리 순서"),
+      instructions.length ? recipeStepList(instructions) : note(emptyMessage || "제공된 조리 단계가 없어요."));
+    return ingredients;
+  }
+
+  function showRecommendedRecipe(root, recipe, participants) {
+    const scale = participants > 0 && recipe.servings > 0 ? participants / recipe.servings : null;
+    const text = (recipe.ingredients || []).map(line =>
+      scale && line.quantity_g > 0 && line.name
+        ? recipeIngredientLabel(line.name, line.quantity_g * scale)
+        : (scale ? line.name : line.original_text || line.name)
+    ).filter(Boolean).join(", ");
+    recipeOverview(root, text || recipe.ingredients_text || "재료 정보가 없어요.", recipe.steps, scale ? participants : null);
+  }
+
+  function recipeStepsDisclosure({ steps, recipeId }) {
+    const section = node("details", undefined, "recipe-steps");
+    const content = node("div", undefined, "recipe-steps-content");
+    let loaded = steps !== undefined;
+    let loading = false;
+    const showSteps = (entries, message) => {
+      content.replaceChildren();
+      if (message) content.append(note(message));
+      content.append(entries.length ? recipeStepList(entries) : note("제공된 조리 단계가 없어요."));
+    };
+    if (loaded) showSteps(steps);
+
+    section.addEventListener("toggle", async () => {
+      if (!section.open || loaded || loading) return;
+
+      loading = true;
+      const status = note("조리 순서를 불러오고 있어요.");
+      status.setAttribute("role", "status");
+      content.replaceChildren(status);
+      try {
+        const result = await api.recipeInstructions(recipeId);
+        showSteps(normalizedRecipeSteps(result.steps), result.message);
+        loaded = true;
+      } catch (error) {
+        if (error.status === 401) {
+          closeDialog();
+          render();
+        } else {
+          status.textContent = "조리 순서를 불러오지 못했어요. 접었다가 다시 열어 주세요.";
+        }
+      } finally {
+        loading = false;
+      }
+    });
+    section.append(node("summary", "조리 순서 확인"), content);
+    return section;
   }
 
   function appendRecipeTimeEstimate(root, item) {
@@ -1352,31 +1673,67 @@
   }
 
   let bottomVoiceText = "";
+  const navChat = window.KiniCookingReviewUI.createChat();
+  $("#voice-nav-reply").prepend(navChat.list);
+  function addVoiceMessage(role, text) {
+    navChat.add(role, text);
+    updateBottomVoice();
+  }
+  const voicePhaseLabels = {
+    permission: "권한 확인", connecting: "연결 중", listening: "듣는 중",
+    transcribing: "인식 중", checking_conditions: "조건 확인", recovering: "요청 확인",
+    thinking: "답변 준비", preparing_audio: "재생 준비", speaking: "말하는 중", reminder: "눌러서 답하기",
+  };
   function updateBottomVoice(text) {
     if (text !== undefined) bottomVoiceText = text;
     if (!s.session) bottomVoiceText = "";
     const review = current === "cook" && usesCookingReview()
       ? window.KiniCookingReviewUI.voiceState() : null;
-    const listening = Boolean(menuVoice.capture || cookingGuide?.voice || review?.active);
+    const display = menuVoice.capture?.display ?? review?.display ?? cookingGuide?.voice?.display ?? reminderVoice?.display;
+    const engaged = Boolean(s.session && display?.phase && display.phase !== "idle");
+    const phase = engaged ? display.phase : null;
     const control = $(".nav-voice");
-    control.disabled = !s.session || ((busy || review?.busy) && !listening);
-    control.setAttribute("aria-pressed", String(listening));
-    control.title = listening
-      ? (menuVoice.capture && menuVoice.label ? `${menuVoice.label} · 중지` : "음성 입력 중지")
-      : "현재 메뉴 또는 조리 음성 시작";
+    const processing = engaged && !["permission", "listening", "speaking", "reminder"].includes(phase);
+    control.disabled = !s.session || processing || ((busy || review?.busy) && !engaged);
+    control.setAttribute("aria-pressed", String(engaged));
+    const label = voicePhaseLabels[phase] || "";
+    const indicator = $("#voice-nav-phase");
+    if (indicator.textContent !== label) indicator.textContent = label;
+    control.dataset.voicePhase = phase || "idle";
+    control.title = phase === "speaking" ? "안내를 끊고 말하기"
+      : phase === "reminder" ? "마이크를 눌러 식사 알림에 답하기"
+      : processing ? menuVoice.label || label
+      : engaged ? `${menuVoice.label || label} · 중지` : "눌러서 한 번 말하기";
     const bubble = $("#voice-nav-reply");
-    bubble.hidden = !s.session || !bottomVoiceText;
-    $("#voice-nav-reply-text").textContent = bottomVoiceText;
+    if (!s.session) navChat.clear();
+    const hasChat = engaged && navChat.list.childElementCount > 0;
+    navChat.list.hidden = !hasChat;
+    bubble.classList.toggle("has-chat", hasChat);
+    bubble.hidden = !s.session || (!hasChat && (!bottomVoiceText || (phase === "listening" && bottomVoiceText === "듣는 중")));
+    const reply = $("#voice-nav-reply-text");
+    const feedback = hasChat ? "" : bottomVoiceText;
+    if (reply.textContent !== feedback) reply.textContent = feedback;
   }
   function toggleBottomVoice() {
-    if (!s.session) return;
-    if (menuVoice.capture) { stopMenuVoice({preserveDialogue:true,preserveTranscript:true}); updateBottomVoice("음성 입력을 중지했어요."); return; }
+    if (!s.session || $(".nav-voice").disabled) return;
+    if (reminderVoice?.handleMic()) return;
+    if (menuVoice.capture) {
+      const speaking = menuVoice.capture.display?.phase === "speaking";
+      stopMenuVoice({preserveDialogue:true,preserveTranscript:true});
+      if (speaking) toggleMenuVoice();
+      else updateBottomVoice("음성 입력을 중지했어요.");
+      return;
+    }
     if (current === "cook" && usesCookingReview()) {
       window.KiniCookingReviewUI.toggleVoice(); return;
     }
-    if (cookingGuide?.voice) { stopCookingVoice(); updateBottomVoice("음성 입력을 중지했어요."); return; }
+    if (cookingGuide?.voice) {
+      if (cookingGuide.voice.display?.phase === "speaking") startCookingVoice(cookingGuide);
+      else { stopCookingVoice(); updateBottomVoice("음성 입력을 중지했어요."); }
+      return;
+    }
     if (!s.session || busy) return;
-    reminderVoice?.stop();
+    reminderVoice?.interrupt();
     if (active() || hasStandaloneGuide()) {
       if (current !== "cook") go("cook");
       if (usesCookingReview()) window.KiniCookingReviewUI.toggleVoice();
@@ -1385,14 +1742,28 @@
       return;
     }
     if (current !== "recommend") go("recommend");
-    if (s.result?.status !== "recommendations_available" ||
-      !s.result.recommendations?.some(recipe => recipe.can_start_cooking !== false)) {
+    if (!["recommendations_available", "no_safe_recommendation"].includes(s.result?.status) ||
+      !s.result?.request_id) {
       updateBottomVoice("식사 대상을 선택하고 메뉴를 먼저 추천받아 주세요. 그 메뉴의 조건을 음성으로 바꿀 수 있어요.");
       return;
     }
     if (lgKini) {
       updateBottomVoice("음성 서비스 연결 대기 중이에요. 메뉴 조건을 직접 입력해 바꿀 수 있어요.");
       return;
+    }
+    if (pendingMenuTurn()) {
+      const session = s.session;
+      return run(async () => {
+        updateBottomVoice("이전 요청을 확인하고 있어요. 잠시만 기다려 주세요.");
+        try {
+          await resumeMenuTurn();
+          if (session === s.session && current === "recommend" && !active())
+            updateBottomVoice("확인했어요. 말씀하시려면 마이크를 눌러 주세요.");
+        } catch (error) {
+          updateBottomVoice(error.message);
+          throw error;
+        }
+      });
     }
     toggleMenuVoice();
   }
@@ -1401,14 +1772,14 @@
     updateBottomVoice();
     const status = $("#menu-voice-status");
     if (status) {
-      status.hidden = !menuVoice.message;
-      status.textContent = menuVoice.message;
+      status.hidden = !(menuVoice.message || menuVoice.label);
+      status.textContent = menuVoice.message || menuVoice.label;
     }
     displayVoiceTranscript("menu-voice-transcript", menuVoice.transcript);
   }
 
   function stopMenuVoice({ preserveDialogue = false, preserveTranscript = false } = {}) {
-    if (!preserveDialogue) { recommendationConversation.turns=[]; recommendationConversation.answers=[]; }
+    if (!preserveDialogue) { recommendationConversation.turns=[]; recommendationConversation.answers=[]; navChat.clear(); }
     if (!menuVoice.capture && !menuVoice.message && !menuVoice.transcript) return;
     menuVoice.capture?.stop();
     Object.assign(menuVoice, { capture: null, label: "", message: "" });
@@ -1440,10 +1811,7 @@
     menuVoice.message = "";
     menuVoice.transcript = "";
     menuVoice.capture = window.createCookingVoice({
-      listenImmediately: true,
       turnTimeoutMs: 60000,
-      // Speaker echo must not cancel a menu proposal or confirm it as speech.
-      allowInterruption: false,
       async transport(turn) {
         const state = turn.state || {source_request_id:s.result?.request_id,
           prior_turns:[...recommendationConversation.turns],prior_answers:[...(recommendationConversation.answers||[])],pending_conditions:recommendationConversation.draft,
@@ -1464,6 +1832,9 @@
           if (Array.isArray(next?.featured_ingredients) && next.featured_ingredients.every(value => typeof value === "string"))
             conditions.featured_ingredients = [...next.featured_ingredients];
           if (Array.isArray(next?.nutrition_focus)) conditions.nutrition_focus = [...next.nutrition_focus];
+          if (next && Object.hasOwn(next, 'cuisine')) conditions.cuisine = next.cuisine;
+          if (next && Object.hasOwn(next, 'desired_menu')) conditions.desired_menu = next.desired_menu;
+          if (Array.isArray(next?.ingredient_preferences)) conditions.ingredient_preferences = [...next.ingredient_preferences];
           if (recommendationConversation.draft && recommendationConversation.changeSummary)
             finishRecommendationChange(recommendationConversation.changeSummary);
           render();
@@ -1480,15 +1851,21 @@
         }
         return reply;
       },
-      onTranscript: showVoiceTranscript ? text => {
+      onTranscript(text) {
+        addVoiceMessage("user", text);
+        if (!showVoiceTranscript) return;
         menuVoice.transcript = text;
         displayVoiceTranscript("menu-voice-transcript", text);
-      } : undefined,
+      },
+      onReply: text => addVoiceMessage("assistant", text),
       onStatus(message, answer, finished, { warning = false } = {}) {
-        if (warning) menuVoice.message = message;
-        updateBottomVoice(answer || message);
+        menuVoice.message = warning ? message : "";
+        updateBottomVoice(warning ? message : answer || message);
         if (finished) {
-          stopMenuVoice({ preserveTranscript: true });
+          stopMenuVoice({ preserveDialogue: true, preserveTranscript: true });
+          menuVoice.message = message;
+          updateBottomVoice(message);
+          updateMenuVoice();
           return;
         }
         menuVoice.label = message;
@@ -1499,7 +1876,7 @@
         stopMenuVoice({ preserveDialogue: true, preserveTranscript: true });
         menuVoice.message = menuVoiceError(error, stage);
         updateBottomVoice(menuVoice.message);
-        if (s.recommendationConversation?.pending) render();
+        if (pendingMenuTurn()) render();
         else updateMenuVoice();
       },
       onUnauthorized() {
@@ -1519,8 +1896,9 @@
       pagedRecommendation = s.result;
       recommendationPage = 0;
     }
-    const recommendations = s.result?.status === "recommendations_available"
-      ? (s.result.recommendations || []).filter(r => r.can_start_cooking !== false)
+    const recommendations = ["recommendations_available", "no_safe_recommendation"].includes(s.result?.status)
+      ? [...(s.result.recommendations || []).filter(r => r.can_start_cooking !== false),
+        ...(s.result.allergy_review_candidates || []).filter(r => r.can_start_cooking === false)]
       : [];
     const hasRecommendations = recommendations.length > 0;
     const notice = node("div", undefined, "recommendation-notice");
@@ -1540,39 +1918,32 @@
       Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "" });
       return;
     }
-    const review = s.result.allergy_review_candidates;
-    const hasReview = ["recommendations_available","no_safe_recommendation"].includes(s.result.status) && Array.isArray(review) && review.length > 0;
-    if (!hasRecommendations && !hasReview) {
+    if (!hasRecommendations) {
       status.append(button("다시 요청", () => requestRecommendation(false)));
       recommendationRefinement(root);
       return;
     }
     const names = s.household.members.filter(member => s.selected.includes(member.id)).map(member => member.name);
-    const title = hasRecommendations
-      ? node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title")
-      : node("h2", "원본 조리 가능한 메뉴가 없어요");
-    const resultSection = hasRecommendations ? root : node("section", undefined, "card scenario-section");
+    const title = node("h2", `맞춤 메뉴 · ${names.join(", ")}`, "section-title");
+    const resultSection = root;
     const voiceStatus = node("p", undefined, "inline-warning");
     voiceStatus.id = "menu-voice-status";
     voiceStatus.setAttribute("role", "status");
     voiceStatus.hidden = true;
     resultSection.append(title, voiceStatus);
     if (showVoiceTranscript) resultSection.append(voiceTranscriptBox("menu-voice-transcript"));
-    if (!hasRecommendations) root.append(resultSection);
     updateMenuVoice();
     const layout = node("div", undefined, "recommendation-card-grid");
-    const reviewSection = node("section", undefined, "card scenario-section");
-    reviewSection.dataset.testid = "allergy-review-section";
-    reviewSection.append(node("h2", "대체 검토용 메뉴", "section-title"),
-      note("알레르기 충돌 재료가 있어 원본으로 조리할 수 없어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요."));
-    const reviewLayout = node("div", undefined, "recommendation-card-grid");
-    reviewSection.append(reviewLayout);
     const recipeCard = r => {
       const card = node("article", undefined, "card recipe-option");
       const cardHeading = node("div", undefined, "recommendation-card-heading");
       cardHeading.append(node("h3", r.name),
         badge(r.cook_time_minutes == null ? "조리 시간 확인 필요" : `${r.cook_time_status === "estimated" ? "약 " : ""}${r.cook_time_minutes}분`,
           r.cook_time_minutes == null ? "warning" : "positive"));
+      if (r.can_start_cooking === false) {
+        card.dataset.testid = "allergy-warning-card";
+        cardHeading.append(badge("알레르기 주의 · 원본 조리 불가", "warning"));
+      }
       card.append(cardHeading);
       appendRecipePhoto(card, r, true);
       const portion = node("div", undefined, "recommendation-card-portion");
@@ -1592,7 +1963,6 @@
       if (r.nutrition_status === "unconfirmed_reference_scenario") notices.append(note(unconfirmedRecipeNutrition));
       if (r.nutrition_status === "estimated") notices.append(note("레시피 영양은 재료와 분량을 바탕으로 추정한 참고값입니다."));
       if (notices.childElementCount) card.append(notices);
-      if (!lgKini && r.requires_confirmation) card.append(badge("확인 필요", "warning"));
       const detail = button("조리법 확인", () => {
         stopMenuVoice();
         if (r.catalog_recipe_id && globalThis.KINI_DB_CONTRACT !== "lg_kini_v2") {
@@ -1641,10 +2011,6 @@
         root.append(more);
       }
     }
-    if (hasReview) {
-      reviewLayout.append(...review.map(recipeCard));
-      root.append(reviewSection);
-    }
     recommendationRefinement(root);
   }
 
@@ -1658,6 +2024,9 @@
     const focusLabels = {higher_protein:"단백질 늘리기",higher_fiber:"식이섬유 늘리기",lower_sodium:"나트륨 줄이기",lower_carbohydrate:"탄수화물 줄이기"};
     const phrases = {
       cook_time_limit_minutes: draft.cook_time_limit_minutes == null ? "조리 시간 제한 없이" : `조리 시간을 ${draft.cook_time_limit_minutes}분으로`,
+      cuisine: draft.cuisine ? `${{korean:'한식',western:'양식',chinese:'중식',japanese:'일식',other:'기타'}[draft.cuisine]} 위주로` : '음식 유형 제한 없이',
+      desired_menu: draft.desired_menu ? `${draft.desired_menu} 메뉴로` : '메뉴 지정 없이',
+      ranking_preferences: draft.ranking_preferences?.length ? `${KINIAPI.preferenceSummary(draft)} 우선으로` : '이번 취향 조건 없이',
       purchase_allowed: draft.purchase_allowed ? "부족한 재료는 살 수 있게" : "집에 있는 재료만 쓰도록",
       required_ingredients: draft.required_ingredients?.length ? `${draft.required_ingredients.join(", ")} 필수 포함으로` : "필수 재료 지정 없이",
       featured_ingredients: draft.featured_ingredients?.length ? `${draft.featured_ingredients.join(", ")} 중심 메뉴로` : "주재료 지정 없이",
@@ -1674,10 +2043,40 @@
   }
 
   function finishRecommendationChange(changeSummary) {
+    const noMatches = s.result?.status === "no_safe_recommendation";
     Object.assign(recommendationConversation, {
       requestId: s.result.request_id, turns: [], answers: [], draft: null, changeSummary,
-      question: "확인한 조건으로 다시 추천했어요.", awaitingClarification: false,
+      question: noMatches
+        ? (s.result.allergy_review_candidates?.length
+          ? "바로 조리할 수 있는 메뉴가 없어요. 알레르기 주의 메뉴의 대체안을 검토하거나 조건을 조정해 주세요."
+          : "변경한 조건에 맞는 메뉴를 찾지 못했어요. 조건을 조정해 다시 요청할 수 있어요.")
+        : "확인한 조건으로 다시 추천했어요.", awaitingClarification: false,
     });
+  }
+
+  function pendingMenuTurn() {
+    const stored = s.recommendationConversation;
+    return stored?.source_request_id === s.result?.request_id && stored?.pending;
+  }
+
+  function applyStoredMenu(reply) {
+    for (const key of ['meal_type','cook_time_limit_minutes','purchase_allowed','required_ingredients',
+      'featured_ingredients','excluded_ingredients','nutrition_focus','cuisine','desired_menu','ingredient_preferences'])
+      if (Object.hasOwn(reply.conditions,key)) conditions[key]=reply.conditions[key];
+    finishRecommendationChange(recommendationConversation.changeSummary);
+  }
+
+  async function resumeMenuTurn() {
+    const value = await api.recoverRecommendationConversation();
+    if (!value) return;
+    if (value.recommendation) {
+      applyStoredMenu(value);
+      return;
+    }
+    const proposed = value.action === 'refine' && value.status === 'conditions_proposed';
+    updateRecommendationDraft(proposed ? value.conditions : null, value.changed_fields, proposed);
+    recommendationConversation.question = value.answer;
+    recommendationConversation.awaitingClarification = value.status === 'clarification_required';
   }
 
   function recommendationRefinement(root) {
@@ -1693,30 +2092,19 @@
         : '사용하려면 가족 관리에서 AI 문맥 해석 동의를 먼저 설정해 주세요.'));
     }
     if (window.KINI_VOICE_TEXT_STORAGE) {
-      box.append(note('대화 저장을 시작하면 입력·인식 문장, KINI 답변과 조건 변경안이 30일 보관됩니다. 원본 음성은 저장하지 않아요. 대화 삭제는 확정 추천을 삭제하지 않으며, 새로고침하면 미확정 변경안은 자동 복구되지 않아요.'));
-      const stored=s.recommendationConversation;
-      if (!stored || stored.status!=='active' || stored.source_request_id!==s.result.request_id) {
-        const start=button('대화 기록 저장 시작',()=>run(async()=>{
+      box.append(note('조건을 처음 입력하거나 음성이 인식되면 대화 기록을 자동으로 저장하고, 입력·인식 문장, KINI 답변과 조건 변경안을 30일 보관합니다. 원본 음성은 저장하지 않아요. 대화 삭제는 확정 추천을 삭제하지 않으며, 새로고침하면 미확정 변경안은 자동 복구되지 않아요.'));
+      const stored=s.recommendationConversation?.source_request_id===s.result.request_id ? s.recommendationConversation : null;
+      if (stored && ['start_unknown','stale','ended'].includes(stored.status)) {
+        const retry=button(stored.status==='start_unknown' ? '같은 대화 저장 시작 요청 다시 확인' : '새 저장 대화로 다시 시작',()=>run(async()=>{
           stopMenuVoice();
           await api.startRecommendationConversation();
-          Object.assign(conversation,{draft:null,changeSummary:"",turns:[],answers:[],question:'새 저장 대화를 시작했어요.',awaitingClarification:false});
+          Object.assign(conversation,{draft:null,changeSummary:"",turns:[],answers:[],question:'저장 대화를 준비했어요. 조건을 다시 입력해 주세요.',awaitingClarification:false});
         }));
-        start.disabled=busy||active();box.append(start);
-      } else box.append(note(stored.pending ? '발화 저장·처리 결과 미확인: 자동 재실행하지 않습니다.' : '대화 기록 저장 중'));
-      if (stored?.pending) box.append(button('미확인 발화 상태 조회',()=>run(async()=>{
-        const value=await api.recoverRecommendationConversation();
-        conversation.question=value.action==='confirm' ? `추천 처리 상태: ${value.execution_status}. 이력에서 결과를 확인해 주세요.` : value.answer;
-        const proposed = value.action==='refine' && value.status==='conditions_proposed';
-        updateRecommendationDraft(proposed ? value.conditions : conversation.draft, value.changed_fields, proposed);
-        conversation.awaitingClarification=value.status==='clarification_required';
-      })));
-      if (stored?.retryAllowed) box.append(button('조회되지 않은 같은 발화 다시 제출',()=>run(async()=>{
-        const value=await api.retryRecommendationConversation();
-        conversation.question=value.action==='confirm' ? `추천 처리 상태: ${value.execution_status}` : value.answer;
-        const proposed = value.action==='refine' && value.status==='conditions_proposed';
-        updateRecommendationDraft(proposed ? value.conditions : conversation.draft, value.changed_fields, proposed);
-        conversation.awaitingClarification=value.status==='clarification_required';
-      })));
+        retry.disabled=busy||active();box.append(retry);
+      } else box.append(note(stored?.pending ? '마이크를 누르거나 조건을 입력하면 이전 요청을 먼저 확인해요.' :
+        stored?.status==='starting' ? '대화 기록 저장을 준비하고 있어요.' :
+        stored?.status==='active' ? '대화 기록 자동 저장 중' : '다음 조건 입력부터 대화 기록이 자동으로 저장됩니다.'));
+      if (stored?.status==='unresolved') updateRecommendationDraft(null);
       box.append(button('저장한 대화 이력 조회',()=>run(()=>api.conversationHistory())));
       const history=s.conversationHistory;
       if (history?.sessions) {
@@ -1741,24 +2129,36 @@
         old.append(button('이 대화 기록 삭제',()=>run(()=>api.deleteRecommendationConversation(history.session_id))));
       }
     }
-    if (!conversation.changeSummary) box.append(note(conversation.question || (lgKini
+    if (!conversation.changeSummary || s.result?.status === 'no_safe_recommendation') box.append(note(conversation.question || (lgKini
       ? "바꾸고 싶은 메뉴 조건을 직접 입력해 주세요."
-      : "메뉴 바의 마이크를 누르고 말씀해 주세요. 제가 이해한 조건을 읽어드릴게요. 안내가 끝나 듣는 중으로 바뀌면 말씀해 주세요.")));
+      : "마이크를 한 번 누르고 말씀해 주세요. 다시 누르면 안내를 끊고 바로 말할 수 있어요.")));
     const fallback = node('details');
     fallback.append(node('summary','직접 입력해서 바꾸기'));
-    const text = field("바꾸고 싶은 점", { value: "", placeholder: "예: 20분 안에, 두부는 꼭 넣고 식이섬유가 많은 메뉴로" });
+    const text = field("바꾸고 싶은 점", { value: conversation.unsent || "", placeholder: "예: 20분 안에, 두부는 꼭 넣고 식이섬유가 많은 메뉴로" });
+    if (conversation.unsent) {
+      fallback.open = true;
+      conversation.unsent = "";
+    }
     text.input.maxLength = 1000;
     const ask = button("KINI와 조건 조정", () => run(async () => {
       stopMenuVoice({preserveDialogue:true});
       if (!text.input.value.trim()) throw Error("바꾸고 싶은 점을 입력해 주세요.");
       const utterance = text.input.value.trim();
+      if (pendingMenuTurn()) {
+        ask.textContent = "이전 요청 확인 중…";
+        const session = s.session, source = s.result;
+        try { await resumeMenuTurn(); }
+        catch (error) {
+          if (s.session === session && s.result === source && current === 'recommend') conversation.unsent = utterance;
+          throw error;
+        }
+      }
       ask.textContent = "조건 확인 중…";
       const reply = await api.refineRecommendation(utterance, conversation.turns,{pendingConditions:conversation.draft,
+        onStage:stage=>{ ask.textContent=stage==='recovering' ? "이전 요청 확인 중…" : "조건 확인 중…"; },
         priorAnswers:conversation.answers||[],awaitingClarification:conversation.awaitingClarification,applyConfirmation:true});
       if (reply.recommendation) {
-        for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus'])
-          conditions[key]=reply.conditions[key];
-        finishRecommendationChange(conversation.changeSummary);
+        applyStoredMenu(reply);
         return;
       }
       if (reply.action==='cancel') {
@@ -1776,8 +2176,10 @@
     fallback.append(text.wrap,ask);
     box.append(fallback);
     if (conversation.changeSummary) {
-      const message = `${conversation.changeSummary} ${conversation.draft ? "바꿀게요." : "바꿨어요."}`;
-      const feedback = node("p", message, "inline-success recommendation-change-feedback");
+      const noMatches = s.result?.status === 'no_safe_recommendation' && !conversation.draft;
+      const message = noMatches ? `시도한 변경 조건: ${conversation.changeSummary}` :
+        `${conversation.changeSummary} ${conversation.draft ? "바꿀게요." : "바꿨어요."}`;
+      const feedback = node("p", message, `${noMatches ? "inline-warning" : "inline-success"} recommendation-change-feedback`);
       feedback.setAttribute("role", "status");
       box.append(feedback);
     }
@@ -1787,17 +2189,17 @@
       const apply = button("이 조건으로 다시 추천", () => {
         stopMenuVoice();
         if (s.recommendationConversation) return run(async()=>{
-          const reply=await api.confirmRecommendationConversation();
-          for (const key of ['cook_time_limit_minutes','purchase_allowed','required_ingredients','featured_ingredients','excluded_ingredients','nutrition_focus'])
-            conditions[key]=reply.conditions[key];
-          finishRecommendationChange(changeSummary);
+          const reply=await api.confirmRecommendationConversation({onStage:stage=>{
+            apply.textContent=stage==='recovering' ? "이전 요청 확인 중…" : "추천 중…";
+          }});
+          applyStoredMenu(reply);
         });
-        for (const key of ["cook_time_limit_minutes", "purchase_allowed", "required_ingredients", "excluded_ingredients", "nutrition_focus"])
+        for (const key of ["cook_time_limit_minutes", "purchase_allowed", "required_ingredients", "excluded_ingredients", "nutrition_focus", "cuisine", "desired_menu", "ingredient_preferences"])
           conditions[key] = draft[key];
         conditions.featured_ingredients = [...(draft.featured_ingredients || [])];
         conversation.turns = [];
         conversation.draft = null;
-        return requestRecommendation(false, changeSummary);
+        return requestRecommendation(false, changeSummary, draft);
       });
       apply.disabled = busy || active() || conversation.awaitingClarification || Boolean(s.recommendationConversation &&
         (s.recommendationConversation.status!=='active' || s.recommendationConversation.pending || !s.recommendationConversation.proposal));
@@ -1814,25 +2216,16 @@
       return;
     }
     if (inDialog || isMobile()) appendRecipePhoto(root, r, true);
-    const p = panel(root, "이번 참여자 기준 필요량");
+    const hasQuantities = Boolean(r.inventory_usage?.length);
+    const p = panel(root, hasQuantities ? "이번 참여자 기준 필요량" : "조리 정보");
     for (const i of r.inventory_usage || [])
       p.append(
         note(`${formatIngredientName(i.ingredient)}: 필요 ${ingredientAmount(i.needed_g)} / 보유 ${ingredientAmount(i.available_g)}`),
       );
-    p.append(note("이번 식사에 필요한 재료량입니다. 조리 중 재료를 변경하면 총 조리량을 다시 확인할 수 있어요."));
+    if (hasQuantities) p.append(note("이번 식사에 필요한 재료량입니다. 조리 중 재료를 변경하면 총 조리량을 다시 확인할 수 있어요."));
     const nutritionSummary = node("div", undefined, "recipe-nutrition");
-    const renderNutrition = (confirmedFacts, servings) => {
-      const facts = confirmedFacts ?? r.nutrition_per_serving;
-      nutritionSummary.replaceChildren(note(confirmedFacts ? "확정한 조리안 · 1인분 영양" : "원본 레시피 · 1인분 영양"));
-      nutrition(nutritionSummary, facts ?? {}, recipeDetailNutrients);
-      if (confirmedFacts && servings > 1) {
-        const totals = recipeDetailNutrients.map(([key, label, unit]) =>
-          `${label} ${formatAmount(facts[key] == null ? null : facts[key] * servings, unit)}`);
-        nutritionSummary.append(note([`전체 ${displayNumber.format(servings)}인분`, ...totals].join(" · ")));
-      }
-    };
-    const savedPreparation = s.preCooking?.recipeId === r.recipe_id ? s.preCooking : null;
-    renderNutrition(savedPreparation?.nutritionPerServing, savedPreparation?.preparationConfirmation?.planned_servings);
+    nutritionSummary.append(note("원본 레시피 · 1인분 영양"));
+    nutrition(nutritionSummary, r.nutrition_per_serving ?? {}, recipeDetailNutrients);
     p.append(nutritionSummary);
     if (!revised) mealAssistance(p, {recipe_id:r.recipe_id});
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
@@ -1842,32 +2235,19 @@
       const hasAllergies = s.household?.members?.some(member =>
         s.selected.includes(member.id) && Array.isArray(member.allergies) &&
         member.allergies.some(allergy => typeof allergy === "string" && allergy.trim()));
-      if (hasAllergies && r.can_start_cooking !== false)
+      if (hasAllergies && r.can_start_cooking !== false && !globalThis.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION)
         p.append(note("실제 사용할 제품의 알레르기 성분표와 교차접촉 표시를 확인해 주세요."));
     } else {
       quality(p, r);
     }
-    const stepsButton = button("조리 순서 확인", async () => {
-      const view = current;
-      let result;
-      await run(async () => {
-        const { message, steps } = await api.recipeInstructions(r.recipe_id);
-        result = { message, steps: normalizedRecipeSteps(steps) };
-      });
-      if (!result || !s.session || current !== view ||
-          (inDialog && (!$("#scenario-dialog").open || !stepsButton.isConnected))) return;
-      const body = $("#recipe-steps-body");
-      body.replaceChildren();
-      if (result.message) body.append(note(result.message));
-      const { steps } = result;
-      body.append(steps.length ? recipeStepList(steps) : note("제공된 조리 단계가 없어요."));
-      $("[data-recipe-steps-trigger]", root)?.focus({ preventScroll: true });
-      const stepsDialog = $("#recipe-steps-dialog");
-      stepsDialog.showModal();
-      stepsDialog.scrollTop = 0;
-    });
-    stepsButton.dataset.recipeStepsTrigger = "";
-    p.append(stepsButton);
+    if (!revised) p.append(recipeStepsDisclosure({ recipeId: r.recipe_id }));
+    else if (hasStandaloneGuide() || r.can_start_cooking === false) {
+      const ingredients = node("details", undefined, "recipe-ingredients");
+      const content = node("div", undefined, "recipe-ingredient-list");
+      showRecommendedRecipe(content, r);
+      ingredients.append(node("summary", "재료와 조리 순서"), content);
+      p.append(ingredients);
+    }
     if (hasStandaloneGuide()) {
       p.append(button("진행 중인 조리 보기", () => go("cook")));
       return;
@@ -1876,58 +2256,78 @@
       preCookingReplacement(p, r, inDialog);
       return;
     }
-    const preparationReady = !revised || Boolean(s.preCooking?.recipeId === r.recipe_id && s.preCooking.preparationToken);
+    const startRecipe = async (confirmed, preparation) => {
+      let session;
+      try {
+        session = await api.startCooking(r.recipe_id, confirmed, conditions, preparation ? {preparation} : null);
+      } catch (error) {
+        if (s.result?.status === "stale_unvalidated") closeDialog();
+        throw error;
+      }
+      closeDialog();
+      const steps = Array.isArray(session.steps) ? normalizedRecipeSteps(session.steps) : [];
+      const guide = { name: r.name, image_url: r.image_url, steps, stepsMessage: steps.length ? "" : "조리 순서를 확인하고 있어요.", cookingSessionId: session.id };
+      openCookingGuide(guide);
+      if (!steps.length) loadCookingGuideSteps(guide, r.recipe_id);
+    };
+
     if (revised) {
-      const preparation=node('div');
-      p.append(button('재료·인분 확인하기',()=>run(async()=>{
-        await showRecipePreparation(preparation, r.recipe_id, {onConfirm: result => {
-          renderNutrition(result.nutrition_per_serving, result.planned_servings);
-          const ready = start.cloneNode(true);
-          delete ready.dataset.requestLocked;
-          ready.onclick = start.onclick;
-          ready.disabled = active();
-          start.replaceWith(ready);
-          start = ready;
-          preparation.replaceChildren(note('재료와 인분을 확인했습니다.'));
-        }});
-        start.dataset.requestLocked = 'true';
-      }),'outline'),preparation);
-    }
-    const confirm = checkbox("실제 재료·분량 및 데이터 품질을 확인했습니다");
-    let start = button(
-      "조리 시작",
-      () =>
-        run(async () => {
-          let session;
-          try {
-            session = await api.startCooking(r.recipe_id, confirm.input.checked, conditions);
-          } catch (error) {
-            if (inDialog && s.result?.status === "stale_unvalidated") closeDialog();
-            throw error;
+      const ingredients = node("details", undefined, "recipe-ingredients");
+      const list = node("div", undefined, "recipe-ingredient-list");
+      ingredients.append(node("summary", "재료와 조리 순서"), list);
+      p.append(ingredients);
+      let loaded = false;
+      let loading = false;
+      ingredients.ontoggle = async () => {
+        if (!ingredients.open || loaded || loading) return;
+        loading = true;
+        const preview = r.ingredients?.length && r.steps?.length;
+        list.replaceChildren();
+        if (preview) showRecommendedRecipe(list, r, s.result?.participant_ids?.length);
+        const status = note(preview ? "추천 당시의 레시피예요. 최신 재료와 분량을 확인하고 있어요." : "재료와 조리 순서를 불러오고 있어요.");
+        status.setAttribute("role", "status");
+        list.append(status);
+        try {
+          await showRecipePreparation(list, r.recipe_id, { onStart: startRecipe, steps: r.steps });
+          loaded = true;
+        } catch (error) {
+          if (error.status === 401) {
+            closeDialog();
+            render();
+          } else {
+            list.replaceChildren(note("재료와 조리 순서를 불러오지 못했어요. 접었다가 다시 열어 주세요."));
           }
-          if (inDialog) closeDialog();
-          const guide = { name: r.name, steps: [], stepsMessage: "조리 순서를 확인하고 있어요.", cookingSessionId: session.id };
-          openCookingGuide(guide);
-          loadCookingGuideSteps(guide, r.recipe_id);
-        }),
-      "primary",
-    );
-    start.disabled = busy || active() || !preparationReady;
-    p.append(confirm.wrap, start);
+        } finally {
+          loading = false;
+        }
+      };
+      return ingredients;
+    }
+
+    const confirm = checkbox("실제 재료·분량 및 데이터 품질을 확인했습니다");
+    const start = button("조리 시작", () => run(() => startRecipe(confirm.input.checked)), "primary");
+    const updateStart = () => { start.disabled = active() || !confirm.input.checked; };
+    confirm.input.onchange = updateStart;
+    updateStart();
+    const actions = node("div", undefined, "recipe-detail-actions");
+    actions.append(confirm.wrap, start);
+    p.append(actions);
   }
-  async function showRecipePreparation(root, recipeId, {target='source',selectionToken=null,onConfirm}={}) {
+  async function showRecipePreparation(root, recipeId, {target='source',selectionToken=null,onConfirm,onStart,steps}={}) {
     const formResult=await api.recipePreparation(recipeId,{target,action:'inspect',...(selectionToken?{selection_token:selectionToken}:{})});
     const form=formResult.preparation;
-    const previous = target === 'source' && s.preCooking?.recipeId === recipeId
-      ? s.preCooking.preparationConfirmation : null;
-    const previousLines = previous?.snapshot === form.snapshot ? previous?.lines : [];
-    const restored = new Map((previousLines || []).map(line => [line.line_index, line]));
-    const servingsValue = previous?.planned_servings ?? form.planned_servings;
-    root.replaceChildren(node('h3','실제 사용할 재료와 인분 확인'));
-    root.append(note('제안된 값은 확인 전 초안입니다. 실제 사용할 식품과 전체 사용 중량(g)을 확인해 주세요.'));
-    const servings=field('이번 재료량으로 조리할 인분',{type:'number',min:0.1,step:0.1,value:servingsValue});
+    const simple = target === 'source';
+    const servingsValue = form.planned_servings;
+    if (!form.lines?.length || !Number.isFinite(servingsValue) || servingsValue <= 0)
+      throw Error("조리할 재료와 인분을 확인할 수 없어요.");
+    root.replaceChildren();
+    const servings = simple ? null : field('이번 재료량으로 조리할 인분',{type:'number',min:0.1,step:0.1,value:servingsValue});
+    const servingCount = () => simple ? servingsValue : Number(servings.input.value);
     const nutritionNote = note('레시피와 같은 재료·분량 비율이라 원본 레시피 영양값을 사용해요.');
-    root.append(servings.wrap, nutritionNote);
+    const ingredientText = simple ? recipeOverview(root, "", form.steps?.length ? form.steps : steps, servingsValue) : null;
+    if (!simple) root.append(node('h3','실제 사용할 재료와 인분 확인'),
+      note('제안된 값은 확인 전 초안입니다. 실제 사용할 식품과 전체 사용 중량(g)을 확인해 주세요.'),
+      servings.wrap, nutritionNote);
     const entries=[];
     const usesRecipeIngredients = () => form.published_nutrition_available &&
       entries.every(({ row, item, food }) => item.value === row.ingredient_id && !food.value);
@@ -1938,71 +2338,107 @@
     };
     const usesPublishedNutrition = count => usesRecipeIngredients() && count > 0 &&
       entries.every(({ row, amount }) =>
-        Math.abs(Number(amount.input.value) - row.quantity_g * (count / form.recipe_servings)) <= 1e-6);
+        row.quantity_g > 0 && Math.abs(amount() - row.quantity_g * (count / form.recipe_servings)) <= 1e-6);
     const refreshFoodSelection = () => {
-      const published = usesPublishedNutrition(Number(servings.input.value));
+      const published = usesPublishedNutrition(servingCount());
       nutritionNote.hidden = !published;
-      for (const entry of entries) entry.choose.hidden = published || !needsFood(entry);
-    };
-    servings.input.oninput = refreshFoodSelection;
-    for(const row of form.lines) {
-      const saved = restored.get(row.line_index);
-      const card=node('div',undefined,'options');
-      card.append(note(row.name));
-      if(row.quantity_basis)card.append(note(row.quantity_basis));
-      const item=node('select');item.setAttribute('aria-label',`${row.name} 식자재`);
-      for(const option of row.ingredient_options){const choice=node('option',option.name);choice.value=option.ingredient_id;item.append(choice);}
-      if(saved?.ingredient_id || row.ingredient_id)item.value=saved?.ingredient_id ?? row.ingredient_id;
-      if(!row.ingredient_options.length)card.append(note('연결 근거가 있는 식자재가 없어 검토가 필요해요. 임의로 다른 재료로 연결하지 않습니다.'));
-      const suggested=row.quantity_g!=null && form.recipe_servings ? row.quantity_g*servingsValue/form.recipe_servings : '';
-      const amount=field(`${row.name} 전체 사용량(g)`,{type:'number',min:0.01,step:0.01,value:saved?.quantity_g ?? suggested});
-      card.append(item,amount.wrap);
-      const food=node('select');food.setAttribute('aria-label',`${row.name} 실제 식품`);food.hidden=true;
-      const entry={row,item,amount,food,options:[]};
-      if (saved?.food_id && saved.food_release_id) {
-        const choice = node('option', saved.foodName || '이전에 확인한 식품');
-        choice.value = saved.food_id + '|' + saved.food_release_id;
-        food.append(choice);
-        food.hidden = false;
-        entry.options = [{food_id: saved.food_id, release_id: saved.food_release_id}];
+      for (const entry of entries) {
+        entry.choose.hidden = published || !needsFood(entry);
+        if (simple) entry.card.hidden = !entry.needsInput && entry.choose.hidden && entry.food.hidden;
       }
-      const choose=button('실제 식품 영양 항목 선택',()=>run(async()=>{
-        const result=await api.recipePreparation(recipeId,{target,action:'foods',line_index:row.line_index,ingredient_id:item.value,
-          ...(selectionToken?{selection_token:selectionToken}:{})});
-        entry.options=result.options;food.replaceChildren(node('option','실제 식품을 선택해 주세요'));food.firstChild.value='';
-        for(const option of result.options){const nodeOption=node('option',option.name);nodeOption.value=option.food_id+'|'+option.release_id;food.append(nodeOption);}
-        food.hidden=false;
-        if(!result.options.length)card.append(note('확인 가능한 g 기준 영양 항목이 없어요.'));
-      }),'outline');
+      if (simple) ingredientText.textContent = entries.map(({ row, item, amount }) => {
+        const selected = item.value && item.selectedOptions[0]?.textContent;
+        const name = selected && selected !== row.name ? `${row.name} (${selected})` : row.name;
+        return recipeIngredientLabel(name, amount());
+      }).join(", ");
+    };
+    if (servings) servings.input.oninput = refreshFoodSelection;
+    for (const row of form.lines) {
+      const card = node('div', undefined, simple ? 'recipe-ingredient' : 'options');
+      const mapped = row.ingredient_options.find(option => option.ingredient_id === row.ingredient_id);
+      card.append(node('span', row.name));
+      const item = node('select');
+      item.setAttribute('aria-label', `${row.name} 식자재`);
+      if (!mapped) {
+        const empty = node('option','식자재를 선택해 주세요');
+        empty.value = '';
+        item.append(empty);
+      }
+      for (const option of row.ingredient_options) {
+        const choice = node('option',option.name);
+        choice.value = option.ingredient_id;
+        item.append(choice);
+      }
+      if (mapped) item.value = mapped.ingredient_id;
+      if (!row.ingredient_options.length) card.append(note('연결된 식자재가 없어 조리를 시작할 수 없어요.'));
+      else if (!simple || !mapped) card.append(item);
+      const suggested = row.quantity_g > 0 && form.recipe_servings > 0
+        ? row.quantity_g * servingsValue / form.recipe_servings : null;
+      let amount = () => suggested;
+      if (!simple || !suggested) {
+        if (row.quantity_basis) card.append(note(row.quantity_basis));
+        const weight = field(`${row.name} 전체 사용량(g)`, {type:'number',min:0.01,step:'any',value:suggested ?? ''});
+        amount = () => weight.input.valueAsNumber;
+        weight.input.oninput = refreshFoodSelection;
+        card.append(weight.wrap);
+      }
+      const food=node('select');food.setAttribute('aria-label',`${row.name} 실제 식품`);food.hidden=true;
+      const entry={row,item,amount,food,options:[],card,needsInput:!mapped || !suggested};
+      const choose=button('실제 식품 영양 항목 선택', async () => {
+        await run(async () => {
+          const result=await api.recipePreparation(recipeId,{target,action:'foods',line_index:row.line_index,ingredient_id:item.value,
+            ...(selectionToken?{selection_token:selectionToken}:{})});
+          entry.options=result.options;food.replaceChildren(node('option','실제 식품을 선택해 주세요'));food.firstChild.value='';
+          for(const option of result.options){const nodeOption=node('option',option.name);nodeOption.value=option.food_id+'|'+option.release_id;food.append(nodeOption);}
+          food.hidden=false;
+          if(!result.options.length)card.append(note('확인 가능한 g 기준 영양 항목이 없어요.'));
+        }, choose);
+        refreshFoodSelection();
+      }, 'outline');
       entry.choose = choose;
       entries.push(entry);
       choose.disabled=false;
       item.onchange=()=>{entry.options=[];food.hidden=true;food.replaceChildren();refreshFoodSelection();};
-      amount.input.oninput = refreshFoodSelection;
       food.onchange = refreshFoodSelection;
       card.append(choose,food);root.append(card);
     }
     refreshFoodSelection();
-    const confirmed=checkbox('실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다');
-    const confirm=button('이 재료와 분량으로 확인',()=>run(async()=>{
-      if(!confirmed.input.checked)throw Error('실제 식품과 분량을 확인해 주세요.');
-      const count=Number(servings.input.value);
+    const confirmed = simple ? null : checkbox('실제 식품의 종류·가식부·생것/익힌 형태·전체 중량·인분을 확인했습니다');
+    const submitPreparation = async () => {
+      if (confirmed && !confirmed.input.checked) throw Error('실제 식품과 분량을 확인해 주세요.');
+      const count = servingCount();
+      if (!Number.isFinite(count) || count <= 0) throw Error('이번에 조리할 인분을 확인해 주세요.');
       const published = usesPublishedNutrition(count);
       const lines=entries.map(({row,item,amount,food,options})=>{
-        const quantity=Number(amount.input.value),selected=options.find(o=>o.food_id+'|'+o.release_id===food.value);
+        const quantity=amount(),selected=options.find(o=>o.food_id+'|'+o.release_id===food.value);
         if(!item.value || !Number.isFinite(quantity) || quantity<=0)throw Error('모든 재료의 식품과 실제 중량을 확인해 주세요.');
         if (!published && needsFood({ row, item }) && !selected)
           throw Error(`${row.name}의 실제 식품 영양 항목을 선택해 주세요.`);
         return {line_index:row.line_index,ingredient_id:item.value,quantity_g:quantity,
             ...(selected?{food_id:selected.food_id,food_release_id:selected.release_id,
-              food_identity_confirmed:confirmed.input.checked}: {})};
+              food_identity_confirmed:true}: {})};
       });
-      const result=await api.recipePreparation(recipeId,{target,action:'confirm',...(selectionToken?{selection_token:selectionToken}:{}),
-        confirmation:{snapshot:form.snapshot,confirmed:true,recipe_servings:count,planned_servings:count,lines}});
-      await onConfirm(result);
-    }),'primary');
-    confirm.disabled=true;confirmed.input.onchange=()=>{confirm.disabled=!confirmed.input.checked;};
-    root.append(confirmed.wrap,confirm);
+      const confirmation = {snapshot:form.snapshot,confirmed:true,recipe_servings:count,planned_servings:count,lines};
+      if (simple) {
+        if (root.isConnected && !active()) return onStart(true, confirmation);
+        return;
+      }
+      const result=await api.recipePreparation(recipeId,{target,action:'confirm',selection_token:selectionToken,confirmation});
+      return onConfirm(result);
+    };
+    const actions = node("div", undefined, "recipe-detail-actions");
+    const submit = button(simple ? "이 재료로 조리 시작" : "이 재료와 분량으로 확인",
+      () => run(submitPreparation, submit), "primary");
+    if (simple) {
+      actions.append(note("재료와 분량, 알레르기 조건을 확인한 뒤 시작해 주세요."));
+      submit.disabled = active() || form.lines.some(row => !row.ingredient_options.length);
+    } else {
+      actions.append(confirmed.wrap);
+      submit.disabled = true;
+      confirmed.input.onchange = () => { submit.disabled = !confirmed.input.checked; };
+    }
+    actions.append(submit);
+    root.append(actions);
   }
   function preCookingReplacement(root, recipe, inDialog) {
     root.append(note("참여 가족의 알레르기와 충돌하는 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요."));
@@ -2056,8 +2492,8 @@
   }
   function showFoodQuestions(root,result,onContinue) {
     const panel=node('div'),values={},selects=[];
-    panel.append(node('h3','실제 사용할 식품 확인'));
-    const continueButton=button('이 식품으로 레시피 보기',()=>run(async()=>{await onContinue(values);}), 'primary');
+    panel.append(node('h3','적용할 제품 자료 선택'));
+    const continueButton=button('이 제품 자료로 레시피 보기',()=>run(async()=>{await onContinue(values);}), 'primary');
     continueButton.disabled=true;
     for(const question of result.clarifications || []) {
       panel.append(note(question.question));
@@ -2096,6 +2532,25 @@
   function showConfirmedReplacement(candidates,recipe,plan,inDialog) {
               const detail=node("div");
               detail.append(node("h3","변경된 재료와 조리법"),note(`${displayNumber.format(plan.planned_servings)}인분`));
+              const originalMembers=[];
+              let start;
+              const sourceId=s.preCooking?.sourceId;
+              const original=recipe.ingredients?.find(line=>line.ingredient_id===sourceId);
+              if(original && s.selected.length>1) {
+                detail.append(node('h4','가족별 조리안'),note(`기본안: 모두 ${plan.menu_name}. 원본 ${original.name}은 선택한 가족에게만 사용합니다. 이 미리보기는 등록된 제품 자료를 기준으로 합니다. 실제 조리 시에는 제품 포장과 도구 간 교차접촉을 확인해 주세요.`));
+                for(const member of s.household.members.filter(person=>s.selected.includes(person.id))) {
+                  const label=node('label');const choice=node('input');choice.type='checkbox';
+                  choice.setAttribute('aria-label',`${member.name}에게 원본 ${original.name} 사용`);
+                  choice.onchange=()=>{
+                    const index=originalMembers.indexOf(member.id);
+                    if(choice.checked && index<0)originalMembers.push(member.id);
+                    if(!choice.checked && index>=0)originalMembers.splice(index,1);
+                    if(start)start.disabled=Boolean(plan.requires_original_member && !originalMembers.length);
+                  };
+                  label.append(choice,node('span',`${member.name}: 원본 ${original.name} 사용`));detail.append(label);
+                }
+              }
+              if(plan.requires_original_member)detail.append(note('필수 재료가 원본 메뉴에만 있습니다. 원본 메뉴를 먹을 가족을 한 명 이상 선택해 주세요.'));
               for(const row of plan.ingredients) detail.append(note(`${row.name} · ${ingredientAmount(row.quantity_g)}${row.nutrition_reference?.food_form ? ` · ${row.nutrition_reference.food_form}` : ""}${row.preparation ? ` · ${row.preparation}` : ""}`));
               for(const row of plan.ingredients) if(row.nutrition_reference?.source_url) {
                 const source=node('a',row.name+' 영양·성분 출처');source.href=row.nutrition_reference.source_url;source.target='_blank';source.rel='noopener noreferrer';detail.append(source);
@@ -2118,15 +2573,17 @@
               for(const source of plan.adaptation?.sources || []) {
                 const link=node('a',source.title);link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';detail.append(link);
               }
-              const start=button("조리 시작",()=>run(async()=>{
+              start=button("조리 시작",()=>run(async()=>{
                 start.disabled=true;
                 try {
-                  const session=await api.startCooking(recipe.recipe_id,true,conditions,plan.confirmation_token);
+                  const session=await api.startCooking(recipe.recipe_id,true,conditions,
+                    originalMembers.length ? {confirmation_token:plan.confirmation_token,original_member_ids:originalMembers} : plan.confirmation_token);
                   if(inDialog) closeDialog();
-                  openCookingGuide({name:session.menu_name,steps:session.steps || [],cookingSessionId:session.id});
-                } finally {start.disabled=false;}
+                  openCookingGuide({name:session.menu_name,image_url:plan.image_url,steps:session.steps || [],
+                    familyPlans:session.family_plans || [],cookingSessionId:session.id});
+                } finally {start.disabled=Boolean(plan.requires_original_member && !originalMembers.length);}
               }),"primary");
-              start.disabled=false;
+              start.disabled=Boolean(plan.requires_original_member && !originalMembers.length);
               detail.append(note('조리 시작을 누르면 이 변경 레시피로 시작합니다.'),start);
               candidates.replaceChildren(detail);
   }
@@ -2369,7 +2826,10 @@
     cookingGuide = guide;
     existingOutflows = lastAnswer = "";
     go("cook");
-    if (!usesCookingReview()) startCookingVoice(guide);
+    if (!usesCookingReview() && !window.KiniCookingVoiceApi && !window.KiniInventoryCookingVoiceApi) {
+      guide.voiceStatus = { message: "음성 서비스 연결 대기 중", answer: "" };
+      showCookingVoiceStatus(guide);
+    }
   }
 
   async function loadCookingGuideSteps(guide, recipeId) {
@@ -2396,7 +2856,7 @@
     if (!guide.voice) return;
     guide.voice.stop();
     guide.voice = null;
-    guide.voiceStatus = { message: "음성 안내가 중지되었어요.", answer: "", canRetry: true };
+    guide.voiceStatus = { message: "음성 안내가 중지되었어요.", answer: "" };
     showCookingVoiceStatus(guide);
   }
 
@@ -2410,7 +2870,6 @@
       guide.voiceStatus = {
         message: "음성 안내가 종료되었어요.",
         answer: "",
-        canRetry: typeof window.KiniCookingVoiceApi === "function",
       };
     }
     go("recommend");
@@ -2427,17 +2886,31 @@
       return;
     }
     guide.voice = window.createCookingVoice({
-      transport,
+      async transport(packet) {
+        // The standalone guide needs a step cursor before the first utterance.
+        if (!guide.voiceState) {
+          const initial = await transport({...packet, action:"start", recording:undefined});
+          if (packet.signal.aborted) return;
+          guide.voiceState = initial.state;
+        }
+        const result = await transport({...packet, state:guide.voiceState});
+        if (!packet.signal.aborted) guide.voiceState = result.state;
+        return result;
+      },
       apiRequest: api.request,
       recipeExternalId: guide.recipeExternalId,
       cookingSessionId: guide.cookingSessionId,
-      onTranscript: showVoiceTranscript ? text => {
+      onTranscript(text) {
         if (cookingGuide !== guide) return;
+        addVoiceMessage("user", text);
+        if (!showVoiceTranscript) return;
         guide.voiceTranscript = text;
         displayVoiceTranscript("cooking-voice-transcript", text);
-      } : undefined,
-      onStatus(message, answer, canRetry = false) {
-        guide.voiceStatus = { message, answer, canRetry };
+      },
+      onReply: text => { if (cookingGuide === guide) addVoiceMessage("assistant", text); },
+      onStatus(message, answer, finished = false) {
+        if (finished) guide.voice = null;
+        guide.voiceStatus = { message:message || "마이크를 누르면 다시 들을게요.", answer };
         showCookingVoiceStatus(guide);
       },
       onEnd: finishCookingGuide,
@@ -2455,40 +2928,71 @@
     if (cookingGuide === guide) updateBottomVoice(guide.voiceStatus?.answer || guide.voiceStatus?.message || "");
     const status = $("#cooking-voice-status");
     if (!status || cookingGuide !== guide) return;
-    const { message = "음성 안내를 준비하고 있어요.", answer, canRetry } = guide.voiceStatus || {};
+    const { message = "말씀하시려면 마이크를 눌러 주세요.", answer } = guide.voiceStatus || {};
     status.textContent = message;
     displayVoiceTranscript("cooking-voice-transcript", guide.voiceTranscript || "");
     const caption = $("#cooking-voice-answer");
     caption.textContent = answer || "";
     caption.hidden = !answer;
-    $("#cooking-voice-retry").hidden = !canRetry || (guide.cookingSessionId && !active());
+  }
+
+  function cookingIngredientText(lines) {
+    return lines.map(line => {
+      const name = formatIngredientName(line.name || s.ingredientNames?.[line.ingredient_id] || "재료");
+      if (line.quantity_g == null) return `${name} (분량 미입력)`;
+      return line.quantity_g === 0 ? `${name} 0g` : recipeIngredientLabel(name, line.quantity_g);
+    }).join(", ");
   }
 
   function showCookingGuideSteps(guide) {
     const content = $("#cooking-guide-steps");
     if (!content || cookingGuide !== guide) return;
+    if (usesCookingReview()) {
+      content.replaceChildren();
+      if (guide.familyPlans?.length) {
+        for (const plan of guide.familyPlans) {
+          content.append(node('h3',`${plan.name} · ${plan.mode==='original'?'원본 재료':'대체 재료'}`));
+          recipeOverview(content, cookingIngredientText(plan.ingredients), plan.steps);
+        }
+      } else {
+        // Session amounts already cover the entire batch.
+        const lines = [...(s.cooking.ingredients || []), ...(s.cooking.unmeasured_ingredients || [])];
+        const text = cookingIngredientText(lines) || guide.publicRecipe?.ingredients_text || "재료 정보가 없어요.";
+        recipeOverview(content, text, guide.steps, s.cooking.planned_servings, guide.stepsMessage);
+      }
+      return;
+    }
     if (guide.steps.length) content.replaceChildren(recipeStepList(guide.steps));
     else content.replaceChildren(note(guide.stepsMessage || "제공된 조리 순서가 없어요."));
   }
 
+  function cookingHeading(root, name, guide, action) {
+    const header = node("header", undefined, "cooking-menu");
+    const stage = badge("조리 중");
+    stage.setAttribute("role", "status");
+    header.append(stage);
+    heading(header, name, "", action);
+    appendRecipePhoto(header, { name, image_url: guide?.image_url || guide?.publicRecipe?.image_url }, true);
+    root.append(header);
+    return stage;
+  }
+
   function renderCookingGuide(root, guide) {
-    heading(root, guide.name, "", button("안내 종료", finishCookingGuide));
+    cookingHeading(root, guide.name, guide, button("안내 종료", finishCookingGuide));
+    const steps = node("div");
+    steps.id = "cooking-guide-steps";
+    panel(root, "조리 순서").append(steps);
+    showCookingGuideSteps(guide);
     const voice = panel(root, "음성 안내");
     const status = note("");
     status.id = "cooking-voice-status";
     status.setAttribute("role", "status");
     const caption = note("");
     caption.id = "cooking-voice-answer";
-    const retry = button("음성 다시 시작", () => startCookingVoice(guide));
-    retry.id = "cooking-voice-retry";
     voice.append(status);
     if (showVoiceTranscript) voice.append(voiceTranscriptBox("cooking-voice-transcript"));
-    voice.append(caption, retry);
+    voice.append(caption);
     showCookingVoiceStatus(guide);
-    const steps = node("div");
-    steps.id = "cooking-guide-steps";
-    panel(root, "조리 순서").append(steps);
-    showCookingGuideSteps(guide);
   }
 
   function cookingIngredientForm(onChange) {
@@ -2530,22 +3034,68 @@
     );
   }
 
+  function confirmCookingCancel() {
+    const id = s.cooking.id;
+    if (window.KiniCookingReviewUI.voiceState().active) window.KiniCookingReviewUI.stop();
+    const actions = node("div", undefined, "button-row");
+    actions.append(
+      button("계속 조리하기", closeDialog),
+      button("조리 취소", () => run(async () => {
+        await api.cancelCooking(id);
+        cookingGuide = null;
+        existingOutflows = lastAnswer = "";
+        history.replaceState(null, "", screenUrl($("#app-shell").dataset.device, "recommend"));
+        go("recommend", { historyEntry: false });
+      }), "primary"),
+    );
+    openDialog("조리를 취소하시겠어요?",
+      note("진행 중인 조리를 종료합니다. 식사 기록과 재고에는 반영되지 않습니다."), actions);
+  }
+
   function cook(root) {
     const guide = cookingGuide;
     if (usesCookingReview()) {
-      heading(root, s.cooking.menu_name || guide?.name || "조리 기록", "",
-        guide ? button("안내 종료", finishCookingGuide) : undefined);
-      window.KiniCookingReviewUI.mount(root, {api, state:s, showMenuName:false,
-        isCurrent:()=>current === 'cook',
-        onVoiceStatus:({message,answer})=>updateBottomVoice(answer || message)});
+      const exit = button("조리 취소", confirmCookingCancel);
+      const stage = cookingHeading(root, s.cooking.menu_name || guide?.name || "조리 기록", guide, exit);
+      const instructions = node("details", undefined, "options cooking-review-recipe");
       if (guide) {
-        const instructions = node("details", undefined, "options cooking-review-recipe");
-        const steps = node("div");
+        const steps = node("div", undefined, "recipe-ingredient-list recipe-steps");
         steps.id = "cooking-guide-steps";
-        instructions.append(node("summary", "조리 순서"), steps);
+        instructions.open = guide.instructionsOpen ?? true;
+        instructions.ontoggle = () => { guide.instructionsOpen = instructions.open; };
+        instructions.append(node("summary", "재료와 조리 순서"), steps);
         root.append(instructions);
         showCookingGuideSteps(guide);
       }
+      window.KiniCookingReviewUI.mount(root, {api, state:s, showMenuName:false,
+        isCurrent:()=>current === 'cook',
+        onCompleted:review=>{
+          cookingGuide = null;
+          existingOutflows = lastAnswer = "";
+          reportMember = "all";
+          cookingNotice = "조리를 마쳤어요. 식사 후 영양 관리에서 먹은 비율을 입력해 주세요." +
+            (review.inventory_pending?.length ? " 일부 재료는 재고 반영 대기 중이에요." : "");
+          if (current === 'cook') go('home', {historyEntry:false});
+        },
+        onPhase:(phase, locked)=>{
+          const recorded = s.cooking.status === "completed" || Boolean(s.cooking.meal_record_id);
+          const saved = phase === "saved" || recorded;
+          const finished = saved || phase === "review" || phase === "confirmed";
+          const label = recorded ? "식사 기록 완료" : saved ? "식사 완료 대기" :
+            phase === "confirmed" ? "저장 확인 중" : finished ? "조리 완료" : "조리 중";
+          if (stage.textContent !== label) stage.textContent = label;
+          stage.dataset.tone = finished ? "positive" : "neutral";
+          if (finished) instructions.remove();
+          else if (guide && !instructions.parentNode) {
+            root.insertBefore(instructions, root.querySelector('.cooking-review'));
+            showCookingGuideSteps(guide);
+          }
+          exit.hidden = finished && !saved;
+          exit.textContent = saved ? "메뉴 추천으로" : "조리 취소";
+          exit.onclick = saved ? () => go("recommend") : confirmCookingCancel;
+          exit.disabled = busy || locked || phase === "confirmed";
+        },
+        onVoiceStatus:({message,answer,hasChat})=>updateBottomVoice(hasChat ? "" : answer || message)});
       return;
     }
     if (guide) renderCookingGuide(root, guide);
@@ -2840,7 +3390,7 @@
     }
     const form = node("form");
     const editor = node("div", undefined, "scenario-controls");
-    const name = field("식재료명", { value: formatIngredientName(item.name) });
+    const name = field("식재료명", { value: item.displayName });
     const quantity = field(operating ? "수량" : "수량 (g)", {
       type: "number", min: 0, max: 1000000, step: "any",
       value: (operating ? item.quantity : item.quantity_g) ?? "",
@@ -2848,8 +3398,10 @@
     const unitOptions = inventoryUnits.includes(item.unit) || !item.unit ? inventoryUnits : [...inventoryUnits, item.unit];
     const unit = field("단위", {value: item.unit || 'g', options: unitOptions.map(value => [value, value])});
     const received = field("보관일", { value: storage?.date || "미확인" });
-    name.input.readOnly = received.input.readOnly = true;
-    quantity.input.readOnly = !canWrite;
+    received.input.readOnly = true;
+    name.input.readOnly = quantity.input.readOnly = !canWrite;
+    name.input.required = true;
+    name.input.maxLength = Math.max(150, item.displayName.length);
     unit.input.disabled = !canWrite;
     quantity.input.required = true;
     const save = button("변경 저장", () => {}, "primary");
@@ -2866,27 +3418,20 @@
       event.preventDefault();
       if (!canWrite) return;
       run(async () => {
+        const label = name.input.value.trim();
+        const nextName = label !== item.displayName.trim() ? label : undefined;
+        if (!label || label.toLowerCase() === "unknown" || (nextName && [...label].length > 150))
+          throw new Error("식재료명을 1~150자로 입력해 주세요. unknown은 사용할 수 없어요.");
         const value = quantity.input.valueAsNumber;
         if (!(value > 0)) throw new Error("수량은 0보다 크게 입력해 주세요. 재고를 없애려면 삭제를 선택해 주세요.");
         const nextUnit = unit.input.value !== item.unit ? unit.input.value : undefined;
-        await api.updateInventoryQuantity(item.id, value, nextUnit);
+        await api.updateInventoryQuantity(item.id, value, nextUnit, nextName);
         closeDialog();
-        inventoryMessage = `${item.displayName} 재고 수량을 변경했어요.`;
+        inventoryMessage = nextName ? `${label} 식재료 정보를 변경했어요.` : `${item.displayName} 재고 수량을 변경했어요.`;
         await api.inventory();
       });
     };
     openDialog("식재료 수정", form);
-  }
-  function showStockQuestion() {
-    const q = field("질문"), form = node("form"), answer = node("p", "", "data-note");
-    const send = button("질문 보내기", () => {}, "primary");
-    send.type = "submit";
-    form.append(q.wrap, send);
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      run(async () => { answer.textContent = (await api.chat(q.input.value)).answer; });
-    };
-    openDialog("재고 질문", note("로그인한 가구의 등록된 재고 수량과 보관일을 조회합니다."), form, answer);
   }
   function openInventoryForm() {
     const operating = window.KINI_DB_CONTRACT === "lg_kini_v2";
@@ -2965,6 +3510,7 @@
     openDialog('인식 후보 확인', form);
   }
   function pendingVision(root) {
+    if (!Array.isArray(s.inventory?.pending_events) && window.KINI_DB_CONTRACT === "lg_kini_v2") return;
     const events = (s.inventory?.pending_events || []).filter(x => x.source === 'yolo');
     const card = panel(root, '인식 확인 대기');
     card.append(note('재료와 실제 g를 확인하기 전에는 재고에 반영되지 않습니다. 잘못 인식한 후보는 거절하세요.'));
@@ -3006,9 +3552,50 @@
     const entry = node("li");
     const card = button(undefined, () => openInventoryDetail(item), "inventory-card");
     card.setAttribute("aria-haspopup", "dialog");
-    card.append(ingredientThumbnail(item.image_url), node("strong", item.displayName), badge(item.storage?.label || "보관일 미확인"));
+    const label = node("span", undefined, "inventory-card-label");
+    label.append(node("strong", item.displayName));
+    if (window.KINI_DB_CONTRACT === "lg_kini_v2" && Number.isFinite(item.quantity))
+      label.append(node("span", storedInventoryAmount(item), "inventory-card-amount"));
+    card.append(ingredientThumbnail(item.image_url), label, badge(item.storage?.label || "보관일 미확인"));
     entry.append(card);
     return entry;
+  }
+  let inventoryPhotoPage = null;
+  async function showInventoryPhotos(grid, items, offset = 0) {
+    if (window.KINI_DB_CONTRACT !== "lg_kini_v2" || !api.inventoryPhotos || !s.session) return;
+    const {session, inventory} = s;
+    // Skip grids that are immediately replaced while filtering or resizing.
+    await new Promise(resolve => setTimeout(resolve, 120));
+    if (!grid.isConnected || session !== s.session || inventory !== s.inventory) return;
+    const ids = items.map(item => item.id);
+    const key = ids.join(",");
+    if (inventoryPhotoPage?.session !== session || inventoryPhotoPage.inventory !== inventory ||
+        inventoryPhotoPage.key !== key || inventoryPhotoPage.until <= Date.now()) {
+      inventoryPhotoPage = {session, inventory, key, until: Date.now() + 30000, request: api.inventoryPhotos(ids)};
+    }
+    const page = inventoryPhotoPage;
+    try {
+      const {photos} = await page.request;
+      if (!photos || !grid.isConnected || session !== s.session || inventory !== s.inventory) return;
+      ids.forEach((id, index) => {
+        const url = photos[id];
+        if (typeof url !== "string" || !/^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/sign\/fridge-photos\//i.test(url)) return;
+        const thumbnail = grid.children[offset + index]?.querySelector(".inventory-thumbnail");
+        if (!thumbnail) return;
+        const photo = node("img", undefined, "inventory-item-photo");
+        photo.alt = "";
+        photo.referrerPolicy = "no-referrer";
+        photo.decoding = "async";
+        photo.onload = () => {
+          if (thumbnail.isConnected && session === s.session && inventory === s.inventory)
+            thumbnail.replaceChildren(photo);
+        };
+        photo.src = url;
+      });
+    } catch {
+      // The catalog thumbnail stays visible if the optional photo service is offline.
+      if (inventoryPhotoPage === page) inventoryPhotoPage = null;
+    }
   }
   function compactInventoryColumns(grid) {
     const styles = getComputedStyle(grid);
@@ -3034,33 +3621,73 @@
       root.append(date);
     }
     root.append(badge(item.storage?.label || "보관일 미확인"));
-    if (window.KINI_DB_CONTRACT === "lg_kini_v2") {
-      const longTerm = checkbox("장기보관 식재료");
-      let saved = (item.storage_class_override ?? item.storage_class) === "long_term";
-      longTerm.input.checked = saved;
-      longTerm.input.disabled = busy || active() || s.session.role === "viewer";
-      longTerm.input.onchange = () => run(async () => {
-        const requested = longTerm.input.checked;
-        try {
-          await api.setStorageClass(item.id, requested ? "long_term" : "regular");
-          saved = requested;
-        } finally {
-          longTerm.input.checked = saved;
-        }
-      });
-      root.append(longTerm.wrap);
-    }
+    if (!item.lots) appendStorageToggle(root, item);
   }
-  function inventoryActions(item, className) {
+  // The popup and the table can be rebuilt independently during a save.
+  const pendingStorage = new Map();
+  function syncStorageToggle(input) {
+    const id = input.dataset.storageLot;
+    const item = s.inventory?.items.find(row => row.id === id);
+    const pending = pendingStorage.get(id);
+    const saving = Boolean(pending && pending.session === s.session);
+    input.checked = saving ? pending.checked : (item?.storage_class_override ?? item?.storage_class) === "long_term";
+    input.disabled = saving || busy || active() || !item || !s.session || s.session.role === "viewer";
+    input.setAttribute("aria-busy", String(saving));
+  }
+  function appendStorageToggle(root, item) {
+    if (window.KINI_DB_CONTRACT !== "lg_kini_v2") return;
+    const { input, wrap } = checkbox("장기보관 식재료");
+    input.dataset.storageLot = item.id;
+    syncStorageToggle(input);
+    input.onchange = async () => {
+      const session = s.session;
+      if (input.disabled || pendingStorage.get(item.id)?.session === session) return syncStorageToggle(input);
+      const save = { session, checked: input.checked };
+      pendingStorage.set(item.id, save);
+      syncStorageToggle(input);
+      const key = CSS.escape(item.id);
+      document.querySelectorAll(`[data-storage-error="${key}"]`).forEach(alert => alert.remove());
+      try {
+        await api.setStorageClass(item.id, save.checked ? "long_term" : "regular");
+      } catch (error) {
+        if (!s.session) {
+          closeDialog();
+          errorMessage = "세션이 만료되었어요. 다시 로그인해 주세요.";
+          render();
+        } else if (s.session === session) {
+          const alert = node("p", error.message || "장기보관 설정을 저장하지 못했어요.", "inline-warning");
+          alert.dataset.storageError = item.id;
+          alert.setAttribute("role", "alert");
+          const target = document.querySelector(`dialog[open] [data-storage-lot="${key}"], .active [data-storage-lot="${key}"]`);
+          if (target) target.closest("label").after(alert);
+          else {
+            alert.textContent = `${item.displayName} · ${alert.textContent}`;
+            $("#main-content .active").prepend(alert);
+          }
+        }
+      } finally {
+        if (pendingStorage.get(item.id) === save) pendingStorage.delete(item.id);
+        if (s.session === session)
+          document.querySelectorAll(`[data-storage-lot="${key}"]`).forEach(syncStorageToggle);
+      }
+    };
+    root.append(wrap);
+  }
+  function inventoryActions(item, className, lotOnly = false) {
     const manage = node("div", undefined, className);
-    const controls = [
+    const controls = item.lots ? [
+      ["입고별 관리", () => openInventoryDetail(item)],
+    ] : [
       ["수정", () => inventoryEdit(item)],
       ["삭제", () => inventoryEdit(item, true)],
-      ["영양 조회", () => showNutrition(item)],
     ];
-    for (const [label, action] of lgKini ? [controls[2]] : controls) {
+    if (lgKini) controls.length = 0;
+    if (!lotOnly && item.has_nutrition !== false && item.ingredient_id !== null)
+      controls.push(["영양 조회", () => showNutrition(item)]);
+    for (const [label, action] of controls) {
       const control = button(label, action, "text-button");
-      if (label !== "영양 조회") {
+      if (label === "입고별 관리") control.setAttribute("aria-haspopup", "dialog");
+      else if (label !== "영양 조회") {
         control.setAttribute("aria-label", `${item.displayName} ${label}`);
         if (window.KINI_DB_CONTRACT === "lg_kini_v2")
           control.disabled = busy || active() || s.session.role === "viewer";
@@ -3075,10 +3702,34 @@
     appendInventoryStorage(storage, item);
     details.append(
       node("dt", "분류"), node("dd", inventoryCategory(item.category) || "미제공"),
-      node("dt", "수량"), node("dd", inventoryDetailQuantity(item)),
+      node("dt", item.lots ? "총수량" : "수량"), node("dd", inventoryDetailQuantity(item)),
       node("dt", "보관일"), storage,
     );
-    openDialog(item.displayName, details, inventoryActions(item, "dialog-actions"));
+    if (!item.lots) {
+      openDialog(item.displayName, details, inventoryActions(item, "dialog-actions"));
+      return;
+    }
+    const heading = node("div", undefined, "inventory-lot-heading");
+    heading.append(node("h3", `입고 내역 ${item.lots.length}건`));
+    if (item.has_nutrition !== false && item.ingredient_id !== null)
+      heading.append(button("영양 조회", () => showNutrition(item), "text-button"));
+    const list = node("ul", undefined, "inventory-lots");
+    item.lots.forEach((lot, index) => {
+      const row = node("li");
+      const info = node("div", undefined, "inventory-lot-info");
+      const time = lot.received_at.includes("T") ? new Date(lot.received_at).toLocaleTimeString("ko-KR", {
+        timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit",
+      }) : "";
+      info.append(node("strong", storedInventoryAmount(lot)), note(time || `입고 ${index + 1}`));
+      const controls = node("div", undefined, "inventory-lot-controls");
+      appendStorageToggle(controls, lot);
+      controls.append(inventoryActions(lot, "table-actions", true));
+      row.append(ingredientThumbnail(lot.image_url, 48), info, controls);
+      list.append(row);
+    });
+    openDialog(item.displayName, details, heading, list);
+    for (let offset = 0; offset < item.lots.length; offset += 10)
+      showInventoryPhotos(list, item.lots.slice(offset, offset + 10), offset);
   }
   function inventoryTable(items) {
     const table = node("table", undefined, "inventory-table");
@@ -3116,11 +3767,11 @@
       return;
     }
     const query = inventoryView.query.trim().toLocaleLowerCase("ko-KR");
-    const items = s.inventory.items.map(item => ({ ...item, displayName: formatIngredientName(item.name) })).filter((item) =>
+    const items = groupInventoryLots(s.inventory.items.map(item => ({ ...item, displayName: inventoryDisplayName(item) })).filter((item) =>
       item.quantity_g !== 0 &&
       [item.name, item.displayName].some(name => name.toLocaleLowerCase("ko-KR").includes(query)) &&
       (inventoryView.category === "all" || inventoryCategory(item.category) === inventoryView.category),
-    ).map(item => ({ ...item, storage: storageInfo(item.received_at) }));
+    ).map(item => ({ ...item, storage: storageInfo(item.received_at) })));
     if (!items.length) {
       root.append(connectionState("empty", "검색 조건에 맞는 식재료가 없어요."));
       return;
@@ -3141,6 +3792,7 @@
     if (grid) {
       grid.style.setProperty("--inventory-card-columns", columns);
       grid.append(...visibleItems.map(inventoryCard));
+      showInventoryPhotos(grid, visibleItems);
     } else root.append(inventoryTable(visibleItems));
     const pagination = node("div", undefined, "pagination");
     const range = node("span", `${start + 1}–${start + visibleItems.length} / ${items.length}개`, "data-note");
@@ -3156,6 +3808,226 @@
     pagination.append(range, change("이전", -1, inventoryView.page <= 1), change("다음", 1, inventoryView.page >= pages));
     root.append(pagination);
   }
+  let fridgeReview = null;
+  function canReviewFridgeObjects() {
+    return window.KINI_DB_CONTRACT === "lg_kini_v2" && api.unknownFridgeObjects &&
+      s.session && s.household?.id && s.session.role !== 'viewer' && !document.hidden &&
+      !busy && !active() && !cookingGuide && !menuVoice.capture && !document.querySelector('dialog[open]') &&
+      !document.activeElement?.matches('input, textarea, select, [contenteditable=true]');
+  }
+  function fridgeCrop(state, id) {
+    const cached = state.photos.get(id);
+    if (cached && cached.until > Date.now()) return cached.promise;
+    const promise = api.unknownFridgePhoto(id).catch(error => {
+      state.photos.delete(id);
+      throw error;
+    });
+    state.photos.set(id, {promise, until: Date.now() + 90000});
+    return promise;
+  }
+  function removeFridgeReview(state, id) {
+    state.ids = state.ids.filter(key => key !== id);
+    state.photos.delete(id);
+    state.next = 0;
+    renderFridgeReview();
+  }
+  function reviewAction(state, id, action) {
+    if (state !== fridgeReview || state.session !== s.session || busy || active()) return;
+    state.shown.add(id);
+    const dismiss = action === 'dismiss';
+    const submit = () => run(async () => {
+      if (state.shared) {
+        try {
+          await api.reviewFridgeObject(id, action);
+        } catch (error) {
+          if (error.status === 409 && state === fridgeReview) {
+            removeFridgeReview(state, id);
+            closeDialog();
+          }
+          throw error;
+        }
+      }
+      if (state !== fridgeReview) return;
+      if (dismiss) {
+        state.hidden.add(id);
+        removeFridgeReview(state, id);
+        inventoryMessage = '확인 대기 목록에서 제외했어요.';
+      } else {
+        state.deferred.add(id);
+        inventoryMessage = state.shared ? '확인 대기 목록에 저장했어요.' : '다음 촬영 전까지 이 화면에서 다시 확인할 수 있어요.';
+      }
+      closeDialog();
+    });
+    if (!dismiss) return submit();
+    const choices = node('div', undefined, 'fridge-object-actions');
+    choices.append(button('취소', closeDialog), button('목록에서 삭제', submit, 'primary'));
+    openDialog('확인 대기 목록에서 삭제할까요?',
+      note(state.shared ? '이 물건은 등록되지 않아요. 보유 재고는 그대로 유지돼요.' :
+        '현재 화면에서만 숨겨져요. 새로고침하면 다시 보일 수 있어요.'), choices);
+  }
+  function renderFridgeReview() {
+    const card = $('#fridge-review');
+    if (!card) return;
+    const state = fridgeReview;
+    card.hidden = state?.session !== s.session || !state?.ids.length;
+    if (card.hidden) { card.replaceChildren(); return; }
+    const total = state.ids.length;
+    const pages = Math.ceil(total / 3);
+    state.page = Math.min(state.page, pages - 1);
+    const title = node('h2', '확인 대기');
+    title.append(badge(`${total}건`));
+    card.replaceChildren(title);
+    if (!state.shared) card.append(note('현재 촬영한 물건만 보여요. 새로 촬영하면 목록이 바뀔 수 있어요.'));
+    for (const id of state.ids.slice(state.page * 3, state.page * 3 + 3)) {
+      const row = node('div', undefined, 'fridge-review-row');
+      const thumb = node('div', '불러오는 중', 'fridge-review-thumb');
+      const info = node('div');
+      const date = new Date(state.times[id] || NaN);
+      const time = node('time', '촬영 시각 미확인');
+      if (Number.isFinite(date.valueOf())) {
+        time.dateTime = date.toISOString();
+        time.textContent = date.toLocaleString('ko-KR', {timeZone:'Asia/Seoul', month:'long',day:'numeric', hour:'numeric',minute:'2-digit'});
+      }
+      info.append(note('촬영 시각'), time);
+      const actions = node('div', undefined, 'button-row');
+      actions.append(button('등록', () => openFridgeObject(id), 'primary'),
+        button('삭제', () => reviewAction(state, id, 'dismiss')));
+      row.append(thumb, info, actions);
+      card.append(row);
+      const failed = () => { thumb.textContent = '사진 없음'; };
+      fridgeCrop(state, id).then(({url}) => {
+        if (!thumb.isConnected || state !== fridgeReview) return;
+        const image = node('img');
+        image.alt = '확인 대기 중인 물건';
+        image.referrerPolicy = 'no-referrer';
+        image.onerror = failed;
+        image.src = url;
+        thumb.replaceChildren(image);
+      }).catch(failed);
+    }
+    if (pages > 1) {
+      const pager = node('nav', undefined, 'recommendation-pager');
+      pager.setAttribute('aria-label', '확인 대기 페이지');
+      const move = step => { state.page += step; renderFridgeReview(); };
+      const prev = button('이전', () => move(-1));
+      const next = button('다음', () => move(1));
+      prev.disabled = busy || !state.page;
+      next.disabled = busy || state.page === pages - 1;
+      pager.append(prev, note(`${state.page + 1} / ${pages}`), next);
+      card.append(pager);
+    }
+  }
+  async function checkFridgeObjects() {
+    if (!canReviewFridgeObjects()) return;
+    if (fridgeReview?.session !== s.session) {
+      fridgeReview = {session: s.session, ids: [], shown: new Set(), hidden: new Set(), photos: new Map(),
+        page: 0, next: 0, loading: false, times: {}, deferred: new Set()};
+    }
+    const state = fridgeReview;
+    if (state.loading || Date.now() < state.next) return;
+    state.loading = true;
+    state.next = Date.now() + 15000;
+    try {
+      const {objects, shared, captured_at, deferred} = await api.unknownFridgeObjects();
+      if (state !== fridgeReview || state.session !== s.session || !Array.isArray(objects)) return;
+      state.shared = Boolean(shared);
+      state.times = captured_at || {};
+      state.deferred = new Set(deferred || []);
+      state.hidden = new Set(objects.filter(id => state.hidden.has(id)));
+      state.ids = objects.filter(id => !state.hidden.has(id)).sort((a,b) =>
+        (Date.parse(state.times[b]) || 0) - (Date.parse(state.times[a]) || 0));
+      state.shown = new Set(objects.filter(id => state.shown.has(id) || state.deferred.has(id)));
+      for (const id of state.photos.keys()) if (!state.ids.includes(id)) state.photos.delete(id);
+      renderFridgeReview();
+      const next = state.ids.find(id => !state.shown.has(id));
+      if (next && canReviewFridgeObjects()) openFridgeObject(next);
+    } catch (error) {
+      if (error.status === 401 && !s.session) render();
+      state.next = Date.now() + 60000;
+    } finally {
+      state.loading = false;
+    }
+  }
+  function openFridgeObject(id) {
+    const state = fridgeReview;
+    if (!id || !state || state.session !== s.session || busy || active()) return;
+    state.shown.add(id);
+    const form = node('form', undefined, 'fridge-object-form');
+    const photo = node('div', undefined, 'fridge-object-photo');
+    const name = field('물건 이름');
+    name.input.placeholder = '예: 귤, 수분 크림';
+    name.input.maxLength = 150;
+    name.input.autocomplete = 'off';
+    const count = field('수량', {type: 'number', value: 1, min: 0.001, max: 1000000, step: 'any'});
+    count.input.inputMode = 'decimal';
+    const unit = field('단위', {value: '개', options: inventoryUnits.map(value => [value, value])});
+    unit.input.onchange = () => { count.input.max = unit.input.value === 'kg' ? '1000' : '1000000'; };
+    name.input.required = count.input.required = true;
+    const amount = node('div', undefined, 'fridge-object-count');
+    amount.append(count.wrap, unit.wrap);
+    const later = state.deferred.has(id) ? button('닫기', closeDialog) :
+      button('나중에', () => reviewAction(state, id, 'defer'));
+    const save = button('등록하기', () => {}, 'primary');
+    save.type = 'submit';
+    const actions = node('div', undefined, 'fridge-object-actions');
+    actions.append(later, save);
+    const skip = button('등록하지 않기', () => reviewAction(state, id, 'dismiss'), 'skip-object');
+    form.append(photo, note('원하는 이름과 수량을 입력해 주세요. 목록에 없는 물건도 등록할 수 있어요.'), name.wrap, amount, actions, skip);
+    if (!state.shared) form.append(note('나중에 선택 시 다음 촬영 전까지만 확인 대기 목록에서 볼 수 있어요.'));
+    openDialog('사진 속 물건을 확인해 주세요', form);
+    const visible = () => state.session === s.session && form.isConnected && dialog.open;
+    const removePending = () => removeFridgeReview(state, id);
+    const loadPhoto = async () => {
+      photo.replaceChildren(note('사진을 불러오고 있어요.'));
+      const failed = () => {
+        state.photos.delete(id);
+        if (visible()) photo.replaceChildren(note('사진을 불러오지 못했어요.'), button('사진 다시 보기', loadPhoto));
+      };
+      try {
+        const result = await fridgeCrop(state, id);
+        if (!visible()) return;
+        const image = node('img');
+        image.alt = '냉장고에서 촬영한 물건';
+        image.referrerPolicy = 'no-referrer';
+        image.onerror = failed;
+        image.src = result.url;
+        photo.replaceChildren(image);
+      } catch (error) {
+        if (error.status === 401 && !s.session) { closeDialog(); render(); }
+        else if (error.status === 409 && visible()) {
+          removePending();
+          form.replaceChildren(note(error.message), button('닫기', closeDialog));
+        } else failed();
+      }
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (!visible()) return;
+      const label = name.input.value.trim();
+      const quantity = count.input.valueAsNumber;
+      run(async () => {
+        if (!label || label.toLowerCase() === 'unknown') throw Error('물건 이름을 입력해 주세요.');
+        try {
+          await api.registerFridgeObject(id, label, quantity, unit.input.value);
+        } catch (error) {
+          if (error.status === 409 && visible()) {
+            removePending();
+            closeDialog();
+          }
+          throw error;
+        }
+        if (state.session !== s.session) return;
+        removePending();
+        inventoryMessage = `${label} ${quantity}${unit.input.value} 입고 완료`;
+        closeDialog();
+        await api.inventory();
+      }, actions);
+    };
+    void loadPhoto();
+  }
+  setInterval(checkFridgeObjects, 15000);
+  document.addEventListener('visibilitychange', checkFridgeObjects);
+
   async function openFridgePhotos() {
     const content = node('div', undefined, 'fridge-photos');
     const message = node('p', '최근 사진을 불러오고 있어요.');
@@ -3204,11 +4076,17 @@
       actions.append(photo);
     }
     actions.append(add);
-    heading(root, "식재료 관리", "냉장고 속 식재료의 수량과 보관일을 확인하세요.", actions);
     if (inventoryMessage) {
       const confirmation = node("p", inventoryMessage, "inline-success");
       confirmation.setAttribute("role", "status");
       root.append(confirmation);
+    }
+    heading(root, "식재료 관리", "냉장고 속 식재료의 수량과 보관일을 확인하세요.", actions);
+    if (window.KINI_DB_CONTRACT === 'lg_kini_v2' && s.session.role !== 'viewer') {
+      const review = node('section', undefined, 'card scenario-section fridge-review');
+      review.id = 'fridge-review';
+      root.append(review);
+      renderFridgeReview();
     }
     const card = panel(root, "보유 식재료");
     const toolbar = node("div", undefined, "inventory-toolbar");
@@ -3288,13 +4166,6 @@
     card.append(list);
     stockRows(list);
     inventoryResizeObserver.observe(list);
-    if (!lgKini) {
-      const actions = node("div", undefined, "button-row");
-      const tools = node("details", undefined, "options");
-      tools.append(node("summary", "기타 식재료 도구"), button("재고에 대해 질문", showStockQuestion));
-      actions.append(tools);
-      card.append(actions);
-    }
     if (s.inventoryStatus === 'ready') pendingVision(root);
   }
   function showNutrition(item) {
@@ -3302,7 +4173,8 @@
       const v = await api.nutrition(item.name, item.ingredient_id);
       const content = node("div");
       content.append(node("h3", formatIngredientName(v.food_name)));
-      nutrition(content, v);
+      const available = recipeDetailNutrients.filter(([key]) => v[key] != null);
+      nutrition(content, v, available);
       content.append(note(`출처: ${v.source || "미제공"}`), note(v.match_note || ""), note(`기준량: ${v.serving_size || "미제공"}`));
       openDialog("영양 조회", content);
     });
@@ -3318,7 +4190,7 @@
       return;
     }
 
-    const names = receipt.items.map(item => item.member_name).filter(Boolean);
+    const names = [...new Set(receipt.items.map(item => item.member_name).filter(Boolean))];
     const form = node("form", undefined, "meal-feedback-form");
     const canSave = s.session.role !== "viewer";
     const fields = [
@@ -3423,7 +4295,7 @@
     if (stored) reading.append(nutritionAmount(energy, "kcal"));
     else reading.append(node("p", "저장된 식사 없음", "energy-report-empty"));
     content.append(reading);
-    if (hasTarget || stored) {
+    if (hasTarget || hasEnergy) {
       const reference = node("div", undefined, "energy-report-reference");
       if (hasTarget) reference.append(note(comparison ? "기록한 끼니 기준" : "열량 목표"),
         node("strong", formatAmount(target, "kcal")));
@@ -3440,9 +4312,7 @@
         : `${Math.round((energy / target) * 100)}%`, over ? "warning" : "neutral"));
       section.append(bar);
     } else if (hasEnergy && hasTarget) section.append(note("일부 열량 미제공"));
-    if (!stored) section.append(note(summary.period === "today"
-      ? "오늘 저장한 식사가 있으면 이곳에서 열량을 확인할 수 있어요."
-      : "최근 7일간 저장된 식사 기록이 없어요."));
+    if (!stored) section.append(note(`${reportRangeLabel()}간 저장된 식사 기록이 없어요.`));
     root.append(section);
   }
   function reportNutritionRows(root, totals, person, targetShare, today, comparison) {
@@ -3495,7 +4365,7 @@
         } else if (consumed != null) {
           card.append(note("일부 기록 미제공"));
         }
-      } else card.append(note(targetShare > 0 && key !== "fiber_g" ? "기준 미설정" : "비교 기준 없음"));
+      } else card.append(note(targetShare > 0 && consumed != null && key !== "fiber_g" ? "기준 미설정" : "비교 기준 없음"));
       cards.append(card);
     }
     section.append(cards);
@@ -3585,9 +4455,11 @@
     if (summary.external_nutrition_count)
       root.append(note("외식에서 환산한 영양값을 포함한 기록 기준 합계예요."));
     const comparison = summary.members.some(member => member.meal_comparison);
-    root.append(scroll, note(comparison ? "외식을 포함해 기록한 한 끼마다 하루 기준의 1/3을 적용한 합계와 비교해요."
+    root.append(scroll, note(comparison ? nutritionBasisNote
       : "수치는 조회 기간에 기록한 섭취량 합계예요. 목표와 범위는 아침·점심·저녁을 모두 기록한 날의 하루 평균과 비교해요. 나트륨은 한 끼 또는 하루 기준 초과도 표시해요."));
   }
+
+  const nutritionBasisNote = "영양소별로 값이 있는 음식만 합산하고, 해당 끼니마다 하루 기준의 1/3을 적용해요.";
 
   function familyMenu(root) {
     const memberIds = s.household.members.map(member => member.id);
@@ -3627,13 +4499,14 @@
       for (const item of record.items) {
         const portion = item.portion;
         const amount = portion
-          ? `${displayNumber.format(portion.amount)}${portion.unit === "ml" ? "mL" : portion.unit}${portion.source === "estimated" ? " (추정)" : ""}`
+          ? `${portion.source === "estimated" ? "약 " : ""}${displayNumber.format(portion.amount)}${portion.unit === "ml" ? "mL" : portion.unit}`
           : "먹은 양 미기록";
         detail.append(note(`${item.member_name} · ${amount}`));
       }
       if (record.food_reference) {
-        detail.append(note(`영양 기준 · ${record.food_reference.name} · 식품 영양 DB`),
-          node("h3", "외식 영양 추정 합계"));
+        detail.append(note(`영양 기준 · ${record.food_reference.name} · 식품 영양 DB`));
+        if (record.food_reference.basis_estimated) detail.append(note("원자료 100mL를 100g으로 계산했어요."));
+        detail.append(node("h3", "외식 영양 합계"));
         nutrition(detail, record.nutrition_totals, [...reportNutrients, ["fiber_g", "식이섬유", "g"]]);
       }
       appendMealDeletion(detail,record);
@@ -3650,7 +4523,7 @@
     for (const item of record.items) {
       const serving = item.servings == null ? "섭취량 미기록" : `${displayNumber.format(item.servings)}인분`;
       const basis = nutritionSourceNotes[item.estimate?.nutrition_source];
-      detail.append(note([item.member_name, serving, basis].filter(Boolean).join(" · ")));
+      detail.append(note([item.member_name, record.items.length > 1 && item.name, serving, basis].filter(Boolean).join(" · ")));
     }
     detail.append(node("h3", "기록된 영양 합계"));
     nutrition(detail, record.nutrition_totals, reportNutrients);
@@ -3672,32 +4545,24 @@
         chart.append(note(`날짜를 확인할 수 없는 식사 ${summary.excluded_invalid_timestamp_count}건은 집계에서 제외했어요.`));
     }
     familyMenu(root);
-    const meals = panel(root, "최근 가족 식사 기록");
-    if (status !== "ready") {
-      meals.append(connectionState("loading", "저장된 식사 기록을 불러오고 있어요."));
-    } else if (!history) {
-      meals.append(connectionState("error", "저장된 식사 기록을 불러오지 못했어요."),
-        button("식사 기록 다시 불러오기", refreshNutritionReport));
-    } else if (!history.records.length) {
-      meals.append(connectionState("empty", "최근 7일간 저장된 식사 기록이 없어요."));
-    } else {
-      const list = node("ul", undefined, "family-meals");
-      for (const record of history.records) {
-        const row = node("li");
-        const action = button(undefined, () => showFamilyMeal(record), "text-button family-meal-button");
-        const text = node("span", undefined, "family-meal-copy");
-        const arrow = node("span", "›", "family-meal-arrow");
-        arrow.setAttribute("aria-hidden", "true");
-        action.dataset.recordId = String(record.record_id);
-        action.setAttribute("aria-haspopup", "dialog");
-        text.append(node("strong", record.recipe_name || "식사"), node("span", familyMealCaption(record), "data-note"));
-        action.append(text, arrow);
-        row.append(action);
-        list.append(row);
-      }
-      meals.append(list);
-      if (history.has_more) meals.append(note(`최근 식사 ${history.records.length}건을 표시해요.`));
+    reportMeals(root, status, history, true);
+  }
+  function familyMealList(root, records) {
+    const list = node("ul", undefined, "family-meals");
+    for (const record of records) {
+      const row = node("li");
+      const action = button(undefined, () => showFamilyMeal(record), "text-button family-meal-button");
+      const text = node("span", undefined, "family-meal-copy");
+      const arrow = node("span", "›", "family-meal-arrow");
+      arrow.setAttribute("aria-hidden", "true");
+      action.dataset.recordId = String(record.record_id);
+      action.setAttribute("aria-haspopup", "dialog");
+      text.append(node("strong", record.recipe_name || "식사"), node("span", familyMealCaption(record), "data-note"));
+      action.append(text, arrow);
+      row.append(action);
+      list.append(row);
     }
+    root.append(list);
   }
   function feedbackWindow(title, ...children) {
     openDialog(title, ...children);
@@ -3750,7 +4615,7 @@
       const result = await api.saveFeedback(receipt.record_id, Number(respondent.input.value), {
         status: "submitted", expected_revision: existing.revision, ratings,
       });
-      if (current === "report") await reloadReports();
+      if (current === "report") await reloadReports(reportMealOffset);
       feedbackWindow("평가 저장 완료", note("이 식사의 평가를 저장했습니다. 다음 추천부터 반영하며 수정·재시도로 평가 횟수가 늘어나지 않습니다."),
         note(`평가 버전 ${result.revision}`), button("닫기", closeDialog));
     }), "primary");
@@ -3758,18 +4623,32 @@
       button("최신 평가 다시 불러오기", () => feedbackDialog(receipt)));
     feedbackWindow(existing.status === "submitted" ? "식후 평가 수정" : "식후 평가", panel);
   }
-  function reportParams(offset = 0) {
-    return { period: reportPeriod, member_id: reportMember === "all" ? null : reportMember, offset };
-  }
+  const mealPageSize = 3;
+  const historyBatchSize = 7 * mealPageSize;
   async function reloadReports(offset = 0) {
-    const pending = api.loadReports(reportParams(offset));
+    const family = reportMember === "all";
+    reportMealOffset = offset;
+    const pending = api.loadReports({
+      period: reportPeriod,
+      member_id: family ? null : reportMember,
+      limit: historyBatchSize,
+      offset: offset - offset % historyBatchSize,
+    });
     render();
-    return pending;
+    const history = await pending;
+    if (history === s.history && offset > 0 && offset >= history.total) {
+      // A record may have been removed since the previous page was loaded.
+      const last = Math.max(0, Math.ceil(history.total / mealPageSize) - 1) * mealPageSize;
+      if (last < history.offset) return reloadReports(last);
+      reportMealOffset = last;
+    }
+    return history;
   }
 
   function openExternalMeal() {
-    const choices = node("div", undefined, "button-row");
+    const choices = node("div", undefined, "external-meal-methods");
     choices.append(button("카메라로 찍기", () => externalMealForm("photo"), "outline"),
+      button("갤러리에서 선택", () => externalMealForm("gallery"), "outline"),
       button("메뉴 이름 입력", () => externalMealForm("text"), "outline"));
     openDialog("외식 기록", choices);
   }
@@ -3803,71 +4682,65 @@
     const estimate = note("");
     estimate.setAttribute("aria-live", "polite");
     const amounts = node("details");
+    amounts.open = true;
     const rows = node("div", undefined, "external-meal-amounts");
-    amounts.append(node("summary", "양 수정"), rows);
+    amounts.append(node("summary", "개인별 섭취량"), rows);
     root.append(find, status, candidates.wrap, estimate, amounts);
-    const portions = new Map();
+    const servingFields = new Map();
     let options = [], food = null, suggested = null, pending = null;
     const foodRef = item => ({ food_id: item.food_id, release_id: item.release_id });
-    const amountFor = id => portions.get(id) || { amount: suggested, source: "estimated" };
     const unit = () => food.basis_unit === "ml" ? "mL" : food.basis_unit;
     const selectedMembers = () => participants.filter(person => person.input.checked);
-    const savedPortions = () => selectedMembers().map(person => ({
-      member_id: person.id, unit: food.basis_unit, ...amountFor(person.id),
-    }))
-      .filter(item => Number.isInteger(item.amount) && item.amount >= 1 && item.amount <= 5000);
+    // The API accepts whole g/mL. Use the same rounded amount for the preview and save.
+    const amountFor = quantity => Math.round(suggested * Math.round(quantity * 100) / 100);
+    const calories = amount => formatAmount(food.nutrition.energy_kcal * amount / food.basis_amount, "kcal");
 
     function showEstimate() {
-      if (!food) return;
       const selected = selectedMembers();
-      const chosen = savedPortions();
-      const totalAmount = chosen.reduce((sum, item) => sum + item.amount, 0);
-      if (!selected.length) estimate.textContent = "먹은 사람을 선택해 주세요.";
-      else if (!chosen.length) estimate.textContent = "먹은 양을 입력하면 영양값을 확인할 수 있어요.";
-      else {
-        const equal = chosen.length === selected.length && chosen.every(item =>
-          item.amount === chosen[0].amount && item.source === chosen[0].source);
-        const quantities = equal
-          ? `${chosen.length > 1 ? "각 " : ""}${chosen[0].amount}${unit()}${chosen[0].source === "estimated" ? " (추정)" : ""}`
-          : selected.map(person => {
-              const amount = chosen.find(item => item.member_id === person.id);
-              return amount ? `${person.name} ${amount.amount}${unit()}${amount.source === "estimated" ? " (추정)" : ""}`
-                : `${person.name} 양 미기록`;
-            }).join(" · ");
-        const kcal = food.nutrition.energy_kcal * totalAmount / food.basis_amount;
-        estimate.textContent = `${quantities} · 열량 추정 합계 ${formatAmount(kcal, "kcal")}`;
+      let total = 0;
+      for (const person of selected) {
+        const { input, result } = servingFields.get(person.id);
+        input.setCustomValidity("");
+        result.textContent = "";
+        if (!suggested || !input.validity.valid) continue;
+        const amount = amountFor(input.valueAsNumber);
+        if (amount < 1 || amount > 5000) {
+          result.textContent = `환산량이 1~5,000${unit()} 범위에 들도록 인분을 조정해 주세요.`;
+          input.setCustomValidity(result.textContent);
+          continue;
+        }
+        result.textContent = `약 ${calories(amount)}`;
+        total += amount;
       }
+      estimate.hidden = !suggested || !selected.length;
+      if (estimate.hidden) return;
+      const complete = selected.every(person => servingFields.get(person.id).input.validity.valid);
+      estimate.textContent = `1인분 약 ${suggested}${unit()} 기준` +
+        (complete && selected.length > 1 ? ` · 합계 약 ${calories(total)}` : "");
+    }
+
+    function servingField(person) {
+      const line = node("div", undefined, "external-meal-amount");
+      const { wrap, input } = field(`${person.name} · 먹은 인분 (필수)`,
+        { type: "number", min: 0.01, max: 100, step: 0.01, value: 1 });
+      input.inputMode = "decimal";
+      input.required = true;
+      input.oninput = showEstimate;
+      input.oninvalid = () => { amounts.open = true; };
+      const result = note("");
+      result.setAttribute("aria-live", "polite");
+      line.append(wrap, result);
+      return { line, input, result };
     }
 
     function showAmounts() {
       const selected = selectedMembers();
-      estimate.hidden = !food;
-      amounts.hidden = !food || !selected.length;
-      rows.replaceChildren();
-      if (!food) return;
-      for (const person of selected) {
-        const current = amountFor(person.id);
-        const input = field(`${person.name} · 먹은 양 (${unit()})`, {
-          type: "number", min: 1, max: 5000, step: 1, value: current.amount ?? "",
-        });
-        input.input.inputMode = "numeric";
-        input.input.oninput = () => {
-          portions.set(person.id, { amount: input.input.valueAsNumber, source: "user_entered" });
-          showEstimate();
-        };
-        const line = node("div", undefined, "external-meal-amount");
-        line.append(input.wrap);
-        if (suggested) {
-          const choose = amount => {
-            portions.set(person.id, { amount, source: "estimated" });
-            input.input.value = amount;
-            showEstimate();
-          };
-          line.append(button("절반", () => choose(Math.max(1, Math.round(suggested / 2)))),
-            button("기본", () => choose(suggested)));
-        }
-        rows.append(line);
-      }
+      amounts.hidden = !selected.length;
+      amounts.open = true;
+      rows.replaceChildren(...selected.map(person => {
+        if (!servingFields.has(person.id)) servingFields.set(person.id, servingField(person));
+        return servingFields.get(person.id).line;
+      }));
       showEstimate();
     }
 
@@ -3877,12 +4750,11 @@
       options = [];
       food = null;
       suggested = null;
-      portions.clear();
       candidates.wrap.hidden = true;
-      amounts.open = false;
       status.textContent = "";
+      find.hidden = false;
       find.disabled = !menu.input.value.trim();
-      showAmounts();
+      showEstimate();
     }
 
     async function lookup(ref) {
@@ -3898,7 +4770,7 @@
         if (pending !== request || !root.isConnected) return;
         options = reply.foods;
         food = reply.nutrition_storage_available ? reply.selected : null;
-        suggested = food ? reply.suggested_amount : null;
+        suggested = food && reply.suggested_amount > 0 ? reply.suggested_amount : null;
         candidates.input.replaceChildren();
         const empty = node("option", "음식을 선택해 주세요");
         empty.value = "";
@@ -3913,15 +4785,16 @@
         if (food) candidates.input.value = String(options.findIndex(item =>
           item.food_id === food.food_id && item.release_id === food.release_id));
         candidates.wrap.hidden = !reply.nutrition_storage_available || options.length === 0 || (options.length === 1 && !!food);
-        status.textContent = !options.length ? "식품 영양 DB에서 이 메뉴를 찾지 못했어요."
-          : !reply.nutrition_storage_available ? "외식 영양 저장소가 준비되면 먹은 양을 저장할 수 있어요."
-          : food ? `영양 기준 · ${food.name} · ${displayNumber.format(food.basis_amount)}${unit()}당 ${formatAmount(food.nutrition.energy_kcal, "kcal")}`
-          : "먹은 음식과 가까운 영양 기준을 선택해 주세요.";
-        if (food && !suggested) amounts.open = true;
-        showAmounts();
+        find.hidden = !!suggested;
+        status.textContent = !options.length ? "메뉴를 찾지 못했어요. 인분만 기록할 수 있어요."
+          : !reply.nutrition_storage_available ? "영양 정보를 저장할 수 없어 인분만 기록해요."
+          : !food ? "영양을 계산하려면 먹은 음식과 가까운 영양 기준을 선택해 주세요."
+          : !suggested ? "1인분 기준량을 알 수 없어 영양값 없이 인분만 기록해요."
+          : candidates.wrap.hidden ? `영양 기준 · ${food.name} · ${displayNumber.format(food.basis_amount)}${unit()}당 ${calories(food.basis_amount)}` : "";
+        showEstimate();
       } catch (error) {
         if (pending !== request || !root.isConnected) return;
-        status.textContent = error.message || "메뉴의 영양 정보를 불러오지 못했어요.";
+        status.textContent = (error.message || "메뉴의 영양 정보를 불러오지 못했어요.") + " 인분만 기록할 수 있어요.";
         if (!s.session) {
           closeDialog();
           render();
@@ -3941,14 +4814,20 @@
     menu.input.addEventListener("input", reset);
     menu.input.addEventListener("change", () => lookup());
     for (const person of participants) person.input.addEventListener("change", showAmounts);
+    showAmounts();
     reset();
     return {
       root, lookup, reset,
       loading: () => !!pending,
       payload() {
-        if (!food) return {};
-        const portions = savedPortions();
-        return portions.length ? { food_ref: foodRef(food), portions } : {};
+        const servings = selectedMembers().map(person => ({
+          member_id: person.id, quantity: servingFields.get(person.id).input.valueAsNumber,
+        }));
+        if (!suggested) return { servings };
+        const portions = servings.map(({ member_id, quantity }) => ({
+          member_id, amount: amountFor(quantity), unit: food.basis_unit, source: "estimated",
+        }));
+        return { food_ref: foodRef(food), portions, servings };
       },
     };
   }
@@ -3972,32 +4851,45 @@
       return { id: member.id, name: member.name, input: item.input };
     });
     const mealNutrition = externalMealNutrition(menu, participants);
+    let inputMethod = "text";
     let photo = null;
-    if (method === "photo") {
-      const pick = field("음식 사진", { type: "file" });
+    let pick;
+    if (method === "photo" || method === "gallery") {
+      pick = field("음식 사진", { type: "file" });
       pick.input.accept = "image/*";
-      pick.input.setAttribute("capture", "environment");
+      if (method === "photo") pick.input.setAttribute("capture", "environment");
       const preview = node("canvas", undefined, "external-meal-photo");
       preview.hidden = true;
       preview.setAttribute("aria-label", "선택한 음식 사진 미리보기");
       const status = note("");
+      status.classList.add("external-meal-photo-status");
       status.setAttribute("role", "status");
       const recognize = button("사진으로 메뉴 찾기", async () => {
         let recognized = false;
+        let manualEntry = false;
         await run(async () => {
           status.textContent = "음식 이름을 확인하고 있어요.";
           try {
             const { menu_name } = await api.identifyExternalMeal(photo);
             if (menu_name) {
               menu.input.value = menu_name;
+              inputMethod = "photo";
               recognized = true;
             }
+            manualEntry = !menu_name;
             status.textContent = menu_name ? "찾은 메뉴 이름을 확인하거나 수정해 주세요." : "음식 이름을 직접 입력해 주세요.";
           } catch (error) {
-            status.textContent = "메뉴 이름을 직접 입력할 수 있어요.";
-            throw error;
+            if (![429, 503].includes(error.status)) {
+              status.textContent = "";
+              throw error;
+            }
+            manualEntry = true;
+            status.textContent = error.status === 429
+              ? "사진 인식 호출 한도에 도달했어요. 아래에 메뉴 이름을 직접 입력해 주세요."
+              : "지금은 사진 인식을 사용할 수 없어요. 아래에 메뉴 이름을 직접 입력해 주세요.";
           }
         }, recognize);
+        if (manualEntry && form.isConnected) menu.input.focus();
         if (recognized && form.isConnected) {
           mealNutrition.reset();
           await mealNutrition.lookup();
@@ -4007,6 +4899,7 @@
       pick.input.onchange = async () => {
         await run(async () => {
           photo = null;
+          inputMethod = "text";
           preview.hidden = true;
           status.textContent = "";
           const file = pick.input.files?.[0];
@@ -4016,7 +4909,7 @@
         }, pick.wrap);
         recognize.disabled = !photo;
       };
-      form.append(pick.wrap, preview, recognize, note("메뉴를 찾을 때 선택한 사진을 AI 분석에 사용해요."), status);
+      form.append(pick.wrap, preview, note("메뉴를 찾을 때 선택한 사진을 AI 분석에 사용해요."), recognize, status);
     }
     const save = button("외식 기록 저장", () => {}, "primary");
     save.type = "submit";
@@ -4032,7 +4925,7 @@
         if (!participantIds.length) throw Error("먹은 사람을 한 명 이상 선택해 주세요.");
         const { record_id } = await api.saveExternalMeal({ request_id: requestId, menu_name: menu.input.value.trim(),
           meal_date: date.input.value, meal_slot:mealSlot.input.value,
-          participant_ids: participantIds, input_method: method, ...mealNutrition.payload() });
+          participant_ids: participantIds, input_method: inputMethod, ...mealNutrition.payload() });
         closeDialog();
         const record = await api.mealDetail(record_id);
         reportPeriod = "week";
@@ -4043,8 +4936,137 @@
       }, actions);
     };
     openDialog("외식 기록", form);
+    pick?.input.click();
   }
 
+  function changedIngredientNutrition(row, change) {
+    const facts = change.input_facts;
+    if (!facts || !Number.isFinite(facts.input_g)) return;
+    const metrics = recipeDetailNutrients.filter(([key]) => Number.isFinite(facts.nutrition?.[key]));
+    const summary = [];
+    if (Number.isFinite(facts.grams_per_unit)) {
+      const ref = facts.reference_name ? facts.reference_name + " " : "";
+      summary.push(ref + "1" + change.unit + " 약 " + recipeGrams.format(facts.grams_per_unit) + "g 기준");
+    }
+    if (change.unit !== "g") summary.push(recipeGrams.format(facts.input_g) + "g");
+    if (Number.isFinite(facts.nutrition?.energy_kcal))
+      summary.push(formatAmount(facts.nutrition.energy_kcal, "kcal"));
+    if (!metrics.length) {
+      if (summary.length) row.append(note(summary.join(" · ")));
+      return;
+    }
+    const detail = node("details", undefined, "batch-ingredient-nutrition");
+    detail.append(node("summary", summary.join(" · ") || "재료 영양 보기"));
+    detail.append(note("입력한 재료량 기준이에요. 개인별 영양은 먹은 비율에 따라 계산해요."));
+    nutrition(detail, facts.nutrition, metrics);
+    row.append(detail);
+  }
+
+  function editBatchIntake(batch) {
+    const form = node("form", undefined, "batch-intake");
+    const header = node("div", undefined, "batch-intake-heading");
+    header.append(node("h3", batch.menu_name), note([batch.cooked_on, mealLabels[batch.meal_slot]].join(" · ")));
+    form.append(header);
+    if (batch.changes?.length) {
+      const changes = node("section", undefined, "batch-intake-changes");
+      changes.append(node("h4", "조리 중 바꾼 재료"));
+      for (const change of batch.changes) {
+        const person = batch.members.find(m => m.member_id === change.member_id);
+        const name = change.replaces ? change.replaces + " → " + change.name : change.name;
+        const amount = window.KiniCookingReviewUI.changeAmount(change);
+        const row = node("div", undefined, "batch-intake-change");
+        row.append(node("strong", (person ? person.name + " · " : "") + name + " " + amount));
+        if (change.weight_unknown) row.append(badge("중량 미확인"));
+        changedIngredientNutrition(row, change);
+        changes.append(row);
+      }
+      form.append(changes);
+    } else {
+      form.append(note("조리 중 바꾼 재료가 없어요."));
+    }
+    if (batch.energy_unavailable)
+      form.append(note("식사 기록은 저장할 수 있지만 이 요리의 열량은 합계에 포함되지 않아요."));
+    form.append(note("이 요리 전체를 100%로 보고 각자 먹은 비율을 입력해 주세요. 같은 날 같은 끼니에 기록한 음식이 있으면 함께 저장돼요. 0%인 가족의 기록은 바뀌지 않아요."));
+    if (batch.personalized) form.append(note("개인별 재료가 달라 각자 배분된 양까지 입력할 수 있어요."));
+    const fields = node("div", undefined, "batch-intake-fields");
+    const inputs = batch.members.map(person => {
+      const max = batch.personalized ? Math.floor(person.ratio * 100 + 1e-9) : 100;
+      const control = field(person.name + " (%)", {type:"number", min:0, max, step:1,
+        value:Math.floor(person.ratio * 100 + 1e-9)});
+      control.input.required = true;
+      control.input.inputMode = "numeric";
+      if (batch.personalized) control.wrap.append(note("최대 " + max + "%"));
+      fields.append(control.wrap);
+      return {person, input:control.input};
+    });
+    if (!batch.personalized) {
+      const remainder = 100 - inputs.reduce((sum, row) => sum + row.input.valueAsNumber, 0);
+      const fraction = row => row.person.ratio * 100 - row.input.valueAsNumber;
+      [...inputs].sort((a,b) => fraction(b) - fraction(a)).slice(0,remainder)
+        .forEach(row => { row.input.valueAsNumber += 1; });
+    }
+    const totals = node("p", undefined, "batch-intake-total");
+    totals.setAttribute("aria-live", "polite");
+    const save = button("식사 기록 저장", null, "primary");
+    save.type = "submit";
+    function update() {
+      const valid = inputs.every(row => row.input.validity.valid);
+      const total = inputs.reduce((sum,row) => sum + row.input.valueAsNumber, 0);
+      save.disabled = busy || !valid || total <= 0 || total > 100;
+      totals.dataset.invalid = String(save.disabled);
+      totals.textContent = !valid ? "각자 먹은 비율을 입력 범위 안에서 확인해 주세요." :
+        total > 100 ? "먹은 양이 100%를 넘었어요. " + (total-100) + "%를 줄여 주세요." :
+        !total ? "한 명 이상 먹은 양을 입력해 주세요." : "먹은 양 " + total + "% · 남은 음식 " + (100-total) + "%";
+    }
+    form.oninput = update;
+    form.append(fields, totals, note("남은 음식은 섭취 영양에 포함하지 않아요."), save);
+    form.onsubmit = event => {
+      event.preventDefault();
+      update();
+      if (save.disabled) return;
+      run(async () => {
+        await api.finishCookingMeal(null, {id:batch.session_id,
+          percentages:inputs.map(({person,input})=>({member_id:person.member_id,percent:input.valueAsNumber}))});
+        closeDialog();
+        reportMember = "all";
+        mealReminderState.owner = null;
+        await Promise.all([reloadReports(),api.loadRecentMeals()]);
+      }, save);
+    };
+    update();
+    openDialog("식사 기록하기", form);
+  }
+  function pendingIntakes(root, batches) {
+    if (!batches?.length) return;
+    const box = panel(root, "섭취량 입력 대기");
+    box.classList.add("pending-intakes");
+    const list = node("div", undefined, "pending-cooking");
+    const pager = node("nav", undefined, "recommendation-pager");
+    pager.setAttribute("aria-label","섭취량 입력 대기 페이지");
+    const prev = button("←", () => show(index-1)), next = button("→", () => show(index+1));
+    const label = node("span");
+    prev.setAttribute("aria-label","이전 조리 기록");
+    next.setAttribute("aria-label","다음 조리 기록");
+    const pages = Math.ceil(batches.length / mealPageSize);
+    let index = 0;
+    function show(page) {
+      index = Math.max(0, Math.min(page,pages-1));
+      list.replaceChildren();
+      for (const batch of batches.slice(index*mealPageSize,(index+1)*mealPageSize)) {
+        const row = node("div"), copy = node("div");
+        copy.append(node("strong",batch.menu_name),
+          note([batch.cooked_on,mealLabels[batch.meal_slot],batch.members.map(m=>m.name).join(", ")].join(" · ")));
+        row.append(copy, button("섭취량 입력", () => editBatchIntake(batch)));
+        list.append(row);
+      }
+      prev.disabled = !index;
+      next.disabled = index === pages-1;
+      label.textContent = (index+1) + " / " + pages;
+    }
+    show(0);
+    box.append(list);
+    if (pages > 1) { pager.append(prev,label,next); box.append(pager); }
+  }
   function report(root) {
     const external = lgKini || window.KINI_DB_CONTRACT === "lg_kini_v2"
       ? button("외식 기록", openExternalMeal, "primary external-meal-add") : null;
@@ -4063,29 +5085,23 @@
     root.append(controls);
     if (s.household.period_reports_enabled && reportMember !== 'all') {
       const actions = node('div', undefined, 'button-row');
-      root.append(note(featureConsent('report_ai')?'저장된 이용 동의에 따라 AI 해설을 함께 제공해요.':'AI 해설 동의 전에는 외부 전달 없이 기본 보고서를 제공해요.'),
-        button('보고서 AI 동의 관리', () => {
-          go('profile');
-          openFeatureConsentSettings();
-        }));
       for (const [kind,label] of [['weekly','지난주 보고서'],['monthly','지난달 보고서']])
         actions.append(button(label, () => run(async () => {
-          const value = await api.periodReport(kind, reportMember,{aiConsent:featureConsent('report_ai')});
+          const value = await api.periodReport(kind, reportMember,{aiConsent:featureConsent('report_ai', reportMember)});
           const report = value.reports[0], box = node('div');
           box.append(note(`${report.period.start} ~ ${report.period.end} · 기록된 날 기준`));
-          const text = value => String(value).replaceAll('(AI 추정 포함)', '');
           const sectionNames = {fill:'채워 볼 영양소',reduce:'줄여 볼 영양소',tips:'다음 주 식사 습관',
             favorites:'좋아하는 음식의 기록',dislikes:'피하는 음식의 기록',patterns:'끼니 패턴',
             nutrition_status:'기록된 날의 영양 상태',plan:'다음 달 관리 계획',weekly_trend:'주차별 하루 평균'};
           for (const [key,item] of Object.entries(report.sections)) {
             if (sectionNames[key] && item.length) box.append(node('h3',sectionNames[key]));
-            if (typeof item === 'string') box.append(node('p', text(item)));
+            if (typeof item === 'string') box.append(node('p', item));
             if (Array.isArray(item)) for (const row of item) {
-              if (typeof row === 'string') box.append(node('p', text(row)));
+              if (typeof row === 'string') box.append(node('p', row));
               else {
                 const line = node('section');
                 if (row.label || row.title || row.name) line.append(node('h3', row.label || row.title || row.name));
-                if (row.message || row.comment) line.append(node('p', text(row.message || row.comment)));
+                if (row.message || row.comment) line.append(node('p', row.message || row.comment));
                 if (row.count != null) line.append(note(`기록 ${row.count}회`));
                 if (row.evidence?.length) line.append(note(row.evidence.join(' · ')));
                 if (row.foods_to_add?.length) line.append(node('p',`곁들일 음식: ${row.foods_to_add.join(', ')}`));
@@ -4094,13 +5110,12 @@
                   line.append(note(`${row.week_start} ~ ${row.week_end} · 계산 가능한 날 ${row.complete_days}일`));
                   nutrition(line,row.daily_mean,[...reportNutrients,['sugar_g','당류','g'],['fiber_g','식이섬유','g']]);
                 }
-                for (const action of row.actions || []) line.append(node('p', text(action)));
+                for (const action of row.actions || []) line.append(node('p', action));
                 box.append(line);
               }
             }
           }
-          for (const notice of report.notices)
-            if (!notice.includes('AI가 추정') && !notice.includes('AI 설명')) box.append(note(notice));
+          for (const notice of report.notices) box.append(note(notice));
           box.append(note(value.notice), note(report.disclaimer));
           if(report.analysis.unassigned_external?.record_count){
             const extra=report.analysis.unassigned_external;
@@ -4114,9 +5129,10 @@
     const period = node("div", undefined, "button-row report-period");
     period.setAttribute("role", "group");
     period.setAttribute("aria-label", "영양 조회 기간");
-    for (const [key, label] of [["today", "오늘"], ["week", "최근 7일"]]) {
+    for (const [key, label] of [["week", "최근 7일"], ["month", "최근 한 달"]]) {
       const choice = button(label, () => loadViewData(() => { reportPeriod = key; return reloadReports(); }), "filter");
       choice.setAttribute("aria-pressed", String(reportPeriod === key));
+      if (key === "month") choice.title = "오늘을 포함한 최근 30일";
       period.append(choice);
     }
     controls.append(period);
@@ -4134,7 +5150,6 @@
     const status = s.reportsStatus, summary = storedReport, history = s.history;
     if (!person) {
       familyReport(root, status, summary, history);
-      if (history.offset > 0 || history.has_more) appendHistoryPages(root, history);
       return;
     }
     const chart = panel(root, `${person.name}의 최근 영양 현황`);
@@ -4162,62 +5177,79 @@
     reportEnergy(chart, summary, person.targets?.energy_kcal, targetShare, comparison);
     reportNutritionRows(chart, totals, person, targetShare, today, comparison);
     if (totals || mealCount) {
-      if (comparison) chart.append(note("외식을 포함해 기록한 한 끼마다 하루 기준의 1/3을 적용해요."));
-      else if (!today) chart.append(note("최근 7일 중 식사를 기록한 날만 목표에 포함돼요."));
+      if (comparison) chart.append(note(nutritionBasisNote));
+      else if (!today) chart.append(note(`${reportRangeLabel()} 중 식사를 기록한 날만 목표에 포함돼요.`));
       if (summary.external_nutrition_count) chart.append(note("외식에서 환산한 영양값을 포함한 기록 기준 합계예요."));
-      if (totals && Object.values(totals).includes(null))
+      if (!comparison && totals && Object.values(totals).includes(null))
         chart.append(note("일부 기록의 영양 정보가 누락되어 해당 합계를 표시할 수 없어요."));
     }
     if (summary.excluded_invalid_timestamp_count)
       chart.append(note(`날짜를 확인할 수 없는 식사 ${summary.excluded_invalid_timestamp_count}건은 집계에서 제외했어요.`));
 
-    const bottom = node("div", undefined, "grid-two nutrition-bottom");
-    root.append(bottom);
-    const supplement = panel(bottom, "보완이 필요한 영양소");
-    const needs = s.dailyNeeds?.members.find(member => member.member_id === person.id);
-    supplement.append(note(comparison ? "오늘 기록한 끼니에 해당하는 영양 기준과 섭취량을 비교해요."
-      : "개인별 적용 목표와 오늘 기록된 섭취량을 비교합니다. 목표의 근거와 계획 범위를 함께 확인해 주세요."));
-    if (!lgKini) supplement.append(button("오늘 기록 기준 확인", () => run(() => api.nutritionNeeds(person.id))));
-    if (needs) {
-      supplement.append(note(`${s.dailyNeeds.date} · ${s.dailyNeeds.notice}`));
-      for (const [key, label, unit] of reportNutrients) {
-        const item = needs.nutrients[key];
-        if (!item) continue;
-        const source = { kdri_table: "연령·성별 기준표", kdri_formula: "개인 프로필 계산", configured: "설정된 목표", demo: "데모값", kini_amdr_planning: "개인 목표에 따른 계획 범위" }[item.target_source] || "근거 미확인";
-        const amount = item.remaining_range ? `${displayNumber.format(item.remaining_range.min)}~${formatAmount(item.remaining_range.max, unit)}` :
-          item.remaining == null ? "확인할 기록 또는 목표가 부족해요" : formatAmount(item.remaining, unit);
-        const kind = key === 'sodium_mg' ? '남은 관리 예산' : item.target_range ? '기록 기준 남은 계획 범위' : '기록 기준 보완 필요량';
-        supplement.append(note(`${label} ${kind}: ${amount} · ${source}`));
-      }
-      const suggestion = button("이 구성원 메뉴 추천", () => {
-        api.selectMembers([person.id]);
-        go("recommend");
-        requestRecommendation(false);
-      });
-      suggestion.disabled = busy || active();
-      supplement.append(suggestion, note("선택한 구성원의 목표·알레르기·재고 제한을 적용한 메뉴를 확인할 수 있어요."));
-    }
-
-    const meals = panel(bottom, "식사 기록 저장 확인");
+    reportMeals(root, status, history, false);
+  }
+  function reportRangeLabel() {
+    return reportPeriod === "month" ? "최근 30일" : "최근 7일";
+  }
+  function reportMeals(root, status, history, family) {
+    pendingIntakes(root, s.nutritionReport.pending_cooking);
+    const meals = panel(root, family ? "최근 가족 식사 기록" : "식사 기록 저장 확인");
+    meals.classList.add("nutrition-bottom");
     if (status !== "ready") {
       meals.append(connectionState("loading", "저장된 식사 기록을 불러오고 있어요."));
     } else if (!history) {
       meals.append(connectionState("error", "저장된 식사 기록을 불러오지 못했어요."),
         button("식사 기록 다시 불러오기", refreshNutritionReport));
     } else if (!history.records.length) {
-      meals.append(connectionState("empty", summary.period === "today"
-        ? "오늘 저장된 식사 기록이 없어요." : "최근 7일간 저장된 식사 기록이 없어요."));
+      meals.append(connectionState("empty", `${reportRangeLabel()}간 저장된 식사 기록이 없어요.`));
     } else {
-      if (history.has_more) meals.append(note(`최근 식사 ${history.records.length}건을 표시해요.`));
-      mealList(meals, history.records, true);
+      mealHistoryPages(meals, history, family);
     }
-    if (history.offset > 0 || history.has_more) appendHistoryPages(meals, history);
   }
-  function appendHistoryPages(root, history) {
-    const pages = node("div", undefined, "button-row");
-    if (history.offset > 0) pages.append(button("이전 기록", () => loadViewData(() => reloadReports(Math.max(0, history.offset - 20)))));
-    if (history.has_more) pages.append(button("다음 기록", () => loadViewData(() => reloadReports(history.offset + 20))));
-    root.append(pages);
+  function mealHistoryPages(meals, history, family) {
+    const start = history.offset ?? 0;
+    const total = history.total ?? start + history.records.length;
+    const pages = Math.ceil(total / mealPageSize);
+    const records = node("div");
+    const pager = node("nav", undefined, "recommendation-pager");
+    pager.setAttribute("aria-label", "식사 기록 페이지");
+    const previous = button("←", () => move(-1));
+    const next = button("→", () => move(1));
+    previous.setAttribute("aria-label", "이전 식사 기록");
+    next.setAttribute("aria-label", "다음 식사 기록");
+    const pageNumber = note("");
+    pageNumber.setAttribute("aria-live", "polite");
+    pager.append(previous, pageNumber, next);
+    meals.append(records);
+    if (pages > 1) meals.append(pager);
+
+    function showPage() {
+      const index = reportMealOffset - start;
+      records.replaceChildren();
+      const page = history.records.slice(index, index + mealPageSize);
+      if (family) familyMealList(records, page);
+      else mealList(records, page, true);
+      pageNumber.textContent = `${reportMealOffset / mealPageSize + 1} / ${pages}`;
+      previous.disabled = busy || reportMealOffset === 0;
+      next.disabled = busy || reportMealOffset + mealPageSize >= total;
+    }
+
+    async function move(direction) {
+      const offset = reportMealOffset + direction * mealPageSize;
+      if (offset < start || offset >= start + history.records.length) {
+        await loadViewData(() => reloadReports(offset));
+      } else {
+        reportMealOffset = offset;
+        showPage();
+      }
+      const heading = $(".nutrition-bottom h2");
+      if (heading && reportMealOffset === offset) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+        heading.scrollIntoView({ block: "start" });
+      }
+    }
+    showPage();
   }
   const { activityLevels, activityHint } = window.KiniFamilySetup;
   function activityRadioField(selected) {
@@ -4311,9 +5343,21 @@
     familyTitle.wrap.append(titleHint);
     const savedDislikes = (member.preferences || []).filter(pref => pref.kind === "dislike").map(pref => pref.value);
     const allergies = field("알레르기 (쉼표 구분)", { value: (member.allergies || []).join(", ") });
+    const confirmNoAllergies = editing && member.allergy_status === "unknown" && !member.allergies?.length
+      ? checkbox("알레르기 없음으로 확인") : null;
+    if (confirmNoAllergies) {
+      confirmNoAllergies.input.oninput = () => {
+        if (confirmNoAllergies.input.checked) allergies.input.value = "";
+      };
+      allergies.input.oninput = () => {
+        if (allergies.input.value.trim()) confirmNoAllergies.input.checked = false;
+      };
+    }
     const dislikes = field("비선호 음식 (쉼표 구분)", { value: savedDislikes.join(", ") });
     const physical = physicalProfileFields(member, editing);
     const revised=window.KINI_DB_CONTRACT === 'lg_kini_v2';
+    const health = revised && editing ? window.KiniFamilySetup.healthDraft(member) : null;
+    const taste = revised && editing ? window.KiniFamilySetup.tasteValues(member) : null;
     const usual = field('평소 식사량 (인분)', {type:'number', min:0, max:10, step:'any', value:member.habitual_servings ?? 1});
     usual.input.required = revised;
     usual.input.addEventListener('input', () => {
@@ -4358,16 +5402,21 @@
       );
       const food = profileDisclosure(
         "알레르기·음식 취향",
-        [allergies.wrap, ...(revised ? [likes.wrap] : []), dislikes.wrap],
+        [allergies.wrap, ...(confirmNoAllergies ? [confirmNoAllergies.wrap] : []), ...(revised ? [likes.wrap] : []), dislikes.wrap],
         () => {
           const items = foodValues(allergies.input);
           if (items.length > 2) return `알레르기 ${items.length}개`;
           if (items.length) return `알레르기 · ${items.join(", ")}`;
-          return member.allergy_status === "none" || member.allergies?.length ? "알레르기 없음" : "알레르기 미확인";
+          return member.allergy_status === "none" || member.allergies?.length || confirmNoAllergies?.input.checked ? "알레르기 없음" : "알레르기 미확인";
         },
       );
       editor.append(basic, physicalInfo.section, food.section);
       if (revised) {
+        const healthInfo = profileDisclosure("건강 상태", window.KiniFamilySetup.healthFields(health),
+          () => window.KiniFamilySetup.healthSummary(window.KiniFamilySetup.healthValues(health)));
+        editor.append(healthInfo.section);
+        editor.append(profileDisclosure("맛 취향·식사 스타일", window.KiniFamilySetup.tasteFields(taste),
+          () => window.KiniFamilySetup.tasteSummary(taste) || "미설정").section);
         const nutrition = profileDisclosure("식사량·영양 목표", [usual.wrap, goals.wrap, fiber.wrap], () => {
           const servings = usual.input.value === "" ? null : formatAmount(usual.input.valueAsNumber, "인분");
           const count = foodValues(goals.input).length;
@@ -4389,7 +5438,10 @@
       values: () => ({
         name: familyTitle.input.value.trim(),
         age: age.input.valueAsNumber,
-        allergies: foodValues(allergies.input),
+        ...(health && window.KiniFamilySetup.healthValues(health)),
+        ...(taste && window.KiniFamilySetup.tasteValues(taste)),
+        ...(!confirmNoAllergies || confirmNoAllergies.input.checked || foodValues(allergies.input).length
+          ? { allergies: foodValues(allergies.input) } : {}),
         dislikes: foodValues(dislikes.input),
         ...(revised?{habitual_servings:usual.input.value === '' ? null : usual.input.valueAsNumber,likes:foodValues(likes.input),nutrition_goals:foodValues(goals.input),
           nutrition_targets:{...Object.fromEntries(Object.entries(member.stored_targets ?? member.targets ?? {}).filter(([key])=>key!=='fiber_g')),
@@ -4532,14 +5584,22 @@
     const constraints = (member.constraints || []).map(condition => condition.kind === "meal_sodium_max_mg"
       ? `한 끼 나트륨 최대 ${formatAmount(condition.value, "mg")}`
       : condition.kind === "excluded_ingredient" ? `제외 재료 ${condition.value}` : "설정 있음");
-    const preferences = (member.preferences || []).map(option =>
-      `${option.kind === "dislike" ? "비선호 " : ""}${preferenceLabels[option.value] || (option.kind === "nutrition_goal" ? "기타 식사 관리 목표" : option.value)}`);
+    if (member.health_status === "declared" || member.health_status === "none")
+      constraints.unshift(window.KiniFamilySetup.healthSummary(member));
+    const preferences = member.preferences || [];
+    const goals = preferences.filter(option => option.kind === "nutrition_goal")
+      .map(option => Object.hasOwn(goalLabels, option.value) ? goalLabels[option.value] : "기타 식사 관리 목표");
+    const foods = preferences.filter(option => option.kind === "like" || option.kind === "dislike")
+      .map(option => option.kind === "like" ? option.value : `비선호 ${option.value}`);
     const rows = [
       ["키·몸무게", measurements || "미설정"],
       ["알레르기", allergies],
       ["건강 및 식단", constraints.join(" · ") || "미설정"],
-      ["음식 취향", [...new Set(preferences)].join(" · ") || "미설정"],
+      ["식습관 목표", [...new Set(goals)].join(" · ") || "미설정"],
+      ["음식 취향", [...new Set(foods)].join(" · ") || "미설정"],
     ];
+    const tasteSummary = window.KiniFamilySetup?.tasteSummary(member);
+    if (tasteSummary) rows.push(["맛·식사 스타일", tasteSummary]);
     if (s.household.activity_level_supported === true) {
       rows.splice(1, 0, ["활동량", activityLevels[member.activity_level]?.[0] || "미설정"]);
     }
@@ -4559,9 +5619,21 @@
   }
   function openMemberEdit(member) {
     const { form, save, values } = memberProfileForm("저장", member);
+    const consent = window.KINI_DB_CONTRACT === "lg_kini_v2" ? memberConsentOptions(member) : null;
+    if (consent) $(".member-edit-actions", form).before(consent.section);
     const original = values();
-    const changes = () => Object.fromEntries(Object.entries(values())
-      .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(original[key])));
+    const changes = () => {
+      const current = values();
+      const fields = Object.fromEntries(Object.entries(current)
+        .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(original[key])));
+      if ("health_status" in fields || "health_conditions" in fields) {
+        fields.health_status = current.health_status;
+        fields.health_conditions = current.health_conditions;
+      }
+      const choices = consent?.changes();
+      if (choices && Object.keys(choices).length) fields.feature_consents = choices;
+      return fields;
+    };
     save.disabled = true;
     form.oninput = () => { save.disabled = !Object.keys(changes()).length; };
     form.onsubmit = e => {
@@ -4572,6 +5644,8 @@
         const updated = await api.updateMember(member.id, updatedFields);
         familyMessage = `${updated.name} 구성원의 정보를 저장했습니다.`;
         closeDialog();
+        if (updatedFields.feature_consents?.voice_reminders === false && reminderVoice)
+          void refreshMealReminders();
         if (current === "report") await reloadReports();
       }, save);
     };
@@ -4641,67 +5715,59 @@
     });
   }
   const featureConsentNotices = {
-    voice_reminders: ['음성 식사 알림', '식사 기록 안내와 응답을 위해 마이크 음성을 서버의 로컬 음성 인식으로 처리해요. OpenAI로 원음·전사를 보내거나 저장하지 않아요. 안내 뒤 10초 동안만 발화 시작을 기다리고, 조리·다른 대화 중에는 안내하지 않아요.'],
+    voice_reminders: ['음성 식사 알림', '알림 중이나 안내 후 10초 안에 마이크를 누르면 한 번만 들어요. 서버에서 음성을 인식하고 OpenAI로 원음·전사를 보내거나 저장하지 않아요. 조리·다른 대화 중에는 안내하지 않아요.'],
     report_ai: ['보고서 AI 해설', '영양 집계·메뉴·알레르기 및 기피 음식 정보를 OpenAI에 보내 보고서 해설을 만들어요. 이름·ID·질환명·원본 음성은 전송 항목에서 제외해요.'],
   };
+  const featureConsentRenewalNotice = '최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.';
 
-  function appendFeatureConsentChoices(root, scopes, { inDialog = false } = {}) {
-    for (const scope of scopes) {
-      const [label, notice] = featureConsentNotices[scope];
-      const value = s.household.feature_consents?.[scope];
+  function memberConsentOptions(member) {
+    const { section, content } = profileDisclosure("선택 기능 이용 동의", []);
+    content.classList.add("member-consent-options");
+    content.append(note(`${member.name} 구성원의 선택 동의입니다. ${featureConsentRenewalNotice}`));
+    const entries = [];
+    for (const [scope, [label, notice]] of Object.entries(featureConsentNotices)) {
+      const row = node("div");
+      row.dataset.featureConsent = scope;
       const choice = checkbox(`${label} 이용에 동의합니다`);
-      const consented = featureConsent(scope);
-      choice.input.checked = consented;
-      choice.input.disabled = busy || active() || s.session.role === 'viewer';
-      choice.input.onchange = () => run(async () => {
-        const granted = choice.input.checked;
-        familyMessage = '';
-        try {
-          await api.setFeatureConsent(scope, granted);
-        } finally {
-          choice.input.checked = featureConsent(scope);
-        }
-        if (scope === 'voice_reminders' && !granted) {
-          await reminderVoice?.stop();
-          reminderVoice = null;
-          reminderVoiceOwner = null;
-        }
-        familyMessage = granted ? '이용 동의를 1년간 저장했습니다. 매번 다시 묻지 않습니다.' : '이용 동의를 철회했습니다.';
-        if (inDialog) closeDialog();
-      });
-      root.append(choice.wrap, note(notice), note('최초 1회 동의 후 1년마다 재확인하며, 목적·항목 등 동의 내용이 바뀌면 그 전에 다시 동의받아요. 언제든 철회할 수 있고 기본 기능은 계속 사용할 수 있어요.'));
-      if (value?.renewal_required) root.append(note('동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요.'));
-      else if (consented) root.append(note(`다음 재확인: ${new Date(value.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}`));
+      const granted = featureConsent(scope, member.id);
+      choice.input.checked = granted;
+      const description = note(notice);
+      description.id = `member-consent-notice-${++fieldId}`;
+      choice.input.setAttribute("aria-describedby", description.id);
+      row.append(choice.wrap, description);
+      const saved = member.feature_consents?.[scope];
+      if (granted) {
+        row.append(note(`다음 재확인: ${new Date(saved.expires_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}`));
+      } else if (saved?.renewal_required) {
+        row.append(note("동의 기간이 끝났거나 내용이 변경됐어요. 계속 사용하려면 다시 동의해 주세요."));
+      }
+      entries.push([scope, choice.input, granted]);
+      content.append(row);
     }
+    const changes = () => Object.fromEntries(entries.filter(([, input, granted]) => input.checked !== granted)
+      .map(([scope, input]) => [scope, input.checked]));
+    return { section, changes };
   }
 
-  function openFeatureConsentSettings() {
-    const content = document.createDocumentFragment();
-    appendFeatureConsentChoices(content, Object.keys(featureConsentNotices), { inDialog: true });
-    openDialog('선택 기능 동의 관리', content);
+  function appendDialogueConsent(root) {
+    const section = node("section", undefined, "account-dialogue-consent");
+    section.append(node("h3", "AI 문맥 해석 동의"));
+    const choice = checkbox("대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다");
+    choice.input.checked = s.externalDialogueConsent === true;
+    choice.input.disabled = busy || active() || s.session.role === "viewer";
+    choice.input.onchange = () => run(async () => {
+      const granted = choice.input.checked;
+      await api.setDialogueConsent(granted);
+      familyMessage = granted ? "AI 문맥 해석 동의를 저장했어요." : "AI 문맥 해석 동의를 철회했어요.";
+    }, choice.wrap);
+    section.append(choice.wrap, note("음성 인식 결과의 텍스트를 OpenAI에 보내 조리 조건을 해석합니다. 원본 음성과 가족 프로필은 전송 항목에서 제외합니다. 직접 말한 문장에 개인정보가 들어가면 그 텍스트는 전송될 수 있어요. 이곳에서 언제든 철회할 수 있어요."));
+    root.append(section);
   }
 
   function profile(root) {
     const add = button("+ 구성원 추가", openMemberForm, "primary");
     add.disabled = busy || active() || s.session.role === "viewer";
     heading(root, "가족 관리", `${s.household.name}의 구성원과 식사 조건을 확인하세요.`, add);
-    const scopes = Object.keys(featureConsentNotices);
-    const pendingConsents = scopes.filter(scope => !featureConsent(scope));
-    if (pendingConsents.length) appendFeatureConsentChoices(panel(root, '선택 기능 이용 동의'), pendingConsents);
-    if (window.KINI_EXTERNAL_DIALOGUE) {
-      const privacy = panel(root, "AI 문맥 해석 동의");
-      privacy.append(note("음성 인식 결과의 텍스트만 OpenAI에 보내 조리 조건을 해석합니다. 원본 음성과 가족 프로필은 보내지 않으며, 직접 말한 문장에 개인정보가 들어가면 그 텍스트는 전송될 수 있어요."));
-      const consent = checkbox("대화 텍스트를 OpenAI에 전달해 조건을 해석하는 데 동의합니다");
-      consent.input.checked = Boolean(s.externalDialogueConsent);
-      consent.input.disabled = busy || active() || s.session.role === "viewer";
-      consent.input.onchange = () => run(async () => {
-        const granted = consent.input.checked;
-        await api.setDialogueConsent(granted);
-        familyMessage = granted ? "AI 문맥 해석 동의를 저장했습니다." : "AI 문맥 해석 동의를 철회했습니다.";
-      });
-      privacy.append(consent.wrap, note("프로필에서 한 번 설정하면 추천할 때마다 다시 묻지 않습니다. 언제든 이 화면에서 철회할 수 있습니다."));
-      root.append(privacy);
-    }
     if (familyMessage) {
       const message = node("p", familyMessage, "inline-success");
       message.setAttribute("role", "status");
@@ -4726,14 +5792,10 @@
       grid.append(card);
     }
     if (!s.household.members.length) root.append(connectionState("empty", "등록된 가족 구성원이 없어요."));
-    if (pendingConsents.length < scopes.length) {
-      const consentSettings = button('선택 기능 동의 관리', openFeatureConsentSettings);
-      consentSettings.setAttribute('aria-haspopup', 'dialog');
-      root.append(consentSettings);
-    }
     const options = node("details", undefined, "options");
     options.id = "profile-options";
     options.append(node("summary", "가구 계정 및 데이터 출처"));
+    if (window.KINI_EXTERNAL_DIALOGUE) appendDialogueConsent(options);
     if(window.KINI_DB_CONTRACT==='lg_kini_v2' && api.previewDeletion){
       const removeAccount=button('가구 계정과 전체 데이터 삭제',()=>openPrivateDeletion('account',s.household.id,s.household.name));
       removeAccount.disabled=busy || active() || s.session.role==='viewer';
@@ -4776,6 +5838,7 @@
     recommendationPage = 0;
     reportMember = "all";
     reportPeriod = "week";
+    reportMealOffset = 0;
     Object.assign(inventoryView, inventoryDefaults);
   }
 
@@ -4790,6 +5853,9 @@
 
   function render() {
     inventoryResizeObserver.disconnect();
+    scheduleRecommendationPreparation();
+    if (!s.session) inventoryPhotoPage = null;
+    if (!s.session) cookingNotice = "";
     updateBottomVoice();
     if (!s.session)
       Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "" });
@@ -4836,6 +5902,7 @@
         root.append(button("다시 로그인", signOut));
     }
     if (!s.session) {
+      fridgeReview = null;
       reminderVoice?.stop();reminderVoice=null;reminderVoiceOwner=null;reminderVoiceStatus='';
       mealReminderState.owner = null; mealReminderState.items = []; mealReminderState.request = null;
       stopMenuVoice();
@@ -4848,6 +5915,7 @@
       return;
     }
     ({ home, inventory, recommend: recommendation, recipe, cook, record, report, profile })[current](root);
+    void checkFridgeObjects();
     if (s.household.meal_reminders_enabled && mealReminderState.owner !== s.household.id) refreshMealReminders();
   }
 
@@ -4872,14 +5940,18 @@
   };
   window.addEventListener("hashchange", handleLocation);
   window.addEventListener("popstate", handleLocation);
-  window.addEventListener("pagehide", stopCookingVoice);
-  window.addEventListener("pagehide", stopMenuVoice);
+  function suspendVoiceInput() {
+    reminderVoice?.interrupt();
+    stopMenuVoice({preserveDialogue:true, preserveTranscript:true});
+    stopCookingVoice();
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) suspendVoiceInput(); });
+  window.addEventListener("pagehide", suspendVoiceInput);
   const dialog = $("#scenario-dialog");
   $("#dialog-close").onclick = closeDialog;
   $("#home-settings").onclick = openHouseholdSettings;
   $("#meal-reminder-menu").onclick = openMealReminderDialog;
   $(".nav-voice").onclick = toggleBottomVoice;
-  $("#recipe-steps-close").onclick = () => $("#recipe-steps-dialog").close();
   dialog.addEventListener("cancel", event => {
     if (busy) event.preventDefault();
   });

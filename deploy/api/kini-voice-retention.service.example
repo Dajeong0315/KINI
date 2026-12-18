@@ -12,7 +12,8 @@ Group=kini-voice-retention
 WorkingDirectory=/opt/kini-voice-retention/current
 EnvironmentFile=/etc/kini-b/voice-retention.env
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/kini-voice-retention/current/.venv/bin/python scripts/run_voice_retention.py --accounts-file /etc/kini-b/voice-retention.accounts --lock-file /run/kini-voice-retention/job.lock --apply
+ExecStartPre=/opt/kini-voice-retention/current/.venv/bin/python scripts/ops/check_voice_retention.py --mode retention
+ExecStart=/opt/kini-voice-retention/current/.venv/bin/python scripts/ops/run_voice_retention.py --discover-accounts --lock-file /run/kini-voice-retention/job.lock --apply
 TimeoutStartSec=21min
 TimeoutStopSec=20s
 KillMode=control-group
@@ -36,4 +37,5 @@ CPUQuota=25%
 TasksMax=16
 StandardOutput=journal
 StandardError=journal
+LogNamespace=kini-voice-retention
 # No Restart or OnFailure handler: retry, owner, channel and log lifetime pending.

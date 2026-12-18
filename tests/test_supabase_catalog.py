@@ -226,7 +226,7 @@ def test_read_permission_or_database_failure_is_not_fake_success(catalog_db):
 
 
 def test_smoke_reports_only_ingredient_contribution(catalog_db):
-    from scripts.check_public_catalog import inspect
+    from scripts.catalog.check_public_catalog import inspect
     db, _ = catalog_db
     result = inspect(db, 'SYNTHETIC-FOOD', 25)
     assert result['ingredient_contribution']['energy_kcal'] == 10

@@ -46,7 +46,7 @@ class CandidateFacts(StrictModel):
     liked_matches: int = Field(default=0, ge=0)
     inventory_matches: int = Field(default=0, ge=0)
     vegetable_ingredient_mentions: int = Field(default=0, ge=0)
-    menu_role: Literal['main', 'side', 'soup', 'other'] = 'other'
+    menu_role: Literal['main', 'side', 'soup', 'other', 'dessert', 'bread', 'drink', 'condiment'] = 'other'
     recent_meals_7d: int = Field(ge=0)
     history_known: bool = True
     required_ingredients_verified: bool = True
@@ -54,6 +54,7 @@ class CandidateFacts(StrictModel):
     weekly_fit_score: float = Field(default=0, ge=-100000, le=100000)
     weekly_nutrients_compared: int = Field(default=0, ge=0, le=7)
     learned_preference_score: float = Field(default=0., ge=-15, le=15)
+    taste_fit_score: float = Field(default=0., ge=-1, le=1)
     recurring_weekly: bool = False
 
 
@@ -124,18 +125,27 @@ def profile_goal_codes(person):
     The user's demo condition labels only enable nutrient awareness. No
     disease-specific intake cutoff or treatment recommendation is inferred.
     """
-    goals = {p['value'] for p in person.get('preferences', [])
-             if p.get('kind') == 'strategy' and p.get('value') in GOALS}
-    for p in person.get('preferences', []):
-        if p.get('kind') == 'nutrition_goal':
-            goals.update({'단백질 관리':{'protein_management'},'단백질 섭취 늘리기':{'protein_management'},
-                '나트륨 줄이기':{'sodium_management'},'영양 균형':{'nutrition_balance'}}.get(p.get('value'),set()))
-            if p.get('value') == '탄수화물 섭취 줄이기': goals.add('carbohydrate_control')
-            if p.get('value') == '채소 섭취 확대': goals.add('vegetable_intake')
-            if p.get('value') == '식이섬유 섭취 확대': goals.add('fiber_intake')
-        if p.get('kind') == 'health_condition':
-            if p.get('value') == '당뇨': goals.add('carbohydrate_awareness')
-            if p.get('value') == '고혈압': goals.add('sodium_awareness')
+    aliases = {'balanced_nutrition':'nutrition_balance', 'weight_energy_management':'weight_management',
+        '균형 잡힌 식사':'nutrition_balance', '영양 균형':'nutrition_balance',
+        '단백질 관리':'protein_management', '단백질 섭취 늘리기':'protein_management',
+        '체중 관리':'weight_management', '체중·열량 관리':'weight_management',
+        '나트륨 관리':'sodium_management', '나트륨 줄이기':'sodium_management',
+        '탄수화물 섭취 줄이기':'carbohydrate_control', '채소 섭취 확대':'vegetable_intake',
+        '채소 섭취 늘리기':'vegetable_intake', '식이섬유 섭취 확대':'fiber_intake'}
+    values=[person.get('diet_goal'), *(p.get('value') for p in person.get('preferences', [])
+                                     if p.get('kind') in {'strategy','nutrition_goal'})]
+    goals={aliases.get(value,value) for value in values if isinstance(value,str)
+           and aliases.get(value,value) in GOALS}
+    if person.get('health_status') == 'declared':
+        awareness = {'diabetes': 'carbohydrate_awareness', 'hypertension': 'sodium_awareness'}
+        goals.update(awareness[c['condition_code']] for c in person.get('health_conditions', [])
+                     if isinstance(c, dict) and isinstance(c.get('condition_code'), str)
+                     and c['condition_code'] in awareness)
+    elif person.get('health_status') != 'none':
+        for p in person.get('preferences', []):
+            if p.get('kind') == 'health_condition':
+                if p.get('value') in ('당뇨', '당뇨병'): goals.add('carbohydrate_awareness')
+                if p.get('value') == '고혈압': goals.add('sodium_awareness')
     return goals
 
 
@@ -215,6 +225,7 @@ def prepare_payload(request, result, inspector):
             'required_ingredients_verified': candidate.get('required_ingredients_verified', not request.get('required_ingredients')),
             **{key: facts.get(key, 0) for key in ('storage_age_days','weekly_fit_score','weekly_nutrients_compared')},
             'learned_preference_score': float(facts.get('learned_preference_score',0)),
+            'taste_fit_score': facts.get('taste_fit_score', 0.),
             'recurring_weekly': facts.get('recurring_weekly',False)})
     payload = RankingPayload.model_validate({'schema_version': 'private-ranking-v1',
         'meal_type': request['meal_type'], 'cook_time_limit_minutes': request.get('cook_time_limit_minutes'),
@@ -305,9 +316,10 @@ def apply_selection(result, payload, selection):
         messages = []
         for reason in entry.reason_codes:
             if reason == 'preference_fit':
-                if facts['disliked_matches'] or facts['learned_preference_score'] < 0: raise ValueError('unsupported_preference_reason')
+                if facts['disliked_matches'] or facts['learned_preference_score'] < 0 or facts.get('taste_fit_score', 0) < 0:
+                    raise ValueError('unsupported_preference_reason')
                 messages.append('최근 두 완료 주에 매주 먹은 메뉴를 참고했습니다.' if facts['recurring_weekly'] else
-                    '선택한 가족의 취향을 참고했습니다.' if facts['learned_preference_score'] > 0 else
+                    '선택한 가족의 취향을 참고했습니다.' if facts['learned_preference_score'] > 0 or facts.get('taste_fit_score', 0) > 0 else
                     '선택한 가족의 등록된 비선호 재료와 일치하지 않습니다.')
             elif reason == 'variety':
                 if facts['recent_meals_7d'] or not facts['history_known']: raise ValueError('unsupported_variety_reason')

@@ -7,7 +7,7 @@ import pytest
 from app.services import verified_nutrition_recalc as recalc
 from app.services.lg_kini_repository import meal_snapshot
 from app.services.period_report_ai import RuntimeReportWriter
-from modules.report import report_data, report_ai
+from app.report import report_data, report_ai
 
 
 def test_exact_nutrition_reference_completes_only_missing_values(monkeypatch):
@@ -76,3 +76,5 @@ def test_reviewed_source_must_keep_exact_form_basis_and_unit():
     assert recalc.reviewed_reference(repo,item,[reference])[0]['sugar_g']==0
     for key,value in [('unit','ml'),('basis_amount',1),('food_category','가공식품'),('food_name','튀긴 두부')]:
         assert recalc.reviewed_reference(repo,item,[{**reference,key:value}]) is None
+    row['nutrition']['basis_estimate']='100ml_as_100g'
+    assert recalc.reviewed_reference(repo,item,[reference]) is None

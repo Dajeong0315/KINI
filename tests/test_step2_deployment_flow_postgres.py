@@ -9,8 +9,8 @@ pytestmark=pytest.mark.skipif(not os.getenv('KINI_STEP2_DEPLOY_TEST_URL'), reaso
 
 def test_reference_setup_login_recommendation_and_saved_provenance(monkeypatch):
     import psycopg
-    from scripts.prepare_private_deployment import build
-    from scripts.prepare_step2_demo import prepare
+    from scripts.database.prepare_private_deployment import build
+    from scripts.scenarios.prepare_step2_demo import prepare
     from app.services.recommendation_repository import open_db
     from app.b_runtime import internal_app
     url=os.environ['KINI_STEP2_DEPLOY_TEST_URL']
@@ -33,12 +33,12 @@ def test_reference_setup_login_recommendation_and_saved_provenance(monkeypatch):
             ('R109-008000401-0000','닭고기, 가슴, 생것',106,22.97,0,.97,45),
             ('R106-041007601-0000','당근, 뿌리, 생것',33,.78,7.65,.18,25)]:
             db.execute("INSERT INTO public.foods VALUES (%s,%s,%s,100,'g',%s,%s,%s,%s,%s,NULL)",(release,*values))
-        from scripts.prepare_private_deployment import PUBLIC_TABLES
+        from scripts.database.prepare_private_deployment import PUBLIC_TABLES
         for table in PUBLIC_TABLES:
             db.execute(f'ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY')
         db.execute(build())
         root = Path(__file__).resolve().parents[1]
-        db.execute((root/'deploy/step2_demo_references.sql').read_text(encoding='utf-8'))
+        db.execute((root/'tests/sql/step2_demo_references.sql').read_text(encoding='utf-8'))
         alias_query = "SELECT ingredient_id FROM kini_private.ingredient_aliases WHERE alias='당근'"
         assert db.execute(alias_query).fetchall() == [(900003,)]
         db.execute("DELETE FROM kini_private.ingredient_aliases WHERE alias='당근'")

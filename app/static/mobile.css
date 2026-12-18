@@ -100,6 +100,10 @@
   gap: 10px;
 }
 
+@container recommendation-results (min-width: 34rem) {
+  :root[data-device="mobile"] .recommendation-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
 :root[data-device="mobile"] .recommendation-card-grid .recipe-option { padding: 11px; gap: 8px; }
 :root[data-device="mobile"] .recommendation-card-grid .public-recipe-photo {
   order: -1;

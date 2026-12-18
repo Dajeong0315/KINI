@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.services import lg_kini_reminders as service
-from modules.meal_record.meal_reminders import (
+from app.meal_record.meal_reminders import (
     KST, MealKey, InMemoryReminderStore, evaluate_household, list_active, respond,
 )
 
@@ -36,7 +36,7 @@ def test_reminder_listing_batches_member_and_meal_status_without_changing_write_
 
 @pytest.mark.parametrize('member_times,expected_lunch', [(None, '12:30'), ('{"lunch":"13:00"}', '13:00')])
 def test_lg_reminder_times_use_household_settings_with_optional_member_overrides(member_times, expected_lunch):
-    from modules.meal_record.meal_reminders import resolve_meal_times
+    from app.meal_record.meal_reminders import resolve_meal_times
 
     calls = []
 
@@ -58,15 +58,22 @@ def test_lg_reminder_times_use_household_settings_with_optional_member_overrides
     assert "to_jsonb(m)->'reminder_settings'" in calls[0][0]
 
 
-def test_household_evaluation_reads_today_once_and_keeps_conditional_writes():
+@pytest.mark.parametrize('storage_version', [None, 'compact_v1', 'compact_v2'])
+def test_household_evaluation_reads_today_once_and_keeps_conditional_writes(monkeypatch, storage_version):
     from app.services.private_deletion import digest
 
+    if storage_version:
+        monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', storage_version)
+    else:
+        monkeypatch.delenv('KINI_PRIVATE_STORAGE_VERSION', raising=False)
     account, member = 'A-01001', 'M-02001'
     now = datetime(2026, 12, 11, 19, tzinfo=KST)
     day = str(now.date())
     notified = MealKey(account, member, now.date(), 'breakfast')
     rows = [dict(owner_id=member, meal_slot=slot, meal_status=status,
-                 household_times={}, member_times=None, dedupe_key=None, details=None, member_id=None,
+                 household_times={'lunch': '12:30'}, member_times=None,
+                 account_settings={'household_meals': [{'meal_type':'lunch','enabled':True,'meal_time':'12:30'}]},
+                 dedupe_key=None, details=None, member_id=None,
                  deletion_state={'slots': [digest([member, day, 'dinner'])]})
             for slot, status in [('breakfast', 'confirmed'), ('lunch', 'draft'), ('dinner', None)]]
     rows[0].update(member_id=member, dedupe_key=notified.dedupe_key, details={
@@ -86,6 +93,26 @@ def test_household_evaluation_reads_today_once_and_keeps_conditional_writes():
     ]
     assert len(calls) == 2 and calls[0][1][1:] == (day, day, account)
     assert calls[1][1][-4:] == (account, member, notified.dedupe_key, 1)
+
+
+@pytest.mark.parametrize('storage_version', ['compact_v1', 'compact_v2'])
+def test_compact_member_action_keeps_configured_times_and_disabled_slot(monkeypatch, storage_version):
+    from app.meal_record.meal_reminders import resolve_meal_times
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', storage_version)
+    calls = []
+    def execute(sql, params):
+        calls.append((sql, params))
+        return SimpleNamespace(fetchone=lambda: {'settings': {'household_meals': [
+            {'meal_type': 'breakfast', 'enabled': False, 'meal_time': None},
+            {'meal_type': 'lunch', 'enabled': True, 'meal_time': '14:15'},
+            {'meal_type': 'dinner', 'enabled': True, 'meal_time': '20:30'},
+        ]}})
+    repo = SimpleNamespace(account_id='H000001', db=SimpleNamespace(execute=execute))
+    times = resolve_meal_times(service.ReminderStore(repo, draft_policy='hold').meal_times('H000001', 'M000001'))
+    assert times['breakfast'] is None
+    assert times['lunch'].strftime('%H:%M') == '14:15'
+    assert times['dinner'].strftime('%H:%M') == '20:30'
+    assert calls == [('SELECT settings FROM kini_private.accounts WHERE id=?', ('H000001',))]
 
 
 def test_rollout_requires_opt_in_and_defaults_match_user_decision(monkeypatch):

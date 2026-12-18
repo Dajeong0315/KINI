@@ -32,6 +32,9 @@ class ScopeError(ValueError):
 
 @contextmanager
 def database():
+    from vision.db.storage_sql import short_inventory
+    if short_inventory():
+        raise ScopeError('단축 재고 ID는 lg_kini_v2 앱에서만 사용할 수 있어요.', 503)
     import psycopg
     from psycopg.rows import dict_row
 
@@ -152,7 +155,7 @@ def login():
         ).fetchone()
         password_hash = account["password_hash"] if account else _DUMMY_HASH
         if not check_password_hash(password_hash, obj.password) or not account:
-            raise ScopeError("로그인 이름 또는 비밀번호를 확인해 주세요.", 401)
+            raise ScopeError("로그인 ID 또는 비밀번호를 확인해 주세요.", 401)
     expires_at = int(time.time()) + SESSION_TTL
     token = signer().dumps({"id": str(account["id"]), "version": account["auth_version"], "expires_at": expires_at})
     return session_response(token, account, expires_at)
@@ -326,10 +329,10 @@ def report_scope():
         if not family:
             raise ScopeError("가구 구성원을 확인해 주세요.", 403)
     period = request.args.get("period", "week")
-    if period not in {"today", "week"}:
+    if period not in reporting.PERIOD_DAYS:
         raise ScopeError("조회 기간을 확인해 주세요.")
     last_day = reporting.kst_today()
-    first_day = last_day - timedelta(days=6 if period == "week" else 0)
+    first_day = last_day - timedelta(days=reporting.PERIOD_DAYS[period] - 1)
     return family, member_id, period, first_day, last_day
 
 
@@ -399,7 +402,7 @@ def recent_meals():
     records.sort(key=lambda item: (reporting.eaten_time(item["eaten_at"]), item["record_id"]), reverse=True)
     return jsonify(
         **common_report(member_id, period, first_day, last_day), offset=offset, limit=limit,
-        records=records[offset:offset + limit], has_more=offset + limit < len(records),
+        records=records[offset:offset + limit], total=len(records), has_more=offset + limit < len(records),
     )
 
 
@@ -491,9 +494,9 @@ def report_summary(regular, outside):
 
     summary = reporting._summary(regular + outside)
     summary["external_nutrition_count"] = len(outside)
+    totals = recorded_totals([item for record in regular + outside for item in record["items"]])
+    summary["nutrition_totals"] = totals
+    summary["known_nutrition_totals"] = totals
     if outside:
-        totals = recorded_totals([item for record in regular + outside for item in record["items"]])
-        summary["nutrition_totals"] = totals
-        summary["known_nutrition_totals"] = totals
         summary["total_servings"] = reporting._sum(item["servings"] for record in regular for item in record["items"])
     return summary

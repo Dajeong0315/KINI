@@ -4,9 +4,10 @@ import json
 import os
 
 
-def items_json(items):
-    value = stored_items(items) if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1' else items
-    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+def items_json(items, *, existing=()):
+    value = stored_items(items) if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1','compact_v2'} else items
+    # Existing rows are already in the storage format, including their original nutrition basis.
+    return json.dumps([*existing, *value], ensure_ascii=False, allow_nan=False)
 
 
 def stored_items(items):

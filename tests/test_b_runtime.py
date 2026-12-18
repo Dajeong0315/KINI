@@ -11,7 +11,7 @@ from app.b_runtime import bounded, create_app, internal_app, settings
 from app.services.ai.privacy_gateway import PrivacyGateway
 from app.services.ai.recommendation_chain import enrich_with_ai
 from app.services.ai.openai_client import OpenAIClientError
-from scripts.b_synthetic_store import prepare
+from scripts.scenarios.b_synthetic_store import prepare
 
 
 @pytest.fixture
@@ -39,6 +39,49 @@ def login(client, name='synthetic-b', household=1):
 
 def payload(**changes):
     return {'household_id': 1, 'participant_ids': [1, 3], 'meal_type': 'dinner', **changes}
+
+
+def test_demo_account_login_resolves_only_a_single_authorized_household(store, monkeypatch):
+    from app.services import local_identity
+    from app.services.recommendation_repository import open_db
+
+    credentials = {'login_name': 'synthetic-b', 'password': 'synthetic-password-only'}
+    client = create_app().test_client()
+    assert client.post('/api/auth/login', json=credentials).status_code == 400
+
+    monkeypatch.setenv('KINI_B_DEMO_ACCOUNT_LOGIN', '1')
+    client = create_app().test_client()
+    assert b'window.KINI_DEMO_ACCOUNT_LOGIN=true' in client.get('/mobile').data
+    assert client.post('/api/auth/login', json={**credentials, 'household_id': None}).status_code == 400
+    assert client.post('/api/auth/login', json={**credentials, 'password': 'wrong'}).status_code == 401
+    response = client.post('/api/auth/login', json=credentials)
+    assert response.status_code == 200
+    assert response.json['household_id'] == 1
+    headers = {'Authorization': 'Bearer ' + response.json['access_token']}
+    assert client.get('/api/households/2/members', headers=headers).status_code == 403
+    other = client.post('/api/auth/login', json={**credentials, 'login_name': 'synthetic-b-other'})
+    assert other.status_code == 200
+    assert other.json['household_id'] == 2
+
+    with closing(open_db()) as db:
+        with db:
+            account = local_identity.authenticate_account(db, credentials['login_name'], credentials['password'])
+            db.execute('INSERT INTO account_households VALUES (?,?,?)', (account['id'], 2, 'owner'))
+        local_identity.create_account(db, 'no-household', credentials['password'])
+
+    assert client.post('/api/auth/login', json=credentials).status_code == 401
+    assert client.post('/api/auth/login', json={**credentials, 'login_name': 'no-household'}).status_code == 401
+    assert login(client)
+
+
+def test_demo_composition_flag_reaches_screen_only_when_enabled(store, monkeypatch):
+    monkeypatch.setenv('KINI_DB_CONTRACT', 'lg_kini_v2')
+    app = create_app()
+    client = app.test_client()
+    monkeypatch.setenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION', '1')
+    assert b'window.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION=true' in client.get('/').data
+    monkeypatch.delenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION')
+    assert b'window.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION=true' not in client.get('/').data
 
 
 def test_ingredient_images_serve_catalog_bytes_at_existing_inventory_urls(store, monkeypatch):
@@ -129,6 +172,20 @@ def test_lg_conversation_status_and_end_remain_available_during_inference(monkey
         return {'status':'synthetic'},200
     monkeypatch.setattr(runtime,'bounded',dispatch)
     assert client.post(path,json={'action':'refine'}).status_code==200
+
+
+def test_lg_conversation_confirmation_uses_recommendation_deadline(monkeypatch):
+    import app.b_runtime as runtime
+    monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
+    monkeypatch.setattr(runtime,'settings',lambda:('synthetic-fake','synthetic-sqlite',60))
+    deadlines=[]
+    monkeypatch.setattr(runtime,'bounded',lambda operation,args,budget:(deadlines.append(budget) or ({'status':'synthetic'},200)))
+    client=runtime.create_app().test_client()
+    path='/api/recommendation-conversations/10000000-0000-4000-8000-000000000099/turns'
+    assert client.post(path,json={'action':'refine'}).status_code==200
+    assert client.post(path,json={'action':'confirm'}).status_code==200
+    assert client.post('/api/recommendations',json={}).status_code==200
+    assert deadlines==[35,60,60]
 
 
 def test_voice_body_has_a_separate_limit_and_authenticated_scope(store):
@@ -363,9 +420,11 @@ def test_wall_deadline_kills_worker(store):
 
 def test_deadline_has_bounded_headroom_below_client_wait(store, monkeypatch):
     from app.b_runtime import failure
-    monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', '35')
-    assert settings()[2] == 35
-    for invalid in ('36', 'nan', '0'):
+    monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', '60')
+    assert settings()[2] == 60
+    monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', '90')
+    assert settings()[2] == 90
+    for invalid in ('91', 'nan', '0'):
         monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', invalid)
         with pytest.raises(RuntimeError): settings()
     result = failure('deadline_exceeded')
@@ -552,7 +611,7 @@ def test_feedback_enabled_missing_schema_is_unready_without_ddl(store, monkeypat
 def test_feedback_bounded_put_approved_codes_and_missing_options(store, monkeypatch):
     from pathlib import Path
     from app.services.recommendation_repository import open_db
-    from scripts.setup_meal_feedback import install
+    from scripts.database.setup_meal_feedback import install
     monkeypatch.setenv('KINI_B_MEAL_FEEDBACK_ENABLED', '1')
     with closing(open_db()) as db:
         install(db)

@@ -26,7 +26,7 @@ class Credentials(BaseModel):
 
 
 class Registration(Credentials):
-    password: str = Field(min_length=12, max_length=4096)
+    password: str = Field(min_length=local_identity.MIN_PASSWORD_LENGTH, max_length=4096)
 
 
 class HouseholdInput(BaseModel):
@@ -116,7 +116,7 @@ def register():
             # psycopg is optional for SQLite installs; recognize PostgreSQL's
             # unique violation without importing its driver on the SQLite path.
             if isinstance(exc, sqlite3.IntegrityError) or getattr(exc, 'sqlstate', None) == '23505':
-                return jsonify({'error': '사용할 수 없는 로그인 이름입니다.'}), 409
+                return jsonify({'error': '사용할 수 없는 로그인 ID입니다.'}), 409
             raise
     return jsonify({'account_id': account_id, 'login_name': obj.login_name.casefold()}), 201
 

@@ -5,6 +5,7 @@ Requests have wall deadlines; explicitly enabled read/refinement workers may
 reuse app processes while rechecking authentication for every request.
 """
 from contextlib import closing
+from hashlib import sha256
 import logging
 import multiprocessing as mp
 import os
@@ -20,6 +21,8 @@ from .services.ingredient_images import ingredient_images
 from .thinq_demo import thinq_demo
 
 MODES = {'synthetic-fake', 'synthetic-ollama', 'real', 'rules-only'}
+READY_TIMEOUT_SECONDS = 30
+INSPECTOR_SETUP_SECONDS = 25
 VOICE_TRANSCRIBE_PATH = '/api/recommendations/transcribe'
 VOICE_SPEECH_PATH = '/api/recommendations/speech'
 VOICE_MAX_BYTES = 2*1024*1024
@@ -77,6 +80,11 @@ def feedback_enabled():
     if value not in {'0', '1'}:
         raise RuntimeError('Explicit feedback feature flag must be 0 or 1')
     return value == '1'
+
+
+def demo_account_login_enabled():
+    return (os.getenv('KINI_B_STORAGE') == 'synthetic-sqlite'
+            and os.getenv('KINI_B_DEMO_ACCOUNT_LOGIN') == '1')
 
 
 def failure(code):
@@ -149,8 +157,8 @@ def settings():
     if mode == 'real' and not all(os.getenv(key) for key in ('KINI_OPENAI_BUDGET_FILE', 'KINI_OPENAI_TEST_MAX_CALLS', 'KINI_OPENAI_TEST_MAX_USD')):
         raise RuntimeError('Explicit persistent OpenAI verification budget is required')
     budget = float(os.getenv('KINI_B_DEADLINE_SECONDS', '15'))
-    if not 1 <= budget <= 35:
-        raise RuntimeError('Deadline must be between 1 and 35 seconds; recommendation UI waits 40 seconds')
+    if not 1 <= budget <= 90:
+        raise RuntimeError('Deadline must be between 1 and 90 seconds')
     if any(os.getenv(key, '').lower() in {'1', 'true'} for key in
            ('LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_TRACING')):
         raise RuntimeError('External tracing must be disabled')
@@ -161,9 +169,10 @@ def prime_inspector_at_startup():
     """Run before Gunicorn accepts work; no profiles or external model calls."""
     mode, _, _ = settings()
     if mode == 'real' and os.getenv('KINI_RECOMMENDATION_PIPELINE','legacy') == 'langchain':
-        from app.services.ai.runtime_inspector import OllamaPrivacyInspector
+        # Warm the exact synthetic frame used by Ready. Subsequent probes still
+        # require a fresh decision, but can reuse the model's public prefix.
         try:
-            OllamaPrivacyInspector(timeout=15).prime()
+            inspect_readiness()
         except Exception:
             raise RuntimeError('recommendation_inspector_startup_failed') from None
 
@@ -179,8 +188,23 @@ def warm_speech_at_startup():
         return False
 
 
-def inspect_readiness():
+def inspect_readiness(*, timeout=INSPECTOR_SETUP_SECONDS):
     from app.services.ai.runtime_inspector import OllamaPrivacyInspector
+    if os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') == 'langchain':
+        # Inspect one synthetic frame using the production encoder. Its public
+        # policy/schema prefix is also the one the next ranking request needs.
+        from app.services.ai.private_ranking import prepare_payload
+        prepare_payload(
+            {'meal_type': 'dinner', 'cook_time_limit_minutes': 20, 'purchase_allowed': False},
+            {'recommendations': [{
+                'cook_time_minutes': 20, 'stock_status': 'complete',
+                'nutrition_per_serving': {'energy_kcal': 500, 'protein_g': 20,
+                                          'carbohydrate_g': 60, 'fat_g': 20, 'sodium_mg': 300},
+                'ranking_facts': {'disliked_matches': 0, 'recent_meals_7d': 0},
+            }]},
+            OllamaPrivacyInspector(timeout=timeout),
+        )
+        return
     # Probe the real wire contract. An arbitrary health-labelled
     # object is not a valid AI request and can be rightly rejected.
     probe = {'schema_version': 'ai-recommendation-v1', 'participant_count': 1,
@@ -192,12 +216,8 @@ def inspect_readiness():
     from app.services.ai.wire_schema import OutboundRecommendation
     OutboundRecommendation.model_validate(probe)
     inspector=OllamaPrivacyInspector(timeout=10)
-    if not inspector.inspect(probe):
+    if inspector.inspect(probe) is not True:
         raise RuntimeError('inspector not ready')
-    if os.getenv('KINI_RECOMMENDATION_PIPELINE','legacy') == 'langchain':
-        # Readiness must leave the same public prefix ready for the next user.
-        # This never approves any subsequent request's actual data.
-        inspector.prime()
 
 
 def warm_recommendation_dialogue_at_startup():
@@ -217,7 +237,7 @@ def warm_reads_at_startup():
         return False
 
 
-def internal_app(mode):
+def internal_app(mode, *, authorize_speech=False):
     # Imports are lazy; no audio/video models are loaded for this text service.
     from app.services import recommendation_api as api
     from app.services.local_auth_api import api as auth
@@ -248,6 +268,10 @@ def internal_app(mode):
     app.config['B_PRIVACY_GATEWAY'] = PrivacyGateway(inspector, required=True)
     app.config['B_AI_CLIENT'] = external
     app.config['MAX_CONTENT_LENGTH'] = VOICE_MAX_BYTES
+    app.config['LOCAL_AUTH_AUTO_HOUSEHOLD'] = demo_account_login_enabled()
+    if authorize_speech:
+        app.config['B_STT_TRANSCRIBER'] = lambda data: '__authorized__'
+        app.config['B_TTS_SYNTHESIZER'] = lambda text: b'authorized'
     from app.services.lg_kini_repository import enabled as lg_kini_enabled
     if lg_kini_enabled():
         from app.services.lg_kini_api import api as lg_api, signer
@@ -329,80 +353,178 @@ def internal_app(mode):
     return app
 
 
+def database_ready(storage):
+    from app.services.lg_kini_repository import enabled, recipe_source
+    from app.services.recommendation_repository import connect
+    if storage == 'synthetic-sqlite':
+        db = sqlite3.connect(Path(os.environ['KINI_DB_PATH']).as_uri() + '?mode=ro', uri=True)
+    else:
+        db = connect()
+    with closing(db):
+        lg_enabled = enabled()
+        if feedback_enabled() and not lg_enabled:
+            options_path = os.getenv('KINI_MEAL_FEEDBACK_OPTIONS_FILE')
+            if options_path:
+                from app.meal_feedback_app import load_feedback_options
+                load_feedback_options(options_path)
+            db.execute('SELECT record_id,member_id,status,taste,seasoning,difficulty,revision,updated_at FROM meal_feedback LIMIT 0')
+            if storage == 'postgres':
+                allowed = all(db.execute("SELECT has_table_privilege(current_user,'meal_feedback',?)", (privilege,)).fetchone()[0]
+                              for privilege in ('SELECT', 'INSERT', 'UPDATE'))
+                if not allowed:
+                    raise RuntimeError('Feedback runtime grants missing')
+        tables=('kini_private.accounts','kini_private.members','kini_private.recommendations','kini_private.cooking_sessions','public.recipes') if lg_enabled else (
+            'local_accounts','auth_sessions','account_households','members','recipes','recommendation_requests','cooking_sessions')
+        for table in tables:
+            db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
+        if lg_enabled and recipe_source() == '10000recipe':
+            source = '10000recipe'
+            from app.services.lg_kini_catalog import LGPublicCatalog
+            release = LGPublicCatalog().pointer(db, source)
+            return bool(release and db.execute(
+                'SELECT 1 FROM public.recipes WHERE release_id=? LIMIT 1',
+                (release['release_id'],),
+            ).fetchone())
+    return True
+
+
+def dependencies_ready(mode, storage):
+    if mode in {'synthetic-fake', 'rules-only'}:
+        return database_ready(storage)
+    # These probes share no data. Keep the DB connection on its creating
+    # thread and both checks inside the same bounded worker and admission gate.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        inspection = executor.submit(inspect_readiness)
+        available = database_ready(storage)
+        inspection.result()
+        return available
+
+
+def _serve_http(app, args):
+    method, path, query, body, authorization, cookie, secure = args[:7]
+    response = app.test_client(use_cookies=False).open(path + ('?' + query if query else ''),
+        method=method, data=body, content_type=args[7] if len(args)>7 else 'application/json',
+        base_url='https://localhost' if secure else 'http://localhost',
+        headers={'Authorization': authorization, 'Cookie': cookie})
+    return (response.get_json(silent=True) or failure('invalid_response'), response.status_code,
+            response.headers.getlist('Set-Cookie'))
+
+
 def child(pipe, operation, args):
     # Suppress third-party/Flask traceback, body, token and exception logging.
     logging.disable(logging.CRITICAL)
     try:
         mode, storage, _ = settings()
         if operation == 'ready':
-            from app.services.lg_kini_repository import enabled as lg_enabled
-            from app.services.recommendation_repository import connect
-            if storage == 'synthetic-sqlite':
-                db = sqlite3.connect(Path(os.environ['KINI_DB_PATH']).as_uri() + '?mode=ro', uri=True)
-            else:
-                db = connect()
-            with closing(db):
-                if feedback_enabled() and not lg_enabled():
-                    options_path = os.getenv('KINI_MEAL_FEEDBACK_OPTIONS_FILE')
-                    if options_path:
-                        from app.meal_feedback_app import load_feedback_options
-                        load_feedback_options(options_path)
-                    db.execute('SELECT record_id,member_id,status,taste,seasoning,difficulty,revision,updated_at FROM meal_feedback LIMIT 0')
-                    if storage == 'postgres':
-                        allowed = all(db.execute("SELECT has_table_privilege(current_user,'meal_feedback',?)", (privilege,)).fetchone()[0]
-                                      for privilege in ('SELECT', 'INSERT', 'UPDATE'))
-                        if not allowed:
-                            raise RuntimeError('Feedback runtime grants missing')
-                from app.services.lg_kini_repository import enabled
-                tables=('kini_private.accounts','kini_private.members','kini_private.recommendations','kini_private.cooking_sessions','public.recipes') if enabled() else (
-                    'local_accounts','auth_sessions','account_households','members','recipes','recommendation_requests','cooking_sessions')
-                for table in tables:
-                    db.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
-                if enabled():
-                    from app.services.lg_kini_repository import recipe_source
-                    source = recipe_source()
-                    if source == '10000recipe':
-                        from app.services.lg_kini_catalog import LGPublicCatalog
-                        release = LGPublicCatalog().pointer(db, source)
-                        if not release or not db.execute('SELECT 1 FROM public.recipes WHERE release_id=? LIMIT 1',
-                                                        (release['release_id'],)).fetchone():
-                            pipe.send((failure('recipe_catalog_unavailable'), 503))
-                            return
-            if mode not in {'synthetic-fake', 'rules-only'}:
-                inspect_readiness()
+            if not dependencies_ready(mode, storage):
+                pipe.send((failure('recipe_catalog_unavailable'), 503))
+                return
             pipe.send(({'status': 'ready', 'storage': storage, 'ai_mode': mode,
                         'required_inspector': 'disabled' if mode == 'rules-only' else 'fake' if mode == 'synthetic-fake' else 'ollama',
                         'external_ai': 'disabled' if mode == 'rules-only' else 'openai' if mode == 'real' else 'fake',
                         'synthetic_external_fault': os.getenv('KINI_B_SYNTHETIC_EXTERNAL_FAULT') or None}, 200))
         else:
-            method, path, query, body, authorization, cookie, secure = args[:7]
-            content_type = args[7] if len(args)>7 else 'application/json'
-            app=internal_app(mode)
+            app=internal_app(mode, authorize_speech=operation == 'speech_authorize')
             app.config['B_RECOMMENDATION_PROGRESS'] = lambda stage: pipe.send(('recommendation_stage', stage))
-            if operation=='speech_authorize':
-                app.config['B_STT_TRANSCRIBER']=lambda data:'__authorized__'
-                app.config['B_TTS_SYNTHESIZER']=lambda text:b'authorized'
-            response = app.test_client(use_cookies=False).open(path + ('?' + query if query else ''),
-                method=method, data=body, content_type=content_type,
-                base_url='https://localhost' if secure else 'http://localhost',
-                headers={'Authorization': authorization, 'Cookie': cookie})
-            pipe.send((response.get_json(silent=True) or failure('invalid_response'), response.status_code,
-                       response.headers.getlist('Set-Cookie')))
+            if operation == 'prepare':
+                from app.services.recommendation_preparation import LIFETIME
+                from app.services.recipe_search_snapshot import prepare_public
+                expires = time.monotonic() + LIFETIME
+                if args[:2] != ('POST', '/api/recommendations/prepare') or storage != 'postgres':
+                    raise ValueError()
+                app.config['B_PREPARING_RECOMMENDATION'] = True
+                prepared = _serve_http(app, args)
+                app.config.pop('B_PREPARING_RECOMMENDATION')
+                args = None
+                if prepared[1] != 200 or prepared[0].get('prepared') is not True:
+                    pipe.send(prepared)
+                    return
+                prepare_public()
+                pipe.send(prepared)
+                # No transaction, DB connection or client stays open while waiting.
+                if not pipe.poll(max(0, expires - time.monotonic())):
+                    return
+                args = pipe.recv()
+                if args[:2] != ('POST', '/api/recommendations'):
+                    raise ValueError()
+            pipe.send(_serve_http(app, args))
     except Exception:
         pipe.send((failure('dependency_unavailable'), 503))
     finally:
         pipe.close()
 
 
-def bounded(operation, args, budget):
-    context = mp.get_context('spawn')
-    receiver, sender = context.Pipe(duplex=False)
-    process = context.Process(target=child, args=(sender, operation, args), daemon=True)
+def _stop_child(process, receiver):
+    receiver.close()
+    if process.pid:
+        if process.is_alive():
+            process.terminate()
+        process.join(timeout=.2)
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=.2)
+
+
+class _NextRecommendation:
+    """At most one speculative worker. Never queue a real request behind preparation."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pending = None
+
+    def take(self, authorization):
+        if not self.lock.acquire(False):
+            return None
+        try:
+            if not self.pending:
+                return None
+            key, expires, process, receiver = self.pending
+            if time.monotonic() >= expires or not process.is_alive():
+                self.pending = None
+                _stop_child(process, receiver)
+            elif key == sha256(authorization.encode()).digest():
+                self.pending = None
+                return process, receiver
+        finally:
+            self.lock.release()
+
+    def prepare(self, args, budget):
+        if args[4][:7].lower() != 'bearer ':
+            return {'error': '다시 로그인해 주세요.'}, 401
+        if not self.lock.acquire(False):
+            return {'prepared': False}, 200
+        try:
+            if self.pending:
+                key, expires, process, receiver = self.pending
+                if (time.monotonic() < expires and process.is_alive()
+                        and key != sha256(args[4].encode()).digest()):
+                    return {'prepared': False}, 200
+                _stop_child(process, receiver)
+                self.pending = None
+            return bounded('prepare', args, min(10, budget), slot=self)
+        finally:
+            self.lock.release()
+
+
+def bounded(operation, args, budget, *, slot=None):
     started = time.monotonic()
+    warm = slot.take(args[4]) if slot and operation == 'http' else None
+    if warm:
+        process, receiver = warm
+    else:
+        context = mp.get_context('spawn')
+        receiver, sender = context.Pipe(duplex=operation == 'prepare')
+        process = context.Process(target=child, args=(sender, operation, args), daemon=True)
     stage = None
+    keep = False
+    timings = []
+    previous = started
     try:
-        process.start()
-        sender.close()
+        if warm:
+            receiver.send(args)
+        else:
+            process.start()
+            sender.close()
         while receiver.poll(max(0, budget - (time.monotonic() - started))):
             try:
                 result = receiver.recv()
@@ -410,10 +532,20 @@ def bounded(operation, args, budget):
                 return failure('worker_failed'), 503
             if isinstance(result, tuple) and len(result) == 2 and result[0] == 'recommendation_stage':
                 from app.services.recommendation_progress import STAGES
-                if isinstance(result[1], str) and result[1] in STAGES: stage = result[1]
+                if isinstance(result[1], str) and result[1] in STAGES:
+                    now = time.monotonic()
+                    timings.append(f"{stage or 'startup'};dur={(now - previous)*1000:.1f}")
+                    stage, previous = result[1], now
                 # Progress never extends the original wall deadline.
                 if time.monotonic() - started >= budget: break
                 continue
+            if operation == 'prepare' and result[1] == 200 and result[0].get('prepared') is True:
+                from app.services.recommendation_preparation import LIFETIME
+                slot.pending = (sha256(args[4].encode()).digest(), started + LIFETIME, process, receiver)
+                keep = True
+            if args and args[:2] == ('POST', '/api/recommendations') and stage and len(result) == 3:
+                timings.append(f'{stage};dur={(time.monotonic()-previous)*1000:.1f}')
+                return (*result, ', '.join(timings))
             return result
         result = failure('deadline_exceeded')
         if stage is not None:
@@ -421,23 +553,24 @@ def bounded(operation, args, budget):
             result['processing_stage'] = stage
             result['message'] += ' 지연 단계: ' + STAGES[stage] + '.'
         return result, 504
+    except (OSError, EOFError):
+        return failure('worker_failed'), 503
     finally:
-        if process.pid:
-            if process.is_alive():
-                process.terminate()
-            process.join(timeout=.2)
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=.2)
-        receiver.close()
-        sender.close()
+        if not keep:
+            _stop_child(process, receiver)
+        if not warm:
+            sender.close()
 
 
 def create_app():
     mode, storage, budget = settings()
     if storage == 'postgres':
-        from scripts.check_server_db import check
+        from scripts.ops.check_server_db import check
         check()  # A's read-only TLS/schema/migration/restricted-role gate.
+        if os.getenv('KINI_WARM_PUBLIC_RECIPES') == '1':
+            from app.services import recipe_search_snapshot, lg_kini_repository
+            if lg_kini_repository.enabled() and lg_kini_repository.recipe_source() == '10000recipe':
+                recipe_search_snapshot.start()
     app = Flask('kini_b_runtime', root_path=str(Path(__file__).resolve().parent))
     from app.services.static_delivery import configure
     deliver_static = configure(app)
@@ -445,20 +578,35 @@ def create_app():
     app.register_blueprint(thinq_demo)
     app.config['MAX_CONTENT_LENGTH'] = VOICE_MAX_BYTES
     gate = threading.BoundedSemaphore(1)
+    next_recommendation = (_NextRecommendation() if storage == 'postgres'
+        and os.getenv('KINI_PREPARE_RECOMMENDATIONS', '1') == '1'
+        and os.getenv('KINI_WARM_PUBLIC_RECIPES') == '1'
+        and os.getenv('KINI_PERSISTENT_READS') == '1' else None)
+    from app.services import gpu_stt
+    gpu_endpoint = gpu_stt.configured_endpoint()
+    gpu_gate = threading.BoundedSemaphore(gpu_stt.SLOTS)
 
     @app.get('/')
     @app.get('/mobile')
     @app.get('/fridge')
     def screen():
         page = render_template('index.html', device_mode=request.path[1:] or 'auto')
+        if budget > 60:
+            page=page.replace('<head>',f'<head><script>window.KINI_RECOMMENDATION_WAIT_MS={int((budget+10)*1000)};</script>',1)
         from app.services.lg_kini_repository import enabled
         if enabled():
             page=page.replace('<head>','<head><script>window.KINI_DB_CONTRACT="lg_kini_v2";</script>',1)
+            if next_recommendation:
+                page=page.replace('<head>','<head><script>window.KINI_PREPARE_RECOMMENDATIONS=true;</script>',1)
+            if os.getenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION') == '1':
+                page=page.replace('<head>','<head><script>window.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION=true;</script>',1)
             if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai':
                 page=page.replace('<head>','<head><script>window.KINI_EXTERNAL_DIALOGUE=true;</script>',1)
             from app.services.recommendation_conversations import enabled as voice_storage_enabled
             if voice_storage_enabled():
                 page=page.replace('<head>','<head><script>window.KINI_VOICE_TEXT_STORAGE=true;</script>',1)
+        elif demo_account_login_enabled():
+            page = page.replace('<head>', '<head><script>window.KINI_DEMO_ACCOUNT_LOGIN=true;</script>', 1)
         return page
 
     @app.get('/health/live')
@@ -470,7 +618,7 @@ def create_app():
         if not gate.acquire(blocking=False):
             return jsonify(failure('busy')), 503
         try:
-            body, status = bounded('ready', None, 12)
+            body, status = bounded('ready', None, READY_TIMEOUT_SECONDS)
             return jsonify(body), status
         finally:
             gate.release()
@@ -506,9 +654,12 @@ def create_app():
             '/api/external-meals/analyze','/api/external-meals/identify',
             '/api/external-meals/catalog/identify','/api/external-meals/catalog/nutrition'} or
             bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/substitutions(?:/evidence)?',request.path)))
+        recommendation_execution = request.path == '/api/recommendations'
+        preparation_execution = revised and request.method == 'POST' and bool(re.fullmatch(r'/api/recommendations/[^/]+/preparation',request.path))
         if revised and request.method=='POST' and re.fullmatch(r'/api/recommendation-conversations/[^/]+/turns',request.path):
             data=request.get_json(silent=True)
             needs_gate=not isinstance(data,dict) or data.get('action') not in {'cancel','end'}
+            recommendation_execution = isinstance(data,dict) and data.get('action') == 'confirm'
         if revised and request.method=='POST' and re.fullmatch(r'/api/recommendations/[^/]+/pre-cooking-substitutions',request.path):
             data=request.get_json(silent=True)
             needs_gate=not isinstance(data,dict) or data.get('stage','cache') in {'suggest','verify','inspect','assess','adapt'}
@@ -524,7 +675,9 @@ def create_app():
                 controls = {value for values in COMMANDS.values() for value in values}
                 controls.update({'네', '응', '맞아', '확인', '그렇게해', '그렇게해줘', '아니', '아니요', '취소', '적용하지마'})
                 needs_gate = not isinstance(payload.get('text'), str) or compact(payload['text']) not in controls
-        if needs_gate and not gate.acquire(blocking=False):
+        remote_stt = bool(gpu_endpoint and request.method == 'POST' and request.path == VOICE_TRANSCRIBE_PATH)
+        inference_gate = gpu_gate if remote_stt else gate
+        if needs_gate and not inference_gate.acquire(blocking=False):
             return jsonify(failure('busy')), 503
         try:
             if revised and os.getenv('KINI_PERSISTENT_READS') == '1':
@@ -553,20 +706,28 @@ def create_app():
                     return response
                 except TimeoutError: return jsonify(failure('deadline_exceeded')),504
                 except RuntimeError: return jsonify(failure('dependency_unavailable')),503
-            if os.getenv('KINI_PERSISTENT_SPEECH')=='1' and request.path in {VOICE_TRANSCRIBE_PATH,VOICE_SPEECH_PATH}:
+            if remote_stt or (os.getenv('KINI_PERSISTENT_SPEECH')=='1' and request.path in {VOICE_TRANSCRIBE_PATH,VOICE_SPEECH_PATH}):
                 import base64
                 from app.services.local_speech_worker import worker
                 started=time.monotonic()
                 args=(request.method,request.path,query,b'authorize' if request.path==VOICE_TRANSCRIBE_PATH else body,
                     request.headers.get('Authorization',''),request.headers.get('Cookie',''),request.is_secure or
                     request.headers.get('X-Forwarded-Proto')=='https',request.content_type or 'application/json')
-                checked=bounded('speech_authorize',args,min(8,budget))
-                if checked[1]!=200: return jsonify(checked[0]),checked[1]
                 try:
+                    if revised and os.getenv('KINI_PERSISTENT_READS') == '1':
+                        from app.services.read_request_worker import pool
+                        checked = pool.call(('speech_authorize', *args[1:]), timeout=min(8, budget))
+                    else:
+                        checked = bounded('speech_authorize', args, min(8, budget))
+                    if checked[1] != 200:
+                        return jsonify(checked[0]), checked[1]
                     remaining=max(0,min(15,budget)-(time.monotonic()-started))
                     if request.path==VOICE_TRANSCRIBE_PATH:
                         if not 0<len(body)<=VOICE_MAX_BYTES: return jsonify(error='음성은 2MB 이하로 보내 주세요.'),413
-                        text=worker.call('transcribe',body,timeout=remaining)
+                        if remote_stt:
+                            text = gpu_stt.transcribe(gpu_endpoint, body, request.mimetype, remaining)
+                        else:
+                            text=worker.call('transcribe',body,timeout=remaining)
                         if not isinstance(text,str) or not 0<len(text.strip())<=1000: raise ValueError()
                         return jsonify(source_request_id=checked[0]['source_request_id'],transcript=text.strip())
                     data=request.get_json()
@@ -574,19 +735,28 @@ def create_app():
                     return jsonify(source_request_id=checked[0]['source_request_id'],audio_base64=base64.b64encode(wav).decode('ascii'),mime_type='audio/wav')
                 except TimeoutError: return jsonify(error='음성 처리 시간이 초과됐습니다. 기존 조건은 유지됩니다.'),504
                 except Exception: return jsonify(error='음성 처리를 완료하지 못했습니다. 다시 말씀해 주세요.'),503
-            result = bounded('http', (request.method, request.path,
+            args = (request.method, request.path,
                 query, body, request.headers.get('Authorization', ''),
                 request.headers.get('Cookie', ''), request.is_secure or
-                request.headers.get('X-Forwarded-Proto') == 'https', request.content_type or 'application/json'),
-                min(budget,15) if request.path in {VOICE_TRANSCRIBE_PATH,'/api/meal-reminders/voice/claim','/api/meal-reminders/voice/transcribe'} else budget)
+                request.headers.get('X-Forwarded-Proto') == 'https', request.content_type or 'application/json')
+            if revised and next_recommendation and args[:2] == ('POST', '/api/recommendations/prepare'):
+                result = next_recommendation.prepare(args, budget)
+            elif revised and next_recommendation and args[:2] == ('POST', '/api/recommendations'):
+                result = bounded('http', args, budget, slot=next_recommendation)
+            else:
+                result = bounded('http', args,
+                    min(budget,15) if request.path in {VOICE_TRANSCRIBE_PATH,'/api/meal-reminders/voice/claim','/api/meal-reminders/voice/transcribe'} else
+                budget if recommendation_execution else min(budget,60) if preparation_execution and budget > 60 else min(budget,35))
             response = jsonify(result[0])
+            if len(result) > 3:
+                response.headers['Server-Timing'] = result[3]
             response.status_code = result[1]
             for cookie in result[2] if len(result) > 2 else ():
                 response.headers.add('Set-Cookie', cookie)
             return response
         finally:
             if needs_gate:
-                gate.release()
+                inference_gate.release()
 
     @app.after_request
     def no_cache(response):
@@ -597,7 +767,7 @@ def create_app():
                 response.set_data(app.json.dumps(updated))
         if request.endpoint != 'ingredient_images.packaged_thumbnail' or response.status_code not in (200, 304):
             response.headers['Cache-Control'] = 'no-store'
-        if request.path == '/api/fridges/latest-photos':
+        if request.path in {'/api/fridges/latest-photos', '/api/fridges/unknown-objects', '/api/fridges/inventory-photos'}:
             response.headers['Pragma'] = 'no-cache'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         return deliver_static(response)

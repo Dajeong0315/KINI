@@ -39,7 +39,7 @@ function harness(voices, transport = async () => ({answer:'어떤 재료를 넣�
   context.window=context;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync('app/static/cooking_voice.js','utf8'),context);
-  h.voice=context.createCookingVoice({transport,listenImmediately:true,turnTimeoutMs:60000,
+  h.voice=context.createCookingVoice({transport,turnTimeoutMs:60000,
     ...options,onStatus:(...args)=>h.status.push(args),onEnd(){h.ended=true;},onUnauthorized(){},
     onError(error, stage) { h.error=error; h.failedStage=stage; }});
   h.tick=(milliseconds,speaking)=>{h.clock+=milliseconds;h.speaking=speaking;for(const fn of [...h.intervals.values()])fn();};
@@ -57,10 +57,46 @@ test('private condition replies use only an explicitly local Korean voice and ca
   await h.voice.start();await h.record();
   assert.equal(h.spoken.length,1);
   assert.equal(h.spoken[0].voice,local);
+  assert.equal(h.voice.display.phase,'preparing_audio');
+  h.spoken[0].onstart();
+  assert.equal(h.voice.display.phase,'speaking');
   h.voice.stop();
+  assert.equal(h.voice.display.phase,'idle');
   assert.equal(h.cancelled,1);
   assert.equal(h.stopped,1);
   assert.equal(h.spoken[0].onend,null);
+});
+
+test('one capture shows the answer before synthesis and stopping drops late audio',async()=>{
+  const events=[];
+  let release;
+  const h=harness([],async packet=>{
+    packet.onTranscript('계란 빼줘');
+    return {answer:'계란 제외',state:{mode:'active'},audio:{listen:true},speechTexts:['계란 제외'],
+      synthesize:()=>new Promise(resolve=>{events.push('합성');release=resolve;})};
+  },{onTranscript:text=>events.push(text),onReply:text=>events.push(text)});
+  await Promise.all([h.voice.start(),h.voice.start()]);
+  assert.equal(h.resumeCalls,1);
+  await h.record();
+  assert.deepEqual(events,['계란 빼줘','계란 제외','합성']);
+  assert.equal(h.voice.display.phase,'preparing_audio');
+  h.voice.stop();release(new ArrayBuffer(12));
+  await new Promise(done=>setImmediate(done));
+  assert.equal(h.sources?.length||0,0);
+  assert.equal(h.timeouts.size,0);
+});
+
+test('a failed synthesis leaves the recognized draft available without resubmission',async()=>{
+  let turns=0;
+  const h=harness([],async()=>{turns++;return {answer:'구매 안 함',state:{mode:'active'},
+    speechTexts:['구매 안 함'],audio:{listen:true},synthesize:async()=>{throw Error('offline');}};});
+  await h.voice.start();await h.record();
+  assert.equal(turns,1);
+  assert.equal(h.voice.display.phase,'idle');
+  assert.equal(h.stopped,1);
+  assert.match(h.status.at(-1)[0],/소리를 재생하지 못/);
+  assert.equal(h.status.at(-1)[1],'구매 안 함');
+  h.voice.stop();
 });
 
 test('review speech chunks play in order before listening and stop cancels remaining chunks',async()=>{
@@ -85,12 +121,12 @@ test('a new microphone controller can resume the same structured review',async()
   h.voice.stop();
 });
 
-test('remote-only voices fall back to the visible question and keep listening without external speech',async()=>{
+test('remote-only voices fall back to text and leave the microphone off',async()=>{
   const h=harness([{lang:'ko-KR',localService:false}]);
   await h.voice.start();await h.record();
   assert.equal(h.spoken.length,0);
   assert.ok(h.status.some(row=>row[1]==='어떤 재료를 넣을까요?'));
-  assert.ok(h.intervals.size>0);
+  assert.equal(h.intervals.size,0);
   h.voice.stop();
 });
 
@@ -113,34 +149,32 @@ test('a stalled voice turn is bounded and releases microphone resources',async()
   assert.equal(h.status.at(-1)[0], '조건 확인 중');
 });
 
-test('Android server audio plays without a browser voice and sustained interruption preserves dialogue',async()=>{
-  const turns=[]; const draft={required_ingredients:['콩'],cook_time_limit_minutes:15};
-  const h=harness([],async turn=>{
-    turns.push(turn);
-    return {answer:'콩을 넣고 15분 이내로 이해했어요.',state:{mode:'active',pending_conditions:draft},
-      speech:new ArrayBuffer(12),audio:{listen:true}};
-  },{allowInterruption:true});
+test('the microphone is released before STT and sustained speech cannot interrupt playback',async()=>{
+  let calls=0;
+  const h=harness([],async ({action})=>{
+    assert.equal(h.stopped,1);
+    assert.equal(action,'utterance');
+    calls++;
+    return {answer:'콩을 넣을까요?',state:{mode:'active'},speech:new ArrayBuffer(8),audio:{listen:true}};
+  });
   await h.voice.start();await h.record();
-  assert.equal(h.sources.length,1);
-  assert.equal(h.spoken.length,0);
   const staleEnd=h.sources[0].onended;
-  for(let index=0;index<6;index++)h.tick(35,true);
-  assert.equal(h.audioStopped,1);
-  assert.equal(h.stopped,0); // microphone survives interruption
-  staleEnd();
+  for(let index=0;index<30;index++)h.tick(35,true);
   h.tick(750,false);
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(turns.length,2);
-  assert.equal(turns[1].state.pending_conditions,draft);
-  assert.equal(h.sources.length,2);
-  assert.equal(h.intervals.size,1); // obsolete playback cannot start another listener
+  assert.equal(calls,1);
+  assert.equal(h.voice.display.phase,'speaking');
+  assert.equal(h.audioStopped,undefined);
   h.voice.stop();
+  assert.equal(h.audioStopped,1);
+  staleEnd();
+  assert.equal(h.intervals.size,0);
+  assert.equal(h.voice.display.phase,'idle');
 });
 
 test('short playback noise cannot submit an utterance or confirm a pending draft',async()=>{
   let count=0;
   const h=harness([],async()=>{count++;return {answer:'확인해 주세요',state:{mode:'active'},speech:new ArrayBuffer(8),audio:{listen:true}};},
-    {allowInterruption:true});
+    {});
   await h.voice.start();await h.record();
   h.tick(35,true);h.tick(750,false);
   await new Promise(resolve=>setImmediate(resolve));
@@ -204,7 +238,7 @@ test('cooking displays a transcript returned by the voice adapter', async () => 
   const h = harness([], async ({ action }) => ({
     answer: '두부를 구워 주세요.', state: { mode: 'active' }, audio: { listen: true },
     transcript: action === 'start' ? '시작 요청의 전사 없음' : ' 두부는 얼마나 구워? ',
-  }), { listenImmediately: false, onTranscript: text => transcripts.push(text) });
+  }), { onTranscript: text => transcripts.push(text) });
   await h.voice.start();
   assert.deepEqual(transcripts, []);
   await h.record();
@@ -259,30 +293,20 @@ test('a recording cut off by the duration limit cannot apply a partial instructi
   assert.equal(h.stopped,1);
 });
 
-test('interrupting the final review chunk cannot clear the next turn deadline',async()=>{
-  let calls=0, pending;
-  const h=harness([],async turn=>{
-    calls++;
-    if(calls===2) {pending=turn;return new Promise(()=>{});}
-    return {answer:'요약',state:{mode:'reviewing'},audio:{listen:true},
-      speechTexts:['요약'],synthesize:async()=>new ArrayBuffer(8)};
-  },{allowInterruption:true});
-  await h.voice.start();await h.record();
-  // Complete the interrupted recording in the same task, before the old
-  // playback promise/finally gets its microtask. Android can queue these events.
-  for(let i=0;i<4;i++)h.tick(35,true);
-  h.tick(750,false);
-  await new Promise(done=>setImmediate(done));
-  assert.equal(calls,2);
-  assert.equal(h.timeouts.size,1);
-  [...h.timeouts.values()][0].fn();
-  assert.equal(pending.signal.aborted,true);
-  assert.equal(h.error?.name,'TimeoutError');
+test('stopping while recording discards the entire utterance',async()=>{
+  let calls=0;
+  const h=harness([],async()=>{calls++;});
+  await h.voice.start();
+  h.tick(35,true);
+  h.voice.stop();h.tick(750,false);
+  assert.equal(calls,0);
+  assert.equal(h.stopped,1);
+  assert.equal(h.intervals.size,0);
 });
 
 test('an unavailable track at acquisition cannot start an API turn',async()=>{
   let calls=0;
-  const h=harness([],async()=>{calls++;},{listenImmediately:false});
+  const h=harness([],async()=>{calls++;});
   h.track.muted=true;
   await h.voice.start();
   assert.equal(calls,0);
@@ -290,44 +314,56 @@ test('an unavailable track at acquisition cannot start an API turn',async()=>{
   assert.equal(h.error?.name,'NotReadableError');
 });
 
-test('long silence and repeated turns do not close the session or accumulate timers',async()=>{
+test('no speech within ten seconds releases input without sending any audio',async()=>{
   let calls=0;
-  const h=harness([],async()=>{calls++;return {state:{mode:'active'},audio:{listen:true}};});
+  const h=harness([],async()=>{calls++;});
   await h.voice.start();
-  h.tick(3600000,false); // simulated elapsed time, not an actual one-hour test
+  h.tick(9999,false);
+  assert.equal(h.voice.display.phase,'listening');
+  h.tick(1,false);
+  h.tick(35,true);
   assert.equal(calls,0);
-  assert.equal(h.stopped,0);
-  for(let i=0;i<100;i++)await h.record();
-  assert.equal(calls,100);
-  assert.equal(h.intervals.size,1);
-  assert.equal(h.timeouts.size,0);
-  h.voice.stop();
+  assert.equal(h.stopped,1);
+  assert.equal(h.voice.display.phase,'idle');
   assert.equal(h.intervals.size,0);
   assert.equal(h.timeouts.size,0);
   assert.equal(h.track.onmute,null);
 });
 
+test('browser speech completing cannot authorize another recording',async()=>{
+  const h=harness([{lang:'ko-KR',localService:true}]);
+  await h.voice.start();await h.record();
+  h.spoken[0].onstart();
+  h.spoken[0].onend();
+  assert.equal(h.voice.display.phase,'idle');
+  assert.equal(h.intervals.size,0);
+  assert.equal(h.stopped,1);
+});
 
-test('non-interruptible menu guidance cannot record speaker echo and resumes listening after audio',async()=>{
+test('menu guidance cannot record speaker echo or restart after audio',async()=>{
   let calls=0;
   const h=harness([],async()=>{calls++;return {answer:'20분으로 바꿀까요?',state:{mode:'active'},
-    speech:new ArrayBuffer(8),audio:{listen:true}};},{allowInterruption:false});
+    speech:new ArrayBuffer(8),audio:{listen:true}};});
   await h.voice.start();await h.record();
   for(let i=0;i<30;i++)h.tick(35,true);
   h.tick(750,false);await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls,1);assert.equal(h.audioStopped||0,0);assert.equal(h.intervals.size,0);
-  h.sources[0].onended();assert.equal(h.intervals.size,1);
+  h.sources[0].onended();assert.equal(h.intervals.size,0);
+  assert.equal(h.voice.display.phase,'idle');
+  h.tick(100,true);h.tick(800,false);
+  assert.equal(calls,1);
   h.voice.stop();
 });
 
-test('speech generation failure keeps the proposal and permits the next spoken turn with a visible warning',async()=>{
+test('speech generation failure shows the proposal without reopening the mic',async()=>{
   const turns=[],draft={cook_time_limit_minutes:20};
   const h=harness([],async turn=>{turns.push(turn);return {answer:'20분으로 바꿀까요?',
     state:{mode:'active',pending_conditions:draft},audio:{listen:true,local_text:true},speechUnavailable:true};});
   await h.voice.start();await h.record();
-  assert.equal(h.error,undefined);assert.equal(h.stopped,0);assert.equal(h.intervals.size,1);
+  assert.equal(h.error,undefined);assert.equal(h.stopped,1);assert.equal(h.intervals.size,0);
+  assert.equal(h.voice.display.phase,'idle');
   assert.match(h.status.at(-1)[0],/소리를 재생하지 못/);
-  await h.record();assert.equal(turns[1].state.pending_conditions,draft);
+  await h.record();assert.equal(turns.length,1);
   h.voice.stop();
 });
 

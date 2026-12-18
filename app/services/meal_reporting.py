@@ -8,6 +8,7 @@ from .recommendation_provider import NUTRIENTS
 from .nutrition_targets import macronutrient_ranges, nutrition_profiles
 
 KST = ZoneInfo('Asia/Seoul')
+PERIOD_DAYS = {'today': 1, 'week': 7, 'month': 30}
 UNITS = {'energy_kcal':'kcal', 'protein_g':'g', 'carbohydrate_g':'g', 'fat_g':'g', 'sodium_mg':'mg'}
 REGULAR_MEALS = {'breakfast', 'lunch', 'dinner'}
 

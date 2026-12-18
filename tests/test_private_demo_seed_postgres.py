@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 from werkzeug.security import check_password_hash
 
 from tests.test_private_eight_cutover_postgres import database_url, ACCOUNT as ORIGINAL_ACCOUNT
-from scripts.build_private_demo_seed import build, ACCOUNT, MEMBER, STOCK, LABEL
+from scripts.database.build_private_demo_seed import build, ACCOUNT, MEMBER, STOCK, LABEL
 
 pytestmark=pytest.mark.skipif(not __import__('os').getenv('KINI_EIGHT_TEST_ADMIN_URL'),reason='disposable PostgreSQL required')
 TABLES=['accounts','members','inventory_items','inventory_events','recommendations','cooking_sessions','meals','operation_logs']

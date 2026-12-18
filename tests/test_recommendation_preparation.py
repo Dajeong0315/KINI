@@ -1,0 +1,210 @@
+"""Synthetic coverage for menu prefetch, scoped batches and fresh revalidation."""
+import json
+from datetime import timedelta
+from time import monotonic
+from types import SimpleNamespace
+
+import pytest
+
+from app import b_runtime
+from app.services import recipe_search_snapshot as snapshot
+from app.services.lg_kini_repository import Repository
+from app.services.recommendation_preparation import PreparedHistory, prepared_history, kst_today
+from test_lg_kini_contract import ACCOUNT, OTHER, PERSON, db, http, request_conditions
+
+
+def test_selected_profile_batch_matches_sequential_and_rechecks_allergies(db, http):
+    client, headers = http
+    db.execute('INSERT INTO kini_private.members(id,account_id,name,age) VALUES (?,?,?,?)',
+               (OTHER, ACCOUNT, 'Not selected', 30))
+    calls = []
+
+    def publish():
+        response = client.post('/api/recommendations', json=request_conditions(), headers=headers)
+        assert response.status_code == 201
+        result = response.json
+        result.pop('request_id')
+        for item in result['recommendations']:
+            item.pop('id', None)
+        return result
+
+    def batch(queries):
+        calls.append(queries)
+        assert 'id IN (?)' in queries[0][0] and queries[0][1] == (ACCOUNT, PERSON)
+        if len(calls) == 4:
+            db.execute("UPDATE kini_private.members SET allergies=?,allergy_status='declared' WHERE id=?",
+                       ('["콩"]', PERSON))
+        return [db.execute(*q) for q in queries]
+
+    baseline = publish()
+    assert baseline['recommendations']
+    db.read_batch = batch
+    assert publish() == baseline
+    assert [len(q) for q in calls] == [5, 4]
+    assert 'kini_private.meals' in calls[0][-1][0]
+    assert all('kini_private.meals' not in sql for sql, _ in calls[1])
+    stale = publish()
+    assert stale['status'] == 'stale_unvalidated' and not stale['recommendations']
+
+
+def test_only_exact_scope_and_unchanged_history_can_reuse_aggregate(db):
+    repo = Repository(db, ACCOUNT)
+    today = kst_today()
+    saved = PreparedHistory(ACCOUNT, (PERSON,), today, repo.release(), [], {'sentinel': True},
+                            monotonic() + 45, 'same')
+    repo.prepared_history = saved
+    assert prepared_history(repo, [PERSON], today) is saved
+    assert prepared_history(repo, [OTHER], today) is None
+    assert prepared_history(repo, [PERSON], today + timedelta(days=1)) is None
+    foreign = Repository(db, OTHER)
+    foreign.prepared_history = saved
+    assert prepared_history(foreign, [PERSON], today) is None
+
+    def batch(queries):
+        sql, params = queries[-1]
+        for table in ('members', 'meals', 'ai_preference_analysis'):
+            assert 'kini_private.' + table in sql
+        assert params.count(ACCOUNT) == params.count(PERSON) == 3
+        return [db.execute(*q) for q in queries[:-1]] + [db.execute('SELECT ? AS digest', (digest,))]
+
+    db.read_batch = batch
+    digest = 'same'
+    assert repo.recommendation_inputs([PERSON], revalidate_only=False, today=today)[3] is saved.memory
+    digest = 'changed'
+    assert 'sentinel' not in repo.recommendation_inputs([PERSON], revalidate_only=False, today=today)[3]
+    saved.expires = monotonic() - 1
+    assert prepared_history(repo, [PERSON], today) is None
+    with pytest.raises(ValueError):
+        repo.recommendation_inputs([], revalidate_only=False, today=today)
+
+
+def test_prepare_endpoint_is_scoped_and_never_publishes(http, db, monkeypatch):
+    client, headers = http
+    url = '/api/recommendations/prepare'
+    data = {'household_id': ACCOUNT, 'participant_ids': [PERSON]}
+    assert client.post(url, json=data).status_code == 401
+    assert client.post(url, json=data, headers=headers).json == {'prepared': False}
+    client.application.config['B_PREPARING_RECOMMENDATION'] = True
+    assert client.post(url, json=dict(data, household_id=OTHER), headers=headers).status_code == 403
+    for ids in ([], [PERSON, PERSON]):
+        assert client.post(url, json=dict(data, participant_ids=ids), headers=headers).status_code == 400
+    assert client.post(url, json=dict(data, participant_ids=[OTHER]), headers=headers).status_code == 403
+    monkeypatch.setattr('app.services.recommendation_preparation.prepare_history', lambda repo, ids: 'private')
+    changes = db.connection.total_changes
+    assert client.post(url, json=data, headers=headers).json == {'prepared': True}
+    assert db.connection.total_changes == changes
+    assert client.post('/api/recommendations', json=request_conditions()).status_code == 401
+
+
+def test_nutrition_snapshot_uses_live_visibility_and_version(monkeypatch, tmp_path):
+    monkeypatch.setattr(snapshot.tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setenv(snapshot._INGREDIENTS, '')
+    snapshot._publish(None, 'fields', {'a': ['v1', {'name': 'egg'}]}, key=snapshot._INGREDIENTS)
+    rows = [{'id': 'a', 'version': 'v1'}]
+    fake = SimpleNamespace(execute=lambda query, args: rows)
+    assert snapshot.ranking_ingredients(fake, 'fields', ['a']) == {'a': {'name': 'egg'}}
+    rows[0]['version'] = 'v2'
+    assert snapshot.ranking_ingredients(fake, 'fields', ['a']) is None
+    rows.clear()
+    assert snapshot.ranking_ingredients(fake, 'fields', ['a']) == {}
+    next(tmp_path.glob('kini-public-*.json')).write_bytes(b'{}')
+    assert snapshot.ranking_ingredients(fake, 'fields', ['a']) is None
+
+
+def test_cooking_batch_reads_fresh_scope_and_checks_public_catalog_version(db, monkeypatch, tmp_path):
+    from app.services.lg_kini_repository import INGREDIENT_FIELDS
+    monkeypatch.setattr(snapshot.tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setenv(snapshot._COOKING, '')
+    calls = []
+    version = 'first'
+
+    def batch(statements):
+        calls.append(statements)
+        cursors = []
+        for sql, params in statements:
+            if sql == snapshot.COOKING_CATALOG_VERSION:
+                cursors.append(db.execute('SELECT ? AS digest', (version,)))
+            elif 'information_schema.columns' in sql:
+                cursors.append(db.execute('SELECT 1 AS available'))
+            else:
+                cursors.append(db.execute(sql, params))
+        return cursors
+
+    db.read_batch = batch
+    repo = Repository(db, ACCOUNT)
+    direct = repo.ingredients(include_images=False)
+    assert repo._cooking_inputs([PERSON]) == (repo.release(), direct, repo.inventory(ingredient_catalog=direct),
+                                             repo.members([PERSON]))
+    snapshot._publish(version, INGREDIENT_FIELDS, direct, key=snapshot._COOKING)
+    original = repo.ingredients
+    with monkeypatch.context() as mp:
+        mp.setattr(repo, 'ingredients', lambda **kw: pytest.fail('unnecessary catalog download'))
+        assert repo._cooking_inputs([PERSON])[1] == direct
+    db.execute("UPDATE public.ingredients SET name='updated' WHERE id='ingredient:bean'")
+    db.execute("UPDATE kini_private.members SET name='updated' WHERE id=?", (PERSON,))
+    version = 'second'
+    _, fresh, _, people = repo._cooking_inputs([PERSON])
+    assert fresh == original(include_images=False) != direct and people[0]['name'] == 'updated'
+    assert len(calls) == 3
+    with pytest.raises(PermissionError):
+        repo._cooking_inputs([OTHER])
+
+
+def test_one_shot_worker_never_waits_or_shares_another_session(monkeypatch):
+    messages = iter([({'prepared': True}, 200, []), ('recommendation_stage', 'candidate_loading'),
+                     ('recommendation_stage', 'candidate_filtering'), ({'status': 'ok'}, 201, [])])
+    sent = []
+    pipe = SimpleNamespace(send=sent.append, recv=lambda: next(messages), poll=lambda timeout: True,
+                           close=lambda: None)
+    process = SimpleNamespace(pid=None, start=lambda: None, is_alive=lambda: True)
+    context = SimpleNamespace(Pipe=lambda duplex: (pipe, pipe), Process=lambda **kw: process)
+    monkeypatch.setattr(b_runtime.mp, 'get_context', lambda name: context)
+    slot = b_runtime._NextRecommendation()
+    args = ('POST', '/api/recommendations/prepare', '', b'{}', 'Bearer synthetic', '', True)
+    assert slot.prepare(args, 30)[0]['prepared']
+    assert slot.take('Bearer other') is None
+    with slot.lock:
+        assert slot.take(args[4]) is None
+    real = ('POST', '/api/recommendations', *args[2:])
+    result = b_runtime.bounded('http', real, 30, slot=slot)
+    assert sent == [real] and result[1] == 201
+    assert 'candidate_loading;dur=' in result[3] and 'synthetic' not in result[3]
+    assert slot.take(args[4]) is None
+
+
+@pytest.mark.parametrize('valid_session', [True, False])
+def test_disposable_worker_reauthenticates_and_consumes_preparation_once(http, db, monkeypatch, valid_session):
+    client, headers = http
+    original = db.execute
+    seen = []
+
+    def execute(sql, params=()):
+        seen.append(sql)
+        if sql.startswith('SELECT to_regclass'):
+            return original("SELECT 'analysis' AS name")
+        if sql.startswith('SELECT encode(sha256'):
+            return original("SELECT 'same' AS digest")
+        return original(sql, params)
+
+    monkeypatch.setattr(db, 'execute', execute)
+    db.read_batch = lambda statements: [execute(*q) for q in statements]
+    monkeypatch.setattr(b_runtime, 'internal_app', lambda *a, **kw: client.application)
+    monkeypatch.setattr(b_runtime, 'settings', lambda: ('rules-only', 'postgres', 15))
+    monkeypatch.setattr(b_runtime.logging, 'disable', lambda level: None)
+    monkeypatch.setattr(snapshot, 'prepare_public', lambda: None)
+    token = headers['Authorization']
+    args = ('POST', '/api/recommendations/prepare', '',
+            json.dumps({'household_id': ACCOUNT, 'participant_ids': [PERSON]}), token, '', True)
+    real = ('POST', '/api/recommendations', '', json.dumps(request_conditions()),
+            token if valid_session else '', '', True)
+    messages = []
+    pipe = SimpleNamespace(send=messages.append, recv=lambda: real, poll=lambda timeout: True,
+                           close=lambda: None)
+    b_runtime.child(pipe, 'prepare', args)
+    assert messages[0][:2] == ({'prepared': True}, 200)
+    assert messages[-1][1] == (201 if valid_session else 401)
+    assert sum(q.startswith('SELECT * FROM kini_private.meals') for q in seen) == 1
+    if valid_session:
+        assert messages[-1][0]['recommendations']
+        assert 'B_PREPARED_HISTORY' not in client.application.config
+        assert sum(q.startswith('SELECT encode(sha256') for q in seen) == 2

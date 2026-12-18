@@ -6,8 +6,49 @@ from uuid import uuid4
 import pytest
 
 from test_lg_kini_contract import db, http, ACCOUNT, OTHER, PERSON
-from modules.meal_record.meal_analysis import FakeMealAnalyzer
+from app.meal_record.meal_analysis import FakeMealAnalyzer
 from app.services import lg_kini_external_meals as module
+
+
+def test_outside_detail_does_not_include_later_home_cooked_side():
+    from datetime import date, datetime
+    from app.services.lg_kini_catalog_meals import external_records
+
+    class LinkedMeal:
+        def execute(self, sql, params):
+            if 'FROM kini_private.external_meals' in sql:
+                return [{'id':str(uuid4()),'menu_name':'외식','meal_date':date.today(),'meal_slot':'dinner',
+                         'created_at':datetime.now(),'input_method':'manual','food_reference':{},
+                         'people':[{'id':PERSON,'name':'엄마','intake':{'meal_record_id':'ME-1'}}]}]
+            assert 'FROM kini_private.meals' in sql and params == (ACCOUNT, PERSON, 'ME-1')
+            return self
+
+        def fetchone(self):
+            return {'status':'confirmed','items':[
+                {'quantity':1,'nutrition':{'energy_kcal':{'amount':420,'status':'calculated'}}},
+                {'quantity':.5,'cooking_session_id':str(uuid4()),
+                 'nutrition':{'energy_kcal':{'amount':80,'status':'calculated'}}}]}
+
+    detail, = external_records(LinkedMeal(), ACCOUNT, available=True)
+    assert detail['items'][0]['servings'] == 1
+    assert detail['nutrition_totals']['energy_kcal'] == 420
+
+
+def test_food_basis_estimate_preserves_nutrients_and_is_not_a_nutrient():
+    from app.services.lg_kini_external_nutrition import food_view, calculate_intake
+
+    row = dict(external_id="food", release_id="release", source_code="mfds_food_csv",
+               name="쌀밥", category="밥류", basis_amount=100, basis_unit="g",
+               energy_kcal=150, nutrition={"dietary_fiber_g": 1.5})
+    original = food_view(row)
+    assert not original.get("basis_estimated")
+    row["nutrition"]["basis_estimate"] = "100ml_as_100g"
+    estimated = food_view(row)
+    assert estimated == {**original, "basis_estimated": True}
+    intake = calculate_intake(estimated, 200, "estimated")
+    assert intake["unit"] == "g"
+    assert intake["nutrition"]["energy_kcal"] == 300
+    assert intake["nutrition"]["fiber_g"] == 3
 
 
 def body(**changes):
@@ -97,6 +138,52 @@ def test_cross_household_and_participants_denied_before_analysis_or_save(http,db
     assert client.get('/api/external-meals/'+str(uuid4()),headers=headers).status_code == 404
 
 
+def test_local_catalog_requires_opt_in_and_shares_a_limited_budget(http, monkeypatch, tmp_path):
+    from io import BytesIO
+
+    client, headers = http
+    for key, value in {
+        'KINI_B_AI_MODE': 'rules-only', 'KINI_DB_CONTRACT': 'lg_kini_v2',
+        'KINI_B_EXTERNAL_APPROVED': '1', 'KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED': '1',
+        'OPENAI_API_KEY': 'synthetic', 'OPENAI_MEAL_ANALYSIS_MODEL': 'gpt-6-luna',
+        'KINI_OPENAI_BUDGET_FILE': str(tmp_path / 'budget.db'),
+        'KINI_OPENAI_BUDGET_MODE': 'limited', 'KINI_OPENAI_TEST_MAX_USD': '1',
+        'KINI_OPENAI_TEST_MAX_CALLS': '2',
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv('KINI_LOCAL_MEAL_CATALOG_AI', raising=False)
+    assert module.catalog_ai() is None
+    monkeypatch.setenv('KINI_LOCAL_MEAL_CATALOG_AI', '1')
+    assert not module.external_analysis_enabled()
+    calls = []
+
+    def recognize(request, timeout):
+        job = json.loads(request.data)
+        assert job['store'] is False and timeout < 20
+        assert job['reasoning'] == {'effort': 'none'}
+        calls.append(job['text']['format']['name'])
+        answer = {'menu_name': '바나나'} if calls[-1] == 'meal_name' else {'amount': 120}
+        return BytesIO(json.dumps({'status': 'completed', 'output': [{'type': 'message', 'content': [
+            {'type': 'output_text', 'text': json.dumps(answer)}]}]}).encode())
+
+    monkeypatch.setattr(module.catalog, 'urlopen', recognize)
+    def identify():
+        return client.post('/api/external-meals/catalog/identify', headers=headers,
+                           content_type='image/jpeg', data=b'\xff\xd8\xfftest\xff\xd9')
+
+    assert identify().json == {'menu_name': '바나나'}
+    food = {'name': '바나나', 'basis_unit': 'g'}
+    assert module.catalog.suggest_portion(food, module.catalog_ai()) == 120
+    assert identify().status_code == 429
+    assert module.catalog.suggest_portion(food, module.catalog_ai()) is None
+    assert calls == ['meal_name', 'portion_amount']
+    monkeypatch.setenv('KINI_OPENAI_BUDGET_MODE', 'unlimited')
+    assert module.catalog_ai() is None
+    monkeypatch.setenv('KINI_OPENAI_BUDGET_MODE', 'limited')
+    monkeypatch.setenv('KINI_B_EXTERNAL_APPROVED', '0')
+    assert identify().status_code == 503
+
+
 def test_photo_validation_and_metadata_removal(http,db):
     client,headers = http
     class Inspect(FakeMealAnalyzer):
@@ -156,7 +243,7 @@ def test_review_ticket_cannot_change_context_or_be_forged(http,db):
 def test_real_analyzer_reserves_budget_before_http_and_fails_closed(monkeypatch):
     from app.services.ai import call_budget
     from app.services.ai.openai_client import OpenAIClientError
-    from modules.meal_record import meal_analysis
+    from app.meal_record import meal_analysis
     calls = []
     for key,value in {'KINI_EXTERNAL_MEAL_ANALYSIS_ENABLED':'1','KINI_B_EXTERNAL_APPROVED':'1',
                       'KINI_B_AI_MODE':'real','OPENAI_API_KEY':'synthetic-test-key',

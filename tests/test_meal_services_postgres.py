@@ -10,7 +10,7 @@ from flask import Flask
 from test_lg_kini_account_rls_postgres import isolated_accounts
 from app.services.lg_kini_repository import Repository
 from app.services.lg_kini_reminders import ReminderStore, evaluate, active
-from modules.meal_record.meal_reminders import KST, MealKey, respond
+from app.meal_record.meal_reminders import KST, MealKey, respond
 
 
 @pytest.fixture(scope='module')
@@ -19,9 +19,9 @@ def services(isolated_accounts):
     ids, connect = isolated_accounts
     root = Path(__file__).resolve().parents[1]
     with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL'], autocommit=True) as db:
-        for filename in ('20261204005957_kini_app_runtime_permissions.sql','meal_reminder_access.candidate.sql',
+        for filename in ('20261204005957_kini_app_runtime_permissions.sql','candidate/meal_reminder_access.candidate.sql',
                          '20261204120000_kini_external_meals.sql','20261204173000_kini_external_meal_nutrition.sql',
-                         'meal_completion_access.candidate.sql'):
+                         'candidate/meal_completion_access.candidate.sql'):
             db.execute((root/'deploy/lg-kini-greenfield'/filename).read_text(encoding='utf-8'))
     return ids, connect
 
@@ -155,7 +155,7 @@ def test_draft_hold_does_not_resolve_or_create_notification(services):
 
 
 def test_maintenance_dry_run_rolls_back_claims_apply_is_explicit_and_idempotent(services,monkeypatch,tmp_path,capsys):
-    from scripts import run_meal_maintenance as maintenance
+    from scripts.ops import run_meal_maintenance as maintenance
     class Clock(datetime):
         @classmethod
         def now(cls,tz=None):
@@ -210,7 +210,7 @@ def test_mobile_chrome_period_reports_and_reminder_recording(services, monkeypat
             page.set_default_timeout(15000); errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(f'http://127.0.0.1:{server.server_port}/mobile?demo_login=1')
-            page.get_by_label('로그인 이름',exact=True).fill('rls-family-0')
+            page.get_by_label('로그인 ID', exact=True).fill('rls-family-0')
             page.get_by_label('비밀번호',exact=True).fill('isolated-only-password')
             page.get_by_role('button',name='로그인',exact=True).click()
             page.get_by_role('button',name='식사 알림 확인',exact=True).click()
@@ -254,7 +254,8 @@ def test_voice_claim_rechecks_meal_and_keeps_delivery_across_snooze(http,service
         with db:evaluate(repo,{'draft':'hold'},now=Clock.now(KST))
         body={'member_id':mid,'meal_date':'2026-12-06','meal_slot':'lunch','attempt':1,'device_ready':True}
         assert client.post('/api/meal-reminders/voice/claim',headers=headers,json=body).status_code==403
-        assert client.put('/api/account/feature-consents/voice_reminders',headers=headers,json={'granted':True}).status_code==200
+        member_path=f'/api/households/{repo.account_id}/members/{mid}'
+        assert client.patch(member_path,headers=headers,json={'feature_consents':{'voice_reminders':True}}).status_code==200
         reply=client.post('/api/meal-reminders/voice/claim',headers=headers,json=body)
         assert reply.status_code==200,reply.json
         assert reply.json['claimed'] is True
@@ -309,7 +310,7 @@ def test_verified_completion_and_restore_are_audited_and_revision_guarded(servic
 def test_catalog_slot_and_legacy_unassigned_meals_reach_report_without_guessing(http,services,monkeypatch):
     from uuid import uuid4
     from app.services.lg_kini_period_reports import ReportSource
-    from modules.report.meal_report_service import build_reports
+    from app.report.meal_report_service import build_reports
     monkeypatch.setenv('KINI_PERIOD_REPORTS_ENABLED','1')
     client,headers=http;db,repo=connection(services)
     try:
@@ -331,7 +332,7 @@ def test_catalog_slot_and_legacy_unassigned_meals_reach_report_without_guessing(
 
 
 def test_report_ai_is_requested_only_after_separate_boolean_consent(http,services,monkeypatch):
-    from modules.report.report_ai import DemoReportWriter
+    from app.report.report_ai import DemoReportWriter
     from app.services import period_report_ai
     writer=DemoReportWriter()
     monkeypatch.setattr(period_report_ai,'RuntimeReportWriter',lambda names:writer)
@@ -339,7 +340,9 @@ def test_report_ai_is_requested_only_after_separate_boolean_consent(http,service
         monkeypatch.setenv(key,'1')
     monkeypatch.setenv('KINI_B_AI_MODE','real')
     client,headers=http;db,repo=connection(services)
-    try:mid=repo.members()[0]['id']
+    try:
+        mid=repo.members()[0]['id']
+        member_path=f'/api/households/{repo.account_id}/members/{mid}'
     finally:db.close()
     path='/api/reports/period/weekly'
     assert client.get(path,query_string={'member_id':mid},headers=headers).status_code==200
@@ -348,13 +351,13 @@ def test_report_ai_is_requested_only_after_separate_boolean_consent(http,service
         assert result.status_code==403
     assert writer.calls==[]
     assert client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers).status_code==403
-    assert client.put('/api/account/feature-consents/report_ai',headers=headers,json={'granted':True}).status_code==200
+    assert client.patch(member_path,headers=headers,json={'feature_consents':{'report_ai':True}}).status_code==200
     response=client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers)
     assert response.status_code==200,response.json
     assert len(writer.calls)==1
-    assert client.put('/api/account/feature-consents/report_ai',headers=headers,json={'granted':False}).status_code==200
+    assert client.patch(member_path,headers=headers,json={'feature_consents':{'report_ai':False}}).status_code==200
     assert client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers).status_code==403
-    assert client.put('/api/account/feature-consents/report_ai',headers=headers,json={'granted':True}).status_code==200
+    assert client.patch(member_path,headers=headers,json={'feature_consents':{'report_ai':True}}).status_code==200
     assert all(key not in writer.calls[0][1] for key in ('member_id','name','profile','health','meal_date'))
     monkeypatch.setenv('KINI_B_AI_MODE','rules-only')
     assert client.post(path,json={'member_id':mid,'report_ai_consent':True},headers=headers).status_code==200
@@ -366,13 +369,15 @@ def test_saved_feature_consent_survives_reload_and_expiry_blocks_new_use(http,se
     client,headers=http;db,repo=connection(services)
     try:
         account=repo.account_id
-        granted=client.put('/api/account/feature-consents/voice_reminders',headers=headers,json={'granted':True})
-        assert granted.status_code==200 and granted.json['consent']['granted'] is True
+        mid=repo.members()[0]['id']
+        member_path=f'/api/households/{account}/members/{mid}'
+        granted=client.patch(member_path,headers=headers,json={'feature_consents':{'voice_reminders':True,'report_ai':True}})
+        assert granted.status_code==200 and granted.json['feature_consents']['voice_reminders']['granted'] is True
         household=client.get('/api/households/'+account,headers=headers)
-        assert household.json['feature_consents']['voice_reminders']['granted'] is True
-        assert household.json['feature_consents']['report_ai']['granted'] is True
+        assert household.json['members'][0]['feature_consents']['voice_reminders']['granted'] is True
+        assert household.json['members'][0]['feature_consents']['report_ai']['granted'] is True
         with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
-            admin.execute("UPDATE kini_private.accounts SET settings=jsonb_set(settings,'{feature_consents,voice_reminders,expires_at}',to_jsonb('2000-01-01T00:00:00+00:00'::text)) WHERE id=%s",(account,))
-        state=client.get('/api/households/'+account,headers=headers).json['feature_consents']['voice_reminders']
+            admin.execute("UPDATE kini_private.members SET profile=jsonb_set(profile,'{feature_consents,voice_reminders,expires_at}',to_jsonb('2000-01-01T00:00:00+00:00'::text)) WHERE id=%s AND account_id=%s",(mid,account))
+        state=client.get('/api/households/'+account,headers=headers).json['members'][0]['feature_consents']['voice_reminders']
         assert state['granted'] is False and state['renewal_required'] is True
     finally:db.close()

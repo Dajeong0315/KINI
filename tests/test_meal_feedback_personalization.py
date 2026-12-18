@@ -9,7 +9,7 @@ from app.services.meal_feedback import MealFeedbackService
 from app.services.meal_feedback_store import SqlFeedbackStore
 from app.services.local_identity import create_account, login
 from app.meal_feedback_app import load_feedback_options
-from scripts.setup_meal_feedback import install
+from scripts.database.setup_meal_feedback import install
 from test_recommendation_rules_postgres import seed_family, request
 
 

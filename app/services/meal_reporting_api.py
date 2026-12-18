@@ -32,12 +32,12 @@ def _day(value):
 
 def _period(args):
     period = args.get('period') or ('custom' if 'start_date' in args or 'end_date' in args else 'week')
-    if period not in ('today','week','custom'): raise ValueError
     if period=='custom':
         start, end = _day(args.get('start_date')), _day(args.get('end_date'))
     else:
-        if 'start_date' in args or 'end_date' in args: raise ValueError
-        end = reports.kst_today(); start = end-timedelta(days=6 if period=='week' else 0)
+        if period not in reports.PERIOD_DAYS or 'start_date' in args or 'end_date' in args: raise ValueError
+        end = reports.kst_today()
+        start = end - timedelta(days=reports.PERIOD_DAYS[period] - 1)
     if start>end or (end-start).days>=366 or end==date.max: raise ValueError
     return {'period':period,'start_date':start.isoformat(),'end_date':end.isoformat(),'timezone':'Asia/Seoul'}, start, end
 

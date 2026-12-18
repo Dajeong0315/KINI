@@ -9,6 +9,7 @@ from test_pre_cooking_substitutions import setup, Cache, Inspector
 from app.services import pre_cooking_substitutions as feature
 from app.services.lg_kini_repository import Repository
 from app.services.lg_kini_cooking import dialogue_context
+from app.services.recipe_adaptation import AdaptationUnavailable, check_composition
 
 
 class DraftModel:
@@ -164,6 +165,27 @@ def test_fail_closed_generic_cases(generic_case,db,failure):
             response=client.post(path,json={**body,'stage':response.json['next_stage'],'work_token':response.json['work_token']},headers=headers)
         assert response.json['status'] in {'no_verified_substitution','substitution_unavailable'},response.json
     assert db.execute('SELECT count(*) FROM kini_private.cooking_sessions').fetchone()[0]==0
+
+
+def test_demo_allows_unknown_composition_but_still_blocks_known_allergen(generic_case,db,monkeypatch):
+    client,headers,rid,*_=generic_case
+    monkeypatch.setenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION','1')
+    db.execute('UPDATE public.ingredients SET details=? WHERE id=?',
+               (json.dumps({'compound':True}),'ingredient:rice'))
+    plan=get_plan(generic_case)
+    assert plan.status_code==200,plan.json
+    started=client.post('/api/cooking-sessions',headers=headers,json={
+        'recommendation_request_id':rid,'recipe_id':'recipe:shrimp','confirmed':True,
+        'confirmation_token':plan.json['confirmation_token']})
+    assert started.status_code==201,started.json
+    db.execute('UPDATE public.ingredients SET details=? WHERE id=?',
+               (json.dumps({'compound':True,
+                            'component_ingredient_ids':['ingredient:shrimp']}),'ingredient:rice'))
+    repo=Repository(db,ACCOUNT)
+    ctx=feature.context(repo,rid,'recipe:chicken')
+    with pytest.raises(AdaptationUnavailable) as error:
+        check_composition(repo,ctx,ctx['recipe'])
+    assert error.value.code=='family_condition_conflict'
 
 
 def test_official_database_recipe_reuses_evidence_and_rechecks_version(generic_case,db):

@@ -1,5 +1,13 @@
 /* Same-origin local API boundary. No demo fallback or external model calls. */
 (() => {
+  const menuPreferenceLabels = {
+    mild:'순한 맛', spicy:'매운맛', less_sweet:'덜 단 맛', less_salty:'싱거운 맛',
+    light:'가벼운 한 끼', hearty:'든든한 한 끼', soup:'국물 요리', less_oily:'덜 기름진 요리',
+    lower_calorie:'낮은 열량', quick:'짧은 조리 시간', different:'직전 추천 제외',
+  };
+  function preferenceSummary(c) {
+    return (c.ranking_preferences || []).map(p=>menuPreferenceLabels[p]).filter(Boolean).join(' · ');
+  }
   class APIError extends Error {
     constructor(message, status = 0, details = {}) {
       super(message);
@@ -55,11 +63,24 @@
     const visionConfirmations = new Map(), visionBusy = new Set();
     let sessionEpoch = 0, reportEpoch = 0, mealPlanEpoch = 0, preCookingEpoch = 0, owner = null, saving = false;
     let dialogueBusy = false;
+    let awaitingFirstCookingTurn = false;
     let inventoryEpoch = 0, purchasesEpoch = 0;
+    let loadingStorageChanges = null;
     let conversationHistoryEpoch = 0, conversationListOffset = 0;
     const validPrivateId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
-      ? typeof value === 'string' && /^(?:(?:H|M|ME|SR|MS)[0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)
+      ? typeof value === 'string' && /^(?:(?:H|M|ME|SR|MS|RC|EM|CS|CM|CA|OL)[0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)
       : Number.isSafeInteger(value) && value > 0;
+    const conversationUUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+    const validInventoryEventId = value => globalThis.KINI_DB_CONTRACT === 'lg_kini_v2'
+      ? typeof value === 'string' && (/^E[0-9]{6}$/.test(value) || conversationUUID.test(value))
+      : validPrivateId(value);
+    const validConversationId = (value,prefix) => typeof value==='string' &&
+      (conversationUUID.test(value) || new RegExp('^'+prefix+'[0-9]{6}$').test(value));
+    function conversationIdentityMatches(value,prefix,nonce,echo) {
+      if (!validConversationId(value,prefix) || !conversationUUID.test(nonce)) return false;
+      if (conversationUUID.test(value)) return value===nonce && (echo===undefined || echo===nonce);
+      return echo===nonce; // A server short ID is trusted only with our immutable UUID nonce.
+    }
     function eventKey() {
       const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
       bytes[6] = (bytes[6] & 15) | 64;
@@ -70,13 +91,14 @@
       return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     }
     async function request(path, body, authenticated = path !== "/api/auth/login" && Boolean(token), method,
-      { signal, binary = false } = {}) {
+      { signal, binary = false, timeoutMs, background = false } = {}) {
       if (authenticated && (!token || Date.now() >= state.session.expiresAt)) {
-        clearSession();
+        if (!background) clearSession();
         throw new APIError("다시 로그인해 주세요.", 401);
       }
       const c = new AbortController(),
-        timer = setTimeout(() => c.abort(), path === '/api/recommendations' || path.includes('/pre-cooking-substitutions') || path.startsWith('/api/meal-plans/') || path.startsWith('/api/recommendation-conversations/') ? 40000 : 20000);
+        timer = setTimeout(() => c.abort(), timeoutMs ?? (path === '/api/recommendations' ? (globalThis.KINI_RECOMMENDATION_WAIT_MS || 70000) :
+          path.includes('/pre-cooking-substitutions') || path.startsWith('/api/meal-plans/') || path.startsWith('/api/recommendation-conversations/') ? 40000 : 20000));
       const cancel = () => c.abort();
       if (signal?.aborted) cancel();
       else signal?.addEventListener("abort", cancel, { once: true });
@@ -103,11 +125,11 @@
           v = binary && r.ok ? await r.arrayBuffer() : await r.json();
         } catch (error) {
           if (c.signal.aborted) throw error;
-          throw new APIError("서버 응답을 읽을 수 없습니다.", r.status);
+          throw new APIError("서버 응답을 읽을 수 없습니다.", r.status, {code:'invalid_response'});
         }
         if (authenticated && issuedEpoch !== sessionEpoch)
           throw new APIError("가구 또는 세션이 변경되었습니다. 다시 조회해 주세요.", 409);
-        if (authenticated && r.status === 401) clearSession();
+        if (!background && authenticated && r.status === 401) clearSession();
         if (!r.ok)
           throw new APIError(
             v.error || v.message || "서버 요청에 실패했습니다.",
@@ -146,12 +168,15 @@
     }
     function invalidate() {
       invalidateReports();
+      invalidatePurchases();
+      invalidateRecommendations();
+    }
+    function invalidateRecommendations() {
       clearPreCooking();
       state.recommendationConversation = null;
       mealPlanEpoch++;
       state.mealAssistance = null;
       state.dailyNeeds = null;
-      invalidatePurchases();
       state.result = null;
       state.picked = null;
       seen = [];
@@ -168,26 +193,20 @@
     }
     async function setDialogueConsent(allowed) {
       if (typeof allowed!=='boolean') throw new APIError('대화 처리 동의를 확인해 주세요.');
+      const epoch = sessionEpoch;
       const value = await request('/api/account/dialogue-consent', {granted: allowed}, true, 'PUT');
+      if (epoch !== sessionEpoch) throw new APIError('가구가 변경되었습니다.', 409);
       if (typeof value.external_dialogue_consent !== 'boolean')
         throw new APIError('대화 처리 동의 상태를 확인해 주세요.');
       state.externalDialogueConsent=value.external_dialogue_consent;
       if (!allowed) state.recommendationConversation=null;
       return value;
     }
-    async function setFeatureConsent(scope,granted) {
-      if(!['voice_reminders','report_ai'].includes(scope) || typeof granted!=='boolean')
-        throw new APIError('이용 동의 항목을 확인해 주세요.');
-      const value=await request(`/api/account/feature-consents/${scope}`,{granted},true,'PUT');
-      if(typeof value.consent?.granted!=='boolean')throw new APIError('동의 상태를 확인해 주세요.');
-      state.household.feature_consents ||= {};
-      state.household.feature_consents[scope]=value.consent;
-      return value;
-    }
     function clearSession() {
       state.externalDialogueConsent=false;
       clearPreCooking();
       cookingReviewSubmission = cookingMealSubmission = null;
+      awaitingFirstCookingTurn = false;
       state.cookingIngredientLabels = null;
       conversationHistoryEpoch++;
       conversationListOffset=0;
@@ -233,6 +252,18 @@
       });
       if (ticket !== sessionEpoch) throw new APIError("로그인 요청이 변경되었습니다.", 409);
       await acceptSession(v, nextOwner, ticket);
+    }
+    async function loginNameAvailable(login_name) {
+      const value = await request('/api/auth/login-name-availability', { login_name }, false);
+      if (typeof value?.available !== 'boolean')
+        throw new APIError('로그인 ID를 확인하지 못했어요. 다시 시도해 주세요.');
+      return value.available;
+    }
+    async function registerHousehold(registration) {
+      const ticket = ++sessionEpoch;
+      const value = await request('/api/auth/register', registration, false);
+      if (ticket !== sessionEpoch) throw new APIError('회원가입 요청이 변경되었습니다.', 409);
+      await acceptSession(value, `${registration.login_name.trim().toLowerCase()}:undefined`, ticket);
     }
     async function restoreSession() {
       const ticket = ++sessionEpoch;
@@ -332,22 +363,36 @@
       const household = state.household;
       const member = await request(`/api/households/${household.id}/members/${memberId}`, profile, true, "PATCH");
       household.members = household.members.map(current => current.id === member.id ? member : current);
-      invalidate();
+      if (Object.keys(profile).some(key => key !== "feature_consents")) invalidate();
       return member;
+    }
+    function applyStorageClass(item, storageClass) {
+      item.storage_class_override = storageClass;
+      // The ranking snapshot belongs to the previous class. Recommendations
+      // calculate it on the server from the saved override.
+      delete item.storage_priority;
     }
     async function inventory() {
       const id = ++inventoryEpoch, session = state.session;
+      // A read started before a successful PUT can arrive after it.
+      const changes = new Map();
+      loadingStorageChanges = changes;
       state.inventoryStatus = "loading";
       try {
         const data = await request("/api/data/inventory", undefined, true);
         if (id !== inventoryEpoch || state.session !== session) return data;
         state.inventory = data;
         state.inventoryStatus = "ready";
-        for (const item of data.items) state.ingredientNames[item.ingredient_id] = item.name;
+        for (const item of data.items) {
+          if (changes.has(item.id)) applyStorageClass(item, changes.get(item.id));
+          if (item.ingredient_id != null) state.ingredientNames[item.ingredient_id] = item.name;
+        }
         return data;
       } catch (error) {
         if (id === inventoryEpoch && state.session === session && session) state.inventoryStatus = "error";
         throw error;
+      } finally {
+        if (loadingStorageChanges === changes) loadingStorageChanges = null;
       }
     }
     async function loadInventoryRecipes() {
@@ -389,7 +434,7 @@
       };
       return state.data;
     }
-    async function loadReports({ period = "week", member_id = null, offset = 0, start_date, end_date } = {}) {
+    async function loadReports({ period = "week", member_id = null, offset = 0, limit = 20, start_date, end_date } = {}) {
       state.dailyNeeds = null;
       const id = ++reportEpoch;
       state.history = state.nutritionReport = state.recordDetail = null;
@@ -404,11 +449,11 @@
       try {
         let history, report;
         if (globalThis.KINI_DB_CONTRACT === 'lg_kini_v2') {
-          const bundled = await request(`/api/reports/nutrition?${params}&include_history=1&limit=20&offset=${offset}`, undefined, true);
+          const bundled = await request(`/api/reports/nutrition?${params}&include_history=1&limit=${limit}&offset=${offset}&include_pending=1`, undefined, true);
           ({history, ...report} = bundled);
         } else {
           [history, report] = await Promise.all([
-            request(`/api/meal-records?${params}&limit=20&offset=${offset}`, undefined, true),
+            request(`/api/meal-records?${params}&limit=${limit}&offset=${offset}`, undefined, true),
             request(`/api/reports/nutrition?${params}`, undefined, true),
           ]);
         }
@@ -436,17 +481,32 @@
       return result;
     }
     function recommendationConditions(c) {
-      return {
+      const body = {
         ...mealRequest(c),
         cook_time_limit_minutes: c.cook_time_limit_minutes,
         purchase_allowed: !!c.purchase_allowed,
         excluded_ingredients: [...(c.excluded_ingredients || [])],
-        required_ingredients: [...(c.required_ingredients || [])],
+        required_ingredients: [...new Set([...(c.required_ingredients || []), ...(c.featured_ingredients || [])])],
         featured_ingredients: [...(c.featured_ingredients || [])],
         nutrition_focus: [...(c.nutrition_focus || [])],
         ...(c.cuisine ? {cuisine:c.cuisine} : {}),
         ...(c.desired_menu ? {desired_menu:c.desired_menu} : {}),
       };
+      if (c.menu !== undefined) body.menu = {...c.menu};
+      if (c.ingredient_rules !== undefined) {
+        body.ingredient_rules = c.ingredient_rules;
+        for (const key of ['required_ingredients','featured_ingredients','excluded_ingredients']) {
+          if (c[key] === undefined) delete body[key];
+        }
+      }
+      if (c.ingredient_preferences !== undefined) body.ingredient_preferences = c.ingredient_preferences;
+      if (c.target_recipe_id !== undefined) body.target_recipe_id = c.target_recipe_id;
+      if (c.ranking_preferences?.length) body.ranking_preferences = [...c.ranking_preferences];
+      return body;
+    }
+
+    function previousMenuIds(c) {
+      return c.ranking_preferences?.includes('different') ? c.excluded_catalog_recipe_ids || [] : [];
     }
 
     function storeRecommendation(result) {
@@ -472,8 +532,9 @@
     }
 
     function validateVoiceRecommendation(result, conditions) {
-      if (result?.status !== "recommendations_available" ||
-          !Array.isArray(result.recommendations) || !result.recommendations.length)
+      if (!['recommendations_available','no_safe_recommendation'].includes(result?.status) ||
+          !Array.isArray(result.recommendations) ||
+          (result.status === 'recommendations_available' && !result.recommendations.length))
         throw new APIError(result?.message || "요청하신 조건의 추천 메뉴를 찾지 못했어요.", 0, result || {});
       const participants = new Set(Array.isArray(result.participant_ids) ? result.participant_ids : []);
       if (!validPrivateId(result.request_id) ||
@@ -481,6 +542,12 @@
           !conditions.participant_ids.every(id => participants.has(id))) {
         throw new APIError("음성 추천 응답의 식사 대상을 확인해 주세요.");
       }
+    }
+
+    function noSafeRecommendationAnswer(result) {
+      return result.allergy_review_candidates?.length
+        ? '바로 조리할 수 있는 메뉴를 찾지 못했어요. 화면에서 알레르기 주의 메뉴의 대체안을 확인하거나 조건을 조정해 주세요.'
+        : '변경한 조건에 맞는 메뉴를 찾지 못했어요. 화면에서 변경 조건을 확인하고 다시 조정해 주세요.';
     }
 
     async function recommendByVoice(transport, c, { recording, signal, state: voiceState, onTranscript, onStage }) {
@@ -512,15 +579,20 @@
       return { ...reply, audio: { ...reply.audio, listen: false } };
     }
 
-    async function refineRecommendation(text, priorTurns = [], { signal, pendingConditions,
+    async function refineRecommendation(text, priorTurns = [], { signal, onStage, pendingConditions,
       priorAnswers=[],awaitingClarification=false,applyConfirmation=false } = {}) {
       unlocked();
       const previous = state.result, epoch = sessionEpoch;
       if (globalThis.KINI_EXTERNAL_DIALOGUE && !state.externalDialogueConsent)
         throw new APIError('대화 텍스트의 OpenAI 전달 안내를 확인하고 동의해 주세요.',403);
       if (!previous?.request_id) throw new APIError("먼저 메뉴를 추천받아 주세요.");
+      if (typeof text!=='string' || !text.trim() || text.length>1000)
+        throw new APIError('바꾸고 싶은 점을 입력해 주세요.');
+      if (globalThis.KINI_VOICE_TEXT_STORAGE) await ensureRecommendationConversation(signal);
+      if (signal?.aborted || epoch!==sessionEpoch || state.result!==previous)
+        throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
       const saved=Boolean(state.recommendationConversation);
-      let reply=saved ? await conversationTurn(text,{signal,action:'refine'}) :
+      let reply=saved ? await conversationTurn(text,{signal,onStage,action:'refine'}) :
         await request('/api/recommendations/refine', {
           request_id: previous.request_id, text, prior_turns: priorTurns,
           prior_answers:priorAnswers,awaiting_clarification:awaitingClarification,
@@ -536,13 +608,12 @@
           !['clarification_required', 'conditions_proposed'].includes(reply.status))
         throw new APIError("조건 변경 응답을 확인해 주세요.");
       if (applyConfirmation && reply.action==='confirm') {
-        if (saved) reply=await loadConversationResult(reply,previous,epoch,signal);
-        else {
+        if (!saved) {
           if (!pendingConditions || awaitingClarification)
             throw new APIError('먼저 적용할 변경안을 확인해 주세요.',409);
           const expected=recommendationConditions(pendingConditions);
           const recommendation=await request('/api/recommendations',{
-            ...expected,excluded_recipe_ids:[],excluded_catalog_recipe_ids:[]},true,undefined,{signal});
+            ...expected,excluded_recipe_ids:[],excluded_catalog_recipe_ids:previousMenuIds(pendingConditions)},true,undefined,{signal});
           ensureCurrent();validateVoiceRecommendation(recommendation,expected);
           reply={...reply,recommendation,conditions:pendingConditions};
         }
@@ -552,52 +623,83 @@
       return reply;
     }
 
+    async function ensureRecommendationConversation(signal) {
+      if (signal?.aborted) throw new APIError('요청이 취소되었습니다.',409);
+      const source=state.result, epoch=sessionEpoch, context=state.recommendationConversation;
+      if (context?.source_request_id===source?.request_id && ['start_unknown','stale','ended'].includes(context.status))
+        throw new APIError('대화 저장 시작 또는 처리 상태를 확인한 뒤 다시 시도해 주세요.',409);
+      await startRecommendationConversation();
+      if (signal?.aborted || epoch!==sessionEpoch || state.result!==source)
+        throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
+    }
+
     async function startRecommendationConversation() {
       unlocked();
       if (!globalThis.KINI_VOICE_TEXT_STORAGE || !state.result?.request_id)
         throw new APIError('대화 저장을 시작할 수 없습니다.');
       const source=state.result, epoch=sessionEpoch;
-      const context={session_id:eventKey(),source_request_id:source.request_id,revision:0,
-        proposal:null,status:'starting',pending:null};
-      state.recommendationConversation=context;
-      try {
-        const response=await request('/api/recommendation-conversations',{
-          session_id:context.session_id,request_id:source.request_id,storage_notice_version:'voice-text-30d-v1'},true);
-        if (state.result!==source || epoch!==sessionEpoch || state.recommendationConversation!==context)
-          throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
-        if (response.session_id!==context.session_id || response.revision!==0 || response.status!=='active')
-          throw new APIError('대화 시작 응답을 확인해 주세요.');
-        context.status='active'; return response;
-      } catch(error) {
-        // A lost start response may have created an empty session. History can
-        // show/delete it; never silently fall through to unsaved conversation.
-        if (state.recommendationConversation===context) context.status='start_unknown';
-        throw error;
+      const existing=state.recommendationConversation;
+      if (existing?.source_request_id===source.request_id) {
+        if (existing.status==='starting' && existing.startPromise) return existing.startPromise;
+        if (existing.status==='active') return {session_id:existing.session_id,revision:existing.revision,status:'active'};
       }
+      // A lost response retries the same session identity only by explicit action.
+      const context=existing?.source_request_id===source.request_id && existing.status==='start_unknown' ? existing :
+        {session_id:eventKey(),source_request_id:source.request_id,revision:0,proposal:null,pending:null};
+      context.session_request_key ||= context.session_id;
+      context.status='starting';
+      state.recommendationConversation=context;
+      const pending=(async()=>{
+        try {
+          const response=await request('/api/recommendation-conversations',{
+            session_id:context.session_request_key,request_id:source.request_id,storage_notice_version:'voice-text-30d-v1'},true);
+          if (state.result!==source || epoch!==sessionEpoch || state.recommendationConversation!==context)
+            throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
+          if (!conversationIdentityMatches(response.session_id,'CV',context.session_request_key,response.session_request_key) ||
+              (response.source_request_id!==undefined && response.source_request_id!==source.request_id) ||
+              response.revision!==0 || response.status!=='active')
+            throw new APIError('대화 시작 응답을 확인해 주세요.');
+          context.session_id=response.session_id;
+          context.status='active'; return response;
+        } catch(error) {
+          // Never switch to an unsaved conversation after uncertain storage.
+          if (state.recommendationConversation===context) context.status='start_unknown';
+          throw error;
+        } finally {
+          context.startPromise=null;
+        }
+      })();
+      context.startPromise=pending;
+      return pending;
     }
 
-    function acceptConversationTurn(context,body,value) {
-      if (value.session_id!==context.session_id || value.turn_id!==body.turn_id || value.revision!==body.base_revision+1)
+    function validateConversationTurn(context,body,value) {
+      if (value?.session_id!==context.session_id ||
+          !conversationIdentityMatches(value.session_id,'CV',context.session_request_key,value.session_request_key) ||
+          !conversationIdentityMatches(value.turn_id,'CT',body.turn_id,value.turn_request_key) ||
+          value.revision!==body.base_revision+1)
         throw new APIError('저장된 발화 응답을 확인해 주세요.',409);
+    }
+
+    function acceptConversationTurn(context,value) {
       context.revision=value.revision;
       context.proposal=value.status==='conditions_proposed' ? value.turn_id:null;
       context.confirmationOffered=value.confirmation_offered!==false;
       context.status=['confirm','end'].includes(value.action) ? 'ended':'active';
       context.pending=null;
-      context.retryAllowed=false;
       return {...value,source_request_id:context.source_request_id};
     }
 
     async function submitConversationTurn(context,body,signal) {
       try {
-        return await request(`/api/recommendation-conversations/${context.session_id}/turns`,body,true,undefined,{signal});
+        return await request(`/api/recommendation-conversations/${context.session_id}/turns`,body,true,undefined,
+          {signal, timeoutMs:body.action==='confirm' ? (globalThis.KINI_RECOMMENDATION_WAIT_MS || 70000) : undefined});
       } catch(error) {
         // These responses explicitly reject this write. Network/5xx errors
         // remain pending until a status lookup establishes the outcome.
-        if (state.recommendationConversation===context && context.pending===body && [400,409,410].includes(error.status)) {
+        if (state.recommendationConversation===context && context.pending===body && [400,403,404,409,410].includes(error.status)) {
           context.pending=null;
-          context.retryAllowed=false;
-          if (error.status!==400) {
+          if ([409,410].includes(error.status)) {
             context.status=error.status===410 ? 'ended':'stale';
             context.proposal=null;
           }
@@ -606,11 +708,11 @@
       }
     }
 
-    async function conversationTurn(text,{signal,inputMode='text',turnId=eventKey(),action}={}) {
+    async function conversationTurn(text,{signal,onStage,inputMode='text',turnId=eventKey(),action}={}) {
       const context=state.recommendationConversation, source=state.result;
       if (!context || context.status!=='active' || context.source_request_id!==source?.request_id || context.pending)
-        throw new APIError('미확인 발화 처리 상태를 조회하거나 새 대화를 시작해 주세요.',409);
-      const epoch=sessionEpoch, command=text.replace(/[\s.!?。,，]/g,'');
+        throw new APIError('이전 요청을 확인하고 있어요. 잠시만 기다려 주세요.',409);
+      const command=text.replace(/[\s.!?。,，]/g,'');
       if (!action) {
         if (['그만','종료','대화종료','끝내줘'].includes(command)) action='end';
         else if (['아니','아니요','취소','적용하지마'].includes(command)) action='cancel';
@@ -625,108 +727,215 @@
         ...(globalThis.KINI_EXTERNAL_DIALOGUE ? {external_dialogue_consent:state.externalDialogueConsent}: {}),
         ...(action==='confirm' ? {confirmed_turn_id:context.proposal}: {})};
       context.pending=body;
-      const value=await submitConversationTurn(context,body,signal);
-      if (source!==state.result || epoch!==sessionEpoch || state.recommendationConversation!==context || signal?.aborted)
-        throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
-      return acceptConversationTurn(context,body,value);
+      return resolveConversationTurn(context,body,{signal,onStage,submit:true});
     }
 
-    async function recoverRecommendationConversation() {
-      const context=state.recommendationConversation, body=context?.pending;
-      if (!body) throw new APIError('조회할 미확인 발화가 없습니다.');
-      const source=state.result, epoch=sessionEpoch;
-      let value;
-      try { value=await request(`/api/recommendation-conversations/${context.session_id}/turns/${body.turn_id}`,undefined,true); }
-      catch(error) {
-        if (error.status===404 && source===state.result && epoch===sessionEpoch && state.recommendationConversation===context)
-          context.retryAllowed=true;
-        throw error;
-      }
-      if (source!==state.result || epoch!==sessionEpoch || state.recommendationConversation!==context)
-        throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
-      return acceptConversationTurn(context,body,value);
+    function waitForTurn(ms,signal) {
+      return new Promise(resolve=>{
+        const finish=()=>{ clearTimeout(timer); signal?.removeEventListener('abort',finish); resolve(); };
+        const timer=setTimeout(finish,ms);
+        signal?.addEventListener('abort',finish,{once:true});
+      });
     }
 
-    async function retryRecommendationConversation() {
-      const context=state.recommendationConversation,body=context?.pending;
-      if (!body || !context.retryAllowed) throw new APIError('먼저 발화 상태를 조회해 주세요.');
+    const uncertainResponse = error => error instanceof APIError &&
+      (!error.status || error.status===408 || error.status===429 || error.status>=500 || error.code==='invalid_response');
+
+    async function resolveConversationTurn(context,body,{signal,onStage,submit=false}={}) {
       const source=state.result,epoch=sessionEpoch;
-      context.retryAllowed=false;
-      const value=await submitConversationTurn(context,body);
-      if (source!==state.result || epoch!==sessionEpoch || state.recommendationConversation!==context)
-        throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
-      return acceptConversationTurn(context,body,value);
+      const check=()=>{
+        if (signal?.aborted || epoch!==sessionEpoch || source!==state.result ||
+            state.recommendationConversation!==context || context.pending!==body ||
+            context.source_request_id!==source?.request_id)
+          throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
+      };
+      check();
+      if (context.resolving) throw new APIError('이전 요청을 확인하고 있어요.',409);
+      context.resolving=true;
+      const send=async()=>{
+        check();
+        try { return await submitConversationTurn(context,body,signal); }
+        catch(error) {
+          if (!uncertainResponse(error)) throw error;
+          check();
+          return null;
+        }
+      };
+      try {
+        let value=submit ? await send() : null;
+        let missing=0, reads=0, retried=false, found=false;
+        const delays=[0,1000,2000,3500];
+        while (true) {
+          check();
+          if (value) {
+            validateConversationTurn(context,body,value);
+            found=true;
+            if (value.action!=='confirm') return acceptConversationTurn(context,value);
+            if (value.result_request_id) {
+              // Keep the original turn available until its recommendation is readable.
+              try {
+                const completed=await loadConversationResult(value,source,epoch,signal);
+                check();
+                return acceptConversationTurn(context,completed);
+              } catch(error) {
+                if (!uncertainResponse(error) && error.status!==404) throw error;
+              }
+            } else if (value.execution_status==='unknown' && reads>0) {
+              context.pending=null;
+              context.proposal=null;
+              context.status='unresolved';
+              throw new APIError('이전 추천 결과를 확인하지 못했어요. 기존 메뉴를 유지했어요. 새 조건을 알려 주세요.',409,
+                {code:'conversation_unknown'});
+            }
+          }
+          if (reads===delays.length)
+            throw new APIError('이전 요청이 아직 끝나지 않았어요. 잠시 후 마이크를 누르거나 조건을 입력하면 다시 확인할게요.',409);
+          onStage?.('recovering');
+          const delay=delays[reads++];
+          if (delay) await waitForTurn(delay,signal);
+          check();
+          value=null;
+          try {
+            value=await request(`/api/recommendation-conversations/${context.session_id}/turns/${body.turn_id}`,
+              undefined,true,undefined,{signal,timeoutMs:25000});
+          } catch(error) {
+            check();
+            if (error.status===404 && !error.code && !found) {
+              // A single 404 can race a commit. Never replay a stopped turn on a later mic tap.
+              if (++missing>=2) {
+                if (!submit || retried) {
+                  context.pending=null;
+                  if (!submit) return null;
+                  throw new APIError('요청이 저장되지 않았어요. 조건을 다시 알려 주세요.',409);
+                }
+                retried=true;
+                missing=0;
+                onStage?.('checking_conditions');
+                value=await send();
+              }
+            } else if (uncertainResponse(error)) {
+              missing=0;
+            } else {
+              if ([403,404,410].includes(error.status)) {
+                context.pending=null;
+                context.proposal=null;
+                context.status='unresolved';
+              }
+              throw error;
+            }
+          }
+        }
+      } finally {
+        context.resolving=false;
+      }
     }
 
-    async function confirmRecommendationConversation({signal}={}) {
-      const previous=state.result, epoch=sessionEpoch;
-      const reply=await conversationTurn('확인',{action:'confirm',signal});
-      const completed=await loadConversationResult(reply,previous,epoch,signal);
-      storeRecommendation(completed.recommendation);
+    async function recoverRecommendationConversation(options={}) {
+      const context=state.recommendationConversation;
+      if (!context?.pending || context.source_request_id!==state.result?.request_id) return null;
+      const reply=await resolveConversationTurn(context,context.pending,options);
+      if (reply?.recommendation) {
+        storeRecommendation(reply.recommendation);
+        state.picked=null;state.meal=null;seen=[];
+      }
+      return reply;
+    }
+
+    async function confirmRecommendationConversation({signal,onStage}={}) {
+      const reply=await conversationTurn('확인',{action:'confirm',signal,onStage});
+      storeRecommendation(reply.recommendation);
       state.picked=null;state.meal=null;seen=[];
-      return completed;
+      return reply;
     }
 
     async function loadConversationResult(reply,previous,epoch,signal) {
-      if (!reply.result_request_id) throw new APIError('추천 처리 결과가 미확인입니다. 이력에서 발화 상태를 조회해 주세요.',409);
-      const result=await request(`/api/recommendations/${reply.result_request_id}`,undefined,true,undefined,{signal});
+      if (!validPrivateId(reply.result_request_id)) throw new APIError('추천 결과를 확인하지 못했어요.',409);
+      const result=await request(`/api/recommendations/${reply.result_request_id}`,undefined,true,undefined,{signal,timeoutMs:25000});
       if (state.result!==previous || epoch!==sessionEpoch || signal?.aborted)
         throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
-      if (result.status!=='recommendations_available' || !result.recommendations?.length)
-        throw new APIError('조건을 충족한 추천이 없습니다. 기존 메뉴와 마지막 변경안을 유지합니다.');
-      if (!validPrivateId(result.request_id) || !Array.isArray(result.participant_ids) ||
+      if (!['recommendations_available','no_safe_recommendation'].includes(result.status) ||
+          !Array.isArray(result.recommendations) ||
+          (result.status === 'recommendations_available' && !result.recommendations.length))
+        throw new APIError('조건을 충족한 추천이 없습니다. 기존 메뉴와 마지막 변경안을 유지합니다.',409);
+      if (result.request_id!==reply.result_request_id || !Array.isArray(result.participant_ids) ||
           result.participant_ids.length!==state.selected.length || !state.selected.every(id=>result.participant_ids.includes(id)))
         throw new APIError('저장된 추천의 식사 대상을 확인해 주세요.',409);
       return {...reply,recommendation:result};
     }
 
-    async function menuVoiceTransport({ recording, signal, state: voiceState, conditions, requestId, onTranscript, onStage }) {
-      const turnId=eventKey(); // Created before STT; never use an audio hash as identity.
+    async function transcribeVoice(source, {recording, signal, onStage, onTranscript}, limit, ensureCurrent) {
       if (!recording || !recording.size || recording.size > 2*1024*1024)
         throw new APIError("2MB 이하의 음성을 다시 입력해 주세요.", 413);
+      ensureCurrent();
+      onStage?.('transcribing');
+      const result = await request('/api/recommendations/transcribe?request_id=' + encodeURIComponent(source),
+        recording, true, undefined, {signal});
+      ensureCurrent();
+      const text = result?.transcript;
+      if (result?.source_request_id !== source || typeof text !== 'string' || !text.trim() || text.length > limit)
+        throw new APIError("인식한 음성 요청을 확인해 주세요.");
+      const transcript = text.trim();
+      onTranscript?.(transcript);
+      ensureCurrent();
+      return transcript;
+    }
+
+    // Return the answer now. The player requests one audio chunk at a time,
+    // so stopping playback never re-runs a condition change or a cooking action.
+    function withSpeech(result, source, signal, text = result.answer, maxLength = 6000000) {
+      if (!text) return result;
+      const epoch = sessionEpoch;
+      return {...result, speechTexts: text.match(/[\s\S]{1,450}/g), async synthesize(chunk) {
+        if (signal.aborted || sessionEpoch !== epoch) throw new DOMException('Cancelled', 'AbortError');
+        const voice = await request('/api/recommendations/speech', {request_id:source,text:chunk}, true, undefined, {signal});
+        if (signal.aborted || sessionEpoch !== epoch) throw new DOMException('Cancelled', 'AbortError');
+        const audio = voice?.audio_base64;
+        if (voice?.source_request_id !== source || voice.mime_type !== 'audio/wav' ||
+            typeof audio !== 'string' || !audio.length || audio.length > maxLength)
+          throw new APIError('음성 안내 형식을 확인해 주세요.');
+        return Uint8Array.from(atob(audio), c=>c.charCodeAt(0)).buffer;
+      }};
+    }
+
+    async function menuVoiceTransport(packet) {
+      const {signal, state:voiceState, conditions, requestId, onStage} = packet;
+      const turnId=eventKey(); // Created before STT; never use an audio hash as identity.
       const previous = state.result, epoch = sessionEpoch;
       const ensureCurrent = () => {
         if (signal.aborted || epoch !== sessionEpoch || state.result !== previous)
           throw new APIError("추천 화면이나 식사 대상이 변경되었습니다.", 409);
       };
-      ensureCurrent();
-      onStage?.('transcribing');
-      const recognized = await request(`/api/recommendations/transcribe?request_id=${requestId}`,
-        recording, true, undefined, { signal });
-      ensureCurrent();
-      if (recognized.source_request_id !== requestId || typeof recognized.transcript !== 'string' ||
-          !recognized.transcript.trim() || recognized.transcript.length > 1000)
-        throw new APIError("인식한 음성 요청을 확인해 주세요.");
-      const text = recognized.transcript.trim(), command = text.replace(/[\s.!?。,，]/g, '');
-      onTranscript?.(text);
+      const text = await transcribeVoice(requestId, packet, 1000, ensureCurrent);
+      const command = text.replace(/[\s.!?。,，]/g, '');
       const context = voiceState?.source_request_id === requestId ? voiceState :
         { source_request_id: requestId, mode: 'active', prior_turns: [], pending_conditions: null };
-      const reply = async (answer, next = context, refinement, extra = {}) => {
+      const reply = (answer, next = context, refinement, extra = {}) => {
         const {speechText=answer,...payload}=extra;
         const result = {answer,state:next,refinement,...payload,audio:{listen:next.mode!=='ended',local_text:true}};
-        onStage?.('preparing_audio');
-        try {
-          const voice = await request('/api/recommendations/speech', {request_id:requestId,text:speechText}, true, undefined, {signal});
-          ensureCurrent();
-          if (voice.source_request_id!==requestId || voice.mime_type!=='audio/wav' || typeof voice.audio_base64!=='string' ||
-              !voice.audio_base64.length || voice.audio_base64.length>4000000)
-            throw new APIError('음성 안내 형식을 확인해 주세요.');
-          result.speech=Uint8Array.from(atob(voice.audio_base64),c=>c.charCodeAt(0)).buffer;
-        } catch (error) {
-          if (error.status === 401) throw error;
-          ensureCurrent();
-          result.speechUnavailable=true;
-        }
-        return result;
+        return withSpeech(result, requestId, signal, speechText, 4000000);
       };
+      if (globalThis.KINI_VOICE_TEXT_STORAGE) {
+        ensureCurrent();
+        if (globalThis.KINI_EXTERNAL_DIALOGUE && !state.externalDialogueConsent)
+          throw new APIError('대화 텍스트의 OpenAI 전달 안내를 확인하고 동의해 주세요.',403);
+        await ensureRecommendationConversation(signal);
+        ensureCurrent();
+      }
       if (state.recommendationConversation) {
         onStage?.('checking_conditions');
-        const saved=await conversationTurn(text,{signal,inputMode:'voice',turnId});
+        let saved;
+        try {
+          saved=await conversationTurn(text,{signal,onStage,inputMode:'voice',turnId});
+        } catch(error) {
+          if (error.code!=='conversation_unknown') throw error;
+          return reply(error.message,{mode:'active'}, {action:'cancel',question:error.message,conditions:null});
+        }
         ensureCurrent();
         if (saved.action==='confirm') {
-          const completed=await loadConversationResult(saved,previous,epoch,signal);
-          return reply(saved.answer,{mode:'ended'},undefined,
-            {recommendation:completed.recommendation,conditions:saved.conditions});
+          return reply(saved.recommendation.status === 'no_safe_recommendation'
+            ? noSafeRecommendationAnswer(saved.recommendation)
+            : '변경한 조건으로 메뉴를 다시 추천했어요.',{mode:'ended'},undefined,
+            {recommendation:saved.recommendation,conditions:saved.conditions});
         }
         const next={...context,mode:saved.action==='end' ? 'ended':'active',
           pending_conditions:saved.conditions,awaiting_clarification:saved.status==='clarification_required'};
@@ -754,11 +963,13 @@
         const nextConditions = context.pending_conditions;
         onStage?.('checking_conditions');
         const recommendation = await request('/api/recommendations', {
-          ...recommendationConditions(nextConditions), excluded_recipe_ids:[], excluded_catalog_recipe_ids:[],
+          ...recommendationConditions(nextConditions), excluded_recipe_ids:[], excluded_catalog_recipe_ids:previousMenuIds(nextConditions),
         }, true, undefined, {signal});
         ensureCurrent();
         validateVoiceRecommendation(recommendation, conditions);
-        return reply('변경한 조건으로 메뉴를 다시 추천했어요.',{mode:'ended'},undefined,{recommendation,conditions:nextConditions});
+        return reply(recommendation.status === 'no_safe_recommendation'
+          ? noSafeRecommendationAnswer(recommendation)
+          : '변경한 조건으로 메뉴를 다시 추천했어요.',{mode:'ended'},undefined,{recommendation,conditions:nextConditions});
       };
       if (context.pending_conditions && context.awaiting_clarification!==true && (context.confirmation_offered!==false || /(?:추천|진행)/.test(command)) && confirmed) return applyProposal();
       const turns = Array.isArray(context.prior_turns) ? context.prior_turns.slice(-4) : [];
@@ -784,8 +995,10 @@
       const c = next.pending_conditions;
       const focus = {higher_protein:'단백질 늘리기',higher_fiber:'식이섬유 늘리기',lower_sodium:'나트륨 줄이기',lower_carbohydrate:'탄수화물 줄이기'};
       const details = [c.cook_time_limit_minutes ? `${c.cook_time_limit_minutes}분 이내` : '시간 제한 없음',
-        c.cuisine === 'western' ? '양식 위주' : '',
+        c.cuisine ? `${{korean:'한식',western:'양식',chinese:'중식',japanese:'일식',other:'기타'}[c.cuisine]} 위주` : '',
         c.purchase_allowed ? '부족한 재료 구매 허용' : '보유 재료 사용',
+        c.desired_menu || '',
+        c.ranking_preferences?.length ? preferenceSummary(c)+' 우선' : '',
         c.required_ingredients?.length ? `${c.required_ingredients.join(', ')} 필수 포함` : '',
         c.featured_ingredients?.length ? `${c.featured_ingredients.join(', ')} 중심 요리` : '',
         c.excluded_ingredients?.length ? `${c.excluded_ingredients.join(', ')} 제외` : '',
@@ -811,7 +1024,7 @@
           {
             ...recommendationConditions(c),
             excluded_recipe_ids: seen.filter(Number.isInteger),
-            excluded_catalog_recipe_ids: seen.filter(v => typeof v === "string" && v.startsWith("catalog:")).map(v => v.slice(8)),
+            excluded_catalog_recipe_ids: more ? seen.filter(v => typeof v === "string" && v.startsWith("catalog:")).map(v => v.slice(8)) : previousMenuIds(c),
             ...(recipeExternalId ? { inventory_recipe_external_id: recipeExternalId } : {}),
             ...(resultLimit === undefined ? {} : { result_limit: resultLimit }),
           },
@@ -831,12 +1044,18 @@
       }
     }
     async function startCooking(recipeId, confirmed, c, confirmationOrWeights = null) {
+      const preparation = confirmationOrWeights?.preparation;
+      if (preparation && (globalThis.KINI_DB_CONTRACT !== 'lg_kini_v2' ||
+          Object.keys(confirmationOrWeights).length !== 1 || preparation.confirmed !== true))
+        throw new APIError('재료와 분량을 다시 확인해 주세요.');
       // Preserve the existing missing-weight object and the new opaque token.
-      const confirmationToken=typeof confirmationOrWeights==='string' ? confirmationOrWeights : null;
+      const familySelection = confirmationOrWeights?.confirmation_token &&
+        Array.isArray(confirmationOrWeights?.original_member_ids) ? confirmationOrWeights : null;
+      const confirmationToken=typeof confirmationOrWeights==='string' ? confirmationOrWeights : familySelection?.confirmation_token;
       if(confirmationOrWeights!=null && !confirmationToken &&
           (typeof confirmationOrWeights!=='object' || Array.isArray(confirmationOrWeights)))
         throw new APIError('조리 확인 정보 또는 입력 중량을 확인해 주세요.');
-      const missingWeights=confirmationOrWeights && typeof confirmationOrWeights==='object' ? confirmationOrWeights : {};
+      const missingWeights=confirmationOrWeights && typeof confirmationOrWeights==='object' && !familySelection ? confirmationOrWeights : {};
       unlocked();
       if (!confirmed) throw new APIError("재료와 데이터 상태를 확인해 주세요.");
       const choices=[...(state.result?.recommendations || []),...(state.result?.allergy_review_candidates || [])];
@@ -848,35 +1067,43 @@
       const selected = choices.find(r => r.recipe_id === recipeId);
       if (selected.can_start_cooking === false && !confirmationToken)
         throw new APIError("알레르기 충돌 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.");
-      const current = await request(
-        `/api/recommendations/${state.result.request_id}`,
-        undefined,
-        true,
-      );
-      if (current.status !== "recommendations_available" &&
-          !(confirmationToken && current.status === "no_safe_recommendation" &&
-            current.allergy_review_candidates?.some(r => r.recipe_id === recipeId))) {
-        state.result = { ...current, recommendations: [] };
-        state.picked = null;
-        throw new APIError("추천 정보가 변경되었습니다. 다시 추천해 주세요.");
+      // The original-plan POST validates the selected recipe and its snapshot under lock.
+      const scope = preparation ? preCookingScope(recipeId) : null;
+      if (!preparation) {
+        const current = await request(`/api/recommendations/${state.result.request_id}`, undefined, true);
+        if (current.status !== "recommendations_available" &&
+            !(confirmationToken && current.status === "no_safe_recommendation" &&
+              current.allergy_review_candidates?.some(r => r.recipe_id === recipeId))) {
+          state.result = { ...current, recommendations: [] };
+          state.picked = null;
+          throw new APIError("추천 정보가 변경되었습니다. 다시 추천해 주세요.");
+        }
       }
       if (!state.meal && globalThis.KINI_DB_CONTRACT !== 'lg_kini_v2')
         state.meal = await request("/api/meal-sessions", mealRequest(c), true);
-      state.cooking = await request(
+      const session = await request(
         "/api/cooking-sessions",
         {
           ...(globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' ? {confirmed:true} : {meal_session_id: state.meal.session_id}),
           recommendation_request_id: state.result.request_id,
           recipe_id: recipeId,
-          ...(confirmationToken ? {confirmation_token:confirmationToken} :
+          ...(preparation ? {preparation} : confirmationToken ? {confirmation_token:confirmationToken,
+            ...(familySelection ? {original_member_ids:familySelection.original_member_ids} : {})} :
             Object.keys(missingWeights).length ? {missing_weights_g:missingWeights} :
             state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken ? {preparation_token:state.preCooking.preparationToken} : {}),
         },
         true,
       );
+      scope?.check();
+      const {initial_dialogue: initialDialogue, ...cooking} = session;
+      state.cooking = cooking;
       clearPreCooking();
       state.picked = recipeId;
-      state.cookingDialogue = null;
+      state.cookingDialogue = initialDialogue?.cooking_session_id === cooking.id &&
+        initialDialogue?.capture?.phase === 'cooking' && cooking.status === 'active' && !cooking.cooking_review
+        ? initialDialogue : null;
+      awaitingFirstCookingTurn = Boolean(state.cookingDialogue);
+      state.cookingIngredientLabels = null;
       state.outflows = null;
       submittedMeal = null;
       state.substitutions = null;
@@ -945,7 +1172,8 @@
       const result=await request(`/api/recommendations/${scope.requestId}/preparation`,{
         recipe_id:recipeId,...body,
         ...(target === 'alternative' && state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken
-          ? {preparation_token:state.preCooking.preparationToken}: {})},true).catch(error => {
+          ? {preparation_token:state.preCooking.preparationToken}: {})},true,undefined,
+        {timeoutMs:globalThis.KINI_RECOMMENDATION_WAIT_MS ? 70000 : 40000}).catch(error => {
         if (error.code === 'deadline_exceeded' || error.code === 'request_timeout')
           throw new APIError('재료·인분 확인 시간이 초과됐어요. 다시 시도해 주세요.', error.status, {code: error.code});
         throw error;
@@ -1222,6 +1450,20 @@
       }
     }
     let cookingReviewSubmission = null, cookingMealSubmission = null;
+    async function cancelCooking(id) {
+      if (!id || state.cooking?.id !== id || !['active','paused'].includes(state.cooking.status))
+        throw new APIError('진행 중인 조리를 다시 확인해 주세요.', 409);
+      if (saving || dialogueBusy || cookingReviewSubmission || cookingMealSubmission?.id === id ||
+          state.cooking.cooking_review || state.cooking.meal_record_id || state.outflows?.started)
+        throw new APIError('조리 기록과 재고 처리 상태를 먼저 확인해 주세요.', 409);
+      const epoch = sessionEpoch;
+      const result = await request(`/api/cooking-sessions/${id}/cancel`, {confirmed:true}, true);
+      if (epoch !== sessionEpoch || state.cooking?.id !== id || result?.id !== id || result.status !== 'cancelled')
+        throw new APIError('조리 취소 결과를 다시 확인해 주세요.', 409);
+      state.cooking = state.cookingDialogue = state.cookingIngredientLabels = null;
+      state.outflows = state.substitutions = submittedMeal = null;
+      invalidate();
+    }
     async function cookingCommand(action, text = "", {signal} = {}) {
       if (cookingReviewSubmission) throw new APIError('조리 저장 결과를 먼저 확인해 주세요.',409);
       if (!state.cooking || state.cooking.status !== 'active') throw new APIError('진행 중인 조리가 없습니다.');
@@ -1236,6 +1478,7 @@
         }, true, undefined, {signal});
         if (epoch !== sessionEpoch || state.cooking?.id !== id) throw new APIError('조리 문맥이 바뀌었습니다.', 409);
         state.cookingDialogue = result.state;
+        awaitingFirstCookingTurn = false;
         state.cookingIngredientLabels = result.ingredient_labels || {};
         return result;
       } catch (error) {
@@ -1244,8 +1487,8 @@
         throw error;
       } finally { dialogueBusy = false; }
     }
-    async function saveCookingReview() {
-      const id = state.cooking?.id;
+    async function saveCookingReview(deferIntake = false) {
+      const id = state.cooking?.id, epoch = sessionEpoch;
       if (!id || !state.cookingDialogue?.capture) throw new APIError('종료 요약을 먼저 확인해 주세요.');
       if (saving) throw new APIError('저장 결과를 기다려 주세요.', 409);
       if (cookingReviewSubmission?.id !== id) cookingReviewSubmission = null;
@@ -1253,6 +1496,7 @@
       try {
         if (cookingReviewSubmission) {
           const current = await request(`/api/cooking-sessions/${id}`, undefined, true);
+          if (state.cooking?.id !== id || epoch !== sessionEpoch) throw new APIError('조리 화면이 변경됐어요.', 409);
           if (current.cooking_review?.request_key === cookingReviewSubmission.body.request_id) {
             state.cooking = current;
             state.cookingDialogue = null;
@@ -1262,26 +1506,39 @@
           }
         }
         cookingReviewSubmission ||= {id, body:{request_id:eventKey(), confirmed:true,
+          ...(deferIntake ? {defer_intake:true} : {}),
           context_version:state.cookingDialogue.context_version,
-          capture:JSON.parse(JSON.stringify(state.cookingDialogue.capture))}};
+          capture:{...JSON.parse(JSON.stringify(state.cookingDialogue.capture)), ...(deferIntake ? {phase:'review'} : {})}}};
         state.cookingDialogue.capture.phase = 'confirmed';
         const result = await request(`/api/cooking-sessions/${id}/review`, cookingReviewSubmission.body, true);
+        if (state.cooking?.id !== id || epoch !== sessionEpoch) throw new APIError('조리 화면이 변경됐어요.', 409);
         state.cooking.cooking_review = result.review;
         state.cookingDialogue = null;
         state.inventory = null; state.inventoryStatus = 'idle';
         cookingReviewSubmission = null;
         return result;
       } catch (error) {
-        if ([400,403,404,409,422].includes(error.status)) {
+        if (epoch === sessionEpoch && state.cooking?.id === id && [400,403,404,409,422].includes(error.status)) {
           cookingReviewSubmission = null;
           if (state.cookingDialogue?.capture) state.cookingDialogue.capture.phase = 'review';
         }
         throw error;
       } finally { saving = false; }
     }
-    async function finishCookingMeal(portions) {
-      const id = state.cooking?.id;
-      if (!id || !state.cooking.cooking_review) throw new APIError('조리 요약을 먼저 저장해 주세요.');
+    async function completeCooking() {
+      const id = state.cooking?.id, epoch = sessionEpoch;
+      if (!id) throw new APIError('진행 중인 조리가 없습니다.');
+      const saved = await saveCookingReview(true);
+      if (epoch !== sessionEpoch || state.cooking?.id !== id || !saved?.review?.defer_intake)
+        throw new APIError('조리 저장 결과를 확인해 주세요.', 409);
+      state.cooking = state.cookingDialogue = state.cookingIngredientLabels = null;
+      state.outflows = state.substitutions = submittedMeal = null;
+      invalidate();
+      return saved.review;
+    }
+    async function finishCookingMeal(portions, intake = null) {
+      const id = intake ? intake.id : state.cooking?.id;
+      if (!id || (!intake && !state.cooking.cooking_review)) throw new APIError('조리 기록을 먼저 확인해 주세요.');
       if (saving) throw new APIError('저장 결과를 기다려 주세요.', 409);
       if (cookingMealSubmission?.id !== id) cookingMealSubmission = null;
       saving = true;
@@ -1291,18 +1548,23 @@
           if (current.status === 'completed') {
             if (current.cooking_review?.meal_request_key !== cookingMealSubmission.body.request_id)
               throw new APIError('다른 식사 완료 요청을 먼저 확인해 주세요.',409);
-            state.cooking = current;
+            if (!intake) state.cooking = current;
             cookingMealSubmission = null;
             invalidateReports(); state.recentMeals = {status:'idle',records:[]};
             return {status:'saved',record_ids:current.cooking_review.meal_record_ids};
           }
         }
-        cookingMealSubmission ||= {id, body:{request_id:eventKey(), confirmed:true,eaten_at:new Date().toISOString(),
-          ...(portions ? {portions} : {})}};
+        if (intake && cookingMealSubmission && JSON.stringify(intake) !== cookingMealSubmission.input)
+          cookingMealSubmission = null;
+        cookingMealSubmission ||= {id, input:JSON.stringify(intake), body:{request_id:eventKey(), confirmed:true,
+          ...(intake ? {percentages:intake.percentages}
+                     : {eaten_at:new Date().toISOString(), ...(portions ? {portions} : {})})}};
         const result = await request(`/api/cooking-sessions/${id}/eat`, cookingMealSubmission.body, true);
-        state.cooking.status = 'completed';
-        state.cooking.meal_record_id = result.record_ids[0];
-        state.cooking.cooking_review.meal_record_ids = result.record_ids;
+        if (!intake) {
+          state.cooking.status = 'completed';
+          state.cooking.meal_record_id = result.record_ids[0];
+          state.cooking.cooking_review.meal_record_ids = result.record_ids;
+        }
         invalidateReports(); state.recentMeals = {status:'idle',records:[]};
         cookingMealSubmission = null;
         return result;
@@ -1322,34 +1584,43 @@
       const checked=await request(`/api/cooking-sessions/${id}/dialogue`,{request_id:eventKey(),action:'complete',purpose:'change_tracking',state:fresh.state},true);
       if (epoch!==sessionEpoch || state.cooking?.id!==id) throw new APIError('조리 문맥이 바뀌었습니다.',409);
       state.cookingDialogue=checked.state;state.cookingIngredientLabels=checked.ingredient_labels || {};
+      awaitingFirstCookingTurn=false;
       return checked;
       } finally {dialogueBusy=false;}
     }
-    async function cookingVoiceTurn({action, recording, signal, onStage}) {
+    async function cookingVoiceTurn(packet) {
+      const source = state.cooking.request_id;
+      const result = await cookingVoiceAction(packet);
+      return withSpeech(result, source, packet.signal);
+    }
+    async function cookingVoiceAction(packet) {
+      const {action, signal, onStage} = packet;
       if (action === 'start') {
         if (state.cookingDialogue?.mode === 'ended') state.cookingDialogue = null;
         if (state.cooking.cooking_review) return {state:{mode:'listening'},answer:'식사가 끝나면 먹었어라고 알려 줘.',audio:{listen:true,local_text:true}};
-        const result = await cookingCommand(state.cookingDialogue?.capture?.phase === 'review' ? 'complete' : state.cookingDialogue ? 'resume' : 'start', '', {signal});
+        // A preloaded review is not a prior microphone conversation.
+        const result = await cookingCommand(state.cookingDialogue && !awaitingFirstCookingTurn ? 'resume' : 'start', '', {signal});
         return {...result, audio:{...result.audio, local_text:true}};
       }
-      onStage?.('transcribing');
-      const source = state.cooking.request_id;
-      const transcript = await request(`/api/recommendations/transcribe?request_id=${encodeURIComponent(source)}`,recording,true,undefined,{signal});
-      if (transcript.source_request_id !== source || typeof transcript.transcript !== 'string' || transcript.transcript.length > 500)
-        throw new APIError('음성 응답을 확인할 수 없습니다.');
-      const text = transcript.transcript.trim();
+      const cooking = state.cooking, epoch = sessionEpoch;
+      const text = await transcribeVoice(cooking.request_id, packet, 500, () => {
+        if (signal.aborted || sessionEpoch !== epoch || state.cooking !== cooking)
+          throw new APIError('조리 화면이 변경됐어요.', 409);
+      });
+      onStage?.('thinking');
       if (state.cooking.cooking_review) {
         if (!/^(먹었어|먹었어요|다먹었어|다먹었어요|식사완료|식사끝났어)[.!。]*$/.test(text.replace(/\s+/g,'')))
           return {state:{mode:'listening'},answer:'식사가 끝나면 먹었어라고 알려 줘.',audio:{listen:true,local_text:true}};
         await finishCookingMeal();
         return {state:{mode:'ended'},answer:'식사 기록에 반영했어.',audio:{listen:false,local_text:true}};
       }
+      // The first mic tap records immediately, just like a typed command.
+      // Restored sessions may lack the initial dialogue provided at creation.
+      if (state.cookingDialogue?.mode === 'ended') state.cookingDialogue = null;
+      if (!state.cookingDialogue) await cookingCommand('start', '', {signal});
+      if (signal.aborted || sessionEpoch !== epoch || state.cooking !== cooking)
+        throw new APIError('조리 화면이 변경됐어요.', 409);
       const result = await cookingCommand('utterance', text, {signal});
-      if (result.effect === 'save_cooking_review') {
-        await saveCookingReview();
-        result.state = {mode:'ended'};
-        result.audio.listen = false;
-      }
       return {...result, audio:{...result.audio, local_text:true}};
     }
     async function complete(items, confirmed, manual, existingIds = []) {
@@ -1391,7 +1662,7 @@
         !eventIds.length ||
         eventIds.length > 100 ||
         new Set(eventIds).size !== eventIds.length ||
-        eventIds.some((id) => !validPrivateId(id))
+        eventIds.some((id) => !validInventoryEventId(id))
       )
         throw new APIError("확정 출고 ID를 확인해 주세요.", 409, {
           code: "inventory_confirmation_required",
@@ -1499,13 +1770,20 @@
         }, true);
       },
       async saveReminderMeal(reminder, name, quantity, requestKey) {
-        return request('/api/meal-records', {
+        const session = state.session;
+        const saved = await request('/api/meal-records', {
           member_id:reminder.member_id, meal_date:reminder.meal_date,
           meal_slot:reminder.meal_slot, status:'confirmed', request_key:requestKey,
           items:[{name, quantity, quantity_type:'servings'}],
         }, true);
+        if (state.session !== session) throw new APIError('가구가 변경되었습니다.', 409);
+        invalidateReports();
+        state.recentMeals = {status:'idle', records:[]};
+        return saved;
       },
       login,
+      loginNameAvailable,
+      registerHousehold,
       restoreSession,
       clearSession,
       logout,
@@ -1567,17 +1845,24 @@
       },
       mealFeedback,
       refreshData,
+      async prepareRecommendation() {
+        if (!globalThis.KINI_PREPARE_RECOMMENDATIONS || !state.session || !state.selected.length) return;
+        try {
+          await request('/api/recommendations/prepare', {
+            household_id: state.household.id, participant_ids: [...state.selected],
+          }, true, 'POST', { timeoutMs: 11000, background: true });
+        } catch { /* Optional preparation never replaces or blocks a recommendation. */ }
+      },
       recommend,
       recommendByVoice,
       refineRecommendation,
       setDialogueConsent,
-      setFeatureConsent,
       startRecommendationConversation,
       recoverRecommendationConversation,
-      retryRecommendationConversation,
       confirmRecommendationConversation,
       async conversationHistory(sessionId,{offset=0,afterRevision=0}={}) {
-        if (!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(afterRevision) || afterRevision<0)
+        if (!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(afterRevision) || afterRevision<0 ||
+            (sessionId!==undefined && !validConversationId(sessionId,'CV')))
           throw new APIError('대화 이력 페이지를 확인해 주세요.');
         const epoch=++conversationHistoryEpoch,previous=state.conversationHistory;
         const path=sessionId ? `/api/recommendation-conversations/${sessionId}${afterRevision ? `?after_revision=${afterRevision}`:''}`
@@ -1585,9 +1870,10 @@
         const value=await request(path,undefined,true);
         if (epoch!==conversationHistoryEpoch) throw new APIError('조회 중인 대화 페이지가 변경되었습니다.',409);
         if (sessionId) {
-          if (value.session_id!==sessionId || !Array.isArray(value.turns) || !Array.isArray(value.messages))
+          if ((value.session_id!==sessionId && !conversationIdentityMatches(value.session_id,'CV',sessionId,value.session_request_key)) ||
+              !Array.isArray(value.turns) || !Array.isArray(value.messages))
             throw new APIError('대화 이력 응답을 확인해 주세요.');
-          const cursors=previous?.session_id===sessionId ? [...(previous.pageCursors || []),previous.after_revision || 0]:[0];
+          const cursors=previous?.session_id===value.session_id ? [...(previous.pageCursors || []),previous.after_revision || 0]:[0];
           const index=cursors.indexOf(afterRevision);
           value.pageCursors=afterRevision===0 ? [] : index>=0 ? cursors.slice(0,index):cursors;
           value.after_revision=afterRevision;
@@ -1608,8 +1894,10 @@
         history.result=result;return result;
       },
       async deleteRecommendationConversation(sessionId) {
+        if (!validConversationId(sessionId,'CV')) throw new APIError('대화 식별자를 확인해 주세요.');
         const value=await request(`/api/recommendation-conversations/${sessionId}`,undefined,true,'DELETE');
-        if (state.recommendationConversation?.session_id===sessionId) state.recommendationConversation=null;
+        if (state.recommendationConversation?.session_id===sessionId || state.recommendationConversation?.session_request_key===sessionId)
+          state.recommendationConversation=null;
         conversationHistoryEpoch++;
         state.conversationHistory=null;
         return value;
@@ -1633,6 +1921,28 @@
       latestFridgePhotos() {
         return request('/api/fridges/latest-photos', undefined, true);
       },
+      inventoryPhotos(ids) {
+        return request('/api/fridges/inventory-photos?items=' + encodeURIComponent(ids.join(',')), undefined, true);
+      },
+      unknownFridgeObjects() {
+        return request('/api/fridges/unknown-objects', undefined, true);
+      },
+      unknownFridgePhoto(id) {
+        return request('/api/fridges/unknown-objects?photo=' + encodeURIComponent(id), undefined, true);
+      },
+      reviewFridgeObject(id, action) {
+        unlocked();
+        return request('/api/fridges/unknown-objects', { object_id: id, action }, true);
+      },
+      async registerFridgeObject(id, name, quantity, unit) {
+        unlocked();
+        const result = await request('/api/fridges/unknown-objects', { object_id: id, name, quantity, unit }, true);
+        invalidate();
+        state.inventoryRecipes = { status: "idle" };
+        state.inventory = null;
+        state.inventoryStatus = "idle";
+        return result;
+      },
       async removeInventoryItem(itemId) {
         unlocked();
         await request(`/api/data/inventory/items/${encodeURIComponent(itemId)}`, undefined, true, "DELETE");
@@ -1642,10 +1952,11 @@
         invalidate();
         state.inventoryRecipes = { status: "idle" };
       },
-      async updateInventoryQuantity(itemId, quantity, unit) {
+      async updateInventoryQuantity(itemId, quantity, unit, name) {
         unlocked();
         const body = unit === undefined ? { quantity } : { quantity, unit };
-        const changeKey = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' || unit !== undefined
+        if (name !== undefined) body.name = name;
+        const changeKey = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' || unit !== undefined || name !== undefined
           ? JSON.stringify([itemId, body]) : null;
         if (changeKey) {
           body.client_event_id = inventoryUnitChanges.get(changeKey) || eventKey();
@@ -1664,10 +1975,19 @@
       },
       async setStorageClass(itemId, storageClass) {
         unlocked();
+        const session = state.session, result = state.result, plan = mealPlanEpoch, preparation = preCookingEpoch;
         const value=await request(`/api/data/inventory/items/${encodeURIComponent(itemId)}/storage-class`,
           {storage_class:storageClass},true,'PUT');
-        invalidate();
-        await inventory();
+        if (state.session !== session) return value;
+        if (value?.status !== 'saved' || value.storage_class !== storageClass)
+          throw new APIError('장기보관 설정 저장 결과를 확인할 수 없어요.');
+        const item = state.inventory?.items.find(row => row.id === itemId);
+        if (item) applyStorageClass(item, storageClass);
+        loadingStorageChanges?.set(itemId, storageClass);
+        // Do not discard a new recommendation or an active cooking flow
+        // that the user opened while the storage request was pending.
+        if (result === state.result && plan === mealPlanEpoch && preparation === preCookingEpoch
+            && state.cooking?.status !== "active") invalidateRecommendations();
         return value;
       },
       previewUsage(inventoryItemId, body) {
@@ -1769,7 +2089,7 @@
       chat(question) {
         return request("/api/inventory/questions", { question });
       },
-      cookingCommand, saveCookingReview, finishCookingMeal, cookingVoiceTurn, refreshCookingCapture,
+      cancelCooking, cookingCommand, saveCookingReview, completeCooking, finishCookingMeal, cookingVoiceTurn, refreshCookingCapture,
       async question(question) {
         if (state.cooking?.status !== "active") throw new APIError("진행 중인 조리가 없습니다.");
         if (dialogueBusy) throw new APIError("앞선 대화 응답을 기다려 주세요.");
@@ -1895,5 +2215,5 @@
       },
     };
   }
-  globalThis.KINIAPI = { createClient, APIError };
+  globalThis.KINIAPI = { createClient, APIError, preferenceSummary };
 })();

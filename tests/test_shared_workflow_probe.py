@@ -1,4 +1,4 @@
-from scripts.benchmark_shared_workflows import WorkflowChecks
+from scripts.evaluation.benchmark_shared_workflows import WorkflowChecks
 
 
 def test_cooking_probe_supplies_complete_context_and_advances_only_grounded_step(monkeypatch):
@@ -37,7 +37,7 @@ def test_probe_caps_paid_attempts_and_restores_existing_budget_hooks(monkeypatch
 def test_soak_requires_explicit_paid_workflow_scope(tmp_path):
     import subprocess,sys
     from pathlib import Path
-    script=Path(__file__).resolve().parents[1]/'scripts/benchmark_shared_weights.py'
+    script=Path(__file__).resolve().parents[1]/'scripts/evaluation/benchmark_shared_weights.py'
     result=subprocess.run([sys.executable,str(script),'--root',str(tmp_path),'--soak-seconds','600'],capture_output=True,text=True)
     assert result.returncode==2
     assert 'requires --workflows' in result.stderr

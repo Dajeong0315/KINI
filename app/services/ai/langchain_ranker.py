@@ -192,10 +192,11 @@ class LangChainRanker:
         started = time.monotonic()
         try:
             with ranking_transport(timeout_seconds) as http:
+                options = {'reasoning': {'effort': 'low'}} if model == 'gpt-6.2-sol' else {}
                 llm = ChatOpenAI(model=model, api_key=os.environ['OPENAI_API_KEY'],
                     base_url='https://api.openai.com/v1', use_responses_api=True,
-                    timeout=timeout_seconds, max_retries=0, max_tokens=max_output_tokens, reasoning={'effort': 'low' if model=='gpt-6.2-sol' else 'none'},
-                    store=False, service_tier=service_tier, http_client=http)
+                    timeout=timeout_seconds, max_retries=0, max_tokens=max_output_tokens,
+                    store=False, service_tier=service_tier, http_client=http, **options)
                 structured = llm.with_structured_output(schema, method='json_schema', strict=True, include_raw=True)
                 # Reserve before invoking the SDK. SDK and chain retries are off.
                 if service_tier=='default': reserve(len(estimate) + 1024, max_output_tokens, model)

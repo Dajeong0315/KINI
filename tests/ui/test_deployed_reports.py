@@ -21,7 +21,7 @@ def test_deployed_reports_reload():
         page.on('pageerror', lambda error: errors.append(type(error).__name__))
 
         def login():
-            page.get_by_label('로그인 이름', exact=True).fill(credential['login_name'])
+            page.locator('input[autocomplete="username"]').fill(credential['login_name'])
             page.get_by_label('비밀번호', exact=True).fill(credential['password'])
             page.get_by_label('가구 ID', exact=True).fill(str(credential['household_id']))
             page.get_by_role('button', name='로그인', exact=True).click()
@@ -42,7 +42,7 @@ def test_deployed_reports_reload():
         output = Path(os.environ['KINI_LIVE_DEMO_FILE']).parent / 'step3-mobile-detail.png'
         page.screenshot(path=str(output), full_page=True)
         page.reload()
-        login_field = page.get_by_label('로그인 이름', exact=True)
+        login_field = page.locator('input[autocomplete="username"]')
         record.or_(login_field).wait_for()
         if login_field.is_visible():
             login()

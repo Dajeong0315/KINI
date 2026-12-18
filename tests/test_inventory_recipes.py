@@ -34,6 +34,8 @@ def test_inventory_recipe_matches_account_scope_weights_and_expiry(monkeypatch, 
         create_account(db, 'owner-two', password, 2)
         examples = {
             'complete': '감자(50g), 포테이토 0.05kg',
+            '감자 쿠키': '감자 10g, 우유 20g',
+            'A 만주': '감자 10g, 치즈 20g',
             'short': '감자 10g, 우유 60g',
             'volume': '감자 10g, 우유 10ml',
             'different': '감자가루 1g',
@@ -67,6 +69,7 @@ def test_inventory_recipe_matches_account_scope_weights_and_expiry(monkeypatch, 
     assert response.json['catalog_available'] is True
     assert [(recipe['external_id'], recipe['matched']) for recipe in response.json['ready']] == [
         ('complete', [{'name': '감자', 'needed_g': 100.0}]),
+        ('감자 쿠키', [{'name': '감자', 'needed_g': 10.0}, {'name': '우유', 'needed_g': 20.0}]),
     ]
     assert response.json['ready'][0]['image_url'] == image
     review = {recipe['external_id']: recipe for recipe in response.json['needs_review']}
@@ -80,5 +83,29 @@ def test_inventory_recipe_matches_account_scope_weights_and_expiry(monkeypatch, 
     two = login('owner-two', 2)
     second = client.get(path, headers=two).json
     assert second['ready'] == []
-    assert [recipe['external_id'] for recipe in second['needs_review']] == ['short']
+    assert [recipe['external_id'] for recipe in second['needs_review']] == ['short', '감자 쿠키']
     assert second['needs_review'][0]['missing'] == [{'name': '감자', 'missing_g': 10.0, 'available_g': 0.0}]
+
+
+def test_preview_uses_categories_without_adding_them_to_inventory_response(monkeypatch):
+    from flask import Flask, g
+    from app.services import lg_kini_preview_catalog as preview
+
+    class DB:
+        def execute(self, sql, args):
+            assert 'r.category' in sql
+            dishes = [('녹차카라멜', '과자'), ('생크림 코코넛 파운드', '빵'), ('토스트', '빵'),
+                      ('달걀 간식', '후식'), ('호두팥만주', '빵'), ('달걀말이', '반찬')]
+            return [dict(id=str(n), name=name, category=category, image_url=None, cooking={},
+                         estimated_cook_time_minutes=10, servings=1, ingredient_id='egg',
+                         ingredient_label='달걀', storage_type='refrigerated',
+                         mapping_status='이름 일치', quantity_g=30 if n < 3 else 130)
+                    for n, (name, category) in enumerate(dishes)]
+
+    monkeypatch.setattr(preview, 'recipe_stock', lambda: ({'egg': 100}, set()))
+    with Flask('inventory-preview').test_request_context():
+        g.db = DB()
+        result = preview.inventory_recipes.__wrapped__().json
+    assert [item['name'] for item in result['ready']] == ['토스트', '녹차카라멜', '생크림 코코넛 파운드']
+    assert [item['name'] for item in result['needs_review']] == ['달걀말이', '달걀 간식', '호두팥만주']
+    assert all('category' not in item for item in result['ready'] + result['needs_review'])

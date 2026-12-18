@@ -62,6 +62,7 @@ def test_sdk_responses_schema_and_minimal_payload(monkeypatch, substitution):
         body = json.loads(request.content)
         requests.append(body)
         assert body['store'] is False and body['model'] == 'gpt-6-luna'
+        assert 'reasoning' not in body
         assert body['text']['format']['type'] == 'json_schema'
         assert body['text']['format']['strict'] is True
         return httpx.Response(200, request=request, json={'id': 'resp_synthetic', 'object': 'response',

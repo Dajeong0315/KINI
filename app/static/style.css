@@ -230,6 +230,7 @@ details[open] > summary { margin-bottom: 8px; }
 .nav-item.active { color: var(--ink); background: var(--nav-selected); }
 .nav-voice {
   display: none;
+  position: relative;
   place-self: center;
   place-items: center;
   width: 52px;
@@ -241,6 +242,47 @@ details[open] > summary { margin-bottom: 8px; }
 }
 .nav-voice[aria-pressed="true"] { background: var(--accent-text); color: var(--paper); }
 .nav-voice:disabled { background: var(--accent); color: var(--paper); border-color: transparent; }
+.nav-voice .voice-speaker, #voice-nav-phase:empty { display: none; }
+.nav-voice[data-voice-phase]:not([data-voice-phase="idle"]) {
+  --voice-color: #455679;
+  background: var(--voice-color);
+  color: white;
+}
+.nav-voice[data-voice-phase="listening"]:not(:disabled) {
+  --voice-color: #007960;
+  animation: voice-pulse 1.6s ease-out infinite;
+}
+.nav-voice[data-voice-phase="speaking"]:not(:disabled) { --voice-color: #4949d6; }
+.nav-voice[data-voice-phase="speaking"] .voice-speaker { display: block; }
+.nav-voice[data-voice-phase]:not([data-voice-phase="idle"], [data-voice-phase="reminder"], [data-voice-phase="listening"]) .icon-mic { display: none; }
+.nav-voice[data-voice-phase]:not([data-voice-phase="idle"], [data-voice-phase="reminder"], [data-voice-phase="listening"], [data-voice-phase="speaking"])::before {
+  content: "";
+  width: 21px;
+  height: 21px;
+  border: 3px solid #ffffff60;
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: voice-spin .85s linear infinite;
+}
+#voice-nav-phase {
+  position: absolute;
+  top: calc(100% - 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--voice-color);
+  box-shadow: 0 0 0 2px var(--paper);
+  font-size: .75rem;
+  font-weight: 750;
+  line-height: 1.3;
+}
+@keyframes voice-spin { to { transform: rotate(360deg); } }
+@keyframes voice-pulse {
+  from { box-shadow: 0 0 0 4px var(--paper), 0 0 0 4px #00796055; }
+  to { box-shadow: 0 0 0 4px var(--paper), 0 0 0 12px #00796000; }
+}
 .voice-nav-reply {
   pointer-events: none;
   position: absolute;
@@ -258,7 +300,43 @@ details[open] > summary { margin-bottom: 8px; }
   box-shadow: 0 8px 25px #29334e27;
 }
 .voice-nav-reply strong { color: var(--accent-text); font-size: .83rem; }
-.voice-nav-reply p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.voice-nav-reply p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; overflow-wrap: anywhere; }
+.kini-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.kini-chat:empty, .voice-nav-reply.has-chat > :is(strong, p) { display: none; }
+.kini-chat li {
+  align-self: flex-start;
+  display: grid;
+  gap: 3px;
+  max-width: min(87%, 35rem);
+  padding: 10px 14px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 4px 16px 16px;
+  overflow-wrap: anywhere;
+}
+.kini-chat strong { font-size: .76rem; line-height: 1.3; color: var(--accent-text); }
+.kini-chat p { font-size: .94rem; line-height: 1.5; white-space: pre-line; }
+.kini-chat .kini-chat-user {
+  align-self: flex-end;
+  border-radius: 16px 4px 16px 16px;
+  background: var(--accent);
+  border-color: transparent;
+  color: white;
+}
+.kini-chat-user strong { color: white; text-align: right; }
+.voice-nav-reply.has-chat { padding: 0; border: 0; background: none; box-shadow: none; }
+.voice-nav-reply.has-chat::after { display: none; }
+.voice-nav-reply .kini-chat li { box-shadow: 0 4px 16px #24346420; max-width: 94%; padding: 8px 12px; }
+.voice-nav-reply .kini-chat p { -webkit-line-clamp: 3; }
 .voice-nav-reply::after {
   content: "";
   position: absolute;
@@ -272,7 +350,7 @@ details[open] > summary { margin-bottom: 8px; }
   transform: rotate(45deg);
 }
 .app-shell[data-device="fridge"] :is(.nav-voice, .voice-nav-reply) { display: grid; }
-.app-shell[data-device="fridge"] .nav-voice { margin-block: 4px; transform: none; }
+.app-shell[data-device="fridge"] .nav-voice { margin-block: 4px 15px; transform: none; }
 .app-shell[data-device="fridge"] .voice-nav-reply { inset-block: calc(100% + 14px) auto; }
 .app-shell[data-device="fridge"] .voice-nav-reply::after { inset-block: -6px auto; transform: rotate(225deg); }
 .voice-reply-preview .header-actions { display: none; }
@@ -333,6 +411,7 @@ details[open] > summary { margin-bottom: 8px; }
   .content { padding: 23px 15px 30px; }
   .app-shell[data-device="fridge"] .sidebar {
     position: relative;
+    top: auto;
     grid-template-columns: repeat(2, minmax(0, 1fr)) 54px repeat(2, minmax(0, 1fr));
   }
 }

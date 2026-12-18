@@ -71,6 +71,14 @@
 
 확인한 재고로 필요한 양을 모두 충족하는 레시피는 **냉장고 속 재료로 만들 수 있는 메뉴**에 표시한다. 재료가 부족하거나 분량·연결 확인이 필요한 레시피는 별도 **재료가 부족하거나 확인이 필요한 메뉴** 목록에 표시한다.
 
+**API-LG-KINI-INV-ORDER-01 · 재고 메뉴 표시 순서** (상위 API-LG-KINI-01·SCR-LG-KINI-01, 이원준, 2026-12-17)
+
+`GET /api/data/inventory/recipes`는 `ready`와 `needs_review` 모두 표시 개수를 제한하기 전에 디저트를 뒤로 보낸다. 후식·디저트·과자 분류와 메뉴 이름으로 구분하며, 빵으로 등록된 파운드·머핀·만주도 후순위다. 샌드위치와 토스트는 식사 메뉴로 유지한다. 디저트만 있으면 그대로 보여 준다. 개인 맞춤 추천 순서는 바꾸지 않는다.
+
+`needs_review`는 식사 메뉴와 디저트 각 그룹에서 부족한 재료 수와 확인할 항목 수의 합이 적은 순서로 정렬한다. 합이 같으면 필요한 양을 충족한 보유 재료 종류가 많은 메뉴가 먼저 나온다. 동점이면 기존 순서를 유지한다.
+
+LG_KINI의 만개의레시피 조회는 재고와 일치하는 앞 1,200개의 ID와 분류를 확인한다. 기존 80개 이후의 식사 후보는 필요한 냉장·냉동 재료를 모두 보유한 그룹과 일부만 보유한 그룹에서 각각 최대 20개씩 보충한다. 분량과 재료 연결을 검사한 결과에 따라 두 목록으로 나누고 `full`과 `summary` 모두 목록별 최대 10개를 같은 순서로 반환한다.
+
 두 목록은 메뉴 추천 화면에 들어갈 때 접혀 있다. 처음 펼치면 재고 기준 레시피를 조회하고 같은 응답에서 각 목록을 표시한다. 사진은 목록 너비에 맞는 썸네일 영역에 원본 비율로 표시하고, 사진을 가져오지 못하면 요리 아이콘을 표시한다. 재료 정보는 분류명과 재료·수량을 같은 행에 맞춘다. 화면 너비가 같으면 분류 열과 재료 열은 두 목록의 모든 항목에서 같은 위치에 배치한다. 부족하거나 확인이 필요한 항목은 분류명에 강조색을 적용한다. 조리법 보기 버튼은 각 항목의 오른쪽에 배치한다. 공개 레시피 상세는 맞춤 추천·재고 기준 후보 또는 공유 링크에서 연다. [팀 요구사항 17·18번](42_requirements.csv)
 
 레시피 상세 API는 `recipes.nutrition`의 영양값과 기준량·기준단위를 항목별 `amount`, `basis_amount`, `basis_unit`으로 반환한다. 화면에는 저장된 기준으로 값을 표시하고, 누락된 영양 항목은 미제공으로 표기한다.
@@ -89,7 +97,9 @@
 
 **API-LG-KINI-01-01 · 가족 프로필 영양 기준** — 상위 ID는 API-LG-KINI-01이다. 로컬과 운영의 `POST /api/households/{household_id}/nutrition-targets/preview`는 해당 가구 세션으로 입력 중인 `age`, `reference_sex`, `height_cm`, `weight_kg`, `activity_level`을 받고 `targets`, `target_sources`, `target_ranges`를 반환한다. 가족 정보에서 입력을 바꾸면 계산 결과가 갱신된다. 영양 기준 성별과 만 나이로 기준표를 적용하며 만 19세 이상은 키·체중·활동단계가 유효하면 열량을 개인 프로필로 계산한다. 탄수화물과 지방은 열량에 따른 범위로 제공한다. 가구·식사 영양 조회 시 저장된 최신 프로필로 계산하고, 직접 설정한 기준을 우선한다. [영양 목표 적용 기준](13_AI_영양_레시피_추천_기준.md#6-영양-계산-규칙)
 
-**API-LG-KINI-01-02 · 기록한 끼니별 영양 비교** — 상위 ID는 API-LG-KINI-01-01이다. `GET /api/reports/nutrition`의 `members[].meal_comparison`은 조회 기간에 구성원이 기록한 조리·외식 `meal_count`와 하루 기준의 1/3을 끼니 수만큼 적용한 `targets`, `target_ranges`를 반환한다. `nutrition_totals`는 비교에 필요한 각 끼니의 영양값이 모두 있을 때 반환한다. 화면의 **오늘**과 **최근 7일** 모두 한 끼부터 비교할 수 있으며, 일부 기록의 영양값이 빠진 항목은 미제공으로 표시한다.
+**API-LG-KINI-01-02 · 기록한 끼니별 영양 비교** — 상위 ID는 API-LG-KINI-01-01이다. `GET /api/reports/nutrition`의 최근 7일과 최근 한 달(30일) 집계는 영양소마다 값이 있는 음식만 더한다. 0은 유효한 값이며, 해당 영양소의 값이 하나도 없을 때만 `nutrition_totals`에 null을 반환한다. 가족·개인·일별 집계에 같은 규칙을 적용한다. 식사 기록, 음식 목록, 상세 정보와 `members[].meal_comparison.meal_count`는 그대로 보존한다.
+
+**API-LG-KINI-01-02-A · 영양소별 비교 끼니 수** · 상위 API-LG-KINI-01-02. `meal_comparison.nutrient_meal_counts`는 각 영양소의 값이 있는 음식을 포함한 끼니 수다. 한 끼에 여러 음식의 영양값을 더해도 비교 기준은 한 번만 적용한다. `targets`와 `target_ranges`는 해당 끼니 수에 하루 기준의 1/3을 곱해 계산하며 값이 없는 영양소의 기준은 생략한다. 예를 들어 세 끼 중 두 끼에만 열량이 있으면 식사 기록은 세 건으로 표시하고 열량은 두 끼 합계와 하루 기준의 2/3을 비교한다.
 
 **API-LG-KINI-01-03 · 조리 식사 평가** — 상위 ID는 API-LG-KINI-01이다. 홈의 최근 조리 기록과 영양 관리의 조리 식사 상세에서 **식후 평가**를 연다. 로컬과 운영의 `GET/POST /api/meal-records/{record_id}/feedback`은 현재 가구의 확정 조리 식사를 대상으로 맛(`taste`), 간(`salt`), 난이도(`difficulty`)를 조회·저장한다. 평가 수정은 `kini_private.meals.feedback`에 반영한다. 외식 기록에는 평가 버튼이 없으며 평가 요청은 404를 반환한다.
 
@@ -174,3 +184,63 @@ MCP의 postgres는 kini_app SET ROLE이 거부되어 실제 제한 역할의 조
 [먼저 결정] PR #105의 범위 전달 코드로 실제 kini_app 읽기 전용 gate와 계정별 조회를 재검사한 뒤
 운영 전환 여부를 결정한다. 동시 쓰기·앱 조리/식사 종단 동작은 별도 검증한다.
 커밋·push는 변경 요약에 대한 사용자 확인 후 진행한다.
+
+
+## TBL-LGK-CATALOG-ID-20261214 · 서비스 카탈로그 식별자 단축 초안
+
+상위: TBL-LG-KINI-02, TBL-LGK-011, TBL-LGK-014. 2026-12-14 사용자 요청에 따른 구현·격리 검증 기록이다. **운영 DB에는 적용하지 않았다.** 권리 승인·활성 릴리스·게시 상태·캐시 버전 조건은 유지한다.
+
+`RL`(릴리스), `EV`(근거), `R`(UUID를 포함한 레시피 canonical ID)와 6자리 번호를 사용한다. 기존 `10000recipe:...` 등 원천 자연키와 이미 짧은 ID는 유지한다. 단축은 검토한 일대일 대응표로만 수행하며, 다른 레시피로의 매칭·대체나 누락 행 복원은 하지 않는다. 현재 카탈로그에 없는 과거 recipe 참조는 새 조리에 사용할 수 있는 레시피로 취급하지 않는다.
+
+- [격리 DDL 초안](../../app/db/catalog_short_ids.sql)은 기본 실행 차단이다. 호출자가 동일 트랜잭션에서 검토한 임시 대응표, 전체 관리자 사전이미지·백업 지문, private 참조 호환 검토 증거를 제공해야 한다. `pg_temp.catalog_short_expected_tables`에는 registry를 포함한 10개 관계의 행수·행 SHA256 multiset 지문을 제공하며, 잠금 직후 실제 값 및 source manifest 지문과 일치하지 않으면 중단한다. 새 영구 alias 테이블은 만들지 않는다.
+- PK/FK·타입·기본값과 소유한 구조화 JSON 참조를 함께 바꾼다. 원문 `payload_json`·`source_payload`, 원문 SHA256, 원천 `import_reference`, 동결 `plan`·승인 해시는 보존한다. 공개 값의 음식명·영양·재료량·시간·상태·권리·캐시 버전은 전체 행 multiset 대조로 검증한다.
+- `release_id` 비교를 포함한 public/sources RLS 정책은 같은 트랜잭션과 테이블 잠금 안에서 원래 역할·조건·permissive 정의로 재생성하고 논리 정의 전체가 같은지 검사한다. RLS/FORCE 플래그·ACL과 private 정책·트리거는 변경하지 않는다. 정책의 UUID cast, 미검토 release 컬럼·외부 FK, 대응표 누락·중복·충돌은 중단한다.
+- [소비 경계](../../app/services/catalog_identities.py)는 RL과 기존 UUID를 정확히 검증한다. [공개 카탈로그 캐시](../../app/services/public_catalog.py)는 새 RL 값도 source·version·kind·external_id로 분리하며 매 조회에 기존 권리·활성·게시 조건을 재검사한다. runtime 조회에 alias나 자동 매칭을 추가하지 않았다.
+- 요청 nonce·claim·dedupe·payload hash는 이 묶음의 변경 대상이 아니다. 활성 preview/확인 토큰은 릴리스 식별자가 바뀌면 안전한 stale 응답과 재확인이 필요하며 자동 승인하지 않는다. 완료 요청의 같은 nonce 재시도는 저장 결과를 복원하고 재고를 다시 차감하지 않는지 통합 검증해야 한다.
+
+**KPI-LGK-CATALOG-ID-20261214 · 상위 TBL-LGK-CATALOG-ID-20261214.** 순수 identity/cache/ref 검사와 별도 소유한 network-none PostgreSQL 17에서 실제 DDL·기본값·FK·출처 RLS·원문 보존·F 냉장고 canary 불변·오류 rollback을 검사한다. 테스트는 [단위/캐시 검사](../../tests/test_catalog_identities.py), [격리 PostgreSQL 검사](../../tests/test_catalog_short_ids_postgres.py)에 있다. 신규 identity/cache/외식 필드 검사 24개, network-none PostgreSQL 17 검사 13개와 기존 관련 회귀를 묶어 총 112개가 통과했다. 실제 운영 적용·전체 관리자 최신 데이터 리허설·완료 재시도 종단 검증은 아직 미실시다.
+
+**DEC-LGK-CATALOG-ID-20261214 · 상위 KPI-LGK-CATALOG-ID-20261214.** [먼저 결정] 운영 실행 전 최신 관리자 전체 백업과 JSON canonical 참조 전수 대조를 완료하고, immutable 과거 원천 참조 예외 목록·private stale/완료 재시도 검증을 승인해야 한다. 문서의 초안이 운영 실행 승인을 대신하지 않는다.
+
+
+### TBL-LGK-CATALOG-WRITER-20261214 · 후속 신규 발급 경계 검토
+
+상위: TBL-LGK-CATALOG-ID-20261214. 위 112개 검사는 최초 초안의 기록으로 보존한다. 후속 writer 권한·호출 경계 변경은 별도 소유 network-none PostgreSQL 17의 native 2개 검사만 추가 실행해 2개 통과했다(기존 13개 선택 제외). 운영 DB·서버 변경은 없었다.
+
+| 소비 경로 | 실제 대상과 처리 |
+| --- | --- |
+| `scripts/db-explorer/collect_catalog.py` | 현재 public/sources의 SELECT-only export. 신규 식별자를 발급하거나 INSERT하지 않는다. |
+| `catalog_repository.stage` | unqualified legacy SQLite `data_releases` 경로. 기본 UUID 생성은 현재 서비스26의 sources가 아니므로 유지한다. 명시 RL 입력 호환만 추가했다. |
+| `data_import/cloud_plan.prepare` | 구형 `public.data_releases`/`public.active_data_releases`용 별도 offline SQL manifest. 현재 sources 릴리스 번호를 오프라인에서 추정하도록 바꾸지 않았다. 현재 서비스에 직접 적용할 import 도구로 안내하지 않는다. |
+| `serve_adaptation_rehearsal.prepare` | loopback·빈 disposable DB만 허용하는 과거 fixture 복제. 원본 릴리스 UUID를 보존하는 격리 초기 스키마 적재이며 현재 운영 source writer가 아니다. |
+| 기존 source evidence backfill SQL 5종 | `id`를 생략하므로 새 EV DEFAULT를 그대로 사용한다. 기존 원문·보완 사실과 소스 검토 조건을 바꾸지 않았다. |
+| `scripts/catalog/build_pasta_recipe_sql.py` | 현재 sources 활성 릴리스를 읽어 source_records/public.recipes를 쓰는 실제 SQL 생성 경계. `r uuid`를 `sources.releases.id%TYPE`으로 바꿔 UUID/RL 양쪽 스키마를 따른다. 번호 추정이나 원문 변경은 없다. |
+| `catalog_writes.create_release/add_evidence` | 현재 PostgreSQL 전용 관리자 import 경계. ID를 직접 만들지 않고 RL/EV DEFAULT+RETURNING을 사용한다. release는 staging으로 시작하며, psycopg savepoint로 호출자의 바깥 트랜잭션을 먼저 commit하지 않는다. 미전환 스키마가 UUID를 반환하면 해당 저장을 rollback한다. |
+
+최신 보호 metadata의 sources.releases/evidence INSERT 권한은 postgres에만 있고 service_role에는 SELECT만 있다. public.recipes의 실제 INSERT 역할은 postgres와 BYPASSRLS service_role이다. 따라서 allocator는 단순 table ACL로 전체 EXEC 권한을 늘리지 않는다. 호출 역할은 PostgreSQL의 보호된 role 설정/직접 로그인으로 식별하고, 요청 prefix별 기존 INSERT·schema USAGE 및 RLS bypass/owner 능력을 재검사한다. service_role의 R 발급은 유지하되 RL/EV는 거부하며, 다른 namespace의 카운터도 증가시키지 않는다. anon/authenticated가 INSERT table ACL만 있고 RLS 쓰기가 막힌 경우에는 allocator EXEC를 부여하지 않는다. app·retention의 allocator 권한과 모든 비소유자의 sequence USAGE도 추가하지 않는다. 알 수 없는 비우회 역할의 INSERT policy나 app의 실제 쓰기 능력이 발견되면 최신 DBA 검토가 필요하다는 오류로 중단한다.
+
+**DEC-LGK-CATALOG-WRITER-20261214 · 상위 TBL-LGK-CATALOG-WRITER-20261214.** [먼저 결정] 운영 전에는 최신 전체 역할/ACL/RLS와 외부 관리자 import 호출자를 재확인한다. `R`을 기존 `historical_references`·카탈로그 KEY SHARE·조리 validator의 정확한 namespace 검사에 포함하는 private 통합 검증이 필요하다. 이를 해결하기 전 catalog 초안만 단독 적용하지 않는다.
+
+
+**TBL-LGK-CATALOG-R-DEFAULT-20261214 · 상위 TBL-LGK-CATALOG-WRITER-20261214.** 후속 검토에서 레시피 `id` 기본값 누락을 보완했다. `public.recipes.id DEFAULT sources.next_catalog_id('R')`는 ID를 생략한 기존 유효 writer에게만 R을 발급하며, 명시한 원천 자연키는 유지한다. 이미 있던 releases RL/evidence EV/recipes UUID-token 금지 CHECK도 유지한다. native 권한 2개 검사에 실제 service_role의 누락 ID INSERT→R, 명시 UUID의 CHECK 거절, 기존 자연키 보존을 추가해 2개 통과했다. 기존 112개 검사는 반복하지 않았다. 운영 DB 적용은 여전히 미실시다.
+
+
+**TBL-LGK-CATALOG-DONOR-20261214 · 상위 TBL-LGK-CATALOG-ID-20261214.** 마스킹된 부분 조회본에서 영양 근거의 `dish_reference` 292곳(고유 70개)은 모두 `recipe:<release UUID>:<external key>`였고, 현재 `public.recipes` PK와 일치하는 항목은 0개였다. 해당 릴리스는 모두 sources에 존재했다. 이는 관리자 전체 원본을 검사한 결과가 아니다. 현재 PK의 명시적인 R 대응표를 먼저 적용하며, 대응표에 없는 과거 참조는 정확한 문법과 릴리스 대응표가 모두 맞는 경우에만 `recipe:<같은 릴리스의 RL>:<기존 external key>`로 바꾼다. 다른 레시피를 매칭하거나 레시피 행·존재하지 않는 R 식별자를 만들지 않으며, 과거 카탈로그 미존재 상태는 유지한다. 알 수 없는 릴리스와 다른 복합 식품 형식은 그대로 두어 최종 관리자 검토에서 차단한다.
+
+`new/previous_nutrition_evidence`와 `new/previous_nutrition_proof` 안의 typed `dish_reference`는 서비스가 관리하는 출처 연결로 취급한다. 수치·이전/새 근거의 비교 사실·자연 원천키를 바꾸지 않는다. `raw`, `payload_json`, `source_payload`, `source_metadata`, `original_payload`, `original_ingredient`, `provenance`, `plan` 하위 원문은 기존 그대로 보존한다. 자유문 문자열을 일괄 치환하지 않는다.
+
+**KPI-LGK-CATALOG-DONOR-20261214 · 상위 TBL-LGK-CATALOG-DONOR-20261214.** 후속 Python/소유 network-none PostgreSQL 17 검사 2개가 통과했다(39개 선택 제외). 정확한 R 대응표 우선, 과거 donor의 RL 구간만 변환, 원문·frozen 경계 불변, 미존재 레시피 행 생성 0을 검사했다. 최초 시도는 disposable PG 초기 서버 전환 순간 소켓 준비 실패로 실행되지 않았고, 재실행에서 통과했다. 기존 112개 검사는 반복하지 않았다. 운영 적용과 최신 관리자 전체 검사·조합 리허설은 별도 단계다.
+
+**DEC-LGK-CATALOG-DONOR-20261214 · 상위 KPI-LGK-CATALOG-DONOR-20261214.** [먼저 결정] 실제 실행본의 R 대응표는 현재 레시피 PK에서만 만들고, 과거 참조에 R을 발급하지 않는다. 최신 관리자 트랜잭션에서 릴리스 대응표 누락·미지원 UUID 포함 복합 참조가 없음을 검사하기 전 실행하지 않는다.
+
+
+**NFR-LGK-CATALOG-REWRITE-FASTPATH-20261214 · 상위 TBL-LGK-CATALOG-DONOR-20261214.** 전건 사실 대조의 재귀 비용을 줄이기 위해 immutable key를 먼저 그대로 반환한 뒤, 하위 JSON 전체에 UUID 정규 패턴이 없으면 원래 값을 즉시 반환한다. 검토된 대응표의 old_id는 모두 이 패턴을 포함해야 하며, jsonb 문자열화는 UUID의 ASCII hex·하이픈을 숨기지 않는다. 따라서 exact R 대응표·과거 recipe의 RL 구간·candidate_key 변환 대상을 건너뛰지 않는다. 대응표가 없는 문자열을 추정해 매칭하지 않는다. 모든 행의 원본/예상/실제 사실 대조, 행수, 암호화 백업, 권한·출처 검증은 그대로 유지한다.
+
+**KPI-LGK-CATALOG-REWRITE-FASTPATH-20261214 · 상위 NFR-LGK-CATALOG-REWRITE-FASTPATH-20261214.** UUID 없는 하위 JSON의 불변성 단위 검사와 기존 과거 참조 회귀 2개가 통과했다. 같은 소유 disk 기반 PostgreSQL 17 cluster의 작은 별도 DB에서 fastpath와 기존 전체 재귀 oracle의 84사례(대문자 UUID 포함) 및 SQL NULL 결과가 일치했다. 정확한 R 매핑 우선, 과거 RL 구간, 후보/제외 목록, 한글 key, escaped literal, raw·plan, 숫자와 UUID 없는 중첩을 포함한다. 당시 main 2ef1f49 기반 원판 전건 강제 rollback은 305.990초에 끝났고 26관계 digest가 원복됐다. 두번째 commit pass는 지정한 해당 query 하나만 취소해 QueryCanceled(57014)로 끝났으므로 원판의 commit 성공으로 기록하지 않는다. 같은 disk fixture의 fastpath 전건 강제 rollback은 285.184초, commit은 246.157초에 통과했다. 강제 rollback끼리 비교한 감소는 6.8%이며 각 1회 측정·캐시 차이를 포함한다. 암호화 백업은 전체 235,938행·1,850개 chunk를 보존했다. 운영 잠금 시간은 여전히 수분이므로 예상 전체행 재사용 최적화와 최종 native·최신 관리자 입력 검증은 별도 보호 receipt로 확인한다. 기존 부분 복사본을 현재 관리자 전체 원본이라고 표시하지 않는다.
+
+**DEC-LGK-CATALOG-REWRITE-FASTPATH-20261214 · 상위 KPI-LGK-CATALOG-REWRITE-FASTPATH-20261214.** [먼저 결정] 최종 운영 실행 전 최신 cooking·프로필·metadata와 같은 트랜잭션의 전체 source preimage를 다시 확인한다. 격리 테스트 통과는 운영 DDL 실행 승인을 대체하지 않으며, 남은 검증을 생략하거나 샘플링으로 줄이지 않는다.
+
+
+**NFR-LGK-CATALOG-EXPECTED-ONCE-20261214 · 상위 NFR-LGK-CATALOG-REWRITE-FASTPATH-20261214.** 원본 전체행의 canonical 예상 결과를 데이터 변경 전에 기존 TEMP TABLE에 한 번 고정한다. ingredients.details·recipes.cooking·evidence.evidence UPDATE는 새 canonical PK로 그 body를 찾아 적용하고, 최종 양방향 EXCEPT ALL도 같은 전체행을 대조한다. 해당 PK의 부분 UNIQUE index와 ANALYZE로 JOIN 통계를 준비한다. SQL NULL과 JSON null은 원래 값과 비교해 변환할 필요가 없으면 UPDATE하지 않아 저장 표현을 보존한다. 원본 행수·필드·해시·권한·FK·암호화 백업과 전체 사실 대조 범위는 줄이지 않는다.
+
+**KPI-LGK-CATALOG-EXPECTED-ONCE-20261214 · 상위 NFR-LGK-CATALOG-EXPECTED-ONCE-20261214.** 실제 SQL의 예상행 생성·3개 UPDATE·최종 proof 조각을 소유 PostgreSQL 17의 작은 DB에서 실행해 5행 동등 검사를 0.057초에 통과했다. SQL NULL/JSON null, 변경된 PK, 수량·식이섬유·원문 보존을 검사했다. 동일 원입력의 새 disk DB에서 전건 강제 rollback 211.420초·commit 208.848초에 통과했다. fastpath만 적용한 285.184초·246.157초 대비 각각 25.9%·15.2% 감소했다. 각 1회 측정이며 캐시·시점 변동을 포함한다. 전체 235,938행·암호화 1,850개 chunk, 전26관계 rollback digest, registry와 관련 없는 private·대화 행 불변을 유지했다. 운영 최신 관리자 전체 원본을 검증한 결과가 아니며 실행본은 기본 차단 상태다. 운영 DB 변경은 없다.

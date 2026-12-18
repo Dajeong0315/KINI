@@ -21,7 +21,7 @@ from app.services.local_identity import create_account, login
 from app.services.meal_feedback import FeedbackOptions, MealFeedbackService
 from app.services.meal_feedback_store import SqlFeedbackStore
 from app.services.recommendation_repository import open_db
-from scripts.setup_meal_feedback import install
+from scripts.database.setup_meal_feedback import install
 
 
 ROOT = Path(__file__).resolve().parents[1]

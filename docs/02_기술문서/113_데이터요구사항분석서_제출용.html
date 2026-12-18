@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>KINI 데이터 요구사항 분석서</title>
+<style>
+@page { size: A4; margin: 12mm; }
+* { box-sizing: border-box; }
+body { max-width: 186mm; margin: 24px auto; color: #202630; background: white; font: 13px/1.4 'Malgun Gothic', sans-serif; }
+h1 { font-size: 21px; margin: 0 0 18px; }
+h3 { font-size: 13px; margin: 12px 0 6px; }
+h2 { font-size: 16px; margin: 17px 0 8px; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+thead { display: table-header-group; }
+tr, h2, h3 { break-inside: avoid; }
+h2, h3 { break-after: avoid; }
+th, td { border: 1px solid #acb6bf; padding: 4px 8px; vertical-align: top; overflow-wrap: anywhere; }
+thead th { background: #e7eef7; text-align: center; }
+thead th:first-child { width: 37%; }
+tbody th { text-align: left; font-weight: 600; }
+code { font: 11px Consolas, monospace; }
+section.erd, figure { break-inside: avoid; }
+figure { margin: 0; }
+img { display: block; width: 100%; height: auto; }
+figcaption { margin-top: 6px; text-align: center; }
+@media print { body { margin: 0; } }
+</style>
+</head>
+<body>
+<h1>4. 데이터 요구사항 분석서</h1>
+<h2>4-1. 객체 정의서 (Object Definition)</h2>
+<h3>가구별 서비스 데이터 <code>kini_private</code></h3>
+<table><thead><tr><th>객체명 (테이블, 엔티티)</th><th>항목 (속성, 저장 내용)</th></tr></thead><tbody>
+<tr><th scope="row"><code>accounts</code></th><td>가구 ID, 로그인명, 비밀번호 해시, 가구명, 서비스 설정, 활성 상태</td></tr>
+<tr><th scope="row"><code>members</code></th><td>가구·구성원 ID, 이름·나이, 건강 상태·알레르기, 취향, 식단·개인 영양 목표, 동의 정보</td></tr>
+<tr><th scope="row"><code>fridges</code></th><td>냉장고·가구 ID, 냉장고명, 보관 구역, 최신 사진 메타데이터</td></tr>
+<tr><th scope="row"><code>inventory_items</code></th><td>재고·가구 ID, 냉장고·표준 식재료 ID, 재료명, 수량·단위·중량, 소비기한, 보관 위치</td></tr>
+<tr><th scope="row"><code>inventory_events</code></th><td>이력·가구 ID, 조리 세션 ID, 변경 유형·출처·상태, 대상 항목, 적용 시각</td></tr>
+<tr><th scope="row"><code>recommendations</code></th><td>추천·가구 ID, 참여 구성원, 추천 조건, 후보·선택 후보, 처리 상태</td></tr>
+<tr><th scope="row"><code>conversation_sessions</code></th><td>세션·가구 ID, 최초 추천·발화자 ID, 상태·버전, 시작·종료 시각</td></tr>
+<tr><th scope="row"><code>conversation_turns</code></th><td>턴·세션·가구 ID, 변경 전후 조건, 추출 변경사항, 확인 상태, 결과 추천 ID, 만료 시각</td></tr>
+<tr><th scope="row"><code>conversation_messages</code></th><td>메시지·턴·세션·가구 ID, 발화 주체, 입력 방식, 대화 텍스트, 만료 시각</td></tr>
+<tr><th scope="row"><code>cooking_sessions</code></th><td>세션·가구 ID, 추천 ID, 레시피 참조, 메뉴명, 예정 인분, 사용 재료, 조리 단계·확인 결과</td></tr>
+<tr><th scope="row"><code>meals</code></th><td>식사·가구·구성원 ID, 날짜·끼니, 확인 상태, 메뉴·섭취량·영양·평가, 원본 조리 세션 ID 목록 (<code>cooking_origin</code>, JSONB)</td></tr>
+</tbody></table>
+<h3>공통 식품·레시피 카탈로그 <code>public</code></h3>
+<table><thead><tr><th>객체명 (테이블, 엔티티)</th><th>항목 (속성, 저장 내용)</th></tr></thead><tbody>
+<tr><th scope="row"><code>ingredients</code></th><td>식재료 ID, 표준명, 분류, 기본 보관 유형, 영양정보</td></tr>
+<tr><th scope="row"><code>recipes</code></th><td>레시피 ID·이름, 인분, 조리시간·단계, 1인분 영양정보</td></tr>
+<tr><th scope="row"><code>recipe_ingredients</code></th><td>레시피 ID·재료 순번(복합 키), 표준 식재료 ID, 재료명, 사용량·단위</td></tr>
+<tr><th scope="row"><code>foods</code></th><td>출처 배포·원천 식품 ID, 식품명, 기준량·단위, 열량·영양소</td></tr>
+<tr><th scope="row"><code>ingredient_conversions</code></th><td>식재료 ID, 환산 규칙 순번, 입력 단위·기준 수량, 환산 중량(g), 추정 여부·출처</td></tr>
+</tbody></table>
+<section class="erd">
+<h2>4-2. ERD (Entity-Relationship Diagram)</h2>
+<figure><img src="113_KINI_ERD.png" width="3900" height="1424" alt="KINI 핵심 데이터 관계도"><figcaption>KINI 핵심 데이터 관계도</figcaption></figure>
+</section>
+</body>
+</html>

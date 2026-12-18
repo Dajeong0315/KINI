@@ -1,0 +1,556 @@
+{
+  "id": "CODEBOOK-MEMBERS-01",
+  "version": 1,
+  "status": "local_review",
+  "parent_ids": [
+    "REQ-01",
+    "REQ-20"
+  ],
+  "table": "kini_private.members",
+  "onboarding_order": [
+    "basic",
+    "allergies",
+    "health_conditions",
+    "diet_goal",
+    "taste",
+    "complete"
+  ],
+  "defaults": {
+    "profile": {
+      "height_cm": null,
+      "weight_kg": null,
+      "sex": null,
+      "activity_level": null,
+      "habitual_servings": null
+    },
+    "health_status": "unknown",
+    "health_conditions": [],
+    "diet_goal": null,
+    "preferences": {
+      "spiciness": null,
+      "saltiness": null,
+      "sweetness": null,
+      "meal_styles": [],
+      "food_preferences": {
+        "likes": [],
+        "dislikes": []
+      }
+    }
+  },
+  "fields": {
+    "profile": {
+      "type": "object",
+      "default": {
+        "height_cm": null,
+        "weight_kg": null,
+        "sex": null,
+        "activity_level": null,
+        "habitual_servings": null
+      },
+      "required_keys": [
+        "height_cm",
+        "weight_kg",
+        "sex",
+        "activity_level",
+        "habitual_servings"
+      ]
+    },
+    "profile.sex": {
+      "description": "영양 기준표 적용 성별",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "male",
+          "label": "남성"
+        },
+        {
+          "code": "female",
+          "label": "여성"
+        }
+      ]
+    },
+    "profile.activity_level": {
+      "description": "활동 수준",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "sedentary",
+          "label": "비활동적"
+        },
+        {
+          "code": "low_active",
+          "label": "저활동적"
+        },
+        {
+          "code": "active",
+          "label": "활동적"
+        },
+        {
+          "code": "very_active",
+          "label": "매우 활동적"
+        }
+      ]
+    },
+    "profile.height_cm": {
+      "type": "number_or_null",
+      "default": null,
+      "exclusive_minimum": 0,
+      "required_on_completion": false
+    },
+    "profile.weight_kg": {
+      "type": "number_or_null",
+      "default": null,
+      "exclusive_minimum": 0,
+      "required_on_completion": false
+    },
+    "profile.habitual_servings": {
+      "type": "number_or_null",
+      "default": null,
+      "exclusive_minimum": 0,
+      "maximum": 10,
+      "description": "평소 식사량·추정 배분 가중치. 실제 섭취량 아님."
+    },
+    "allergy_status": {
+      "description": "알레르기 확인 상태",
+      "selection": "single",
+      "default": "unknown",
+      "options": [
+        {
+          "code": "unknown",
+          "label": "미확인"
+        },
+        {
+          "code": "none",
+          "label": "없음"
+        },
+        {
+          "code": "declared",
+          "label": "등록됨"
+        }
+      ]
+    },
+    "allergies": {
+      "type": "array",
+      "selection": "multiple",
+      "default": [],
+      "storage": "strings",
+      "options": [
+        {
+          "value": "난류",
+          "label": "난류"
+        },
+        {
+          "value": "우유·유제품",
+          "label": "우유·유제품"
+        },
+        {
+          "value": "땅콩",
+          "label": "땅콩"
+        },
+        {
+          "value": "견과류",
+          "label": "견과류"
+        },
+        {
+          "value": "밀",
+          "label": "밀"
+        },
+        {
+          "value": "대두",
+          "label": "대두"
+        },
+        {
+          "value": "생선",
+          "label": "생선"
+        },
+        {
+          "value": "새우·게",
+          "label": "새우·게"
+        },
+        {
+          "value": "조개류",
+          "label": "조개류"
+        },
+        {
+          "value": "돼지고기",
+          "label": "돼지고기"
+        }
+      ],
+      "allow_other_text": true,
+      "legacy_labels": [
+        "우유"
+      ],
+      "none_action": {
+        "label": "없음",
+        "sets_status": "none",
+        "clears_values": true
+      },
+      "recommendation_role": "mandatory_exclusion",
+      "validation": "declared requires nonempty; unknown/none require empty"
+    },
+    "health_status": {
+      "description": "건강 상태 확인 여부",
+      "selection": "single",
+      "default": "unknown",
+      "options": [
+        {
+          "code": "unknown",
+          "label": "미확인"
+        },
+        {
+          "code": "none",
+          "label": "해당 없음"
+        },
+        {
+          "code": "declared",
+          "label": "등록됨"
+        }
+      ]
+    },
+    "health_conditions": {
+      "type": "array",
+      "selection": "multiple",
+      "default": [],
+      "none_action": {
+        "label": "해당 없음",
+        "sets_status": "none",
+        "clears_values": true
+      },
+      "unique_by": "condition_code_except_other",
+      "required_item_keys": [
+        "condition_code",
+        "condition_name",
+        "other_text"
+      ],
+      "validation": "declared requires nonempty; unknown/none require empty",
+      "other_recommendation_policy": "Unmapped text is preserved without inferred clinical rules."
+    },
+    "health_conditions[].condition_code": {
+      "description": "건강 상태 코드",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "hypertension",
+          "label": "고혈압"
+        },
+        {
+          "code": "diabetes",
+          "label": "당뇨병"
+        },
+        {
+          "code": "dyslipidemia",
+          "label": "이상지질혈증"
+        },
+        {
+          "code": "cardiovascular_disease",
+          "label": "심혈관질환"
+        },
+        {
+          "code": "kidney_disease",
+          "label": "신장질환"
+        },
+        {
+          "code": "liver_disease",
+          "label": "간질환"
+        },
+        {
+          "code": "gastrointestinal_disease",
+          "label": "위장질환"
+        },
+        {
+          "code": "gout",
+          "label": "통풍"
+        },
+        {
+          "code": "other",
+          "label": "기타"
+        }
+      ]
+    },
+    "health_conditions[].condition_name": {
+      "type": "string",
+      "derived_label_from": "health_conditions[].condition_code"
+    },
+    "health_conditions[].other_text": {
+      "type": "string_or_null",
+      "default": null,
+      "required_when": {
+        "condition_code": "other"
+      }
+    },
+    "diet_goal": {
+      "description": "식습관 목표",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "balanced_nutrition",
+          "label": "영양 균형 개선"
+        },
+        {
+          "code": "weight_energy_management",
+          "label": "체중·열량 관리"
+        },
+        {
+          "code": "sodium_management",
+          "label": "나트륨 섭취 관리"
+        },
+        {
+          "code": "protein_management",
+          "label": "단백질 섭취 관리"
+        },
+        {
+          "code": "vegetable_intake",
+          "label": "채소 섭취 개선"
+        }
+      ],
+      "required_on_completion": true,
+      "legacy_aliases": {
+        "nutrition_balance": "balanced_nutrition"
+      }
+    },
+    "preferences": {
+      "type": "object",
+      "default": {
+        "spiciness": null,
+        "saltiness": null,
+        "sweetness": null,
+        "meal_styles": [],
+        "food_preferences": {
+          "likes": [],
+          "dislikes": []
+        }
+      },
+      "required_keys": [
+        "spiciness",
+        "saltiness",
+        "sweetness",
+        "meal_styles",
+        "food_preferences"
+      ]
+    },
+    "preferences.spiciness": {
+      "description": "매운 정도",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "mild",
+          "label": "순한 맛"
+        },
+        {
+          "code": "medium",
+          "label": "약간 매콤"
+        },
+        {
+          "code": "hot",
+          "label": "매운맛"
+        }
+      ]
+    },
+    "preferences.saltiness": {
+      "description": "간의 정도",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "light",
+          "label": "싱겁게"
+        },
+        {
+          "code": "normal",
+          "label": "보통"
+        },
+        {
+          "code": "salty",
+          "label": "짭짤하게"
+        }
+      ]
+    },
+    "preferences.sweetness": {
+      "description": "단맛",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "low",
+          "label": "단맛 적게"
+        },
+        {
+          "code": "normal",
+          "label": "보통"
+        },
+        {
+          "code": "sweet",
+          "label": "단맛 선호"
+        }
+      ]
+    },
+    "preferences.meal_styles": {
+      "description": "식사 스타일",
+      "selection": "multiple",
+      "default": [],
+      "options": [
+        {
+          "code": "lightly_seasoned",
+          "label": "담백한 식사"
+        },
+        {
+          "code": "light_meal",
+          "label": "가벼운 한 끼"
+        },
+        {
+          "code": "hearty_meal",
+          "label": "든든한 한 끼"
+        },
+        {
+          "code": "vegetable_based",
+          "label": "채소 중심"
+        },
+        {
+          "code": "meat_based",
+          "label": "육류 중심"
+        },
+        {
+          "code": "seafood_based",
+          "label": "해산물 중심"
+        },
+        {
+          "code": "rice_based",
+          "label": "밥 중심"
+        },
+        {
+          "code": "bread_noodle_based",
+          "label": "빵·면 중심"
+        }
+      ],
+      "unique_items": true
+    },
+    "preferences.food_preferences.likes": {
+      "type": "array",
+      "items": "nonempty_string",
+      "default": [],
+      "description": "기존 개인 음식·재료 선호 보존. 초기 입력 단계 추가 아님."
+    },
+    "preferences.food_preferences.dislikes": {
+      "type": "array",
+      "items": "nonempty_string",
+      "default": [],
+      "description": "기존 비선호 보존. 알레르기와 구분."
+    },
+    "nutrition_targets": {
+      "type": "object",
+      "default": {},
+      "description": "개인 영양 목표 수치·단위·근거. diet_goal과 분리.",
+      "allowed_nutrients": [
+        {
+          "code": "energy_kcal",
+          "label": "열량",
+          "unit": "kcal"
+        },
+        {
+          "code": "carbohydrate_g",
+          "label": "탄수화물",
+          "unit": "g"
+        },
+        {
+          "code": "protein_g",
+          "label": "단백질",
+          "unit": "g"
+        },
+        {
+          "code": "fat_g",
+          "label": "지방",
+          "unit": "g"
+        },
+        {
+          "code": "sugar_g",
+          "label": "당류",
+          "unit": "g"
+        },
+        {
+          "code": "sodium_mg",
+          "label": "나트륨",
+          "unit": "mg"
+        },
+        {
+          "code": "dietary_fiber_g",
+          "label": "식이섬유",
+          "unit": "g"
+        }
+      ]
+    },
+    "consents": {
+      "type": "array",
+      "default": [],
+      "required_item_keys": [
+        "purpose",
+        "version",
+        "decision",
+        "decided_at",
+        "actor"
+      ],
+      "auto_create": false
+    },
+    "consents[].purpose": {
+      "description": "동의 목적",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "service",
+          "label": "서비스 처리"
+        },
+        {
+          "code": "ai_processing",
+          "label": "AI 처리"
+        },
+        {
+          "code": "evaluation",
+          "label": "평가·제품 개선"
+        },
+        {
+          "code": "family_sharing",
+          "label": "가족 공유"
+        }
+      ]
+    },
+    "consents[].decision": {
+      "description": "동의 결정",
+      "selection": "single",
+      "default": null,
+      "options": [
+        {
+          "code": "granted",
+          "label": "동의"
+        },
+        {
+          "code": "withdrawn",
+          "label": "철회"
+        }
+      ]
+    },
+    "consents[].actor": {
+      "type": "string",
+      "description": "self는 확인된 본인만. synthetic_fixture는 합성 검수 자료이며 실제 동의가 아님. 대리인 식별 규칙 미확정."
+    },
+    "consents[].version": {
+      "type": "string",
+      "min_length": 1
+    },
+    "consents[].decided_at": {
+      "type": "string",
+      "format": "datetime_with_timezone"
+    }
+  },
+  "migration_policy": {
+    "do_not_infer_missing_health_as_none": true,
+    "do_not_infer_taste_from_dislikes": true,
+    "unmapped_or_multiple_goals": "null_and_archive_for_review",
+    "preserve_raw_inputs_in_archive": true,
+    "medical_notice": "건강 정보는 식생활 관리를 위한 참고 정보이며, 의료 진단이나 치료를 대신하지 않습니다."
+  }
+}

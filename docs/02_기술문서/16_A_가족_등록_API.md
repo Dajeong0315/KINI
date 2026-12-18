@@ -26,7 +26,7 @@
 `POST /api/auth/register`, `Content-Type: application/json`. 인증 불필요.
 
 ```json
-{"login_name":"family-owner","password":"<12자 이상의 입력 비밀번호>"}
+{"login_name":"family-owner","password":"<4자 이상의 입력 비밀번호>"}
 ```
 
 성공 `201`:
@@ -35,7 +35,7 @@
 {"account_id":"<서버가 생성한 UUID>","login_name":"family-owner"}
 ```
 
-`login_name`: 공백 제거 후 1~256자 문자열. 저장·중복 검사는 `casefold()` 기준이므로 대소문자를 구별하지 않는다. `password`: 공백을 제거하지 않는 12~4096자 문자열. 기존 Werkzeug 비밀번호 해시를 재사용한다. 같은 로그인 이름은 `409`다.
+`login_name`: 공백 제거 후 1~256자 문자열. 저장·중복 검사는 `casefold()` 기준이므로 대소문자를 구별하지 않는다. `password`: 공백을 제거하지 않는 4~4096자 문자열. 기존 Werkzeug 비밀번호 해시를 재사용한다. 같은 로그인 이름은 `409`다.
 
 빈 DB에서 이 등록 경로는 데모 가족·구성원을 자동 생성하지 않고 private DB로 초기화한다. 기존 DB의 가족·계정·재고는 보존한다. 기존 데모 DB를 실제 운영에 사용하려면 새 `KINI_DB_PATH` 및 `KINI_SEED_DEMO=0`으로 별도 시작한다. DB 초기화·기존 데이터 삭제 작업은 이 API가 수행하지 않는다.
 

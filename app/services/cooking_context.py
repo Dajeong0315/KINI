@@ -35,17 +35,66 @@ def key(value):
     return value.ingredient_id, value.member_id
 
 
+# Each group denotes one food, never a replacement for a different product.
+# A spelling that exists independently in the catalog always keeps its own ID.
+_FOOD_NAMES = (
+    ('달걀', '계란'),
+    ('소시지', '소세지', '쏘세지', '쏘시지'),
+    ('비엔나소시지', '비엔나소세지', '비엔나 소시지', '비엔나 소세지'),
+    ('프랑크소시지', '프랑크소세지', '프랑크 소시지', '프랑크 소세지',
+     '후랑크소시지', '후랑크소세지', '후랑크 소시지', '후랑크 소세지'),
+    ('닭가슴살소시지', '닭가슴살소세지', '닭가슴살 소시지', '닭가슴살 소세지',
+     '닭 가슴살 소시지', '닭 가슴살 소세지'),
+    ('감자전분', '감자 전분', '감자전분가루', '감자 전분가루', '감자 전분 가루'),
+    ('올리브유', '올리브오일', '올리브 오일', '올리브기름', '올리브 기름'),
+    ('마요네즈', '마요네스', '마요내즈'),
+    ('케첩', '케찹'),
+    ('브로콜리', '브로컬리'),
+    ('돈가스', '돈까스'),
+    ('돈가스소스', '돈까스소스', '돈가스 소스', '돈까스 소스'),
+    ('카레가루', '카레 가루', '카레분말', '카레 분말'),
+)
+
+
 def aliases(context):
     """Only reviewed equivalent names; do not merge distinct catalog records."""
     names = {i['name'] for i in context['ingredients']}
+    additions = {}
+    for group in _FOOD_NAMES:
+        registered = names.intersection(group)
+        if len(registered) == 1:
+            additions[next(iter(registered))] = group
+    recipe = {i['ingredient_id']: i['name'] for i in context.get('base_ingredients', [])}
     result = []
     for item in context['ingredients']:
         row = {**item, 'aliases': list(item.get('aliases', [item['name']]))}
-        alternate = {'달걀': '계란', '계란': '달걀'}.get(item['name'])
-        if alternate and alternate not in names and alternate not in row['aliases']:
-            row['aliases'].append(alternate)
+        # Prefer the current recipe when equal label spans compete.
+        label = recipe.get(item['ingredient_id'])
+        if label and label not in names and label.replace(' ', '') == item['name'].replace(' ', ''):
+            row['aliases'].append(label)
+        for alternate in additions.get(item['name'], ()):
+            if alternate not in names and alternate not in row['aliases']:
+                row['aliases'].append(alternate)
         result.append(row)
+    if recipe:
+        result.sort(key=lambda item: item['ingredient_id'] not in recipe)
     return {**context, 'ingredients': result}
+
+
+def nearby_ingredients(word, ingredients):
+    """Shortlist public spellings locally. Similarity alone never changes a draft."""
+    def close(name):
+        if len(name) != len(word) or not re.fullmatch('[가-힣]+', name):
+            return False
+        diff = [(a, b) for a, b in zip(name, word) if a != b]
+        if len(diff) != 1:
+            return False
+        # Hangul syllables have an initial, a vowel and a final consonant.
+        # Only one of the three may differ, e.g. 파프리카 / 파프리커.
+        a, b = (ord(c) - 0xAC00 for c in diff[0])
+        return sum((a // 588 != b // 588, a // 28 % 21 != b // 28 % 21, a % 28 != b % 28)) == 1
+
+    return [item for item in ingredients if close(item['name'])]
 
 
 def validate_memory(memory, context, capture):

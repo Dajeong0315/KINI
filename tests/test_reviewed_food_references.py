@@ -45,6 +45,33 @@ def test_reference_tampering_is_rejected():
     with pytest.raises(ValueError):refs.verify_snapshot(row)
 
 
+def test_hot_tuna_requires_exact_product_and_rejects_peanut_facility_label(monkeypatch):
+    monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
+    row={'id':'tuna','name':'고추참치통조림','category':'수산가공품','nutrition':{},'details':{}}
+    choices=refs.options(row)
+    assert {r['code'] for r in choices}=={
+        'sajo-hot-tuna-100g-20261215','dongwon-hot-tuna-150g-20261215'}
+    class Repo:db=None
+    ctx={'ingredients':{'tuna':row},'people':[{'allergies':['땅콩'],'constraints':[],
+        'allergy_status':'declared'}],'recommendation':{'conditions':{}}}
+    recipe={'ingredients':[{'ingredient_id':'tuna'}]}
+    with pytest.raises(AdaptationUnavailable) as unknown:
+        check_composition(Repo(),ctx,recipe)
+    assert unknown.value.code=='composition_unknown'
+    sajo=refs.selected(row,'sajo-hot-tuna-100g-20261215')
+    recipe['_nutrition_overrides']={'tuna':sajo}
+    check_composition(Repo(),ctx,recipe)
+    assert sajo['nutrition']['sodium_mg']==580
+    assert set(sajo['details']['reviewed_product_composition']['declared_allergens'])=={'토마토','밀','대두'}
+    refs.verify_snapshot(sajo)
+    dongwon=refs.selected(row,'dongwon-hot-tuna-150g-20261215')
+    recipe['_nutrition_overrides']={'tuna':dongwon}
+    with pytest.raises(AdaptationUnavailable) as conflict:
+        check_composition(Repo(),ctx,recipe)
+    assert conflict.value.code=='family_condition_conflict'
+    assert '땅콩' in dongwon['details']['reviewed_product_composition']['may_contain']
+
+
 def test_short_food_choice_precedes_model_call_and_changes_actual_sodium(generic_case,db):
     client,headers,rid,cache,model,*_=generic_case
     db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',('ingredient:plain-water','물','음료','{}','{}','ambient'))

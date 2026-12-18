@@ -15,6 +15,247 @@ from app.services.recommendation_refinement import refine, pending_base
 ACCOUNT=str(uuid4()); OTHER=str(uuid4()); PERSON=str(uuid4()); RELEASE=str(uuid4())
 
 
+def test_inventory_photos_use_only_owned_current_same_slot_crops(http, db, monkeypatch):
+    from app.services import fridge_photos as photos
+    client, headers = http
+    url = '/api/fridges/inventory-photos'
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT,account_id TEXT,latest_objects TEXT)')
+    for field in ('fridge_id','loc_x','loc_y'):
+        db.execute(f'ALTER TABLE kini_private.inventory_items ADD COLUMN {field} TEXT')
+    crop = dict(name='콩', ingredient_id='ingredient:bean', loc='L,2', unknown=False,
+                change='added', path='F000001/c1/obj_1.jpg')
+    frame = dict(capture_id='c1', bucket='fridge-photos', objects=[
+        {**crop, 'unknown':True, 'path':'F000001/c1/obj_2.jpg'},
+        {**crop, 'path':'F000002/c1/obj_3.jpg'}, {**crop, 'path':'F000001/old/obj_4.jpg'},
+        {**crop, 'change':'removed', 'path':'F000001/c1/obj_5.jpg'}, crop,
+        {**crop, 'name':'두유', 'ingredient_id':None, 'change':'kept', 'path':'F000001/c1/obj_6.jpg'}])
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', ('F000001',ACCOUNT,json.dumps(frame)))
+    for n in range(1,9):
+        db.execute('''INSERT INTO kini_private.inventory_items
+            (id,account_id,fridge_id,ingredient_id,name,loc_x,loc_y,quantity,unit)
+            VALUES (?,?,?,?,?,?,?,?,?)''', (f'I{n:06}', OTHER if n==3 else ACCOUNT,
+            'F000002' if n==4 else 'F000001', None if n==8 else 'other' if n==5 else 'ingredient:bean',
+            '두유' if n==8 else '콩', 'R' if n==6 else 'L', 2, 0 if n==7 else 1, '개'))
+    ids = ','.join(f'I{n:06}' for n in range(1,9))
+    # Two lots of the same food and slot, received in different captures.
+    for n in range(1,9):
+        lines = [{'inventory_item_id':f'I{n:06}', 'capture_id':'older' if n == 1 else 'c1'}]
+        db.execute("INSERT INTO kini_private.inventory_events(account_id,source,event_type,status,items) "
+                   "VALUES (?,'vision','stock_in','applied',?)", (ACCOUNT, json.dumps(lines)))
+    db.execute("INSERT INTO kini_private.inventory_events(account_id,source,event_type,status,items) "
+               "VALUES (?,'vision','stock_in','applied',?)",
+               (OTHER, json.dumps([{'inventory_item_id':'I000001','capture_id':'c1'}])))
+    assert client.get(url+'?items='+ids).status_code == 401
+    for query in ('','?items=bad','?items=I000001&path=other','?items='+','.join(['I000001']*11)):
+        assert client.get(url+query, headers=headers).status_code == 400
+    calls = []
+    def sign(paths):
+        calls.append(paths)
+        return {path: 'signed'+str(i) for i,path in enumerate(paths)}
+    monkeypatch.setattr(photos,'sign_crops',sign)
+    result = client.get(url+'?items='+ids,headers=headers)
+    assert result.headers['Cache-Control']=='no-store'
+    assert result.json == {'photos':{'I000002':'signed0','I000008':'signed1'}}
+    assert calls == [[crop['path'],'F000001/c1/obj_6.jpg']]
+    assert client.get(url+'?items=I000001',headers=headers).json == {'photos':{}}
+    db.execute('UPDATE kini_private.fridges SET latest_objects=NULL')
+    assert client.get(url+'?items='+ids,headers=headers).json == {'photos':{}}
+    assert len(calls)==1
+
+
+@pytest.mark.parametrize(('label', 'matched_id'), [
+    ('콩', 'ingredient:bean'), ('우리집 순대, 매운맛', None), ('콩 (화장품)', None),
+])
+def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, monkeypatch, label, matched_id):
+    from app.services import fridge_photos
+    from app.services.private_nonces import nonce_storage
+    client, headers = http
+    url = '/api/fridges/unknown-objects'
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_objects TEXT)')
+    for field in ('fridge_id','loc_x','loc_y'):
+        db.execute(f'ALTER TABLE kini_private.inventory_items ADD COLUMN {field} TEXT')
+    frame = {'capture_id':'capture-1','bucket':'fridge-photos', 'captured_at':'2026-12-15T00:00:00Z',
+             'objects':[{'unknown':True, 'name':None, 'object_id':'a', 'path':'F000001/capture-1/obj_0.jpg'},
+                        {'unknown':False, 'name':'콩', 'object_id':'b'},
+                        {'name':'Unknown', 'object_id':'c','path':'F000002/capture-1/obj_2.jpg'},
+                        {'name':'unknown', 'change':'removed', 'object_id':'d'}]}
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', ('F000002', OTHER, json.dumps(frame)))
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=headers).json['objects'] == []
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', ('F000001', ACCOUNT, json.dumps(frame)))
+    signed = []
+    monkeypatch.setattr(fridge_photos, 'sign_photo', lambda path: signed.append(path) or 'signed')
+    result = client.get(url,headers=headers)
+    assert result.headers['Cache-Control'] == 'no-store'
+    first, second = result.json['objects']
+    assert not signed
+    assert client.get(url+'?photo='+first,headers=headers).json == {'url':'signed'}
+    assert client.get(url+'?photo='+second,headers=headers).status_code == 503
+    assert client.get(url+'?photo='+str(uuid4()),headers=headers).status_code == 409
+    assert signed == ['F000001/capture-1/obj_0.jpg']
+    body = {'object_id':first, 'name':' '+label+' ', 'count':3}
+    for changes in ({'count':0},{'count':True},{'count':1.5},{'name':'unknown'},{'name':'  '},
+                    {'name':'가'*151},{'name':'악성\x00입력'},{'path':'bad'}):
+        assert client.post(url,headers=headers,json={**body,**changes}).status_code == 400
+    execute = db.execute
+    def journal(sql, params=()):
+        if 'apply_inventory_event(' not in sql:
+            return execute(sql, params)
+        owner, key, digest, _, lot, ingredient, unit, after, delta = params
+        assert (owner,key,ingredient,unit,after,delta) == (ACCOUNT,first,matched_id,'개',3,3)
+        execute("UPDATE kini_private.inventory_items SET quantity=3 WHERE id=?", (lot,))
+        execute("INSERT INTO kini_private.inventory_events(id,account_id,request_key,status,event_type,items) "
+                "VALUES (?,?,?,'applied','stock_in',?)",
+                ('E000001', owner, nonce_storage(key), json.dumps([{'inventory_item_id':lot}])))
+        return execute("SELECT 'E000001' AS event_id")
+    monkeypatch.setattr(db, 'execute', journal)
+    saved = client.post(url,headers=headers,json=body)
+    assert saved.status_code == 200 and saved.json['status'] == 'applied'
+    saved_item = next(i for i in client.get('/api/data/inventory', headers=headers).json['items']
+                      if i['id'] == saved.json['inventory_item_id'])
+    assert (saved_item['name'], saved_item['ingredient_id'], saved_item['quantity'], saved_item['unit']) == (label, matched_id, 3, '개')
+    assert saved_item['has_nutrition'] is bool(matched_id)
+    if not matched_id:
+        assert db.execute('SELECT id FROM public.ingredients WHERE name=?', (label,)).fetchone() is None
+    assert db.execute('SELECT fridge_id FROM kini_private.inventory_items WHERE id=?',
+                      (saved.json['inventory_item_id'],)).fetchone()[0] == 'F000001'
+    assert client.get(url,headers=headers).json['objects'] == [second]
+    assert client.post(url,headers=headers,json=body).status_code == 409
+    lot = saved.json['inventory_item_id']
+    db.execute("INSERT INTO kini_private.inventory_items(id,account_id,fridge_id,ingredient_id,name,quantity,unit) "
+               "VALUES ('I000055',?,'F000001','ingredient:bean','콩',2,'개')", (ACCOUNT,))
+    monkeypatch.setattr(fridge_photos,'sign_crops',lambda paths:{p:'signed:'+p for p in paths})
+    thumbnails = '/api/fridges/inventory-photos?items=I000055,' + lot
+    # An old manual registration retains its catalog image even if its raw frame still exists.
+    assert client.get(thumbnails,headers=headers).json['photos'] == {}
+    db.execute('UPDATE kini_private.fridges SET latest_objects=NULL WHERE account_id=?',(ACCOUNT,))
+    assert client.post(url,headers=headers,json={**body,'object_id':second}).status_code == 409
+
+
+def test_unknown_fridge_shared_queue_survives_capture_and_is_consumed_once(http, db, monkeypatch):
+    from app.services import fridge_photos as photos
+    client, headers = http
+    url = '/api/fridges/unknown-objects'
+    db.execute("CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_objects TEXT, pending_objects TEXT DEFAULT '{}')")
+    for field in ('fridge_id','loc_x','loc_y'):
+        db.execute(f'ALTER TABLE kini_private.inventory_items ADD COLUMN {field} TEXT')
+    frame = {'capture_id':'c1','captured_at':'2026-12-15T10:00:00Z','objects':[
+        {'unknown':True, 'object_id':i, 'image':'data:image/jpeg;base64,/9j/dGVzdP/Z'} for i in range(3)]}
+    db.execute('INSERT INTO kini_private.fridges(id,account_id,latest_objects) VALUES (?,?,?)',
+               ('F000001', ACCOUNT, json.dumps(frame)))
+    db.execute('INSERT INTO kini_private.fridges(id,account_id,latest_objects) VALUES (?,?,?)',
+               ('F000002', OTHER, json.dumps(frame)))
+    def listing():
+        return client.get(url,headers=headers).json
+    def post(key, **fields):
+        return client.post(url, headers=headers,json={'object_id':key,**fields})
+    a, b, c = listing()['objects']
+    assert post(a,action='defer').status_code == 503
+    monkeypatch.setattr(photos,'shared_queue',lambda repo: True)
+    monkeypatch.setattr(photos,'storage_config',lambda: ('https://synthetic.supabase.co',{}))
+    uploaded, deleted = [], []
+    def upload(target, **kw):
+        assert kw['data'].startswith(b'\xff\xd8\xff')
+        uploaded.append(target)
+        return type('Response', (), {'status_code':200})()
+    monkeypatch.setattr(photos.requests, 'post', upload)
+    monkeypatch.setattr(photos.requests, 'delete', lambda *args,**kw: deleted.extend(kw['json']['prefixes']) or
+                        type('Response', (), {'status_code':200})())
+    monkeypatch.setattr(photos, 'sign_photo',lambda path:'signed' if uploaded[0].endswith(path) else None)
+    for key in (a,a,b):
+        assert post(key,action='defer').status_code == 200
+    assert len(uploaded)==2
+    assert post(c,action='dismiss').status_code == 200
+    assert c not in listing()['objects']
+    assert not deleted
+    assert db.execute('SELECT pending_objects FROM kini_private.fridges WHERE account_id=?',(OTHER,)).fetchone()[0]=='{}'
+    db.execute('UPDATE kini_private.fridges SET latest_objects=NULL WHERE account_id=?',(ACCOUNT,))
+    assert set(listing()['deferred']) == {a,b}
+    assert listing()['captured_at'][a] == frame['captured_at']
+    assert client.get(url+'?photo='+a,headers=headers).json == {'url':'signed'}
+    assert post(b,action='dismiss').status_code == 200
+    assert post(b,action='dismiss').status_code == 409
+    assert post(b,name='콩',quantity=1,unit='개').status_code == 409
+    assert len(deleted)==1 and uploaded[1].endswith(deleted[0])
+    for value, unit in [(0,'g'),(True,'개'),(1001,'kg'),(-1,'팩'),(1,'bad')]:
+        assert post(a,name='콩',quantity=value,unit=unit).status_code == 400
+    execute = db.execute
+    def journal(sql, params=()):
+        if 'apply_inventory_event(' not in sql:
+            return execute(sql,params)
+        assert params[6]=='kg' and float(params[7])==0.75
+        execute("UPDATE kini_private.inventory_items SET quantity=0.75 WHERE id=?", (params[4],))
+        execute("INSERT INTO kini_private.inventory_events(account_id,request_key,status) VALUES (?,?,'applied')",
+                (ACCOUNT,params[1]))
+        return execute("SELECT 'E000001' AS event_id")
+    monkeypatch.setattr(db,'execute',journal)
+    lot = post(a,name='집에서 만든 콩자반',quantity=0.75,unit='kg').json['inventory_item_id']
+    assert post(a,name='집에서 만든 콩자반',quantity=0.75,unit='kg').status_code == 409
+    assert listing()['objects']==[] and len(deleted)==1 and len(uploaded)==2
+    assert client.get(url+'?photo='+a,headers=headers).status_code == 409
+    monkeypatch.setattr(photos,'sign_crops',lambda paths:{p:'signed:'+p for p in paths})
+    thumbnails = '/api/fridges/inventory-photos?items=' + lot
+    first = client.get(thumbnails,headers=headers).json['photos'][lot]
+    assert uploaded[0].endswith(first.removeprefix('signed:'))
+    # The same ingredient in a subsequent capture gets its own durable copy.
+    frame['capture_id'] = 'c2'
+    db.execute('UPDATE kini_private.fridges SET latest_objects=? WHERE account_id=?',(json.dumps(frame),ACCOUNT))
+    new_key = listing()['objects'][0]
+    second = post(new_key,name='집에서 만든 콩자반',quantity=0.75,unit='kg').json['inventory_item_id']
+    assert second != lot
+    stocks = db.execute("SELECT id,quantity FROM kini_private.inventory_items WHERE id IN (?,?)",(lot,second))
+    assert {r['id']:r['quantity'] for r in stocks} == {lot:0.75, second:0.75}
+    assert len(uploaded)==3 and len(deleted)==1
+    db.execute('UPDATE kini_private.fridges SET latest_objects=NULL WHERE account_id=?',(ACCOUNT,))
+    thumbnails += ',' + second
+    both = client.get(thumbnails,headers=headers).json['photos']
+    assert set(both)=={lot,second} and both[lot]==first
+    assert uploaded[2].endswith(both[second].removeprefix('signed:'))
+    db.execute("UPDATE kini_private.inventory_items SET quantity=0 WHERE id=?", (lot,))
+    assert client.get(thumbnails,headers=headers).json['photos']=={second:both[second]}
+    frame['capture_id'] = 'c3'
+    db.execute('UPDATE kini_private.fridges SET latest_objects=? WHERE account_id=?',(json.dumps(frame),ACCOUNT))
+    third, fourth, _ = listing()['objects']
+    assert post(third,name='콩',quantity=0.75,unit='kg').status_code == 200
+    assert len(deleted)==2 and uploaded[0].endswith(deleted[1])
+    assert client.get(thumbnails,headers=headers).json['photos']=={second:both[second]}
+    def unavailable():
+        raise photos.PhotoUnavailable()
+    monkeypatch.setattr(photos,'storage_config',unavailable)
+    assert post(fourth,name='콩',quantity=0.75,unit='kg').status_code == 200
+    assert fourth not in listing()['objects']
+
+
+def test_unknown_fridge_inline_crop_is_private_and_validated(http, db, monkeypatch):
+    import base64
+    from app.services import fridge_photos
+    client, headers = http
+    url = '/api/fridges/unknown-objects'
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_objects TEXT)')
+    monkeypatch.setattr(fridge_photos, 'sign_photo', lambda _: pytest.fail('unexpected Storage call'))
+    jpeg = 'data:image/jpeg;base64,' + base64.b64encode(b'\xff\xd8\xfftest\xff\xd9').decode()
+    crop = {'unknown': True, 'name': None, 'object_id': 'obj-1', 'image': jpeg, 'change': 'added'}
+    frame = {'capture_id': 'capture-1', 'objects': [crop]}
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', ('F000001', ACCOUNT, json.dumps(frame)))
+    listing = client.get(url, headers=headers)
+    assert jpeg not in listing.text
+    key, = listing.json['objects']
+    photo = url + '?photo=' + key
+    assert client.get(photo).status_code == 401
+    result = client.get(photo, headers=headers)
+    assert result.headers['Cache-Control'] == 'no-store'
+    assert result.json == {'url': jpeg}
+    for value in ['https://other.invalid/', 'data:image/svg+xml;base64,AAAA',
+                  'data:image/jpeg;base64,AAAA', jpeg + '!', None]:
+        crop['image'] = value
+        db.execute('UPDATE kini_private.fridges SET latest_objects=?', (json.dumps(frame),))
+        assert client.get(photo, headers=headers).status_code == 503
+    monkeypatch.setattr(fridge_photos, 'MAX_CROP_BYTES', 5)
+    crop['image'] = jpeg
+    db.execute('UPDATE kini_private.fridges SET latest_objects=?', (json.dumps(frame),))
+    assert client.get(photo, headers=headers).status_code == 503
+
+
 def test_fridge_photos_are_scoped_and_never_cache_links(http, db, monkeypatch):
     from app.services import fridge_photos
     fridge, other_fridge = str(uuid4()), str(uuid4())
@@ -44,10 +285,59 @@ def test_fridge_photos_are_scoped_and_never_cache_links(http, db, monkeypatch):
     assert len(signed) == 1
 
 
+def test_member_feature_consents_are_saved_and_checked_for_that_member(http, db, monkeypatch):
+    from app.services.feature_consents import decision
+    client, headers = http
+    sibling, foreign = str(uuid4()), str(uuid4())
+    for member, account in ((sibling, ACCOUNT), (foreign, OTHER)):
+        db.execute('INSERT INTO kini_private.members(id,account_id,name,age) VALUES (?,?,?,?)',
+                   (member, account, '합성 구성원', 27))
+    db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?', (json.dumps({
+        'feature_consents': {'report_ai': decision('report_ai', True), 'voice_reminders': decision('voice_reminders', True)},
+    }), ACCOUNT))
+    repo = Repository(db, ACCOUNT)
+    assert not repo.member_feature_consent(PERSON, 'voice_reminders')
+    member_path = f'/api/households/{ACCOUNT}/members/{PERSON}'
+    assert client.patch(member_path, headers=headers, json={'feature_consents': {'report_ai': 'true'}}).status_code == 400
+    assert client.patch(f'/api/households/{ACCOUNT}/members/{foreign}', headers=headers,
+                        json={'feature_consents': {'report_ai': True}}).status_code == 403
+    saved = client.patch(member_path, headers=headers, json={'feature_consents': {'report_ai': True, 'voice_reminders': True}})
+    assert saved.status_code == 200 and saved.headers['Cache-Control'] == 'no-store'
+    assert all(value['granted'] for value in saved.json['feature_consents'].values())
+    assert repo.member_feature_consent(PERSON, 'report_ai') and not repo.member_feature_consent(sibling, 'report_ai')
+    assert client.patch(member_path, headers=headers, json={'feature_consents': {'voice_reminders': False}}).status_code == 200
+    household = client.get(f'/api/households/{ACCOUNT}', headers=headers).json
+    people = {person['id']: person for person in household['members']}
+    assert people[PERSON]['feature_consents']['report_ai']['granted']
+    assert not people[PERSON]['feature_consents']['voice_reminders']['granted']
+    assert not any(value['granted'] for value in people[sibling]['feature_consents'].values())
+    assert 'feature_consents' not in repo.members([PERSON])[0]
+    monkeypatch.setenv('KINI_PERIOD_REPORTS_ENABLED', '1')
+    report = client.post('/api/reports/period/weekly', headers=headers,
+                         json={'member_id': sibling, 'report_ai_consent': True})
+    assert report.status_code == 403 and report.json['code'] == 'report_consent_required'
+    from app.services import meal_reminder_voice_api
+    claims = []
+    monkeypatch.setattr(meal_reminder_voice_api, 'config', lambda: {})
+    monkeypatch.setattr(meal_reminder_voice_api.voice, 'claim', lambda repo, config, data: claims.append(data['member_id']))
+    voice_path = '/api/meal-reminders/voice/claim'
+    voice_body = {'member_id': PERSON, 'meal_date': '2026-12-14', 'meal_slot': 'lunch',
+                  'attempt': 1, 'device_ready': True}
+    voice = client.post(voice_path, headers=headers, json=voice_body)
+    assert voice.status_code == 403 and voice.json['code'] == 'voice_consent_required'
+    assert not claims
+    assert client.patch(member_path, headers=headers, json={'feature_consents': {'voice_reminders': True}}).status_code == 200
+    assert client.post(voice_path, headers=headers, json={**voice_body, 'member_id': sibling}).status_code == 403
+    assert client.post(voice_path, headers=headers, json=voice_body).status_code == 200
+    assert claims == [PERSON]
+
+
 class Database:
     """SQLite SQL syntax shim, not a replacement for live PostgreSQL checks."""
     def __init__(self):
         self.connection=sqlite3.connect(':memory:'); self.connection.row_factory=sqlite3.Row
+        # Model the real UUID DEFAULT used by inventory INSERT ... RETURNING.
+        self.connection.create_function("gen_random_uuid", 0, lambda: str(uuid4()))
         self.connection.create_function("to_regclass", 1, lambda table: None)
         self.connection.create_function("hashtextextended", 2, lambda *args: 0)
         self.connection.create_function("pg_advisory_xact_lock", 1, lambda value: None)
@@ -58,6 +348,8 @@ class Database:
         # metadata column used by projected inventory/search queries.
         sql = sql.replace('INSERT INTO public.ingredients VALUES',
             'INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES')
+        sql = sql.replace("(settings-'external_dialogue_consent') || ?::jsonb",
+                          "json_patch(json_remove(settings,'$.external_dialogue_consent'),?)")
         return self.connection.execute(sql.replace('::jsonb','').replace(' FOR UPDATE',''),tuple(str(p) if isinstance(p,UUID) else p for p in params))
     def set_lg_scope(self, *, account_id=None, login_name=None):
         self.scope = (account_id, login_name)
@@ -79,7 +371,7 @@ def db(monkeypatch):
       CREATE TABLE kini_private.members(id TEXT PRIMARY KEY DEFAULT ('M-'||lower(hex(randomblob(8)))),account_id TEXT,name TEXT,age INTEGER,profile TEXT DEFAULT '{}',
         allergy_status TEXT DEFAULT 'none',allergies TEXT DEFAULT '[]',preferences TEXT DEFAULT '{}',nutrition_targets TEXT DEFAULT '{}',
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-      CREATE TABLE kini_private.inventory_items(id TEXT PRIMARY KEY,account_id TEXT,ingredient_id TEXT,name TEXT,quantity REAL,
+      CREATE TABLE kini_private.inventory_items(id TEXT PRIMARY KEY DEFAULT (gen_random_uuid()),account_id TEXT,ingredient_id TEXT,name TEXT,quantity REAL,
         unit TEXT,weight_info TEXT,received_at TEXT,expires_on TEXT,updated_at TEXT);
       CREATE TABLE kini_private.meals(id TEXT PRIMARY KEY DEFAULT ('ME-'||lower(hex(randomblob(8)))),account_id TEXT,member_id TEXT,meal_date TEXT,meal_slot TEXT,
         status TEXT,items TEXT,feedback TEXT DEFAULT '{}',save_request_key TEXT,payload_hash TEXT,revision INTEGER DEFAULT 1,
@@ -90,7 +382,7 @@ def db(monkeypatch):
       CREATE TABLE kini_private.cooking_sessions(id TEXT PRIMARY KEY,account_id TEXT,recommendation_id TEXT,recipe_ref TEXT,
         menu_name TEXT,planned_servings REAL,ingredients TEXT,status TEXT DEFAULT 'active',revision INTEGER DEFAULT 1,
         current_step INTEGER DEFAULT 1,started_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,completed_at TEXT);
-      CREATE TABLE kini_private.inventory_events(id TEXT PRIMARY KEY,account_id TEXT,request_key TEXT,payload_hash TEXT,event_type TEXT,
+      CREATE TABLE kini_private.inventory_events(id TEXT PRIMARY KEY DEFAULT (gen_random_uuid()),account_id TEXT,request_key TEXT,payload_hash TEXT,event_type TEXT,
         source TEXT,status TEXT,items TEXT,cooking_session_id TEXT,applied_at TEXT,UNIQUE(account_id,request_key));
       CREATE TABLE public.ingredients(id TEXT PRIMARY KEY,name TEXT,category TEXT,nutrition TEXT,details TEXT,storage_type TEXT,image_url TEXT);
       CREATE TABLE public.recipes(id TEXT PRIMARY KEY,release_id TEXT,external_id TEXT,name TEXT,category TEXT,
@@ -127,6 +419,33 @@ def db(monkeypatch):
 def request_conditions(**changes):
     return Conditions.model_validate({'household_id':ACCOUNT,'participant_ids':[PERSON],
         'meal_type':'dinner','purchase_allowed':True,**changes}).model_dump(mode='json')
+
+
+def test_inventory_normalize_prefers_exact_catalog_name_over_preparation_alias(http, db):
+    client, headers = http
+    for ingredient_id, name in (
+        ('ingredient:onion', '양파'),
+        ('ingredient:onion-dried', '양파 (건조)'),
+        ('ingredient:pasta', '파스타면'),
+        ('ingredient:spaghetti', '스파게티'),
+    ):
+        db.execute('INSERT INTO public.ingredients(id,name) VALUES (?,?)', (ingredient_id, name))
+
+    for name, expected in (
+        ('양파', 'ingredient:onion'),
+        ('양파 (건조)', 'ingredient:onion-dried'),
+        ('파스타면', 'ingredient:pasta'),
+        ('스파게티', 'ingredient:spaghetti'),
+    ):
+        response = client.post('/api/inventory/normalize', headers=headers,
+                               json={'name': name, 'quantity': 40, 'unit': 'g'})
+        assert response.status_code == 200
+        assert response.json['ingredient']['ingredient_id'] == expected
+
+    ambiguous = client.post('/api/inventory/normalize', headers=headers,
+                            json={'name': '양파 (미확인)', 'quantity': 40, 'unit': 'g'})
+    assert ambiguous.status_code == 200
+    assert ambiguous.json['ingredient']['ingredient_id'] is None
 
 
 def rules(req,result):
@@ -314,6 +633,26 @@ def test_required_ingredients_and_hard_constraints_precede_ranker(db,change,reas
     assert any(reason in why for row in result['excluded'] for why in row['reasons'])
 
 
+@pytest.mark.parametrize('spoken,listed', [('계란','달걀'),('달걀','계란'),('계란','달걀흰자')])
+def test_dialogue_excludes_egg_alias_before_ranking_and_checks_cold_stock(db,spoken,listed):
+    from app.services.recommendation_refinement import refine
+    from app.services.recommendation_storage import conditions_for_storage, conditions_for_runtime
+    original = request_conditions()
+    result = refine(original, spoken+' 빼줘', model=Conditions)
+    saved = conditions_for_storage(result['conditions'])
+    draft = conditions_for_runtime(saved, ACCOUNT, [PERSON])
+    db.execute('UPDATE public.recipes SET ingredients_text=?', ('콩, '+listed,))
+    rejected = recommend(Repository(db,ACCOUNT),draft,ranker=rules)
+    assert not rejected['recommendations']
+    assert '사용자 제외 재료' in rejected['excluded'][0]['reasons']
+    db.execute('UPDATE public.recipes SET ingredients_text=?', ('콩',))
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated'")
+    assert recommend(Repository(db,ACCOUNT),draft,ranker=rules)['recommendations']
+    draft = refine(draft, '부족한 재료 구매 가능 못해', model=Conditions)['conditions']
+    assert draft['excluded_ingredients'] == [spoken] and draft['purchase_allowed'] is False
+    assert not recommend(Repository(db,ACCOUNT),draft,ranker=rules)['recommendations']
+
+
 @pytest.mark.parametrize('storage_type,expected',[
     ('ambient','complete'),('refrigerated','purchase_required'),
     ('frozen','purchase_required'),('unknown','unverified'),(None,'unverified'),
@@ -436,6 +775,10 @@ def test_review_only_is_persisted_and_restored_without_ranking_or_original_start
     assert stored['status']=='completed' and len(stored['candidates'])==1
     from app.services.pre_cooking_substitutions import context
     assert context(Repository(db,ACCOUNT),saved['request_id'],'recipe:beans',allow_pending=True)['recipe']['id']=='recipe:beans'
+    compact_repo=Repository(db,ACCOUNT)
+    loaded=compact_repo.recommendation
+    compact_repo.recommendation=lambda request_id:{**loaded(request_id),'status':'no_safe_recommendation'}
+    assert context(compact_repo,saved['request_id'],'recipe:beans',allow_pending=True)['recipe']['id']=='recipe:beans'
     denied=client.post('/api/cooking-sessions',json={'recommendation_request_id':saved['request_id'],
         'recipe_id':'recipe:beans','confirmed':True},headers=headers)
     assert denied.status_code==400
@@ -825,6 +1168,9 @@ def test_dialogue_consent_is_account_scoped_and_reversible(http,db,monkeypatch):
     client,headers=http
     monkeypatch.setenv('KINI_MEAL_REMINDERS_ENABLED','1')
     monkeypatch.setenv('KINI_PERIOD_REPORTS_ENABLED','1')
+    existing = {'feature_consents': {'report_ai': {'decision': 'withdrawn'}},
+                'household_meals': [{'meal_type': 'breakfast', 'enabled': True, 'meal_time': '08:00'}]}
+    db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?', (json.dumps(existing), ACCOUNT))
     assert client.get(f'/api/households/{ACCOUNT}',headers=headers).json['external_dialogue_consent'] is False
     granted=client.put('/api/account/dialogue-consent',headers=headers,json={'granted':True})
     assert granted.status_code==200 and granted.json['external_dialogue_consent'] is True
@@ -834,9 +1180,12 @@ def test_dialogue_consent_is_account_scoped_and_reversible(http,db,monkeypatch):
     assert household['period_reports_enabled'] is True
     stored=json.loads(db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',(ACCOUNT,)).fetchone()['settings'])
     assert stored['external_dialogue_consent']['version']=='openai-dialogue-v1'
+    assert {key: stored[key] for key in existing} == existing
     revoked=client.put('/api/account/dialogue-consent',headers=headers,json={'granted':False})
     assert revoked.status_code==200 and revoked.json['external_dialogue_consent'] is False
     assert client.get(f'/api/households/{ACCOUNT}',headers=headers).json['external_dialogue_consent'] is False
+    stored=json.loads(db.execute('SELECT settings FROM kini_private.accounts WHERE id=?',(ACCOUNT,)).fetchone()['settings'])
+    assert stored == existing
 
 
 def test_ingredient_image_is_read_from_catalog_by_ingredient_id(http, db):
@@ -886,6 +1235,7 @@ def test_bundled_history_matches_separate_queries_and_uses_batch(http, db, membe
     bundled = client.get('/api/reports/nutrition?' + query + '&include_history=1', headers=headers)
     assert bundled.status_code == 200
     value = bundled.json
+    assert (date.fromisoformat(value['end_date']) - date.fromisoformat(value['start_date'])).days == 29
     assert value.pop('history') == history
     assert value == report
     assert len(batches) == 3 and all(len(batch) == 3 for batch in batches)
@@ -902,6 +1252,16 @@ def test_inventory_join_matches_supplied_catalog_including_unmatched_lots(db):
     catalog = repo.ingredients()
     assert repo.inventory() == repo.inventory(ingredient_catalog=catalog)
     assert all(not any(key.startswith('catalog_') for key in row) for row in repo.inventory())
+
+
+@pytest.mark.parametrize(('nutrition', 'shown'), [({},False), ({'energy_kcal':None},False), ({'energy_kcal':0},True)])
+def test_inventory_nutrition_status_distinguishes_zero_from_missing(http, db, nutrition, shown):
+    client, headers = http
+    db.execute("UPDATE public.ingredients SET nutrition=? WHERE id='ingredient:bean'", (json.dumps(nutrition),))
+    lot = purchase_lot(db, quantity=250)
+    item = next(i for i in client.get('/api/data/inventory', headers=headers).json['items'] if i['id']==lot)
+    assert item['has_nutrition'] is shown
+    assert 'catalog_nutrition' not in item
 
 
 @pytest.mark.parametrize(('term','offset'), [('',0),('',100),('콩',0),('%',0)])
@@ -1062,7 +1422,7 @@ def test_recommendation_reads_only_needed_ingredient_fields_once_per_pass(http, 
     catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
     # Initial ranking and fresh validation each use one catalog read.
     assert catalog_queries == [
-        'SELECT id,name,category,nutrition,details,storage_type FROM public.ingredients '
+        'SELECT id,name,category,nutrition,storage_type FROM public.ingredients '
         "WHERE id IN ('ingredient:bean') ORDER BY id",
     ] * 2
 
@@ -1513,9 +1873,12 @@ def test_report_uses_one_third_per_logged_meal_in_both_periods(http, db, monkeyp
 
     week = client.get(f'/api/reports/nutrition?period=week&member_id={PERSON}', headers=headers).json['members'][0]
     assert week['meal_comparison']['meal_count'] == 2
-    assert week['meal_comparison']['targets']['energy_kcal'] == 1333.33
+    assert week['meal_comparison']['nutrient_meal_counts']['energy_kcal'] == 1
+    assert week['meal_comparison']['targets']['energy_kcal'] == 666.67
+    assert week['meal_comparison']['nutrition_totals']['energy_kcal'] == 560
+    assert week['meal_comparison']['nutrient_meal_counts']['fiber_g'] == 2
     assert week['meal_comparison']['nutrition_totals']['fiber_g'] == 10
-    assert week['nutrition_balance']['energy_kcal'] == 'unavailable'
+    assert week['nutrition_balance']['energy_kcal'] == 'below'
 
     needs = client.get(f'/api/reports/nutrition/needs?period=today&member_id={PERSON}', headers=headers).json['members'][0]
     assert needs['nutrients']['energy_kcal']['remaining'] == 106.67
@@ -1528,9 +1891,81 @@ def test_external_meal_without_nutrition_counts_but_is_not_a_zero_intake():
         'targets': {'protein_g': 50}, 'target_ranges': {},
     })
     assert compared['meal_comparison']['meal_count'] == 1
-    assert compared['meal_comparison']['targets']['protein_g'] == 16.67
+    assert compared['meal_comparison']['nutrient_meal_counts']['protein_g'] == 0
+    assert 'protein_g' not in compared['meal_comparison']['targets']
     assert compared['meal_comparison']['nutrition_totals']['protein_g'] is None
     assert compared['nutrition_balance']['protein_g'] == 'unavailable'
+
+
+def test_report_keeps_partial_foods_and_scopes_shared_external_meals():
+    from app.services.lg_kini_preview_api import report_summary
+    from app.services.lg_kini_reporting import recorded_comparison, summary
+    from app.services.lg_kini_catalog_meals import measured_records
+    from app.services.lg_kini_repository import WEEK_NUTRIENTS
+
+    def food(member, **values):
+        return {'member_id':member, 'nutrition':dict.fromkeys(WEEK_NUTRIENTS) | values, 'portion':{'amount':100},
+                'servings':1, 'data_quality':'incomplete'}
+    regular = [{'status':'confirmed', 'meal_date':'2026-12-16', 'meal_type':'lunch',
+                'data_quality':'incomplete', 'items':[food(PERSON, energy_kcal=300), food(PERSON)]}]
+    outside = [{'meal_date':'2026-12-16', 'data_quality':'incomplete', 'items':[
+        food(PERSON, energy_kcal=200, protein_g=0), food(OTHER, energy_kcal=1200)]}]
+    goals = {'targets':{'energy_kcal':1800, 'protein_g':60}, 'target_ranges':{}}
+    compare = recorded_comparison(regular, outside, PERSON, goals)['meal_comparison']
+    assert compare['targets'] == {'energy_kcal':1200, 'protein_g':20}
+    for build in (summary, report_summary):
+        personal = build(regular, measured_records(outside, PERSON))
+        assert personal['nutrition_totals'] == compare['nutrition_totals']
+        assert personal['nutrition_totals']['energy_kcal'] == 500
+        assert personal['nutrition_totals']['protein_g'] == 0
+        assert build(regular, [])['nutrition_totals']['energy_kcal'] == 300
+        assert build(regular, measured_records(outside))['nutrition_totals']['energy_kcal'] == 1700
+
+
+@pytest.mark.parametrize('period', ['week', 'month'])
+def test_partial_meals_only_skip_missing_nutrients_in_calculations(http, db, period):
+    from app.services.meal_reporting import kst_today
+
+    client, headers = http
+    today = kst_today()
+    def food(name, **amounts):
+        return {'name':name, 'quantity':1, 'quantity_type':'servings',
+                'nutrition':{k:{'status':'calculated','amount':v} for k,v in amounts.items()}}
+    meals = {
+        'breakfast':[food('밥', energy_kcal=200, carbohydrate_g=40, sodium_mg=0),
+                     food('반찬', energy_kcal=50), food('미등록 반찬')],
+        'lunch':[food('외식 메뉴', protein_g=12, sodium_mg=10)],
+        'dinner':[food('직접 입력한 음식')],
+    }
+    db.execute('UPDATE kini_private.members SET age=10,profile=? WHERE id=?',
+               (json.dumps({'reference_sex':'male'}), PERSON))
+    for slot, items in meals.items():
+        insert_meal(db, today, slot)
+        db.execute('UPDATE kini_private.meals SET items=? WHERE member_id=? AND meal_slot=?',
+                   (json.dumps(items), PERSON, slot))
+    db.connection.commit()
+    url = f'/api/reports/nutrition?period={period}&include_history=1'
+    for suffix in ('', f'&member_id={PERSON}'):
+        report = client.get(url+suffix, headers=headers).json
+        member = report['members'][0]
+        comparison = member['meal_comparison']
+        assert report['history']['total'] == report['meal_record_count'] == comparison['meal_count'] == 3
+        assert {r['meal_type']:[i['name'] for i in r['items']] for r in report['history']['records']} == {
+            slot:[item['name'] for item in items] for slot,items in meals.items()}
+        for scope in (report, member, report['daily'][-1], comparison):
+            totals = scope['nutrition_totals']
+            assert totals['energy_kcal'] == 250 and totals['protein_g'] == 12
+            assert totals['sodium_mg'] == 10 and totals['fiber_g'] is None
+        assert comparison['nutrient_meal_counts']['sodium_mg'] == 2
+        assert comparison['nutrient_meal_counts']['energy_kcal'] == 1
+        assert comparison['targets']['energy_kcal'] == 666.67
+        assert comparison['target_ranges']['carbohydrate_g']['max'] == round(member['target_ranges']['carbohydrate_g']['max']/3,2)
+        assert member['nutrition_balance']['energy_kcal'] == 'below'
+    history = client.get(f'/api/meal-records?period={period}',headers=headers).json
+    assert history == report['history']
+    needs = client.get(f'/api/reports/nutrition/needs?period={period}',headers=headers).json['members'][0]['nutrients']
+    assert needs['energy_kcal']['remaining'] == 416.67
+    assert needs['fiber_g']['status'] == 'unavailable'
 
 
 def test_v2_cooking_dialogue_keeps_uuids_and_never_persists_drafts(http,db):
@@ -1682,3 +2117,75 @@ def test_compact_onboarding_goal_labels_store_canonical_codes(http,db,monkeypatc
     for invalid in (['Unsupported goal'],[label,'protein_management']):
         assert client.patch(path+'/'+mid,json={'nutrition_goals':invalid},headers=headers).status_code==400
     assert db.execute('SELECT diet_goal FROM kini_private.members WHERE id=?',(mid,)).fetchone()[0]==code
+
+
+@pytest.mark.parametrize('view', ['full', 'summary'])
+@pytest.mark.parametrize('source', ['mfds_recipe', '10000recipe'])
+@pytest.mark.parametrize('other_account', [False, True])
+@pytest.mark.parametrize('case', ['valid', 'custom_classes', 'unknown_grams', 'expired', 'empty_stock',
+                                  'missing_release', 'disabled_registry', 'unpublished_pointer', 'draft_release'])
+def test_inventory_recipe_batch_preserves_full_json_and_one_fewer_flight(
+        http, db, monkeypatch, view, source, other_account, case):
+    """Same scoped rows, source gate, matching and warnings; only roundtrips change."""
+    from app.services import lg_kini_api
+    from werkzeug.security import generate_password_hash
+    monkeypatch.setattr(lg_kini_api, 'kst_today', lambda: date(2026, 12, 14))
+    monkeypatch.setenv('KINI_RECIPE_SOURCE', source)
+    if source != 'mfds_recipe':
+        for table, column in [('active_data_releases','source_code'), ('registry','code'), ('releases','source_code')]:
+            db.execute(f'UPDATE sources.{table} SET {column}=?', (source,))
+    db.execute('CREATE TABLE public.recipe_ingredients(recipe_id TEXT,ingredient_id TEXT)')
+    db.execute("INSERT INTO public.recipe_ingredients VALUES ('recipe:beans','ingredient:bean')")
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated' WHERE id='ingredient:bean'")
+    db.execute('INSERT INTO kini_private.accounts(id,login_name,password_hash,household_name) VALUES (?,?,?,?)',
+               (OTHER, 'batch-other', generate_password_hash('synthetic-password'), 'Other synthetic'))
+    own = purchase_lot(db, quantity=250)
+    other = purchase_lot(db, quantity=50, account=OTHER)
+    account, lot = (OTHER, other) if other_account else (ACCOUNT, own)
+    if case == 'custom_classes':
+        db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?',
+                   (json.dumps({'inventory_storage_classes': {lot: 'short'}}), account))
+    elif case == 'unknown_grams':
+        db.execute("UPDATE kini_private.inventory_items SET unit='개',weight_info='{}' WHERE id=?", (lot,))
+    elif case == 'expired':
+        db.execute("UPDATE kini_private.inventory_items SET expires_on='2026-12-13' WHERE id=?", (lot,))
+    elif case == 'empty_stock':
+        db.execute('UPDATE kini_private.inventory_items SET quantity=0 WHERE account_id=?', (account,))
+    elif case == 'missing_release': db.execute('DELETE FROM sources.active_data_releases')
+    elif case == 'disabled_registry': db.execute("UPDATE sources.registry SET rights_status='review_required'")
+    elif case == 'unpublished_pointer': db.execute("UPDATE sources.active_data_releases SET release_status='staging'")
+    elif case == 'draft_release': db.execute("UPDATE sources.releases SET status='staging'")
+    client, headers = http
+    if other_account:
+        response=client.post('/api/auth/login', json={'login_name':'batch-other','password':'synthetic-password'})
+        assert response.status_code == 200
+        headers={'Authorization':'Bearer '+response.json['access_token']}
+    original_execute=db.execute;flights=[];batches=[]
+    def observed(sql, args=()):
+        flights.append('single');return original_execute(sql,args)
+    db.execute=observed
+    path='/api/data/inventory/recipes?view='+view
+    baseline=client.get(path,headers=headers);before_flights=len(flights)
+    assert baseline.status_code == 200
+    flights.clear()
+    def read_batch(statements):
+        flights.append('batch');batches.append(statements)
+        return [original_execute(sql,args) for sql,args in statements]
+    db.read_batch=read_batch
+    actual=client.get(path,headers=headers)
+    assert actual.status_code == 200
+    assert json.dumps(actual.json,sort_keys=True)==json.dumps(baseline.json,sort_keys=True)
+    assert len(flights)==before_flights-1
+    assert len(batches)==1 and len(batches[0])==2
+    assert batches[0][0][1]==(account,) and batches[0][1][1]==(source,)
+    assert all(sql.lstrip().startswith('SELECT') for sql,args in batches[0])
+    if case in {'missing_release','disabled_registry','unpublished_pointer','draft_release','empty_stock','expired'}:
+        # MFDS exposes catalog availability independently from matching stock.
+        catalog_available = source == 'mfds_recipe' and case in {'empty_stock','expired'}
+        assert actual.json == {'catalog_available':catalog_available,'ready':[],'needs_review':[]}
+    else:
+        assert actual.json['catalog_available'] is True
+        candidates=actual.json['ready']+actual.json['needs_review']
+        assert len(candidates)==1 and candidates[0]['id']=='recipe:beans'
+        if case=='valid':assert bool(actual.json['ready']) is (not other_account)
+    assert client.get(path).status_code==401

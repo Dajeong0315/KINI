@@ -68,6 +68,7 @@
 .family-setup-progress::-webkit-progress-bar { background: var(--soft); border-radius: 99px; }
 .family-setup-progress::-webkit-progress-value { background: var(--accent); border-radius: 99px; }
 .family-setup-progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
+.signup-flow .family-setup-form { margin-top: 8px; }
 .family-setup-heading { margin-top: 7px; font-size: clamp(1.35rem, 5.8vw, 1.85rem); }
 .family-setup-heading:focus { outline: none; }
 .family-setup-description, .family-setup-note { color: var(--muted); font-size: .9rem; }
@@ -77,10 +78,11 @@
 .family-setup-options { min-width: 0; margin: 0; padding: 0; border: 0; }
 .family-setup-options legend:not(.sr-only) { margin-bottom: 6px; padding: 0; font-weight: 700; }
 .family-setup-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.family-setup-health .family-setup-chips { justify-content: flex-start; }
 .family-setup-chips button { min-height: 42px; border-radius: 999px; font-size: .87rem; }
 .family-setup-options button[aria-pressed="true"] { color: var(--accent-text); border-color: var(--accent); background: var(--selected); }
 .family-setup-goals { gap: 7px; }
-.family-setup-goals button { display: grid; justify-items: start; text-align: left; gap: 3px; padding: 10px 12px; }
+.family-setup-goals button { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center; gap: 3px; padding: 10px 12px; }
 .family-setup-choice-note { color: var(--muted); font-size: .8rem; font-weight: 500; }
 .family-setup-note { padding: 9px 11px; background: var(--soft); border-radius: 10px; }
 .family-setup-more { padding: 0 10px 4px; border: 1px solid var(--line); border-radius: 10px; }
@@ -211,6 +213,10 @@
 }
 .member-edit-section-body { padding: 12px; }
 .member-edit-section-body .nutrient-grid { margin-bottom: 7px; }
+.member-consent-options > [data-feature-consent] {
+  padding-block-start: 10px;
+  border-top: 1px solid var(--line);
+}
 .member-edit-actions {
   position: sticky;
   z-index: 1;

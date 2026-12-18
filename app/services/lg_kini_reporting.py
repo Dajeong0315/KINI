@@ -1,10 +1,10 @@
 """Presentation of v2 per-profile meal snapshots; missing is never zero."""
 from datetime import timedelta
-from .lg_kini_catalog_meals import external_records, measured_records
+from .lg_kini_catalog_meals import external_records, measured_records, recorded_totals
 from .lg_kini_cooking_review import legacy_recipe_estimate, preload_legacy_estimates
 from .lg_kini_ids import entity_id
 from .lg_kini_repository import obj,number,meal_nutrition,WEEK_NUTRIENTS
-from .meal_reporting import _sum
+from .meal_reporting import _number
 from .nutrition_targets import profile_goals
 
 
@@ -24,21 +24,16 @@ def hydrate(repo,row,people=None):
         'meal_type':row['meal_slot'],'status':row['status'],'revision':row['revision'],
         'eaten_at':str(row.get('confirmed_at') or ''),
         'recipe_name':', '.join(i.get('name','식사') for i in raw_items),'items':items,
-        'nutrition_totals':meal_nutrition(raw_items),'participants':[{'id':mid,'name':person.get('name','')}],
+        'nutrition_totals':recorded_totals(items),'participants':[{'id':mid,'name':person.get('name','')}],
         'data_quality':'recorded' if items and all(i['data_quality']=='recorded' for i in items) else 'incomplete'}
 
 
 def summary(records, outside=()):
     regular=[r for r in records if r['status']=='confirmed']
     rows=[*regular,*outside]
-    totals={}
-    for n in WEEK_NUTRIENTS:
-        values=[r['nutrition_totals'].get(n) for r in rows]
-        if outside:
-            values=[v for v in values if v is not None]
-            totals[n]=_sum(values) if values else None
-        else:
-            totals[n]=sum(values) if values and all(v is not None for v in values) else None
+    # Use individual foods here. History still carries the original, possibly
+    # incomplete, snapshot for the whole meal.
+    totals = recorded_totals([item for row in rows for item in row['items']])
     return {'meal_record_count':len(rows),'nutrition_totals':totals,
         'external_nutrition_count':len(outside),
         'recorded_day_count':len({r['meal_date'] for r in rows}),
@@ -48,25 +43,28 @@ def summary(records, outside=()):
 
 def recorded_comparison(regular, outside, member_id, goals):
     # Each confirmed household cooking record is already scoped to one member.
-    intakes = [record['nutrition_totals'] for record in regular]
-    intakes.extend(item['nutrition'] for record in outside for item in record['items']
-                   if item['member_id'] == member_id)
-    count = len(intakes)
-    share = count / 3
-    totals = {key: _sum(intake.get(key) for intake in intakes) if count else None for key in WEEK_NUTRIENTS}
-    targets = {key: round(value * share, 2) for key, value in goals['targets'].items()} if count else {}
-    ranges = {key: {limit: round(value * share, 2) for limit, value in bounds.items()}
-              for key, bounds in goals['target_ranges'].items()} if count else {}
+    meals = [record['items'] for record in regular]
+    meals.extend([item] for record in outside for item in record['items']
+                 if item['member_id'] == member_id)
+    count = len(meals)
+    totals = recorded_totals([item for meal in meals for item in meal])
+    # Several foods with the same nutrient still represent just one meal.
+    counts = {key: sum(any(_number(item['nutrition'].get(key)) for item in meal) for meal in meals)
+              for key in WEEK_NUTRIENTS}
+    targets = {key: round(value * counts[key] / 3, 2)
+               for key, value in goals['targets'].items() if counts.get(key)}
+    ranges = {key: {limit: round(value * counts[key] / 3, 2) for limit, value in bounds.items()}
+              for key, bounds in goals['target_ranges'].items() if counts.get(key)}
     balance = {}
     for key, intake in totals.items():
         target = targets.get(key)
         bounds = ranges.get(key)
         if not count:
             balance[key] = 'no_records'
-        elif not (target or bounds):
-            balance[key] = 'no_target'
         elif intake is None:
             balance[key] = 'unavailable'
+        elif not (target or bounds):
+            balance[key] = 'no_target'
         elif bounds:
             balance[key] = 'below_range' if intake < bounds['min'] else 'above_range' if intake > bounds['max'] else 'within_range'
         elif key in ('sodium_mg', 'sugar_g'):
@@ -74,7 +72,8 @@ def recorded_comparison(regular, outside, member_id, goals):
         else:
             balance[key] = 'below' if intake < target else 'met'
     return {
-        'meal_comparison': {'meal_count': count, 'targets': targets, 'target_ranges': ranges, 'nutrition_totals': totals},
+        'meal_comparison': {'meal_count': count, 'nutrient_meal_counts': counts,
+                            'targets': targets, 'target_ranges': ranges, 'nutrition_totals': totals},
         'nutrition_balance': balance,
     }
 

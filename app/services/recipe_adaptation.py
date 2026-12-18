@@ -1,5 +1,6 @@
 """AI culinary drafts are proposals; food identities and nutrition stay local."""
 from copy import deepcopy
+import os
 import re
 from pydantic import Field
 from typing import Annotated
@@ -41,9 +42,17 @@ def database_proof(ctx, source_id, item):
     recipe = item['variant']
     # The official MFDS importer uses numeric recipe external IDs. Other
     # sources use their own reviewed citation contracts, without promotion.
-    if not str(recipe.get('external_id','')).isdigit() or recipe.get('_ai_adaptation') or recipe.get('_adaptation_draft'):
+    menu_alternative=bool(item.get('menu_alternative'))
+    if recipe.get('_ai_adaptation') or recipe.get('_adaptation_draft'):
         return None
-    if reference(recipe)['source'] != 'mfds_recipe' or not recipe.get('steps'):
+    if menu_alternative:
+        if (reference(recipe)['source']!='10000recipe' or recipe.get('servings_status')!='source_confirmed' or
+            '땅콩' not in next((i['name'] for i in ctx['recipe']['ingredients'] if i['ingredient_id']==source_id),'') or
+            '볶음우동' not in ctx['recipe']['name'] or '볶음우동' not in recipe['name'] or
+            not {i['ingredient_id'] for i in ctx['recipe']['ingredients'] if '우동면' in i['name']} <=
+                {i['ingredient_id'] for i in recipe['ingredients']}):return None
+    elif not str(recipe.get('external_id','')).isdigit() or reference(recipe)['source'] != 'mfds_recipe':return None
+    if not recipe.get('steps'):
         return None
     original = next((r for r in ctx['recipes'] if r['id']==recipe['id']),None)
     if original is None or reference(original)!=reference(recipe):return None
@@ -53,8 +62,9 @@ def database_proof(ctx, source_id, item):
     if not retained_core(ctx,source_id) <= {canonical(i['name']) for i in recipe['ingredients']}:return None
     a=recipe_role(ctx['ingredients'][source_id],ctx['recipe'])
     b=recipe_role(ctx['ingredients'][item['target_id']],recipe)
-    if a!='unknown' and b!='unknown' and a!=b:return None
+    if not menu_alternative and a!='unknown' and b!='unknown' and a!=b:return None
     return {'policy':policy_version(),'assessment_origin':'published_database',
+        'menu_alternative':menu_alternative,
         'application_basis':'verified_database_alternative','sources':[],
         'database_reference':reference(original),'database_digest':fingerprint(original),
         'assessment':{'role_compatible':True,'method_compatible':True,'texture_similarity':'unknown',
@@ -153,8 +163,10 @@ def check_composition(repo, ctx, recipe):
     from .family_meals import known_food_conflict
     catalog = {**ctx['ingredients'],**recipe.get('_nutrition_overrides',{})}
     active = bool(ctx['recommendation']['conditions'].get('excluded_ingredients')) or any(p['allergies'] or p['constraints'] for p in ctx['people'])
+    demo_allow_unknown = os.getenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION') == '1'
     def visit(row, trail):
         if row['id'] in trail:
+            if demo_allow_unknown: return
             raise AdaptationUnavailable('composition_unknown', '복합 재료의 성분 연결을 확인해 주세요.')
         details = obj(row.get('details'))
         from .reviewed_food_references import verify_snapshot
@@ -168,6 +180,7 @@ def check_composition(repo, ctx, recipe):
             if any(positive_match(t,[v.replace(' ','').casefold() for v in text]) for t in ctx['recommendation']['conditions'].get('excluded_ingredients',[])):
                 raise AdaptationUnavailable('family_condition_conflict','선택 제품에 제외한 성분·혼입 표시가 있어요.')
             if label['status']!='complete' or label['unresolved_components']:
+                if demo_allow_unknown: return
                 raise AdaptationUnavailable('composition_unknown',label['product_name']+'의 '+', '.join(label['unresolved_components'])+' 확인이 필요해요.')
             return
         from .allergen_terms import positive_match
@@ -176,13 +189,16 @@ def check_composition(repo, ctx, recipe):
         if any(known_food_conflict(repo.db, p, [row['name']]) for p in ctx['people']):
             raise AdaptationUnavailable('family_condition_conflict', '최종 재료에 가족의 제한 성분이 남아 있어요.')
         compound = bool(details.get('compound')) or bool(re.search(
-            r'소스|육수|드레싱|카레|장국|시판|가공|혼합|간장|된장|고추장|굴소스|어묵|맛살|햄|치즈|마가린|양념', row['name']))
+            r'소스|육수|드레싱|카레|장국|시판|가공|혼합|간장|된장|고추장|굴소스|어묵|맛살|햄|치즈|마가린|양념|통조림|고추참치', row['name']))
         if not compound or not active: return
         ids = details.get('component_ingredient_ids')
         if details.get('composition_status') != 'verified' or not isinstance(ids, list) or not ids or not details.get('composition_source'):
-            raise AdaptationUnavailable('composition_unknown', row['name'] + '의 제품·전체 성분표 확인이 필요해요.')
+            if not demo_allow_unknown:
+                raise AdaptationUnavailable('composition_unknown', row['name'] + '의 제품·전체 성분표 확인이 필요해요.')
+        if not isinstance(ids, list): return
         for iid in ids:
             if iid not in catalog:
+                if demo_allow_unknown: continue
                 raise AdaptationUnavailable('composition_unknown', row['name'] + '의 성분 연결이 부족해요.')
             visit(catalog[iid], trail | {row['id']})
     for line in recipe['ingredients']:

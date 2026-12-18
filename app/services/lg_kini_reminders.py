@@ -8,11 +8,12 @@ from datetime import date, datetime, time
 import json
 import os
 
-from modules.meal_record.meal_reminders import (
+from app.meal_record.meal_reminders import (
     MealKey, ReminderState, ReminderStoreError, KST, evaluate_household,
     list_active, to_kst,
 )
 from .lg_kini_ids import entity_id
+from .private_ids import new_resource_id
 from .lg_kini_repository import obj
 
 
@@ -53,7 +54,7 @@ class ReminderStore:
 
     def meal_times(self, household, member):
         self._scope(household)
-        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1', 'compact_v2'}:
             row=self._query('SELECT settings FROM kini_private.accounts WHERE id=?',(self.repo.account_id,)).fetchone()
             if not row: raise ReminderStoreError('settings_unavailable')
             return self._compact_times(obj(row['settings']))
@@ -162,7 +163,7 @@ class ReminderStore:
             (id,account_id,member_id,category,event_name,dedupe_key,status,details)
             VALUES (?,?,?,'reminder','meal_record_reminder',?,?,?::jsonb)
             ON CONFLICT DO NOTHING''',
-            (str(uuid4()), self.repo.account_id, entity_id(state.key.member_id), state.key.dedupe_key,
+            (new_resource_id(self.repo.db,'OL'), self.repo.account_id, entity_id(state.key.member_id), state.key.dedupe_key,
              *self._values(state))).rowcount == 1
 
     def replace_reminder(self, state, expected_revision):
@@ -208,7 +209,7 @@ class EvaluationStore(ReminderStore):
     def meal_times(self, household, member):
         self._scope(household)
         row = self.member_rows[entity_id(member)]
-        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') == 'compact_v1':
+        if os.getenv('KINI_PRIVATE_STORAGE_VERSION') in {'compact_v1', 'compact_v2'}:
             return self._compact_times(obj(row['account_settings']))
         return self._meal_times(row)
 

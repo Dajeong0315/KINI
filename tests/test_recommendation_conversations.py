@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import threading
@@ -46,6 +47,14 @@ def pg():
                 ('docs/02_기술문서/96_추천_음성대화_DB_설계.sql',False)]:
                 sql=(ROOT/path).read_text(encoding='utf-8')
                 admin.execute('BEGIN;'+sql+'COMMIT;' if transaction else sql,prepare=False)
+            # Current voice guards are tested verbatim; the surrounding historical
+            # catalog fixture remains UUID/legacy to retain its business-row tests.
+            current=(ROOT/'app/db/compact_v2_contract.sql').read_text(encoding='utf-8')
+            pattern=r'CREATE OR REPLACE FUNCTION kini_private\.(compact_json_keys|voice_condition_keys_valid|guard_voice_record)\b.*?\bAS\s+(\$[A-Za-z_]*\$)(.*?)\2\s*;'
+            functions=list(re.finditer(pattern,current,re.S|re.I))
+            assert {item.group(1) for item in functions}=={'compact_json_keys','voice_condition_keys_valid','guard_voice_record'}
+            for item in functions:admin.execute(item.group(0),prepare=False)
+            admin.execute('REVOKE ALL ON FUNCTION kini_private.compact_json_keys(jsonb,text[]) FROM PUBLIC; GRANT EXECUTE ON FUNCTION kini_private.compact_json_keys(jsonb,text[]) TO kini_app;',prepare=False)
         def connect(role='kini_app'):
             raw=psycopg.connect(dsn,row_factory=hybrid_row)
             assert role in {'kini_app','kini_voice_retention','postgres'}
@@ -69,6 +78,9 @@ def setup(pg,monkeypatch):
         db.execute("INSERT INTO kini_private.members(id,account_id,name,age) VALUES (%s,%s,'synthetic',30)",(person,account))
         db.execute("INSERT INTO kini_private.recommendations(id,account_id,request_key,participant_ids,conditions,status,completed_at) VALUES (%s,%s,%s,%s::jsonb,%s::jsonb,'failed',clock_timestamp())",
             (rid,account,str(uuid4()),json.dumps([person]),json.dumps(conditions)))
+    # Exercise the production voice snapshot codec while legacy catalog rows
+    # keep their original schema, IDs and unrelated integrity constraints.
+    monkeypatch.setattr('app.services.recommendation_conversations.compact_storage',lambda:True)
     monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
     monkeypatch.setenv('KINI_SESSION_SECRET','synthetic-voice-test-secret-at-least-32')
     monkeypatch.setenv('KINI_VOICE_TEXT_STORAGE','1');monkeypatch.setenv('KINI_VOICE_RETENTION_READY','1')
@@ -109,6 +121,22 @@ def test_storage_disabled_and_notice_required(setup,monkeypatch):
     assert app.test_client().get('/api/recommendation-conversations').status_code==401
 
 
+def test_voice_egg_exclusion_and_no_shopping_carry_over_in_compact_draft(setup,monkeypatch):
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','openai')
+    monkeypatch.setattr('app.services.recommendation_refinement.local_intent',
+                        lambda *_: pytest.fail('unexpected external request'))
+    sid=start(setup)
+    first=post(setup,sid,turn('계란 빼줘',external_dialogue_consent=True))
+    assert first.status_code == 200
+    assert first.json['conditions']['excluded_ingredients'] == ['계란']
+    second=post(setup,sid,turn('부족한 재료 구매 가능 못해',1,external_dialogue_consent=True))
+    assert second.status_code == 200
+    assert second.json['conditions']['excluded_ingredients'] == ['계란']
+    assert second.json['conditions']['purchase_allowed'] is False
+    assert second.json['changed_fields'] == ['purchase_allowed']
+    assert '계란 제외' in second.json['answer'] and '보유 재료 사용' in second.json['answer']
+
+
 def test_server_accumulation_idempotency_history_and_delete(setup):
     sid=start(setup);first=turn('조리 시간은 20분으로 해줘')
     one=post(setup,sid,first);assert one.status_code==200,one.json
@@ -147,6 +175,31 @@ def test_failed_and_clarification_keep_conditions_and_block_confirmation(setup):
     setup[0].config['B_REFINEMENT_PARSER']=failing
     third=post(setup,sid,turn('추가 요청',2)).json
     assert third['reason_code']=='interpretation_unavailable' and third['conditions']==first['conditions']
+
+
+def test_soft_preferences_survive_compact_confirmation_but_stay_out_of_history_wire(setup,monkeypatch):
+    sid=start(setup)
+    calls=[]
+    def execute(repo,conditions,*,request_key):
+        calls.append(conditions)
+        return repo.save_recommendation(conditions,{'status':'no_safe_recommendation','recommendations':[]},request_key=request_key)
+    monkeypatch.setattr('app.services.lg_kini_api.publish_recommendation',execute)
+    monkeypatch.setitem(setup[0].config,'B_REFINEMENT_PARSER',lambda *_:{
+        'clarification':'none','excluded_ingredients':['계란'],'ranking_preferences':['mild']})
+    first=post(setup,sid,turn('계란은 빼고 맵지 않은 메뉴로')).json
+    assert '순한 맛' in first['answer'] and 'ranking_preferences' in first['changed_fields']
+    setup[0].config.pop('B_REFINEMENT_PARSER')
+    second=post(setup,sid,turn('20분으로 해줘',1)).json
+    assert second['conditions']['ranking_preferences']==['mild']
+    assert second['conditions']['excluded_ingredients']==['계란']
+    assert second['changed_fields']==['cook_time_limit_minutes']
+    body=turn('확인',2,action='confirm',confirmed_turn_id=second['turn_id'])
+    assert post(setup,sid,body).json['execution_status']=='succeeded'
+    assert post(setup,sid,body).json['execution_status']=='succeeded'
+    assert len(calls)==1 and calls[0]['ranking_preferences']==['mild']
+    history=setup[0].test_client().get(f'/api/recommendation-conversations/{sid}',headers=setup[1])
+    assert history.status_code==200 and 'kini_reply_v1' not in history.text
+    assert history.json['messages'][1]['content']==first['answer']
 
 
 def test_confirmation_executes_once_uses_turn_request_key_and_replay_never_calls_model(setup,monkeypatch):
@@ -283,7 +336,7 @@ def test_history_pagination_exposes_31st_session_and_51st_turn(setup):
 
 def test_expiry_hides_text_and_purge_dry_run_then_cascade(setup,pg):
     import psycopg
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     sid=start(setup);post(setup,sid,turn('20분으로 해줘'))
     # Only the disposable DB owner can move immutable test timestamps.
     with psycopg.connect(pg[0],autocommit=True) as db:
@@ -295,7 +348,8 @@ def test_expiry_hides_text_and_purge_dry_run_then_cascade(setup,pg):
         finally:
             db.execute('ALTER TABLE kini_private.conversation_turns ENABLE TRIGGER voice_record_guard')
             db.execute('ALTER TABLE kini_private.conversation_messages ENABLE TRIGGER voice_record_guard')
-    assert setup[0].test_client().get(f'/api/recommendation-conversations/{sid}',headers=setup[1]).json['messages']==[]
+    expired=setup[0].test_client().get(f'/api/recommendation-conversations/{sid}',headers=setup[1])
+    assert expired.status_code==410 and expired.json['code']=='conversation_expired'
     with closing(pg[1]('postgres')) as db:
         assert purge(db,setup[2])=={'expired_turns':1,'applied':False}
         assert purge(db,setup[2],apply=True)=={'expired_turns':1,'applied':True}
@@ -312,7 +366,7 @@ def voice_snapshot(db):
 
 def test_retention_exact_boundary_tenant_scope_empty_sessions_and_dry_run(pg,setup):
     import psycopg
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     account,other=setup[2:4]
     # Seed valid records through the API; alter time only in the owned disposable DB.
     live=start(setup); post(setup,live,turn('20분으로 해줘'))
@@ -386,7 +440,7 @@ def test_retention_exact_boundary_tenant_scope_empty_sessions_and_dry_run(pg,set
 
 def test_retention_preserves_nonempty_business_rows_and_explicit_delete(pg,setup):
     import psycopg
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     account,rid=setup[2],setup[4]
     sid=start(setup); post(setup,sid,turn('20분으로 해줘'))
     with psycopg.connect(pg[0],autocommit=True) as admin:
@@ -442,7 +496,7 @@ def test_retention_preserves_nonempty_business_rows_and_explicit_delete(pg,setup
 
 def test_retention_statement_timeout_rolls_back_prior_turn_delete(pg,setup):
     import psycopg
-    from scripts.purge_recommendation_conversations import purge
+    from scripts.ops.purge_recommendation_conversations import purge
     sid=start(setup); post(setup,sid,turn('20분으로 해줘'))
     with psycopg.connect(pg[0],autocommit=True) as admin:
         for table in ('conversation_turns','conversation_messages'):

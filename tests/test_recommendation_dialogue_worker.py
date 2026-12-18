@@ -3,7 +3,7 @@ import pytest
 
 def test_prepared_worker_reuses_process_but_rechecks_auth_and_consent(tmp_path,monkeypatch):
     pytest.importorskip('langchain_openai')
-    from scripts.b_synthetic_store import prepare
+    from scripts.scenarios.b_synthetic_store import prepare
     from app.b_runtime import internal_app
     from app.services.recommendation_dialogue_worker import DialogueWorker
     path=tmp_path/'prepared.sqlite3'

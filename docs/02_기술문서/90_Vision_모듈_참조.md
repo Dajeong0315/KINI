@@ -6,9 +6,9 @@
 
 # KINI main 통합 시 재고 연결 경계
 
-KINI의 기준 재고는 `kini_private`의 g 단위 lot(`inventory_items`)이며 인식 결과만으로 바뀌지 않습니다. KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/04_작업기록/80_Vision_검증기록.md`를 따릅니다.
+KINI의 기준 재고는 `kini_private`의 g 단위 lot(`inventory_items`)이며 인식 결과만으로 바뀌지 않습니다. KINI에서는 `--engine yolo --no-sync`로 결과를 저장하고 루트의 `scripts/local/vision_kini_bridge.py`로 후보를 보낸 뒤 앱에서 표준 재료·실제 g·출고 lot을 확인합니다. 원격 서버는 기존 SSH loopback 터널을 사용합니다. 자세한 절차는 `docs/04_작업기록/80_Vision_검증기록.md`를 따릅니다.
 
-아래 6장의 `supabase_sync`(LG_KINI `kini_private.inventory_items`·`inventory_events` 재고 원장에 '개' 단위로 반영, Postgres 직접 연결)은 **명시적으로 켜야 하는 기능**입니다. 루트 `.env`에 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 `KINI_API_URL`·`KINI_A_API_URL`이 없는 경우에만 활성화됩니다. 접속 정보만 넣어서는 켜지지 않습니다. `phone_live`(`modules/camera`)의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. `tools/check_supabase.py`는 읽기 전용 점검만 하며 DB를 바꾸는 옵션은 없습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
+아래 6장의 `supabase_sync`(LG_KINI `kini_private.inventory_items`·`inventory_events` 재고 원장에 '개' 단위로 반영, Postgres 직접 연결)은 **명시적으로 켜야 하는 기능**입니다. 루트 `.env`에 `VISION_ALLOW_LEGACY_SUPABASE_WRITE=1`을 명시하고 `KINI_API_URL`·`KINI_A_API_URL`이 없는 경우에만 활성화됩니다. 접속 정보만 넣어서는 켜지지 않습니다. `phone_live`(`vision/camera`)의 ‘DB에 반영’도 g 확인을 대신하지 않습니다. `tools/check_supabase.py`는 읽기 전용 점검만 하며 DB를 바꾸는 옵션은 없습니다. 실제 OpenAI 호출과 사진 외부 전송은 이번 통합에서 사용하지 않았습니다.
 
 
 # Vision AI 냉장고 — YOLO 기반 식재료 인식 모듈 (KINI)
@@ -32,7 +32,7 @@ GPU 없는 노트북(CPU)에서 돌아가도록 만들었고, ESP32·아두이�
 
 Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방식 19.8% → 지금 방식 69.2%** 입니다 (계란 1/25 → 21/25, 4-0장).
 예전 방식은 `config.DETECTOR_BACKEND = "kaggle"` 한 줄로 그대로 되돌릴 수 있습니다.
-모델 선택·튜닝 과정은 [최종 보고서](../../modules/vision/docs/YOLO기반_객체인식_식재료파악_최종보고서.md)에 있습니다.
+모델 선택·튜닝 과정은 [최종 보고서](../../vision/docs/YOLO기반_객체인식_식재료파악_최종보고서.md)에 있습니다.
 
 ---
 
@@ -43,7 +43,7 @@ Kaggle 식재료 사진 20종 500장에서 1등 상자 정답률이 **예전 방
 | `main.py` | 실행 파일 (영상 처리 루프, 키 조작, Unknown 이름 입력, 결과 저장, 재고 DB 전송) |
 | `detector.py` | 문 닫힘(장면 안정) 감지기. `DOOR_DETECT_MODE`: `motion`(기본, LED 상시 점등) / `motion_brightness`(예전) |
 | `analysis_log.py` | 시연용 분석 로그: 실행 1회 = `logs/analysis_<시각>.html` 1개. 촬영마다 문 닫힘 이후 사진 위에 객체 상자·한글 라벨 |
-| `vision.py` | 인식 엔진 3종(YOLO / OpenAI / MOCK), YOLO 의 두 방식(새 방식 / 예전 방식), CLIP 재확인, 전후 보정, Unknown 처리, 추가·제거 계산, 위치(LOC) 계산 |
+| `recognition.py` | 인식 엔진 3종(YOLO / OpenAI / MOCK), YOLO 의 두 방식(새 방식 / 예전 방식), CLIP 재확인, 전후 보정, Unknown 처리, 추가·제거 계산, 위치(LOC) 계산 |
 | `ocr_names.py` | 포장 식품 OCR(EasyOCR) → 대표 이름 규칙. OCR 엔진은 작은 인터페이스(`OcrEngine`)로 분리 |
 | `tools/build_prompt_cache.py` | 검색어 임베딩 NPZ 만들기 (인터넷 없이 실행용). 검색어를 바꾸면 다시 실행 |
 | `tools/compare_detectors.py` | 예전 방식 ↔ 새 방식 비교표(`reports/compare.md`)와 상자 그림(`reports/images/`) |
@@ -330,7 +330,7 @@ logs/
 ## 6. 고내 재고 DB 연동 (LG_KINI · kini_private 재고 원장)
 
 2026-12-08 부터 LG_KINI 의 재고는 **`kini_private.inventory_items`(lot 별 현재 잔량) + `kini_private.inventory_events`(변경 원장)** 하나로 합쳐졌습니다. 예전 Vision 전용 `stock_event`·`fridge_stock`·`inventory_stock_mappings` 는 삭제됐고, `confirm_stock_event`·`reject_stock_event` 는 남아 있지만 호출하면 "retired" 오류를 냅니다. Vision 은 이제 **앱과 같은 실제 가구 재고**에 씁니다.
-연동 코드는 [`db/`](../../modules/vision/db) (psycopg 3 로 **Postgres 직접 연결**, Supabase Session pooler) 와 [`supabase_sync.py`](../../modules/vision/supabase_sync.py)(main.py 창구)입니다. supabase-py(Data API)는 DB 연동에 쓰지 않습니다. 예전 [`supabase/schema.sql`](../../modules/vision/supabase/schema.sql)·[DB 설계 설명](../../modules/vision/docs/DB_재고테이블_설계_설명.md)은 기록용이며 **LG_KINI 에 실행하지 마세요.**
+연동 코드는 [`db/`](../../vision/db) (psycopg 3 로 **Postgres 직접 연결**, Supabase Session pooler) 와 [`supabase_sync.py`](../../vision/supabase_sync.py)(main.py 창구)입니다. supabase-py(Data API)는 DB 연동에 쓰지 않습니다. 예전 [`supabase/schema.sql`](../../vision/supabase/schema.sql)·[DB 설계 설명](../../vision/docs/DB_재고테이블_설계_설명.md)은 기록용이며 **LG_KINI 에 실행하지 마세요.**
 
 ```text
 인식 결과 ─▶ 변경 후보 (재료·칸별, 로컬에만 — DB 에 쓰지 않음)
@@ -537,7 +537,7 @@ python -m pytest tests/test_db_repository.py tests/test_supabase_sync.py -q
 화면은 카메라 화면 전체가 모니터 안에 들어가게 줄여 보여 줍니다 (세로 화면 가운데 정렬).
 
 ```bash
-cd modules/vision
+cd vision
 python tools/learn_closed_scene.py          # (처음 1번 / 냉장고·카메라를 바꾼 뒤) 문 닫은 빈 냉장고에서 배경 학습
 python main.py                              # 카메라 0번 + 시험 모드, LG_KINI DB 연동(.env 설정 시)
 python main.py --rotate 90                  # 시작할 때 화면 회전 (없으면 state/camera_rotation.txt). 바꾸면 배경 다시 학습
@@ -589,7 +589,7 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 | CLIP-B/32 + CLIP-B/16 + EfficientNetV2-S 앙상블 (`train_clip_probe.py`) | 0.9476 | 확신 오답은 없지만 대부분 "모름" |
 
 데이터: Kaggle `alyamibrahim/smart-fridge-food-dataset` (kagglehub 로 받아 `../kaggle_data/` 에 둠, Git 미포함).
-실사 정확도를 올리려면 부스 냉장고 사진 수집이 필요합니다. 자세한 내용은 [최종 보고서](../../modules/vision/docs/YOLO기반_객체인식_식재료파악_최종보고서.md), 설정값과 실험 기록은 [docs/hyperparameters.csv](../../modules/vision/docs/hyperparameters.csv) 에 있습니다.
+실사 정확도를 올리려면 부스 냉장고 사진 수집이 필요합니다. 자세한 내용은 [최종 보고서](../../vision/docs/YOLO기반_객체인식_식재료파악_최종보고서.md), 설정값과 실험 기록은 [docs/hyperparameters.csv](../../vision/docs/hyperparameters.csv) 에 있습니다.
 
 ---
 
@@ -657,8 +657,43 @@ YOLOE 상자를 잘라 다시 분류하는 2단계 인식을 시험했습니다.
 
 - 상위: REQ-11, UC-02, TBL-LGK-FRIDGE-PHOTO-01. 작성: Codex, 사용자 요청에 따른 앱 연결.
 - `GET /api/fridges/latest-photos`: 기존 Bearer 인증으로 현재 가구의 `fridges.latest_photo`만 읽는다. 가구·냉장고·버킷·경로를 요청 인자로 받지 않는다. 타 가구 접근은 기존 인증·가구 격리 규칙으로 거절한다.
-- 응답: `{"photos":[{"fridge_id":"<UUID>","captured_at":"<시간대 포함 ISO 시각>","url":"<서명 URL>","expires_in":120}]}`. 촬영 기록이 없으면 `{"photos":[]}`. `Cache-Control: no-store`, `Pragma: no-cache`를 적용한다.
-- 앱 서버는 비공개 `fridge-photos` 버킷과 `<해당 냉장고 UUID>/<capture_id>.jpg` 형식을 검증한 후 Storage에 120초 서명을 요청한다. 서버의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`를 사용하며 키는 응답·프론트 설정에 넣지 않는다. 사용자 정의 다른 버킷은 이 앱 조회에서 지원하지 않는다.
+- 응답: `{"photos":[{"fridge_id":"<F+6자리 또는 기존 UUID>","captured_at":"<시간대 포함 ISO 시각>","url":"<서명 URL>","expires_in":120}]}`. 촬영 기록이 없으면 `{"photos":[]}`. `Cache-Control: no-store`, `Pragma: no-cache`를 적용한다.
+- 앱 서버는 비공개 `fridge-photos` 버킷과 `<해당 냉장고 ID>/<capture_id>.jpg` 형식을 검증한 후 Storage에 120초 서명을 요청한다. F ID라고 다른 UUID 경로를 임의 허용하지 않는다. 이전 객체는 별도 검증된 복사·연결 전환이 필요하다. 서버의 `SUPABASE_URL`·`SUPABASE_SECRET_KEY`를 사용하며 키는 응답·프론트 설정에 넣지 않는다. 사용자 정의 다른 버킷은 이 앱 조회에서 지원하지 않는다.
 - 설정·컬럼·Storage 장애는 `503`, `code=fridge_photo_unavailable`과 재시도 안내를 반환한다. Storage 연결/읽기 timeout은 각각 3/5초이며 자동 재시도·리다이렉트는 하지 않는다. 원문 장애·키·경로를 오류 메시지에 노출하지 않는다.
 - **SCR-FRIDGE-PHOTO-01** — 상위 API-FRIDGE-PHOTO-01. LG_KINI 식재료 화면의 ‘냉장고 보기’에서 각 냉장고 사진과 한국 시간 촬영 시각을 표시한다. 사진 없음·조회 실패·이미지 만료/삭제는 안내하며 새로고침으로 새 URL을 받는다. 창 닫힘·세션 변경 뒤 도착한 응답은 표시하지 않는다. 재고 변경·사진 저장·삭제 API는 추가하지 않는다.
 - 환경은 [66번](../03_실행가이드/66_environment.md), 검증 범위는 [69번](../03_실행가이드/69_시연_및_검수.md)을 따른다. 사람 결정: 추가 없음. 운영 적용 여부는 별도 배포 기록으로 확인한다.
+
+
+## API-VISION-ID-1214 · 재고·냉장고 저장 ID 단축 경계
+
+상위 TBL-ID-SHORT-1214·ENV-VISION-ID-1214. 다음 FR/II/IE 내용은 미적용 제안의 역사 기록이다. 2026-12-14 운영 읽기 확인에서 실제 값은 F/I/E이며 이 제안을 현재 운영에 재적용하지 않는다. 제안은 fridges.id=FR…, inventory_items.id=II…, inventory_events.id=IE…의 실제 PK 및 냉장고 FK를 짧은 text 값으로 발급하는 것이다. 수량·단위·FIFO·입출고/취소 정책·원장 건수·사진·계정 소유권은 바꾸지 않는다. current_stock은 계속 원본 inventory_items의 집계 뷰다.
+
+각 원본에 변경 불가 wire_id UUID를 보존해 기존 API/원장 items JSON/상관관계 키/조리 확인 snapshot을 연결한다. inventory_items_wire·inventory_events_wire는 새 원본 테이블이 아닌 동일 행의 호환 뷰이며 security_invoker·기존 계정 RLS/권한 범위를 유지한다. 앱/직접 Vision 연결은 명시 short_v1일 때 실행 SQL의 고정 qualified 테이블 식별자만 이 경계로 보낸다. 문자열·주석·JSON 값·요청 매개변수는 치환하지 않는다. 기존 이벤트 request_key/payload_hash와 capture UUID는 그대로 검증한다.
+
+FR canonical 값과 기존 wire UUID는 함께 검증한다. 사진 Storage의 기존 UUID 경로/latest_photo와 디스크 queue 식별 및 hash는 wire UUID를 사용해 기존 데이터 이동이나 재전송 중복을 피한다. 새 FR 설정에서 wire alias가 없거나 소유 행과 다르면 명시 실패한다. 기존 note 수정 권한을 이번 ID 전환의 편의로 확대하지 않는다. 구형 preview 계약을 새로운 운영 표와 섞는 경로는 차단하고 기존 preview 기능을 재설계하지 않는다. 준비·실행·성공/실패 확인의 실제 운영 결과는 109번·69번·deploy 기준 문서로 구분한다.
+
+**API-VISION-F-1214** — 상위 API-FRIDGE-PHOTO-01·ENV-FRIDGE-F-1214. 실제 F/I/E 계약에는 위 wire 뷰가 없다. F+6자리 냉장고 검증은 별도 경계에 한정하며 nonce·lot·event·조리 ID의 UUID 검증을 함께 넓히지 않는다. 직접 Vision SQL은 문자열 매개변수로 기존 UUID/현재 text 타입을 추론하고, F 연결은 transaction-local 가구 scope를 설정한다. F 사진 경로는 canonical F를 사용한다. 보류된 재요청의 기존 namespace를 명시적으로 유지하는 경우에도 사진 위치와 분리하고, 이전 대기열의 삭제·새 UUID 발급·무음 hash 교체는 하지 않는다. 실제 PC 설정과 기존 대응 근거는 운영자가 확인해야 하며 이 코드만으로 PC 업데이트 완료를 주장하지 않는다.
+
+
+## API-VISION-NONCE-COMPAT-1214 · 원장 요청키 타입 호환 준비
+
+상위 TBL-VISION-HANDOFF-001·ENV-VISION-NONCE-COMPAT-1214. 작성 Codex(전다정 작업 지원), 2026-12-14. Vision 직접 DB writer의 prior-event 조회만 UUID 열과 N23 text 열을 모두 읽도록 준비한다. 기존 소유 확인 SELECT에 데이터 0건 하위 조회의 pg_typeof를 넣어 추가 왕복 없이 타입을 얻는다. 이 조회의 원장 관계 AccessShare 잠금은 같은 트랜잭션 끝까지 유지되어 타입 관측 직후 열 DDL이 끼어드는 것을 차단한다. request_key = %s의 bare indexed 비교를 유지하며 열 자체 cast나 OR fallback을 쓰지 않는다. 타입 누락·지원하지 않는 타입은 쓰기 전 fail-closed한다.
+
+`db/request_nonce.py`는 앱/모델 의존성 없는 UUID→N23 순수 인코딩이다. 기존 UUIDv5 생성·EVENT_NAMESPACE·KEY_VERSION·payload_hash·capture_id·RPC p_request_key UUID·오프라인 queue 원문·F/I/E ID·재고량/원장 의미를 바꾸지 않는다. 반환 request_key 역시 기존 UUID 문자열이다. 선택적 short_inventory wire-view 모드에서도 WHERE false의 테이블 식별자가 같은 라우터를 통과하므로 실제 읽는 열의 타입을 관측한다. 신규 테이블·DDL·권한·환경 플래그는 없다.
+
+검수: 소유한 disposable PostgreSQL17의 UUID/text/미지원 타입 세 계약에서 실제 Vision Repository와 UUID RPC fixture를 실행해 재전송의 동일 이벤트/lot 1회, 출고 중복 차감 없음, 같은 촬영의 변경 내용 충돌, 타 가구 냉장고/RLS 거절, bare 비교의 index 경로, 타입 조회 중 DDL 잠금 대기를 확인한다. 이는 실운영 전체 RPC/정책 원문 검증이나 민준님 PC 실기 증거를 대신하지 않는다. 실제 전환 순서는 [66번](../03_실행가이드/66_environment.md#env-vision-nonce-compat-1214--pc-코드-우선-전환-준비)을 따른다. 사람이 결정해야 할 것: [먼저 결정] 검토 후 정확한 main commit/PC 반영 여부를 확인하고 DB 전환을 별도로 승인한다.
+
+
+## API-VISION-CAPTURE-COMPAT-1214 · 촬영 메타데이터 읽기 호환 준비
+
+상위 API-VISION-NONCE-COMPAT-1214·TBL-VISION-HANDOFF-001. 작성 Codex(전다정 작업 지원), 2026-12-14 준비. typed capture_id의 UUID/N23만 동일 128비트로 해석한다. `get_events`는 동일 촬영의 두 JSONB containment 조건을 OR로 묶어 한 조회로 읽고, 각 항목의 최상위 capture_id를 wire UUID로 비교한다. items 열의 text cast/전체 원문 검색/재귀 raw·provenance 치환을 하지 않는다. 원장 행은 OR 조건으로 한 번 반환되어 같은 행을 중복 합산하지 않는다. 실제 GIN 실행 계획은 후속 PG 검증 대상으로 구분한다.
+
+사진은 기존 FOR UPDATE 조회에 request_key 열 타입 관측을 함께 넣고 UUID 저장 계약에서는 UUID, text/N23 계약에서는 typed capture_id만 N23로 저장한다. 이전 사진의 반환 capture_id는 wire UUID로 복원한다. bucket/path/captured_at와 Storage 객체명은 변경하지 않는다. capture-날짜 자연키와 :baseline 접미사는 UUID/N23으로 추정하거나 잘라내지 않고 원문을 유지한다. 재전송 UUIDv5/hash/오프라인 queue와 RPC 입력은 바꾸지 않으며, RPC가 저장하는 항목의 typed 메타데이터 정규화는 별도 DB 전환의 책임이다. 사진과 원장 메타데이터 전환은 같은 검토된 request_key 타입 전환 계약을 전제로 한다.
+
+검수: 가짜 DB/Storage 회귀102개 통과·기존 모듈 import 제한1개 건너뜀. UUID/N23 혼합 원장 조회·동일 촬영 한 번 반환·사진 경로/원문 입력/자연키 보존·raw/provenance 불변을 포함한다. 확장 disposable PG17 검사는 Docker 엔진이 컨테이너 생성 단계에서 오류를 반환해 3개 setup ERROR이며 새 capture 호환의 실제 PG 성공으로 표시하지 않는다. 기존 요청키 호환 PG17 성공 근거는 별도로 보존한다. 엔진 재시작·다른 컨테이너 중단·운영 DB/PC 변경은 하지 않았다. 사람이 결정해야 할 것: [먼저 결정] 확장 PG 증거와 최종 main PC 반영 여부를 확인한 뒤 DB typed capture 전환을 통합 담당이 결정한다. 환경 문서66번의 PC 코드 우선 순서는 유지한다.
+
+
+**KPI-VISION-CAPTURE-COMPAT-1214 · 후속 실제 PG 검사:** 상위 API-VISION-CAPTURE-COMPAT-1214. 사용자 승인 Docker 복구 후 소유 label·메모리512MiB/CPU0.5·tmpfs256MiB·loopback 전용 PostgreSQL17에서 확장3개 검사가 6.01초에 통과했고 해당 컨테이너는 fixture 종료 시 제거했다. 앞선 엔진 setup ERROR는 실행 이력으로 보존하며 운영 실패로 해석하지 않는다. UUID/text 양쪽의 실제 Repository 사진 쓰기·이전 값 복원·원장 조회·재전송·RPC UUID wire·자연키 보존과 잠금/index 계약을 검수했다. 실제 커서는 `_run`이 psycopg `dict_row`로 만들며, 사진 잠금 조회가 tuple fallback 없이 이 계약을 쓰는 별도 단위 검사도 통과했다. full 운영 RPC/CHECK와 물리 PC는 여전히 별도 확인 대상이다. 통합 담당의 2026-12-14 06:48:49Z 읽기 조사에서 현재 원장/사진의 UUID capture 값은0이므로 이번 capture 호환의 현재 데이터 변환은0이며 미래 typed UUID 입력을 위한 호환 준비다. 자연 capture 값과 사진 경로는 그대로 유지한다.
+
+
+**API-VISION-CAPTURE-STRICT-1214** — 상위 API-VISION-CAPTURE-COMPAT-1214. 촬영값의 typed UUID 판정은 서버와 같은 하이픈 포함36자리 정규식으로 한정한다. Python UUID 생성자가 받아들이는32hex·urn·중괄호 문자열은 자연키로 보존하며 capture_forms/stored_capture도 같은 판정을 쓴다. 정규 N23의 패딩/128비트 확인과 UUID 객체 지원은 유지한다.

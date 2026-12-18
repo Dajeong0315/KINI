@@ -2,7 +2,7 @@
 
 from decimal import Decimal, ROUND_HALF_UP
 
-from .lg_kini_repository import nutrients
+from .lg_kini_repository import nutrients, obj
 from .meal_reporting import NUTRIENTS
 
 
@@ -35,6 +35,7 @@ def food_view(row):
         "food_id": row["external_id"], "release_id": str(row["release_id"]),
         "name": row["name"], "category": row["category"], "source": row["source_code"],
         "basis_amount": basis_amount, "basis_unit": basis_unit,
+        **({"basis_estimated": True} if obj(row.get("nutrition")).get("basis_estimate") == "100ml_as_100g" else {}),
         "nutrition": {
             key: float(row[key]) if row.get(key) is not None else facts.get(key) for key in METRICS
         },
@@ -47,11 +48,13 @@ def food_options(db, menu, *, ingredient=False, ingredient_category=None):
     # containing the word 새우 (e.g. 새우전) is not nutrition for raw shrimp.
     if ingredient and not ingredient_category:return []
     identity = (" AND %s=split_part(split_part(lower(replace(f.name,' ','')), '_',1), ',',1) "
-                " AND replace(f.category,' ','')=replace(%s,' ','') ") if ingredient else ''
+                " AND replace(f.category,' ','')=replace(%s,' ','') "
+                " AND (f.nutrition->>'basis_estimate') IS NULL ") if ingredient else ''
     params=(term,list(FOOD_SOURCES),term,*((term,ingredient_category) if ingredient else ()),term)
     rows = db.execute(FOOD_ROWS + identity + """
         ORDER BY (lower(replace(f.name,' ',''))=%s) DESC, f.basis_unit='g' DESC,
-                 match_position, length(f.name), f.name, f.external_id, f.release_id
+                 match_position, length(f.name), f.name,
+                 (f.nutrition->>'basis_estimate') IS NOT NULL, f.external_id, f.release_id
         LIMIT 6
     """, params).fetchall()
     return [food_view(row) for row in rows]

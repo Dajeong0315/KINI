@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('scheduler', ROOT / 'scripts/run_voice_retention.py')
+spec = importlib.util.spec_from_file_location('scheduler', ROOT / 'scripts/ops/run_voice_retention.py')
 scheduler = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scheduler)
 
@@ -114,7 +114,7 @@ class SchedulerTests(unittest.TestCase):
         child_job = Mock(); output = io.StringIO()
         with patch.object(scheduler, 'check_environment'), patch.object(scheduler, 'accounts_from', return_value=[str(uuid4())]), \
              patch.object(scheduler, 'job_lock', locked), patch.object(scheduler, 'run', child_job), redirect_stdout(output):
-            self.assertEqual(scheduler.main(['--accounts-file', 'synthetic', '--lock-file', 'synthetic']), 75)
+            self.assertEqual(scheduler.main(['--accounts-file', 'synthetic', '--legacy-static-review', '--lock-file', 'synthetic']), 75)
         child_job.assert_not_called(); self.assertIn('already_running', output.getvalue())
 
     @unittest.skipUnless(os.name == 'posix', 'real flock requires Linux/POSIX')
@@ -143,9 +143,9 @@ class SchedulerTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix', 'child liveness check requires Linux/POSIX')
     def test_real_child_timeout_kills_and_waits_for_child(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory); (root / 'scripts').mkdir()
+            root = Path(directory); (root / 'scripts/ops').mkdir(parents=True)
             pidfile = root / 'pid'
-            (root / 'scripts/purge_recommendation_conversations.py').write_text(
+            (root / 'scripts/ops/purge_recommendation_conversations.py').write_text(
                 'import os,time\nfrom pathlib import Path\n'
                 f'Path({str(pidfile)!r}).write_text(str(os.getpid()))\ntime.sleep(30)\n', encoding='utf-8')
             events = []

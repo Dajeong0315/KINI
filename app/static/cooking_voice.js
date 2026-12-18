@@ -2,31 +2,31 @@
 (() => {
   const microphoneOptions = { audio: { echoCancellation: true, noiseSuppression: true } };
   const formats = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"];
+  const waitForSpeechMs = 10000;
   const stageLabels = {
     connecting: "음성 안내 연결 중…",
     transcribing: "음성 인식 중",
+    thinking: "답변 준비 중",
     checking_conditions: "조건 확인 중",
+    recovering: "이전 요청을 확인하고 있어요. 잠시만 기다려 주세요.",
     preparing_audio: "안내 소리 준비 중",
     playing_audio: "안내 소리 준비 중",
   };
 
   window.createCookingVoice = function ({
-    transport, apiRequest, recipeExternalId, cookingSessionId, onStatus, onEnd, onUnauthorized, onTranscript,
-    listenImmediately = false, onError,
-    turnTimeoutMs = 20000,
-    allowInterruption = false, initialState = null,
+    transport, apiRequest, recipeExternalId, cookingSessionId, onStatus, onEnd, onUnauthorized, onTranscript, onReply,
+    onError, turnTimeoutMs = 20000, initialState = null,
+    silenceMs = 700, utteranceLimitMs = 9000,
   }) {
     const request = new AbortController();
     const isActive = () => !request.signal.aborted;
     let context, microphone, recorder, analyser, samples, timer, player, state = initialState;
-    const turnTimeouts = new Set();
+    let deadline;
     let chunks = [], answer = "";
+    let phase = "idle";
     let spoken, finishGeneratedPlayback;
-    let speaking = false, playbackEpoch = 0, recordingAccepted = true;
 
     function cancelOutput() {
-      playbackEpoch++;
-      speaking = false;
       if (player) {
         player.onended = null;
         try { player.stop(); } catch {}
@@ -34,7 +34,7 @@
         player = null;
       }
       if (spoken) {
-        spoken.onend = spoken.onerror = null;
+        spoken.onstart = spoken.onend = spoken.onerror = null;
         window.speechSynthesis.cancel();
         spoken = null;
       }
@@ -42,18 +42,23 @@
       finishGeneratedPlayback = null;
     }
 
-    function stop() {
-      if (!isActive()) return;
-      request.abort();
+    function releaseInput() {
       clearInterval(timer);
-      for (const timeout of turnTimeouts) clearTimeout(timeout);
-      turnTimeouts.clear();
-      if (recorder?.state === "recording") recorder.stop();
-      cancelOutput();
       microphone?.getTracks().forEach(track => {
         track.onended = track.onmute = null;
         track.stop();
       });
+      microphone = null;
+    }
+
+    function stop() {
+      if (!isActive()) return;
+      phase = "idle";
+      request.abort();
+      clearTimeout(deadline);
+      if (recorder?.state === "recording") recorder.stop();
+      releaseInput();
+      cancelOutput();
       if (context && context.state !== "closed") context.close().catch(() => {});
       chunks = [];
     }
@@ -74,64 +79,54 @@
 
     function listen() {
       if (!isActive()) return;
-      if (!speaking) onStatus(state?.mode === "paused" ? "재개 명령 대기 중" : "듣는 중", answer);
-      if (timer) return;
-      let started = 0, lastSpeech = 0, speechSince = 0;
+      phase = "listening";
+      onStatus("듣는 중", answer);
+      const waitingSince = performance.now();
+      let started = 0, lastSpeech = 0;
       timer = setInterval(() => {
         analyser.getFloatTimeDomainData(samples);
         let energy = 0;
         for (const sample of samples) energy += sample * sample;
         const now = performance.now();
-        if (Math.sqrt(energy / samples.length) >= (speaking ? 0.03 : 0.015)) {
-          if (!speechSince || now-lastSpeech>100) speechSince=now;
+        if (recorder.state === "inactive" && now - waitingSince >= waitForSpeechMs) {
+          stop();
+          onStatus("말소리가 없어 마이크를 껐어요. 다시 누르면 들을게요.", "", true);
+          return;
+        }
+        if (Math.sqrt(energy / samples.length) >= 0.015) {
           lastSpeech = now;
           if (recorder.state === "inactive") {
             try {
               recorder.start();
               started = now;
-              recordingAccepted = !speaking;
             } catch (error) {
               fail(error);
+              return;
             }
           }
-          if (speaking && allowInterruption && state?.mode!=='ended' && now-speechSince>=90) {
-            recordingAccepted = true;
-            cancelOutput();
-            onStatus("듣는 중 · 말씀으로 조건을 고쳐 주세요", answer);
-          }
         }
-        if (recorder.state === "recording" && now - started >= 9000 && now - lastSpeech < 700) {
-          // A duration cutoff may split a correction or negation. Never send
-          // that incomplete instruction as a complete utterance.
-          fail(new DOMException('Recording exceeded the utterance limit.', 'RecordingTooLongError'), 'capturing_audio');
-          return;
-        }
-        if (recorder.state === "recording" && now - lastSpeech >= 700) {
+        if (recorder.state !== "recording") return;
+        if (now - lastSpeech >= silenceMs) {
           clearInterval(timer);
           timer = null;
           recorder.stop();
+        } else if (now - started >= utteranceLimitMs) {
+          // Never submit a partial correction or negation.
+          fail(new DOMException('Recording exceeded the utterance limit.', 'RecordingTooLongError'), 'capturing_audio');
         }
       }, 35);
     }
 
-    function afterPlayback(shouldListen) {
+    // One controller owns one button press. A reply may ask a follow-up
+    // question, but its audio.listen flag never authorizes microphone access.
+    function afterPlayback(warning = "") {
       if (!isActive()) return;
-      speaking = false;
-      if (recorder?.state === 'recording' && !recordingAccepted) {
-        clearInterval(timer); timer = null;
-        recorder.stop();
-        return;
-      }
-      if (shouldListen) {
-        listen();
-      } else {
-        stop();
-        onStatus("음성 안내가 종료되었어요.", answer, true);
-        if (state?.mode === 'ended') onEnd();
-      }
+      stop();
+      onStatus(warning, answer, true, { warning: Boolean(warning) });
+      if (state?.mode === 'ended') onEnd?.();
     }
 
-    async function play(audio, shouldListen, done) {
+    async function play(audio, done) {
       const buffer = await context.decodeAudioData(audio);
       if (!isActive()) return;
       // Android may suspend output while the microphone/network turn runs.
@@ -144,79 +139,117 @@
       player = context.createBufferSource();
       player.buffer = buffer;
       player.connect(context.destination);
-      const epoch=++playbackEpoch;
-      speaking=true;
       player.onended = () => {
-        if (epoch!==playbackEpoch || !isActive()) return;
+        if (!isActive()) return;
         player = null;
         if (done) done();
-        else afterPlayback(shouldListen);
+        else afterPlayback();
       };
       player.start();
+      phase = "speaking";
       onStatus("음성 안내 중", answer);
-      if (allowInterruption && shouldListen) listen();
     }
 
-    function audioUnavailable(shouldListen) {
+    function audioUnavailable() {
       // A valid proposal/result remains usable even without an installed local
       // voice. Never label a text fallback as successful audible playback.
-      afterPlayback(shouldListen);
-      if (isActive()) onStatus("안내 소리를 재생하지 못했어요. 화면의 변경안을 확인하고 말씀해 주세요.", answer, false, { warning: true });
+      afterPlayback("안내 소리를 재생하지 못했어요. 화면에서 답변을 확인해 주세요.");
     }
 
-    function speakLocal(shouldListen) {
+    function speakLocal() {
       // Only OS/browser voices explicitly marked local. Never use a remote
       // speech service as an implicit fallback for private condition dialogue.
       const voice = window.speechSynthesis?.getVoices().find(v => v.localService===true && /^ko(?:-|$)/i.test(v.lang));
       if (!voice || !window.SpeechSynthesisUtterance || !answer) return false;
       spoken = new window.SpeechSynthesisUtterance(answer);
-      const epoch=++playbackEpoch;
-      speaking=true;
       spoken.voice = voice;
       spoken.lang = voice.lang;
+      spoken.onstart = () => {
+        if (!isActive()) return;
+        phase = "speaking";
+        onStatus("음성 안내 중", answer);
+      };
       spoken.onend = () => {
-        if (epoch!==playbackEpoch || !isActive()) return;
+        if (!isActive()) return;
         spoken = null;
-        afterPlayback(shouldListen);
+        afterPlayback();
       };
       spoken.onerror = () => {
-        if (epoch!==playbackEpoch || !isActive()) return;
+        if (!isActive()) return;
         spoken = null;
         fail(new DOMException('Local speech playback failed.', 'AudioPlaybackError'), 'playing_audio');
       };
       window.speechSynthesis.speak(spoken);
-      onStatus("음성 안내 중", answer);
-      if (allowInterruption && shouldListen) listen();
       return true;
     }
 
     function handleRecording() {
       if (!isActive()) return;
+      // Close the hardware input before transcription, keeping only the
+      // output context alive for the answer.
+      releaseInput();
       const recording = new Blob(chunks, { type: recorder.mimeType });
       chunks = [];
-      if (recording.size && recordingAccepted) runTurn("utterance", recording);
-      else listen();
+      if (recording.size) runTurn(recording);
+      else {
+        stop();
+        onStatus("녹음된 소리가 없어요. 마이크를 다시 눌러 주세요.", "", true);
+      }
     }
 
-    async function runTurn(action, recording) {
-      let stage, timeout;
-      function clearTurnTimeout() {
-        clearTimeout(timeout);
-        turnTimeouts.delete(timeout);
+    async function playReply(reply, setStage) {
+      const generate = reply.speechTexts?.length && reply.synthesize;
+      if (!generate && !reply.speech) {
+        if (reply.audio?.local_text) {
+          setStage('playing_audio');
+          if (speakLocal()) return;
+        }
+        return reply.speechUnavailable ? audioUnavailable() : afterPlayback();
       }
+      const chunks = generate ? reply.speechTexts : [reply.speech];
+      for (const [index, chunk] of chunks.entries()) {
+        try {
+          if (generate) setStage('preparing_audio');
+          const audio = generate ? await reply.synthesize(chunk) : chunk;
+          if (!isActive()) return;
+          setStage('playing_audio');
+          if (index === chunks.length - 1) {
+            await play(audio);
+            return;
+          }
+          // Only a multi-part summary waits for the previous piece to finish.
+          const finished = new Promise(resolve => { finishGeneratedPlayback = resolve; });
+          await play(audio, finishGeneratedPlayback);
+          await finished;
+          if (!isActive()) return;
+          finishGeneratedPlayback = null;
+        } catch (error) {
+          if (!isActive()) return;
+          if (error.status === 401 || error.name === 'AbortError' || context.state !== 'running') throw error;
+          if (!speakLocal()) audioUnavailable();
+          return;
+        }
+      }
+    }
+
+    async function runTurn(recording) {
+      answer = "";
+      let stage, timeout;
       function setStage(next) {
         if (stage === next || !isActive() || !Object.hasOwn(stageLabels, next)) return;
-        const changed = stageLabels[stage] !== stageLabels[next];
+        // Audio can be queued or decoding before playback actually starts.
+        const nextPhase = next === "playing_audio" ? "preparing_audio" : next;
+        const changed = phase !== nextPhase;
+        phase = nextPhase;
         stage = next;
-        clearTurnTimeout();
-        timeout = setTimeout(() => fail(new DOMException('Voice request timed out.', 'TimeoutError'), stage),
+        clearTimeout(deadline);
+        deadline = timeout = setTimeout(() => fail(new DOMException('Voice request timed out.', 'TimeoutError'), stage),
           Math.min(60000, Math.max(1000, turnTimeoutMs)));
-        turnTimeouts.add(timeout);
         if (changed) onStatus(stageLabels[stage], answer);
       }
       let transcriptShown = false;
       let turnPending = true;
-      const publishTranscript = onTranscript && action === "utterance" ? value => {
+      const publishTranscript = onTranscript ? value => {
         if (!turnPending || !isActive() || transcriptShown || typeof value !== "string" || value.length > 1000) return;
         const text = value.trim();
         if (!text) return;
@@ -224,9 +257,9 @@
         onTranscript(text);
       } : undefined;
       try {
-        setStage(action === 'start' ? 'connecting' : 'transcribing');
+        setStage('transcribing');
         const reply = await transport({
-          action, recipeExternalId, cookingSessionId, state, recording, signal: request.signal, apiRequest,
+          action: "utterance", recipeExternalId, cookingSessionId, state, recording, signal: request.signal, apiRequest,
           onStage: next => { if (turnPending) setStage(next); },
           ...(publishTranscript ? { onTranscript: publishTranscript } : {}),
         });
@@ -235,62 +268,27 @@
         turnPending = false;
         state = reply.state;
         answer = reply.answer || "";
-        const shouldListen = reply.audio?.listen === true && state?.mode !== 'ended';
-        if (reply.speech || reply.audio?.local_text || reply.speechTexts) setStage('playing_audio');
-        if (reply.speechTexts?.length && reply.synthesize) {
-          for (const text of reply.speechTexts) {
-            if (!isActive()) return;
-            const preparingEpoch = playbackEpoch;
-            setStage('preparing_audio');
-            let audio;
-            try { audio = await reply.synthesize(text); }
-            catch (error) {
-              if (isActive() && speakLocal(shouldListen)) return;
-              throw error;
-            }
-            if (!isActive()) return;
-            if (preparingEpoch !== playbackEpoch) return;
-            setStage('playing_audio');
-            let pieceEpoch;
-            await new Promise((resolve, reject) => {
-              finishGeneratedPlayback = resolve;
-              play(audio, shouldListen, resolve).then(() => { pieceEpoch=playbackEpoch; }).catch(reject);
-            });
-            finishGeneratedPlayback = null;
-            // A barge-in cancels the rest of the announcement and keeps the
-            // already-running microphone turn, rather than speaking over it.
-            if (pieceEpoch !== playbackEpoch) return;
-          }
-          afterPlayback(shouldListen);
-        }
-        else if (reply.speech) {
-          try { await play(reply.speech, shouldListen); }
-          catch (error) {
-            if (!isActive()) return;
-            if (context.state !== 'running') throw error;
-            if (!speakLocal(shouldListen)) audioUnavailable(shouldListen);
-          }
-        }
-        else if (reply.audio?.local_text && speakLocal(shouldListen)) return;
-        else if (reply.speechUnavailable) audioUnavailable(shouldListen);
-        else afterPlayback(shouldListen);
+        if (answer) onReply?.(answer);
+        if (isActive()) await playReply(reply, setStage);
       } catch (error) {
         fail(stage === 'playing_audio' ? new DOMException('Audio playback failed.', 'AudioPlaybackError') : error, stage);
       } finally {
         turnPending = false;
         // Interrupted playback may still be unwinding after the next turn
         // starts. It owns only its own deadline, never the next request's.
-        clearTurnTimeout();
+        if (timeout === deadline) clearTimeout(deadline);
       }
     }
 
     async function start() {
+      if (!isActive() || phase !== 'idle') return;
       try {
         const AudioContext = window.AudioContext || window.webkitAudioContext;
         const mimeType = window.MediaRecorder && formats.find(type => MediaRecorder.isTypeSupported(type));
         if (!AudioContext || !navigator.mediaDevices?.getUserMedia || !mimeType) {
           throw new DOMException("The browser does not support local microphone capture.", "NotFoundError");
         }
+        phase = "permission";
         onStatus("마이크 권한 확인 중…", "");
         context = new AudioContext();
         await Promise.all([
@@ -316,13 +314,12 @@
         analyser = context.createAnalyser();
         samples = new Float32Array(analyser.fftSize);
         context.createMediaStreamSource(microphone).connect(analyser);
-        if (listenImmediately) listen();
-        else await runTurn("start");
+        listen();
       } catch (error) {
         fail(error);
       }
     }
 
-    return { start, stop };
+    return { start, stop, get display() { return { phase }; } };
   };
 })();

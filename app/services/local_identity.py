@@ -5,6 +5,8 @@ import time
 import uuid
 from werkzeug.security import generate_password_hash, check_password_hash
 
+MIN_PASSWORD_LENGTH = 4
+
 
 class AuthenticationError(PermissionError):
     pass
@@ -15,8 +17,8 @@ class AuthorizationError(PermissionError):
 
 
 def create_account(db, login_name, password, household_id=None):
-    if not login_name.strip() or len(password) < 12:
-        raise ValueError('로그인 이름과 12자 이상 비밀번호가 필요합니다.')
+    if not login_name.strip() or len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f'로그인 ID와 {MIN_PASSWORD_LENGTH}자 이상 비밀번호가 필요합니다.')
     account_id = str(uuid.uuid4())
     with db:
         db.execute('INSERT INTO local_accounts(id,login_name,password_hash) VALUES (?,?,?)',
@@ -49,8 +51,16 @@ def login(db, login_name, password, household_id, *, ttl_seconds=3600, now=None)
     token = secrets.token_urlsafe(32)
     issued = int(time.time() if now is None else now)
     with db:
-        db.execute('INSERT INTO auth_sessions(token_hash,account_id,household_id,created_at,expires_at) VALUES (?,?,?,?,?)',
-                   (_digest(token), account['id'], household_id, issued, issued + ttl_seconds))
+        if household_id is None:
+            session = db.execute('''INSERT INTO auth_sessions(token_hash,account_id,household_id,created_at,expires_at)
+                SELECT ?, account_id, MIN(household_id), ?, ? FROM account_households
+                WHERE account_id=? GROUP BY account_id HAVING COUNT(*)=1''',
+                (_digest(token), issued, issued + ttl_seconds, account['id']))
+            if session.rowcount != 1:
+                raise AuthenticationError('로그인 정보를 확인해 주세요.')
+        else:
+            db.execute('INSERT INTO auth_sessions(token_hash,account_id,household_id,created_at,expires_at) VALUES (?,?,?,?,?)',
+                       (_digest(token), account['id'], household_id, issued, issued + ttl_seconds))
     return token
 
 

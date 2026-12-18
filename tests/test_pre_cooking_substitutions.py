@@ -8,6 +8,7 @@ from test_lg_kini_contract import db, http, ACCOUNT, PERSON, OTHER, RELEASE, req
 from app.services import pre_cooking_substitutions as subject
 from app.services.lg_kini_repository import Repository
 from app.services.lg_kini_cooking import dialogue_context
+from app.services.lg_kini_cooking import meal_menu_name
 from app.services.substitution_search import SearchUnavailable, TavilyPublicFoodSearch
 
 
@@ -45,6 +46,38 @@ class Search:
     def replacement_evidence(self,*args):
         self.calls.append(args[:3])
         return {'sources':[{'url':'https://www.10000recipe.com/recipe/12345','title':'합성 닭고기 볶음밥','snippet':TEXT}]}
+
+
+def test_peanut_udon_offers_published_menu_change_without_swap_claim(monkeypatch):
+    facts={'기준량':100,'기준단위':'g','열량_kcal':100,'단백질_g':10,'탄수화물_g':10,
+           '지방_g':2,'나트륨_mg':10}
+    catalog={key:{'id':key,'name':name,'category':category,'nutrition':facts}
+             for key,name,category in [('noodle','우동면','grain'),('peanut','땅콩버터','dairy'),
+                                        ('tuna','고추참치','protein'),('onion','양파','vegetable')]}
+    original={'id':'10000recipe:original','name':'땅콩버터 볶음우동','servings':1,
+              'ingredients':[{'ingredient_id':'noodle','name':'우동면','quantity_g':100},
+                             {'ingredient_id':'peanut','name':'땅콩버터','quantity_g':16}],
+              'steps':['우동면과 땅콩버터를 섞는다.']}
+    alternative={'id':'10000recipe:6934543','name':'고추참치 볶음우동','servings':1,
+                 'servings_status':'source_confirmed',
+                 'ingredients':[{'ingredient_id':'noodle','name':'우동면','quantity_g':100},
+                                {'ingredient_id':'tuna','name':'고추참치','quantity_g':50},
+                                {'ingredient_id':'onion','name':'양파','quantity_g':20}],
+                 'steps':['양파와 고추참치를 볶고 우동면을 넣는다.']}
+    checked=[]
+    def validate(repo,ctx,recipe,**kwargs):
+        if not kwargs: raise ValueError('필수 재료 누락')
+        checked.append(recipe['id'])
+        assert all('땅콩' not in line['name'] for line in recipe['ingredients'])
+        assert kwargs['family_source_id']=='peanut'
+    monkeypatch.setattr(subject,'validate_final',validate)
+    ctx={'recipe':original,'recipes':[original,alternative],'ingredients':catalog,'allow_pending':False,
+         'recommendation':{'conditions':{'required_ingredients':['땅콩']}}}
+    items=subject.variants(object(),ctx,'peanut')
+    assert len(items)==1 and items[0]['menu_alternative'] is True
+    assert items[0]['variant']['id']==alternative['id'] and items[0]['target_name'].startswith('메뉴 변경:')
+    assert checked and set(checked)=={alternative['id']}
+    assert subject.original_only_requirements(ctx,'peanut')=={'땅콩'}
 
 
 def test_alternative_recipe_search_uses_target_without_forcing_allergen_co_use(monkeypatch):
@@ -167,6 +200,111 @@ def test_research_preview_start_and_replay_use_one_consistent_plan(setup,db):
     assert 'evidence' not in loaded.json['ingredients'][0][subject.META]
 
 
+def test_family_original_is_scoped_to_non_allergic_eater(setup, db):
+    client, headers, _, cache, inspector, planner, search = setup
+    mother = str(uuid4())
+    db.execute('INSERT INTO kini_private.members(id,account_id,name,age,allergy_status,allergies,profile) VALUES (?,?,?,?,?,?,?)',
+               (mother, ACCOUNT, '합성 엄마', 35, 'none', '[]', json.dumps({'habitual_servings': 1})))
+    db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',
+               (json.dumps({'habitual_servings': 1}), PERSON))
+    response = client.post('/api/recommendations', json=request_conditions(participant_ids=[PERSON,mother]), headers=headers)
+    assert response.status_code == 201, response.json
+    family_setup = (client, headers, response.json['request_id'], cache, inspector, planner, search)
+    plan = preview(family_setup)
+    body = {'recommendation_request_id':response.json['request_id'], 'recipe_id':'recipe:shrimp',
+            'confirmed':True, 'confirmation_token':plan['confirmation_token']}
+    rejected = client.post('/api/cooking-sessions', json={**body,'original_member_ids':[PERSON]}, headers=headers)
+    assert rejected.status_code == 400, rejected.json
+    malformed = client.post('/api/cooking-sessions', json={**body,'original_member_ids':[{'id':mother}]}, headers=headers)
+    assert malformed.status_code == 400, malformed.json
+    created = client.post('/api/cooking-sessions', json={**body,'original_member_ids':[mother]}, headers=headers)
+    assert created.status_code == 201, created.json
+    assert {row['member_id']:row['mode'] for row in created.json['family_plans']} == {
+        PERSON:'replacement',mother:'original'}
+    changed_selection = client.post('/api/cooking-sessions', json=body, headers=headers)
+    assert changed_selection.status_code == 400, changed_selection.json
+    changes = created.json['ingredients'][0][subject.META]['family_changes']
+    assert {(item['member_id'], item['ingredient_id'], item['operation']) for item in changes} == {
+        (mother,'ingredient:chicken','exclude'),(mother,'ingredient:shrimp','add')}
+    path = '/api/cooking-sessions/' + created.json['id']
+    started = client.post(path+'/dialogue', headers=headers, json={
+        'request_id':'start','purpose':'change_tracking','action':'start'})
+    assert started.status_code == 200, started.json
+    ended = client.post(path+'/dialogue', headers=headers, json={
+        'request_id':'end','purpose':'change_tracking','action':'complete','state':started.json['state']})
+    assert ended.status_code == 200, ended.json
+    saved = client.post(path+'/review', headers=headers, json={
+        'confirmed':True,'request_id':str(uuid4()),'context_version':ended.json['state']['context_version'],
+        'capture':ended.json['state']['capture']})
+    assert saved.status_code == 200, saved.json
+    portions = {row['member_id']:row for row in saved.json['review']['portions']}
+    assert 'ingredient:shrimp' not in {row['ingredient_id'] for row in portions[PERSON]['ingredients']}
+    assert 'ingredient:shrimp' in {row['ingredient_id'] for row in portions[mother]['ingredients']}
+    assert all(row['nutrition']['energy_kcal'] is not None for row in portions.values())
+    eaten = client.post(path+'/eat', headers=headers, json={
+        'request_id':str(uuid4()),'confirmed':True,'eaten_at':'2026-12-15T12:00:00+09:00',
+        'portions':[{'member_id':PERSON,'servings':portions[PERSON]['servings']},
+                    {'member_id':mother,'servings':portions[mother]['servings']}]})
+    assert eaten.status_code == 201, eaten.json
+    meals = db.execute('SELECT member_id,items FROM kini_private.meals WHERE account_id=?', (ACCOUNT,)).fetchall()
+    assert len(meals) == 2
+    names = {row['member_id']:json.loads(row['items'])[0]['name'] for row in meals}
+    assert names[mother] == '새우볶음밥'
+    assert names[PERSON] == created.json['menu_name']
+    legacy_draft = {'menu_name':created.json['menu_name'], 'recipe_ref':{'id':'recipe:shrimp'},
+                    'ingredients':[{}]}
+    # Older sessions may lack the persisted original title; resolve it from the recommendation.
+    legacy_draft['ingredients'][0][subject.META] = {'family_original_member_ids':[mother]}
+    recommendation = {'candidates':[{'recipe_id':'recipe:shrimp', 'name':'새우볶음밥'}]}
+    assert meal_menu_name(legacy_draft,recommendation,mother) == '새우볶음밥'
+    food_ids = {row['member_id']:{item['ingredient_id'] for item in json.loads(row['items'])[0]['ingredients']} for row in meals}
+    assert 'ingredient:shrimp' not in food_ids[PERSON]
+    assert 'ingredient:shrimp' in food_ids[mother]
+
+
+def test_cancel_cooking_requires_confirmation_and_keeps_history(setup, db):
+    client, headers, rid, *_ = setup
+    body = {'recommendation_request_id': rid, 'recipe_id': 'recipe:shrimp', 'confirmed': True,
+            'confirmation_token': preview(setup)['confirmation_token']}
+    sid = client.post('/api/cooking-sessions', headers=headers, json=body).json['id']
+    path = f'/api/cooking-sessions/{sid}/cancel'
+    def post(data):
+        return client.post(path, headers=headers, json=data)
+
+    for data in ({}, {'confirmed':False}, {'confirmed':1}, {'confirmed':True, 'account_id':ACCOUNT}):
+        assert post(data).status_code == 400
+    assert client.post(f'/api/cooking-sessions/{uuid4()}/cancel', headers=headers, json={'confirmed':True}).status_code == 403
+    revision = db.execute('SELECT revision FROM kini_private.cooking_sessions WHERE id=?', (sid,)).fetchone()[0]
+    for _ in range(2):
+        response = post({'confirmed':True})
+        assert response.status_code == 200, response.json
+        assert response.json == {'id':sid, 'status':'cancelled'}
+    row = db.execute('SELECT * FROM kini_private.cooking_sessions WHERE id=?', (sid,)).fetchone()
+    assert row['status'] == 'cancelled' and row['completed_at'] and row['revision'] == revision + 1
+    assert not db.execute('SELECT id FROM kini_private.inventory_events WHERE cooking_session_id=?', (sid,)).fetchall()
+    assert not db.execute('SELECT id FROM kini_private.meals').fetchall()
+    stale = client.post(f'/api/cooking-sessions/{sid}/dialogue', headers=headers, json={'action':'start'})
+    assert stale.status_code == 409 and '취소' in stale.json['error']
+    assert client.post('/api/cooking-sessions', headers=headers, json=body).status_code == 400
+    assert client.post('/api/recommendations', headers=headers, json=request_conditions()).status_code == 201
+
+
+@pytest.mark.parametrize('status', ['pending', 'applied'])
+def test_cancel_cooking_protects_inventory_events(setup, db, status):
+    client, headers, rid, *_ = setup
+    created = client.post('/api/cooking-sessions', headers=headers, json={
+        'recommendation_request_id':rid, 'recipe_id':'recipe:shrimp', 'confirmed':True,
+        'confirmation_token':preview(setup)['confirmation_token']})
+    sid = created.json['id']
+    with db:
+        db.execute('INSERT INTO kini_private.inventory_events(account_id,cooking_session_id,status) VALUES (?,?,?)',
+                   (ACCOUNT, sid, status))
+    response = client.post(f'/api/cooking-sessions/{sid}/cancel', headers=headers, json={'confirmed':True})
+    assert response.status_code == 409 and response.json['code'] == 'cooking_cancel_conflict'
+    assert db.execute('SELECT status FROM kini_private.cooking_sessions WHERE id=?', (sid,)).fetchone()[0] == 'active'
+    assert db.execute('SELECT status FROM kini_private.inventory_events WHERE cooking_session_id=?', (sid,)).fetchone()[0] == status
+
+
 def test_confirmed_alternative_nutrition_survives_review_and_meal_save(setup, db):
     client, headers, rid, *_ = setup
     db.execute('UPDATE kini_private.members SET profile=? WHERE id=?',
@@ -189,6 +327,7 @@ def test_confirmed_alternative_nutrition_survives_review_and_meal_save(setup, db
         'capture': state['capture'],
     })
     assert saved.status_code == 200, saved.json
+    assert client.post(path + '/cancel', headers=headers, json={'confirmed': True}).status_code == 409
     portion = saved.json['review']['portions'][0]
     assert portion['nutrition'] == plan['nutrition_per_serving']
     assert portion['nutrition_source'] == 'confirmed_cooking_plan'
@@ -556,7 +695,15 @@ def test_original_proportions_use_published_nutrition_when_one_ingredient_is_inc
     monkeypatch.setattr(prep, 'food_options', lambda repo, row: [])
     path = f'/api/recommendations/{rid}/preparation'
     request = {'recipe_id': 'recipe:chicken'}
-    form = client.post(path, json={**request, 'action': 'inspect'}, headers=headers).json['preparation']
+    recipes = Repository.recipes
+
+    def selected_recipe_only(repo, **kwargs):
+        assert kwargs.get('ids') == ['recipe:chicken']
+        return recipes(repo, **kwargs)
+
+    with monkeypatch.context() as preparation_patch:
+        preparation_patch.setattr(Repository, 'recipes', selected_recipe_only)
+        form = client.post(path, json={**request, 'action': 'inspect'}, headers=headers).json['preparation']
     assert form['published_nutrition_available']
     rice = next(row for row in form['lines'] if row['ingredient_id'] == 'ingredient:rice')
     assert rice['ingredient_options'][0]['nutrition_selection_required']
@@ -653,6 +800,96 @@ def test_confirmed_food_variant_supplies_range_nutrition_but_does_not_clear_alle
     with pytest.raises(ValueError):subject.validate_final(Repository(db,ACCOUNT),ctx,ctx['recipe'])
 
 
+def test_original_starts_in_one_post_with_only_selected_recipe(setup, monkeypatch):
+    client, headers, rid, cache, *_ = setup
+    recipe_id = 'recipe:chicken'
+    form = client.post(f'/api/recommendations/{rid}/preparation', headers=headers,
+                       json={'recipe_id':recipe_id, 'action':'inspect'}).json['preparation']
+    preparation = {'confirmed':True, 'snapshot':form['snapshot'], 'recipe_servings':1, 'planned_servings':1,
+                   'lines':[{'line_index':row['line_index'], 'ingredient_id':row['ingredient_id'],
+                             'quantity_g':row['quantity_g']} for row in form['lines']]}
+    body = {'recipe_id':recipe_id, 'recommendation_request_id':rid, 'confirmed':True, 'preparation':preparation}
+    def post(**changes):
+        return client.post('/api/cooking-sessions', headers=headers, json={**body, **changes})
+
+    def selected_only(repo, **kwargs):
+        assert kwargs.get('ids') == [recipe_id]
+        return recipes(repo, **kwargs)
+
+    recipes = Repository.recipes
+    monkeypatch.setattr(Repository, 'recipes', selected_only)
+    monkeypatch.setattr(Repository, 'recommendation', lambda *_: pytest.fail('full recommendation reload'))
+    assert post(preparation_token='a'*64).status_code == 400
+    assert post(preparation={**preparation, 'snapshot':'0'*64}).status_code == 400
+    assert post(preparation={**preparation, 'lines':preparation['lines'][:1]}).status_code == 400
+    created = post()
+    assert created.status_code == 201, created.json
+    assert created.json['steps'] == form['steps']
+    assert created.json['nutrition_per_serving']['energy_kcal'] > 0
+    assert post().json['id'] == created.json['id']
+    assert post(preparation={**preparation, 'planned_servings':2}).status_code == 400
+    assert not cache.values
+
+
+@pytest.mark.parametrize('compact', [False, True])
+def test_prepared_review_uses_persisted_version_and_revalidates_profile(setup, db, monkeypatch, compact):
+    client, headers, rid, *_ = setup
+    if compact:
+        db.execute("ALTER TABLE kini_private.cooking_sessions ADD COLUMN review TEXT DEFAULT '{}'")
+        monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', 'compact_v2')
+        monkeypatch.setenv('KINI_COOKING_LINE_IDS', 'short_v1')
+    recipe = 'recipe:chicken'
+    form = client.post(f'/api/recommendations/{rid}/preparation', headers=headers,
+                       json={'recipe_id':recipe,'action':'inspect'}).json['preparation']
+    prep = {'confirmed':True, 'snapshot':form['snapshot'], 'recipe_servings':1, 'planned_servings':1,
+            'lines':[{k:r[k] for k in ('line_index','ingredient_id','quantity_g')} for r in form['lines']]}
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        response = client.post('/api/cooking-sessions', headers=headers, json={
+            'recipe_id':recipe, 'recommendation_request_id':rid, 'confirmed':True, 'preparation':prep})
+    finally:
+        db.connection.set_trace_callback(None)
+    assert response.status_code == 201
+    reads = [q for q in queries if q.strip().startswith('SELECT')]
+    assert sum('FROM public.recipes ' in q for q in reads) == 1
+    assert sum('FROM kini_private.recommendations ' in q for q in reads) == 1
+    assert not any('FROM kini_private.meals ' in q or 'SELECT * FROM kini_private.cooking_sessions' in q for q in reads)
+    created = response.json
+    path = '/api/cooking-sessions/' + created['id']
+    seed = created['initial_dialogue']
+    assert seed['cooking_session_id'] == created['id']
+    assert seed['capture']['participant_ids'] == [PERSON]
+    assert set(seed) == {'cooking_session_id','context_version','mode','capture'}
+    started = client.post(path+'/dialogue', headers=headers, json={
+        'request_id':'check','purpose':'change_tracking','action':'start'})
+    assert seed['context_version'] == started.json['state']['context_version']
+    assert seed['capture'] == started.json['state']['capture']
+    db.execute('UPDATE kini_private.members SET allergies=? WHERE id=?', (json.dumps(['닭고기']),PERSON))
+    db.connection.commit()
+    body = {'confirmed':True, 'request_id':str(uuid4()), 'defer_intake':True,
+            'context_version':seed['context_version'], 'capture':dict(seed['capture'],phase='review')}
+    stale = client.post(path+'/review', headers=headers, json=body)
+    assert stale.status_code == 409 and stale.json['code'] == 'cooking_review_context_changed'
+    assert not client.get(path, headers=headers).json['cooking_review']
+
+
+def test_inline_start_rejects_changed_profile_and_current_allergy(setup, db):
+    client, headers, rid, *_ = setup
+    def prepare():
+        form = client.post(f'/api/recommendations/{rid}/preparation', headers=headers,
+                           json={'recipe_id':'recipe:chicken', 'action':'inspect'}).json['preparation']
+        return {'recipe_id':'recipe:chicken', 'recommendation_request_id':rid, 'confirmed':True,
+                'preparation':{'confirmed':True, 'snapshot':form['snapshot'], 'recipe_servings':1,
+                               'planned_servings':1, 'lines':[{'line_index':r['line_index'],
+                               'ingredient_id':r['ingredient_id'], 'quantity_g':r['quantity_g']} for r in form['lines']]}}
+    before = prepare()
+    db.execute('UPDATE kini_private.members SET allergies=?', (json.dumps(['닭고기']),))
+    for body in (before, prepare()):
+        assert client.post('/api/cooking-sessions', headers=headers, json=body).status_code == 400
+    assert not db.execute('SELECT id FROM kini_private.cooking_sessions WHERE recommendation_id=?', (rid,)).fetchall()
+
+
 def test_prepared_conflict_free_original_starts_once_and_keeps_food_snapshot(setup):
     client,headers,rid,cache,*_=setup
     path='/api/recommendations/'+rid+'/preparation'
@@ -678,6 +915,34 @@ def test_prepared_conflict_free_original_starts_once_and_keeps_food_snapshot(set
     assert created.json['steps']==form['steps']
     again=client.post('/api/cooking-sessions',json=request,headers=headers)
     assert again.json['id']==created.json['id']
+
+
+def test_prepared_tuna_keeps_required_identity_when_catalog_name_is_canned(setup,db,monkeypatch):
+    client,headers,_,*_=setup
+    monkeypatch.setenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION','1')
+    db.execute("UPDATE public.ingredients SET name='참치통조림' WHERE id='ingredient:chicken'")
+    recipe=db.execute("SELECT ingredients FROM public.recipes WHERE id='recipe:chicken'").fetchone()
+    lines=json.loads(recipe['ingredients'])
+    lines[0]['이름']='참치'
+    db.execute("UPDATE public.recipes SET name='참치볶음밥',ingredients=?,ingredients_text='참치 100g, 쌀 200g' WHERE id='recipe:chicken'",
+               (json.dumps(lines),))
+    result=client.post('/api/recommendations',json=request_conditions(required_ingredients=['참치']),headers=headers)
+    assert result.status_code==201 and result.json['recommendations'],result.json
+    rid=result.json['request_id']
+    route='/api/recommendations/'+rid+'/preparation'
+    response=client.post(route,json={'recipe_id':'recipe:chicken','action':'inspect'},headers=headers)
+    assert response.status_code==200,response.json
+    form=response.json['preparation']
+    assert form['lines'][0]['name']=='참치'
+    assert form['lines'][0]['ingredient_options'][0]['name']=='참치통조림'
+    confirmation={'confirmed':True,'snapshot':form['snapshot'],'recipe_servings':1.,'planned_servings':1.,
+                  'lines':[{'line_index':row['line_index'],'ingredient_id':row['ingredient_id'],
+                            'quantity_g':float(row['quantity_g'])} for row in form['lines']]}
+    prepared=client.post(route,json={'recipe_id':'recipe:chicken','action':'confirm','confirmation':confirmation},headers=headers)
+    assert prepared.status_code==200,prepared.json
+    started=client.post('/api/cooking-sessions',json={'recommendation_request_id':rid,'recipe_id':'recipe:chicken',
+        'confirmed':True,'preparation_token':prepared.json['preparation_token']},headers=headers)
+    assert started.status_code==201,started.json
 
 
 def test_public_source_cleaning_does_not_bypass_guard_or_invent_evidence():

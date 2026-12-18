@@ -114,6 +114,7 @@ def reviewed_food_options(repo, row):
             JOIN sources.releases r ON r.id=a.release_id AND r.source_code=a.source_code
             JOIN sources.registry s ON s.code=a.source_code
             WHERE f.release_id=? AND f.external_id=? AND a.source_code=ANY(?)
+              AND (f.nutrition->>'basis_estimate') IS NULL
               AND r.status='published' AND s.rights_status='approved' ''',
             (ref.get('release_id'),ref.get('external_id'),list(FOOD_SOURCES))).fetchone()
         if not food: continue
@@ -293,8 +294,9 @@ def endpoint(repo, request_id, recipe_id, *, action='inspect', target='source', 
              preparation_token=None, confirmation=None, line_index=None, ingredient_id=None, cache=None):
     from .pre_cooking_substitutions import context, get, put, selected_item
     source_token = preparation_token if target == 'alternative' else None
-    ctx = context(repo, request_id, recipe_id, allow_pending=True, preparation_token=source_token, cache=cache)
-    recipe = propose(ctx['raw_recipe'], ctx['ingredients'], ctx.get('mapping_index'))
+    ctx = context(repo, request_id, recipe_id, allow_pending=True, preparation_token=source_token, cache=cache,
+                  include_recipe_candidates=target == 'alternative')
+    recipe = ctx['recipe']
     if target == 'alternative':
         data = get(cache, 'selection', selection_token)
         item = selected_item(ctx, data, repo)

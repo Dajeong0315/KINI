@@ -1,5 +1,6 @@
 """Complete pending nutrients from reviewed exact references, with atomic history."""
 from .meal_storage import items_json
+from .private_ids import new_resource_id, canonical_private_storage
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
@@ -7,6 +8,7 @@ from hashlib import sha256
 import json
 import math
 from uuid import uuid4
+from .private_nonces import server_key
 
 from .lg_kini_cooking import lock_account
 from .lg_kini_cooking_review import legacy_recipe_estimate, NUTRITION_POLICY, LEGACY_NUTRITION_POLICY
@@ -64,7 +66,7 @@ def reviewed_reference(repo,item,references):
     if not row:return None
     if not math.isfinite(float(row['basis_amount'])) or float(row['basis_amount'])<=0:return None
     food=food_view(dict(row))
-    if (food['name']!=ref['food_name'] or food['category']!=ref['food_category']
+    if (food.get('basis_estimated') or food['name']!=ref['food_name'] or food['category']!=ref['food_category']
             or food['basis_unit']!=ref['unit'] or food['basis_amount']!=ref['basis_amount']):
         return None
     facts={}
@@ -112,18 +114,18 @@ def recalculate(repo,start,end,*,references=(),apply=False):
             updated=repo.db.execute("""UPDATE kini_private.meals SET items=?::jsonb,revision=revision+1,
                 save_request_key=?,payload_hash=?,updated_at=CURRENT_TIMESTAMP
                 WHERE account_id=? AND id=? AND revision=? AND status='confirmed'""",
-                (items_json(items),audit_id,fingerprint({'operation':audit_id,'items':items}),
+                (items_json(items),server_key(audit_id),fingerprint({'operation':audit_id,'items':items}),
                  repo.account_id,row['id'],row['revision']))
             if updated.rowcount!=1:raise ValueError('사용자가 수정한 기록은 재계산하지 않아요.')
             audit={'record_id':row['id'],'previous_revision':row['revision'],'applied_revision':row['revision']+1,
                    'previous_items':row['items'],'applied_sha256':fingerprint(items),
-                   'previous_request_key':str(row['save_request_key']) if row['save_request_key'] else None,
+                   'previous_request_key':server_key(row['save_request_key']),
                    'previous_payload_hash':row['payload_hash'],
                    'policy':'fill_pending_only_v1'}
             repo.db.execute("""INSERT INTO kini_private.operation_logs
                 (id,account_id,member_id,category,event_name,status,details)
                 VALUES (?,?,?,'nutrition_recalc','nutrition_completed','success',?::jsonb)""",
-                (audit_id,repo.account_id,row['member_id'],json.dumps(audit)))
+                (new_resource_id(repo.db,'OL') if canonical_private_storage() else audit_id,repo.account_id,row['member_id'],json.dumps(audit)))
     return {'candidate_records':changed,'applied':apply,'policy':'fill_pending_only_v1'}
 
 
@@ -146,12 +148,12 @@ def restore(repo,audit_id,*,apply=False):
             result=repo.db.execute("""UPDATE kini_private.meals SET items=?::jsonb,revision=revision+1,
                 save_request_key=?,payload_hash=?,updated_at=CURRENT_TIMESTAMP
                 WHERE account_id=? AND id=? AND revision=?""",
-                (items_json(audit['previous_items']),restore_id,fingerprint({'operation':restore_id,'items':audit['previous_items']}),
+                (items_json(audit['previous_items']),server_key(restore_id),fingerprint({'operation':restore_id,'items':audit['previous_items']}),
                  repo.account_id,audit['record_id'],current['revision']))
             if result.rowcount!=1:raise ValueError('기록이 변경됐어요.')
             repo.db.execute("""INSERT INTO kini_private.operation_logs
                 (id,account_id,member_id,category,event_name,status,details)
                 VALUES (?,?,?,'nutrition_recalc','nutrition_restored','success',?::jsonb)""",
-                (restore_id,repo.account_id,row['member_id'],json.dumps({'source_audit_id':uid(audit_id),
+                (new_resource_id(repo.db,'OL') if canonical_private_storage() else restore_id,repo.account_id,row['member_id'],json.dumps({'source_audit_id':uid(audit_id),
                  'record_id':audit['record_id'],'restored_revision':current['revision']+1})))
     return {'eligible':True,'applied':apply}

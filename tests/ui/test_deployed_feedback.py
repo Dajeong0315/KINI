@@ -20,7 +20,7 @@ def test_deployed_shared_feedback_edit_and_reconnect():
 
         def login():
             assert page.get_by_label('비밀번호', exact=True).count() == 1
-            page.get_by_label('로그인 이름', exact=True).fill(credential['login_name'])
+            page.locator('input[autocomplete="username"]').fill(credential['login_name'])
             page.get_by_label('비밀번호', exact=True).fill(credential['password'])
             page.get_by_label('가구 ID', exact=True).fill(str(credential['household_id']))
             page.get_by_role('button', name='로그인', exact=True).click()
@@ -59,7 +59,7 @@ def test_deployed_shared_feedback_edit_and_reconnect():
         positive = save_taste('맛있어요')
         assert positive['revision'] == negative['revision'] + 1
         page.reload()
-        login_field = page.get_by_label('로그인 이름', exact=True)
+        login_field = page.locator('input[autocomplete="username"]')
         records.or_(login_field).wait_for()
         if login_field.is_visible():
             login()

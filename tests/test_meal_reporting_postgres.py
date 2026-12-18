@@ -93,7 +93,7 @@ def test_authentication_household_and_member_boundary(http,rule_db,path):
 
 
 @pytest.mark.parametrize('query',[
-    '?period=month','?period=custom','?start_date=2026-11-27&end_date=2026-11-26',
+    '?period=year','?period=custom','?start_date=2026-11-27&end_date=2026-11-26',
     '?start_date=2026-02-30&end_date=2026-11-26','?start_date=2025-01-01&end_date=2026-11-26',
     '?period=today&start_date=2026-11-26','?limit=0','?limit=101','?offset=-1',
     '?member_id=0','?household_id=1&household_id=2','?unknown=1',
@@ -189,7 +189,7 @@ def test_007_upgrade_is_repeatable_and_preserves_stored_history():
                 before=stock_state(db); db.commit()
                 env={**os.environ,'KINI_DB_SCHEMA':schema}
                 for expected in ['007_meal_reporting_indexes','already up to date']:
-                    result=subprocess.run([sys.executable,str(root/'scripts/run_migrations.py')],env=env,capture_output=True,text=True)
+                    result=subprocess.run([sys.executable,str(root/'scripts/database/run_migrations.py')],env=env,capture_output=True,text=True)
                     assert result.returncode==0 and expected in result.stdout
                 assert stock_state(db)==before
                 assert db.execute('SELECT COUNT(*) FROM pg_indexes WHERE schemaname=? AND indexname IN (?,?,?)',
