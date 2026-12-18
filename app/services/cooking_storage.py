@@ -278,7 +278,8 @@ def update_ingredients(repo, identifier, ingredients, *, completed=False, detach
 
 
 
-def insert_cooking(repo, identifier, recommendation_id, recipe_ref, menu_name, planned_servings, ingredients):
+def insert_cooking(repo, identifier, recommendation_id, recipe_ref, menu_name, planned_servings, ingredients,
+                   *, return_row=False):
     from .private_ids import canonical_private_storage
     from .private_nonces import nonce_storage
     short = canonical_private_storage()
@@ -287,6 +288,7 @@ def insert_cooking(repo, identifier, recommendation_id, recipe_ref, menu_name, p
     if compact_storage():
         columns += ',review'
         marks += ',?::jsonb'
-    return repo.db.execute('INSERT INTO kini_private.cooking_sessions (' + columns + ') VALUES (' + marks + ')' + (' RETURNING id' if short else ''),
+    returning = ' RETURNING *' if return_row else ' RETURNING id' if short else ''
+    return repo.db.execute('INSERT INTO kini_private.cooking_sessions (' + columns + ') VALUES (' + marks + ')' + returning,
         (nonce_storage(identifier) if short else identifier, repo.account_id, recommendation_id, recipe_ref_json(recipe_ref), menu_name, planned_servings,
          *storage_values(ingredients, session_id=identifier)))

@@ -10,6 +10,30 @@ from app.meal_record.meal_analysis import FakeMealAnalyzer
 from app.services import lg_kini_external_meals as module
 
 
+def test_outside_detail_does_not_include_later_home_cooked_side():
+    from datetime import date, datetime
+    from app.services.lg_kini_catalog_meals import external_records
+
+    class LinkedMeal:
+        def execute(self, sql, params):
+            if 'FROM kini_private.external_meals' in sql:
+                return [{'id':str(uuid4()),'menu_name':'외식','meal_date':date.today(),'meal_slot':'dinner',
+                         'created_at':datetime.now(),'input_method':'manual','food_reference':{},
+                         'people':[{'id':PERSON,'name':'엄마','intake':{'meal_record_id':'ME-1'}}]}]
+            assert 'FROM kini_private.meals' in sql and params == (ACCOUNT, PERSON, 'ME-1')
+            return self
+
+        def fetchone(self):
+            return {'status':'confirmed','items':[
+                {'quantity':1,'nutrition':{'energy_kcal':{'amount':420,'status':'calculated'}}},
+                {'quantity':.5,'cooking_session_id':str(uuid4()),
+                 'nutrition':{'energy_kcal':{'amount':80,'status':'calculated'}}}]}
+
+    detail, = external_records(LinkedMeal(), ACCOUNT, available=True)
+    assert detail['items'][0]['servings'] == 1
+    assert detail['nutrition_totals']['energy_kcal'] == 420
+
+
 def test_food_basis_estimate_preserves_nutrients_and_is_not_a_nutrient():
     from app.services.lg_kini_external_nutrition import food_view, calculate_intake
 

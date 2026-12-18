@@ -130,7 +130,8 @@ def external_records(db, account, first=date.min, last=date.max, *, member_id=No
                                   (account,person['member_id'],intake['meal_record_id'])).fetchone()
                 if linked and linked['status']=='confirmed':
                     from .lg_kini_repository import meal_nutrition, obj, number
-                    linked_items=obj(linked['items'],list)
+                    # Home-cooked sides appended to this meal aren't part of the original outside dish.
+                    linked_items=[item for item in obj(linked['items'],list) if not item.get('cooking_session_id')]
                     values=meal_nutrition(linked_items)
                     quantities=[number(item.get('quantity')) for item in linked_items]
                     servings=sum(quantities) if quantities and all(q is not None for q in quantities) else None

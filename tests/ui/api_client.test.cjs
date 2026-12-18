@@ -161,7 +161,7 @@ test('one cooking utterance updates the draft before speech and never crosses se
   await assert.rejects(api.cookingVoiceTurn({...packet,onTranscript:()=>{api.state.cooking={id:8,request_id:11};}}));
   controller.abort();
   await assert.rejects(reply.synthesize(reply.answer),{name:'AbortError'});
-  assert.equal(calls.filter(c=>c.path.endsWith('/dialogue')).length,1);
+  assert.deepEqual(calls.filter(c=>c.path.endsWith('/dialogue')).map(c=>c.body.action),['start','utterance']);
   assert.equal(calls.filter(c=>c.path.endsWith('/speech')).length,1);
 });
 
@@ -1583,6 +1583,29 @@ test('pre-cooking research preserves conditions and displays only validated mate
   assert.equal(calls.at(-1).body.confirmation_token,'confirmed');
   const instructions=await api.recipeInstructions(2);
   assert.deepEqual(Array.from(instructions.steps),['replacement step']);
+});
+
+test('the prepared review belongs to this cooking session and does not resume an unused microphone', async()=>{
+  for(const id of ['current', 'other']){
+    const seed={cooking_session_id:id,context_version:'a'.repeat(64),capture:{phase:'cooking',changes:[]}};
+    const {api,calls}=client((path,options)=>{
+      if(identity(path))return identity(path);
+      if(path==='/api/cooking-sessions')return response({id:'current',request_id:11,status:'active',initial_dialogue:seed});
+      if(path.endsWith('/dialogue'))return response({state:seed,answer:'',audio:{listen:true}});
+      throw Error(path);
+    },{KINI_DB_CONTRACT:'lg_kini_v2'});
+    await api.login('synthetic','synthetic-password',1);
+    api.state.result=structuredClone(success);api.state.picked=2;
+    await api.startCooking(2,true,{},{preparation:{confirmed:true}});
+    assert.equal(api.state.cookingDialogue,id==='current'?seed:null);
+    assert.equal(calls.filter(c=>c.path.endsWith('/dialogue')).length,0);
+    if(id==='current'){
+      const packet={action:'start',signal:new AbortController().signal};
+      await api.cookingVoiceTurn(packet);
+      await api.cookingVoiceTurn(packet);
+      assert.deepEqual(calls.filter(c=>c.path.endsWith('/dialogue')).map(c=>c.body.action),['start','resume']);
+    }
+  }
 });
 
 test('merged cooking start keeps entered weights and confirmation tokens in separate requests',async()=>{

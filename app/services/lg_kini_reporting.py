@@ -24,7 +24,7 @@ def hydrate(repo,row,people=None):
         'meal_type':row['meal_slot'],'status':row['status'],'revision':row['revision'],
         'eaten_at':str(row.get('confirmed_at') or ''),
         'recipe_name':', '.join(i.get('name','식사') for i in raw_items),'items':items,
-        'nutrition_totals':meal_nutrition(raw_items),'participants':[{'id':mid,'name':person.get('name','')}],
+        'nutrition_totals':recorded_totals(items),'participants':[{'id':mid,'name':person.get('name','')}],
         'data_quality':'recorded' if items and all(i['data_quality']=='recorded' for i in items) else 'incomplete'}
 
 

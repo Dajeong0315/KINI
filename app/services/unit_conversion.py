@@ -11,11 +11,27 @@ SI = {'g':('g',1), 'kg':('g',1000), 'ml':('ml',1), 'mL':('ml',1), 'L':('ml',1000
 def catalog_unit_rules(rows, unit):
     """Read old per-unit rows and the current compact catalog representation."""
     for row in rows:
-        rule = (row['source_payload'] or {}).get('unit_rules', {}).get(unit)
+        payload = row['source_payload'] or {}
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        rule = payload.get('unit_rules', {}).get(unit)
         if rule is not None:
             yield rule
         elif row['unit_name'] == unit:
             yield row
+
+
+def catalog_mass_factor(rules):
+    """Return g per unit only for an unambiguous, unconditional catalog match."""
+    from .lg_kini_repository import number, obj
+    factors = set()
+    for rule in rules:
+        if obj(rule['source_payload']).get('required_pattern'):
+            continue
+        grams, basis = number(rule['grams']), number(rule['basis_quantity'])
+        if grams and basis and math.isfinite(grams / basis):
+            factors.add(grams / basis)
+    return next(iter(factors)) if len(factors) == 1 else None
 
 
 def convert_quantity(db, quantity, unit, ingredient_id=None, *, package_capacity=None,
@@ -49,20 +65,13 @@ def convert_quantity(db, quantity, unit, ingredient_id=None, *, package_capacity
         if unit==capacity['per_unit']:
             target,factor=SI[capacity['unit']]
             return converted(quantity*capacity['amount']*factor,target,'confirmed_package',capacity['source'])
-    from .lg_kini_repository import enabled,number
+    from .lg_kini_repository import enabled
     if enabled():
         rows=db.execute('''SELECT basis_quantity,grams,unit_name,source_payload FROM public.ingredient_conversions
             WHERE ingredient_id=?''',(ingredient_id,)).fetchall() if ingredient_id else []
-        factors={
-            float(rule['grams']) / float(rule['basis_quantity'])
-            for rule in catalog_unit_rules(rows, unit)
-            if not (rule['source_payload'] or {}).get('required_pattern')
-            and number(rule['grams']) is not None
-            and number(rule['basis_quantity']) is not None
-            and float(rule['basis_quantity']) > 0
-        }
-        if len(factors)==1:
-            return converted(quantity*next(iter(factors)),'g','ingredient_reference','public.ingredient_conversions',True,
+        factor = catalog_mass_factor(catalog_unit_rules(rows, unit))
+        if factor is not None:
+            return converted(quantity*factor,'g','ingredient_reference','public.ingredient_conversions',True,
                 ('DB의 재료별 일반 환산이며 개별 식재료의 실측 중량이 아닙니다.',))
         return result
     rows=db.execute("SELECT factor,confidence,note,source_type FROM unit_conversions WHERE ingredient_id=? AND from_unit=? AND to_unit='g' AND source_type IN ('official_imported','verified_product')",(ingredient_id,unit)).fetchall() if ingredient_id is not None else []

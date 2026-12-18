@@ -603,6 +603,26 @@ class Repository:
         rows = self.db.execute(query + ' ORDER BY id', tuple(ids or ()))
         return {row['id']: dict(row) for row in rows}
 
+    def cooking_ingredients(self, ids, *, with_conversions):
+        """Fetch only this dish's facts, in one trip even for several count units."""
+        if not with_conversions or not ids:
+            return self.ingredients(include_images=False, ids=ids)
+        marks = ','.join('?' for _ in ids)
+        rows = self.db.execute(f'''SELECT i.id,i.name,i.category,i.nutrition,i.details,i.storage_type,
+                   c.unit_name,c.grams,c.basis_quantity,c.source_payload
+            FROM public.ingredients i LEFT JOIN public.ingredient_conversions c ON c.ingredient_id=i.id
+            WHERE i.id IN ({marks}) ORDER BY i.id''', tuple(ids))
+        result = {}
+        for row in rows:
+            key = row['id']
+            if key not in result:
+                result[key] = {field: row[field] for field in INGREDIENT_FIELDS.split(',')}
+                result[key]['conversion_rows'] = []
+            if row['unit_name'] is not None:
+                result[key]['conversion_rows'].append({field: row[field] for field in
+                    ('unit_name', 'grams', 'basis_quantity', 'source_payload')})
+        return result
+
     def inventory_ingredient_ids(self):
         rows = self.db.execute('''SELECT DISTINCT ingredient_id FROM kini_private.inventory_items
             WHERE account_id=? AND quantity>0 AND ingredient_id IS NOT NULL ORDER BY ingredient_id''',
@@ -868,9 +888,13 @@ class Repository:
             status = 'completed' if result.get('status') in {'recommendations_available','no_safe_recommendation'} and candidates else 'failed'
         with self.db:
             from .private_deletion import assert_not_deleted
-            self.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(self.account_id,)).fetchone()
-            assert_not_deleted(self)
-            self.members(runtime_conditions['participant_ids'])
+            locked = self.db.execute('SELECT id,settings FROM kini_private.accounts WHERE id=? FOR UPDATE',
+                                     (self.account_id,)).fetchone()
+            if not locked:
+                raise PermissionError()
+            assert_not_deleted(self, account_settings=obj(locked['settings']))
+            ids = runtime_conditions['participant_ids']
+            self._selected_members(self.db.execute(*self._member_query(ids, ids_only=True)), ids)
             if compact: identifier = new_private_id(self.db,'RC')
             columns = ',warnings' if compact else ''
             marks = ',?::jsonb' if compact else ''

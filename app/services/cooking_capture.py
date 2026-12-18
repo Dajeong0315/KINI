@@ -146,9 +146,15 @@ def _mentions(text, item):
         for match in re.finditer(re.escape(alias), text):
             if match.start() and text[match.start()-1].isalnum():
                 continue
-            # A grain named 조 is not the adverb 조금 or the word 조리.
-            if alias == '조' and text.startswith(('금', '리', '절', '미료'), match.end()):
-                continue
+            # Don't consume a short prefix of an unknown product (파 in 파프리커,
+            # 소세지 in 소세지빵). Keep particles and attached speech quantities.
+            if len(alias) == 1 or (alias != item['name'] and alias not in {'계란', '달걀'}) or alias.endswith('소시지'):
+                tail = text[match.end():]
+                if re.match('[가-힣]', tail) and not re.match(
+                        r'(?:(?:은|는|을|를|이랑|랑|와|과|도|만|에|으로|로|하고|가|이)(?=$|[\s\d,.!?。！？]))'
+                        r'|넣|더|추가|빼|제외|대신|사용|썼|쓸|말고|좀|얼마|몇|하나|둘|셋|넷', tail
+                ) and not QUANTITY_PATTERN.match(tail):
+                    continue
             yield match
 
 
@@ -161,6 +167,32 @@ def matched(text, ingredients):
             continue
         chosen.append((start, end, item))
     return [item for _, _, item in sorted(chosen, key=lambda x: x[0])]
+
+
+def _resolve_spelling(text, context):
+    """Restrict secondary lookup to a single, explicit, measured ingredient."""
+    from .cooking_context import nearby_ingredients
+    match = re.fullmatch(
+        r'([가-힣]{3,16}?)(?:을|를|은|는|도)?\s*' + QUANTITY_PATTERN.pattern +
+        r'\s*(?:더\s*)?(?:넣었어|넣을게|썼어|사용했어|사용할게|추가했어|추가할게|추가해\s*줘)?요?[.!。！]*',
+        text, re.I)
+    if not match or quantity(text)[0] is None or any(p['name'] in text for p in context.get('participants', [])):
+        return [], None
+    word = match[1]
+    if re.search(r'엄마|아빠|가족|아이|그거|그건|아까|방금|대신|말고|아니', word):
+        return [], None
+    options = nearby_ingredients(word, context['ingredients'])
+    if not options:
+        return [], None
+    lookup = context.get('public_spellings')
+    if len(options) == 1 and lookup and word in lookup(options[0]['name']):
+        # aliases() gave this turn a fresh copy. No global or permanent learned aliases.
+        options[0]['aliases'].append(word)
+        return options, None
+    labels = ', '.join(item['name'] for item in options[:3])
+    if len(options) == 1:
+        return [], f'혹시 {labels}인가요? 맞다면 재료 이름과 양을 함께 알려 주세요.'
+    return [], f'비슷한 이름을 찾았어요. {labels} 중에 맞는 재료가 있다면 이름과 양을 함께 알려 주세요.'
 
 
 def ingredient_clause(text, item, hits):
@@ -208,7 +240,7 @@ def _change_reply(changes, ingredients, context):
             entries.append(f'{name}{amount} 사용을 기록했어요.')
     answer = ' '.join(entries)
     if any(c.quantity is None and c.operation != 'exclude' for c in changes):
-        answer += ' 정확한 양은 조리 완료 후 확인해 주세요.'
+        answer += ' 조리 완료 화면에서 사용량을 수정할 수 있어요.'
     return answer
 
 
@@ -231,8 +263,9 @@ def review_rows(capture, context):
         rows.append(f'수신 누락 {capture.missing_segments}구간 · 빠진 변경을 확인해 주세요')
     if capture.unresolved_ingredient:
         rows.append('재료 인식 누락 · 화면에서 수정하거나 다시 말씀해 주세요')
-    rows.append(f'남긴 음식 {capture.leftover_ratio*100:g}%' if capture.leftover_declared else '별도 언급 없음 · 전량 배분 가정')
-    rows.append('나머지는 레시피대로 사용 · 함께 먹는 가족을 확인해 주세요')
+    if capture.leftover_declared:
+        rows.append(f'남긴 음식 {capture.leftover_ratio*100:g}%')
+    rows.append('나머지는 레시피대로 기록해요')
     return rows
 
 
@@ -298,7 +331,7 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
         ask = next_question(capture, memory, context)
         ask = ' ' + ask if ask else ''
         planned = ' 사용 예정으로 말한 재료도 실제로 사용했는지 확인해 줘.' if any(c.planned for c in capture.changes) else ''
-        answer = '변경 내용을 정리했어. ' + '. '.join(review_rows(capture, context)) + '.' + ask + planned + ' 맞으면 맞아, 저장해라고 말해 줘.'
+        answer = '변경 내용을 정리했어. ' + '. '.join(review_rows(capture, context)) + '.' + ask + planned + ' 화면에서 확인하고 조리 기록 저장을 눌러 줘.'
     elif action == 'confirm_review':
         if capture.phase != 'review' or capture.unresolved_ingredient or any(c.target_unknown or c.replacement_source_unknown for c in capture.changes):
             answer, reason = '확인할 재료와 가족 대상을 먼저 알려 줘.', 'review_incomplete'
@@ -307,10 +340,13 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
             for c in capture.changes:
                 c.planned = False
             capture.phase = 'confirmed'
-            effect, answer = 'save_cooking_review', '조리 내용을 저장할게. 식사 기록은 먹었어라고 알려 줄 때 반영할게.'
+            effect, answer = 'save_cooking_review', '조리 내용을 저장할게. 먹은 양은 영양 관리에서 입력해 줘.'
     elif action == 'utterance':
         named_text = text.replace('포장두부', '포장 두부') if question else text
         hits = matched(named_text, context['ingredients'])
+        spelling_prompt = None
+        if not hits and not question:
+            hits, spelling_prompt = _resolve_spelling(text, context)
         amount_entry = len(hits) == 1 and _amount_entry(text, hits[0])
         question = question and not amount_entry
         unsafe = next((i for i in hits if (question or not is_exclusion(ingredient_clause(text, i, hits))) and
@@ -320,6 +356,9 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
             answer, reason = f"{unsafe['name']}은 등록된 알레르기나 제한과 충돌해. 사용하지 말고 재료를 확인해 줘.", 'safety_confirmation_required'
         elif question:
             answer, reason = question_reply(text, context, capture, memory, hits, select_step)
+        elif spelling_prompt:
+            capture.unresolved_ingredient = True
+            answer, reason = spelling_prompt, 'ingredient_required'
         elif re.search(r'안\s*추가|추가\s*(?:안|하지|금지|취소|말고|없이)|추가해\s*보지|(?:넣|빼|쓰|사용하)지\s*(?:마|말)', text):
             answer, reason = '변경하지 않았어요. 기존 기록을 유지할게요.', 'context_required'
         elif (followup := resolve_followup(text, capture, memory, context)) is not None:
@@ -369,7 +408,7 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
                 answer, reason = question_reply(text, context, capture, memory, hits, select_step)
             else:
                 capture.unresolved_ingredient = True
-                answer, reason = ('잘 못 들었어. 재료 이름을 다시 말해 줄래?', 'ingredient_required') if not hits and not memory.last_target else (
+                answer, reason = ('재료를 찾지 못했어요. 재료 이름과 양을 다시 알려 주세요.', 'ingredient_required') if not hits and not memory.last_target else (
                     '변경할 재료와 가족 대상을 하나씩 다시 말해 줄래?', 'context_required')
         elif re.search(r'남겨|남길|남겼|남았|남은|보관할', text):
             match = re.search(r'(\d+(?:\.\d+)?)\s*%', text)
@@ -431,7 +470,7 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
                 answer, effect = ('고쳤어.' if '아니라' in text or '정정' in text else '알았어.'), 'draft_updated'
         elif re.search(r'넣|썼|쓸|사용|추가|제외|바꿔|교체|변경', text):
             capture.unresolved_ingredient = True
-            answer, reason = '잘 못 들었어. 재료 이름을 다시 말해 줄래?', 'ingredient_required'
+            answer, reason = '재료를 찾지 못했어요. 재료 이름과 양을 다시 알려 주세요.', 'ingredient_required'
         elif capture.phase == 'review' and re.search(r'모르겠|양.*몰', text):
             answer = '양 미상으로 남길게. 계산이 정확하지 않을 수 있어.'
         else:

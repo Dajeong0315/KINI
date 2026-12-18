@@ -63,6 +63,7 @@
     const visionConfirmations = new Map(), visionBusy = new Set();
     let sessionEpoch = 0, reportEpoch = 0, mealPlanEpoch = 0, preCookingEpoch = 0, owner = null, saving = false;
     let dialogueBusy = false;
+    let awaitingFirstCookingTurn = false;
     let inventoryEpoch = 0, purchasesEpoch = 0;
     let loadingStorageChanges = null;
     let conversationHistoryEpoch = 0, conversationListOffset = 0;
@@ -205,6 +206,7 @@
       state.externalDialogueConsent=false;
       clearPreCooking();
       cookingReviewSubmission = cookingMealSubmission = null;
+      awaitingFirstCookingTurn = false;
       state.cookingIngredientLabels = null;
       conversationHistoryEpoch++;
       conversationListOffset=0;
@@ -447,7 +449,7 @@
       try {
         let history, report;
         if (globalThis.KINI_DB_CONTRACT === 'lg_kini_v2') {
-          const bundled = await request(`/api/reports/nutrition?${params}&include_history=1&limit=${limit}&offset=${offset}`, undefined, true);
+          const bundled = await request(`/api/reports/nutrition?${params}&include_history=1&limit=${limit}&offset=${offset}&include_pending=1`, undefined, true);
           ({history, ...report} = bundled);
         } else {
           [history, report] = await Promise.all([
@@ -1092,10 +1094,15 @@
         true,
       );
       scope?.check();
-      state.cooking = session;
+      const {initial_dialogue: initialDialogue, ...cooking} = session;
+      state.cooking = cooking;
       clearPreCooking();
       state.picked = recipeId;
-      state.cookingDialogue = null;
+      state.cookingDialogue = initialDialogue?.cooking_session_id === cooking.id &&
+        initialDialogue?.capture?.phase === 'cooking' && cooking.status === 'active' && !cooking.cooking_review
+        ? initialDialogue : null;
+      awaitingFirstCookingTurn = Boolean(state.cookingDialogue);
+      state.cookingIngredientLabels = null;
       state.outflows = null;
       submittedMeal = null;
       state.substitutions = null;
@@ -1444,7 +1451,7 @@
     async function cancelCooking(id) {
       if (!id || state.cooking?.id !== id || !['active','paused'].includes(state.cooking.status))
         throw new APIError('진행 중인 조리를 다시 확인해 주세요.', 409);
-      if (saving || dialogueBusy || cookingReviewSubmission || cookingMealSubmission ||
+      if (saving || dialogueBusy || cookingReviewSubmission || cookingMealSubmission?.id === id ||
           state.cooking.cooking_review || state.cooking.meal_record_id || state.outflows?.started)
         throw new APIError('조리 기록과 재고 처리 상태를 먼저 확인해 주세요.', 409);
       const epoch = sessionEpoch;
@@ -1469,6 +1476,7 @@
         }, true, undefined, {signal});
         if (epoch !== sessionEpoch || state.cooking?.id !== id) throw new APIError('조리 문맥이 바뀌었습니다.', 409);
         state.cookingDialogue = result.state;
+        awaitingFirstCookingTurn = false;
         state.cookingIngredientLabels = result.ingredient_labels || {};
         return result;
       } catch (error) {
@@ -1477,8 +1485,8 @@
         throw error;
       } finally { dialogueBusy = false; }
     }
-    async function saveCookingReview() {
-      const id = state.cooking?.id;
+    async function saveCookingReview(deferIntake = false) {
+      const id = state.cooking?.id, epoch = sessionEpoch;
       if (!id || !state.cookingDialogue?.capture) throw new APIError('종료 요약을 먼저 확인해 주세요.');
       if (saving) throw new APIError('저장 결과를 기다려 주세요.', 409);
       if (cookingReviewSubmission?.id !== id) cookingReviewSubmission = null;
@@ -1486,6 +1494,7 @@
       try {
         if (cookingReviewSubmission) {
           const current = await request(`/api/cooking-sessions/${id}`, undefined, true);
+          if (state.cooking?.id !== id || epoch !== sessionEpoch) throw new APIError('조리 화면이 변경됐어요.', 409);
           if (current.cooking_review?.request_key === cookingReviewSubmission.body.request_id) {
             state.cooking = current;
             state.cookingDialogue = null;
@@ -1495,26 +1504,39 @@
           }
         }
         cookingReviewSubmission ||= {id, body:{request_id:eventKey(), confirmed:true,
+          ...(deferIntake ? {defer_intake:true} : {}),
           context_version:state.cookingDialogue.context_version,
-          capture:JSON.parse(JSON.stringify(state.cookingDialogue.capture))}};
+          capture:{...JSON.parse(JSON.stringify(state.cookingDialogue.capture)), ...(deferIntake ? {phase:'review'} : {})}}};
         state.cookingDialogue.capture.phase = 'confirmed';
         const result = await request(`/api/cooking-sessions/${id}/review`, cookingReviewSubmission.body, true);
+        if (state.cooking?.id !== id || epoch !== sessionEpoch) throw new APIError('조리 화면이 변경됐어요.', 409);
         state.cooking.cooking_review = result.review;
         state.cookingDialogue = null;
         state.inventory = null; state.inventoryStatus = 'idle';
         cookingReviewSubmission = null;
         return result;
       } catch (error) {
-        if ([400,403,404,409,422].includes(error.status)) {
+        if (epoch === sessionEpoch && state.cooking?.id === id && [400,403,404,409,422].includes(error.status)) {
           cookingReviewSubmission = null;
           if (state.cookingDialogue?.capture) state.cookingDialogue.capture.phase = 'review';
         }
         throw error;
       } finally { saving = false; }
     }
-    async function finishCookingMeal(portions) {
-      const id = state.cooking?.id;
-      if (!id || !state.cooking.cooking_review) throw new APIError('조리 요약을 먼저 저장해 주세요.');
+    async function completeCooking() {
+      const id = state.cooking?.id, epoch = sessionEpoch;
+      if (!id) throw new APIError('진행 중인 조리가 없습니다.');
+      const saved = await saveCookingReview(true);
+      if (epoch !== sessionEpoch || state.cooking?.id !== id || !saved?.review?.defer_intake)
+        throw new APIError('조리 저장 결과를 확인해 주세요.', 409);
+      state.cooking = state.cookingDialogue = state.cookingIngredientLabels = null;
+      state.outflows = state.substitutions = submittedMeal = null;
+      invalidate();
+      return saved.review;
+    }
+    async function finishCookingMeal(portions, intake = null) {
+      const id = intake ? intake.id : state.cooking?.id;
+      if (!id || (!intake && !state.cooking.cooking_review)) throw new APIError('조리 기록을 먼저 확인해 주세요.');
       if (saving) throw new APIError('저장 결과를 기다려 주세요.', 409);
       if (cookingMealSubmission?.id !== id) cookingMealSubmission = null;
       saving = true;
@@ -1524,18 +1546,23 @@
           if (current.status === 'completed') {
             if (current.cooking_review?.meal_request_key !== cookingMealSubmission.body.request_id)
               throw new APIError('다른 식사 완료 요청을 먼저 확인해 주세요.',409);
-            state.cooking = current;
+            if (!intake) state.cooking = current;
             cookingMealSubmission = null;
             invalidateReports(); state.recentMeals = {status:'idle',records:[]};
             return {status:'saved',record_ids:current.cooking_review.meal_record_ids};
           }
         }
-        cookingMealSubmission ||= {id, body:{request_id:eventKey(), confirmed:true,eaten_at:new Date().toISOString(),
-          ...(portions ? {portions} : {})}};
+        if (intake && cookingMealSubmission && JSON.stringify(intake) !== cookingMealSubmission.input)
+          cookingMealSubmission = null;
+        cookingMealSubmission ||= {id, input:JSON.stringify(intake), body:{request_id:eventKey(), confirmed:true,
+          ...(intake ? {percentages:intake.percentages}
+                     : {eaten_at:new Date().toISOString(), ...(portions ? {portions} : {})})}};
         const result = await request(`/api/cooking-sessions/${id}/eat`, cookingMealSubmission.body, true);
-        state.cooking.status = 'completed';
-        state.cooking.meal_record_id = result.record_ids[0];
-        state.cooking.cooking_review.meal_record_ids = result.record_ids;
+        if (!intake) {
+          state.cooking.status = 'completed';
+          state.cooking.meal_record_id = result.record_ids[0];
+          state.cooking.cooking_review.meal_record_ids = result.record_ids;
+        }
         invalidateReports(); state.recentMeals = {status:'idle',records:[]};
         cookingMealSubmission = null;
         return result;
@@ -1555,6 +1582,7 @@
       const checked=await request(`/api/cooking-sessions/${id}/dialogue`,{request_id:eventKey(),action:'complete',purpose:'change_tracking',state:fresh.state},true);
       if (epoch!==sessionEpoch || state.cooking?.id!==id) throw new APIError('조리 문맥이 바뀌었습니다.',409);
       state.cookingDialogue=checked.state;state.cookingIngredientLabels=checked.ingredient_labels || {};
+      awaitingFirstCookingTurn=false;
       return checked;
       } finally {dialogueBusy=false;}
     }
@@ -1568,7 +1596,8 @@
       if (action === 'start') {
         if (state.cookingDialogue?.mode === 'ended') state.cookingDialogue = null;
         if (state.cooking.cooking_review) return {state:{mode:'listening'},answer:'식사가 끝나면 먹었어라고 알려 줘.',audio:{listen:true,local_text:true}};
-        const result = await cookingCommand(state.cookingDialogue?.capture?.phase === 'review' ? 'complete' : state.cookingDialogue ? 'resume' : 'start', '', {signal});
+        // A preloaded review is not a prior microphone conversation.
+        const result = await cookingCommand(state.cookingDialogue && !awaitingFirstCookingTurn ? 'resume' : 'start', '', {signal});
         return {...result, audio:{...result.audio, local_text:true}};
       }
       const cooking = state.cooking, epoch = sessionEpoch;
@@ -1583,12 +1612,13 @@
         await finishCookingMeal();
         return {state:{mode:'ended'},answer:'식사 기록에 반영했어.',audio:{listen:false,local_text:true}};
       }
+      // The first mic tap records immediately, just like a typed command.
+      // Restored sessions may lack the initial dialogue provided at creation.
+      if (state.cookingDialogue?.mode === 'ended') state.cookingDialogue = null;
+      if (!state.cookingDialogue) await cookingCommand('start', '', {signal});
+      if (signal.aborted || sessionEpoch !== epoch || state.cooking !== cooking)
+        throw new APIError('조리 화면이 변경됐어요.', 409);
       const result = await cookingCommand('utterance', text, {signal});
-      if (result.effect === 'save_cooking_review') {
-        await saveCookingReview();
-        result.state = {mode:'ended'};
-        result.audio.listen = false;
-      }
       return {...result, audio:{...result.audio, local_text:true}};
     }
     async function complete(items, confirmed, manual, existingIds = []) {
@@ -2057,7 +2087,7 @@
       chat(question) {
         return request("/api/inventory/questions", { question });
       },
-      cancelCooking, cookingCommand, saveCookingReview, finishCookingMeal, cookingVoiceTurn, refreshCookingCapture,
+      cancelCooking, cookingCommand, saveCookingReview, completeCooking, finishCookingMeal, cookingVoiceTurn, refreshCookingCapture,
       async question(question) {
         if (state.cooking?.status !== "active") throw new APIError("진행 중인 조리가 없습니다.");
         if (dialogueBusy) throw new APIError("앞선 대화 응답을 기다려 주세요.");
