@@ -2232,14 +2232,14 @@
       );
     if (hasQuantities) p.append(note("이번 식사에 필요한 재료량입니다. 조리 중 재료를 변경하면 총 조리량을 다시 확인할 수 있어요."));
     const nutritionSummary = node("div", undefined, "recipe-nutrition");
-    nutritionSummary.append(note("원본 레시피 · 1인분 영양"));
+    nutritionSummary.append(note(r.nutrition_status === "estimated" ? "재료·분량 기준 · 1인분 영양" : "원본 레시피 · 1인분 영양"));
     nutrition(nutritionSummary, r.nutrition_per_serving ?? {}, recipeDetailNutrients);
     p.append(nutritionSummary);
     if (!revised) mealAssistance(p, {recipe_id:r.recipe_id});
     for (const advice of r.cooking_guidance || []) p.append(note(advice.message));
     if (revised) {
       if (r.nutrition_status === "unconfirmed_reference_scenario") p.append(note(unconfirmedRecipeNutrition));
-      if (r.nutrition_status === "estimated") p.append(note("원본 레시피 영양은 추정값입니다. 확인한 식품과 사용량으로 다시 계산합니다."));
+      if (r.nutrition_status === "estimated") p.append(note("레시피의 재료와 분량으로 계산했어요. 재료나 사용량을 바꾸면 영양값도 달라져요."));
       const hasAllergies = s.household?.members?.some(member =>
         s.selected.includes(member.id) && Array.isArray(member.allergies) &&
         member.allergies.some(allergy => typeof allergy === "string" && allergy.trim()));

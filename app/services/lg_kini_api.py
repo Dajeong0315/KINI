@@ -22,7 +22,7 @@ from typing import Annotated,Literal
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .lg_kini_ids import entity_id
-from .lg_kini_repository import Repository, EntityID, uid, obj, number, recipe_source, CONTRACT
+from .lg_kini_repository import Repository, EntityID, uid, obj, number, recipe_source, recipe_ingredient_ids, CONTRACT
 from .lg_kini_repository import profile as stored_profile
 from .recommendation_models import RecommendationRequest, FamilyMealRequest, DiscoveryRequest, DiscoveryPreviewRequest
 from .recommendation_conditions import compact_conditions
@@ -621,7 +621,7 @@ def publish_recommendation(repo,conditions, *, request_key=None, result_limit=No
         report('candidate_revalidation')
         fresh=recommend(repo,conditions,only_recipe_id=[c['catalog_recipe_id'] for c in chosen],
                         ranker=lambda req,value:value,result_limit=max(4,len(recommendations)),
-                        revalidate_only=True)
+                        revalidate_only=True, recheck_ingredient_ids=recipe_ingredient_ids(chosen))
         by_id={c['catalog_recipe_id']:c for c in [*fresh['recommendations'],*fresh.get('allergy_review_candidates',[])]}
         if any(c['catalog_recipe_id'] not in by_id or any(c.get(k)!=by_id[c['catalog_recipe_id']].get(k)
             for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status','can_start_cooking','allergen_conflicts')) for c in chosen):
@@ -878,6 +878,9 @@ def catalog(repo,account):
     if view == 'summary':
         from .lg_kini_repository import recipe_summary
         rows=[recipe_summary(row) for row in rows]
+    else:
+        from .lg_kini_catalog import display_recipes
+        rows=display_recipes(repo.db, rows)
     return jsonify(items=[{**r,'external_id':r['id'],'source_external_id':r['external_id'],
         'estimated_cook_time_minutes':r['cook_time_minutes'] if r['cook_time_status']=='estimated' else None}
         for r in rows],total=total,release=release,offset=offset,limit=limit,has_more=offset+limit<total)

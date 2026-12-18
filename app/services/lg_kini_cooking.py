@@ -190,16 +190,15 @@ def ingredient_deltas(original, actual, unknown_deltas=None):
     return changes
 
 
-def adjusted_recipe_nutrition(candidate, servings, actual, catalog, *, remaining=1, unknown_deltas=None):
-    """Apply only ingredient differences to the pinned recipe nutrition."""
-    original, totals = recipe_nutrition_basis(candidate, servings)
-    if original and all(actual.get(key, 0) == 0 for key in original):
-        candidate = None
-        original, totals = recipe_nutrition_basis(candidate, servings)
-    changes = ingredient_deltas(original, actual, unknown_deltas)
+def _apply_grams(totals, changes, catalog, cache):
+    """Use one nutrient basis for recipe weights and subsequent signed changes."""
     for key, delta in changes.items():
-        row = catalog.get(key)
-        facts, basis, unit = nutrients(row['nutrition']) if row else ({}, None, None)
+        if delta == 0:
+            continue
+        if key not in cache:
+            row = catalog.get(key)
+            cache[key] = nutrients(row['nutrition']) if row else ({}, None, None)
+        facts, basis, unit = cache[key]
         for nutrient, current in totals.items():
             if current is None:
                 continue
@@ -207,6 +206,45 @@ def adjusted_recipe_nutrition(candidate, servings, actual, catalog, *, remaining
             if value == 0:
                 continue
             totals[nutrient] = current + value * delta / basis if value is not None and delta is not None else None
+
+
+def _per_serving(weights, servings, catalog, cache):
+    if not servings or not weights:
+        return dict.fromkeys(WEEK_NUTRIENTS)
+    totals = dict.fromkeys(WEEK_NUTRIENTS, 0.0)
+    _apply_grams(totals, weights, catalog, cache)
+    return {key: round(value / servings, 4) if value is not None else None for key, value in totals.items()}
+
+
+def ingredient_based_recipes(recipes, catalog):
+    """Replace estimates with the same gram calculation used at cooking start.
+
+    Keep published nutrition intact. Cache only decoded ingredient facts from
+    this read, so revalidation never inherits the previous catalog.
+    """
+    result, cache = [], {}
+    for recipe in recipes:
+        if recipe.get('nutrition_status') == 'estimated':
+            lines = recipe['ingredients']
+            weights = ingredient_weights(lines)
+            if (any(not key or not grams for key, grams in weights.items())
+                    or any(line.get('mapping_status') in {'연결 확인 필요', '기존 연결 확인 필요', 'unreviewed', 'pending'}
+                           for line in lines)):
+                weights = {}
+            facts = _per_serving(weights, number(recipe.get('servings')), catalog, cache)
+            recipe = {**recipe, 'nutrition': facts, 'nutrition_basis': {'amount': 1, 'unit': 'serving'}}
+        result.append(recipe)
+    return result
+
+
+def adjusted_recipe_nutrition(candidate, servings, actual, catalog, *, remaining=1, unknown_deltas=None):
+    """Apply only ingredient differences to the pinned recipe nutrition."""
+    original, totals = recipe_nutrition_basis(candidate, servings)
+    if original and all(actual.get(key, 0) == 0 for key in original):
+        candidate = None
+        original, totals = recipe_nutrition_basis(candidate, servings)
+    changes = ingredient_deltas(original, actual, unknown_deltas)
+    _apply_grams(totals, changes, catalog, {})
     source = 'cooking_ingredients'
     if candidate:
         source = candidate.get('nutrition_source', 'published_recipe')
@@ -228,12 +266,10 @@ def cooking_nutrition(repo, draft, *, use_published_default=True, ingredient_cat
     actual = ingredient_weights(lines)
     original, totals = recipe_nutrition_basis(candidate, servings)
     if candidate and not ingredient_deltas(original, actual):
-        total, source = totals, 'published_recipe'
-    else:
-        from .pre_cooking_substitutions import effective_catalog
-        catalog = effective_catalog(repo, draft) if ingredient_catalog is None else ingredient_catalog
-        total, source = adjusted_recipe_nutrition(None, servings, actual, catalog)
-    return {key: round(value / servings, 4) if value is not None else None for key, value in total.items()}, source
+        return {key: round(v / servings, 4) if v is not None else None for key, v in totals.items()}, 'published_recipe'
+    from .pre_cooking_substitutions import effective_catalog
+    catalog = effective_catalog(repo, draft) if ingredient_catalog is None else ingredient_catalog
+    return _per_serving(actual, servings, catalog, {}), 'cooking_ingredients'
 
 
 def missing_cooking_weights(ingredients):

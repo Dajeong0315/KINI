@@ -525,6 +525,87 @@ def test_deferred_intake_shares_use_whole_batch_and_single_stock_event(http, db,
     assert summary['pending_cooking']==[] and summary['nutrition_totals']['energy_kcal']==400*sum(shares)/100
 
 
+def test_ingredient_estimates_do_not_fill_gaps_from_dish_medians(db):
+    from app.services.lg_kini_cooking import ingredient_based_recipes
+    repo = Repository(db, ACCOUNT)
+    original, = repo.recipes()
+    estimated = {**original, 'nutrition_status':'estimated',
+                 'nutrition':dict.fromkeys(original['nutrition'], 999)}
+    catalog = repo.ingredients(include_images=False)
+    first, untouched = ingredient_based_recipes([estimated, original], catalog)
+    assert first['nutrition']['energy_kcal'] == 100
+    assert first['nutrition']['sodium_mg'] == 0
+    assert first['nutrition']['sugar_g'] is None
+    assert untouched == original and estimated['nutrition']['energy_kcal'] == 999
+    for missing in ({'ingredient_id':None}, {'quantity_g':None}, {'mapping_status':'연결 확인 필요'}):
+        incomplete = {**estimated, 'ingredients':[*estimated['ingredients'],
+                      {**estimated['ingredients'][0], **missing}]}
+        checked, = ingredient_based_recipes([incomplete], catalog)
+        assert all(v is None for v in checked['nutrition'].values())
+    catalog['ingredient:bean']['nutrition'] = {'기준단위':'ml', '기준량':100, '열량_kcal':100}
+    checked, = ingredient_based_recipes([estimated], catalog)
+    assert all(v is None for v in checked['nutrition'].values())
+
+
+@pytest.mark.parametrize('add_grams,percent', [(0, 100), (20, 50)])
+def test_estimated_menu_uses_same_grams_through_intake(http, db, monkeypatch, add_grams, percent):
+    from app.services import lg_kini_cooking_review as service
+    from app.services.recommendation_storage import candidates_for_storage, hydrate_candidates
+    from app.services.lg_kini_repository import meal_nutrition
+    client, headers = http
+    monkeypatch.setenv('KINI_RECIPE_SOURCE', '10000recipe')
+    monkeypatch.delenv('KINI_DEMO_RECIPE_IDS', raising=False)
+    db.execute("UPDATE sources.active_data_releases SET source_code='10000recipe'")
+    db.execute("UPDATE sources.registry SET code='10000recipe'")
+    db.execute("UPDATE sources.releases SET source_code='10000recipe'")
+    rid = '10000recipe:100001'
+    # The stored estimate is 200 kcal/serving. The actual recipe has two
+    # lines of the same ingredient totalling 200 g for two servings.
+    lines = [{'식자재ID':'ingredient:bean', '이름':'콩', '중량_g':grams, '연결상태':'이름 일치'}
+             for grams in (120, 80)]
+    db.execute("""UPDATE public.recipes SET id=?,ingredients=?,
+                  cooking=json_set(cooking,'$.영양추정.status','estimated')""", (rid, json.dumps(lines)))
+    db.execute("""UPDATE public.ingredients SET nutrition=json_set(nutrition,'$.당류_g',3)""")
+    db.connection.commit()
+    expected = dict(energy_kcal=100, protein_g=10, carbohydrate_g=10, fat_g=2, sodium_mg=0, sugar_g=3, fiber_g=5)
+    url = '/api/data/catalog/recipes'
+    assert client.get(url, headers=headers).json['items'][0]['nutrition'] == expected
+    detail = client.get(url+'/'+rid, headers=headers).json['item']['nutrition']
+    assert {k:v['amount'] for k,v in detail.items()} == expected
+    assert all(v['basis_unit']=='serving' and v['basis_amount']==1 for v in detail.values())
+    result = client.post('/api/recommendations', headers=headers, json=request_conditions()).json
+    candidate, = result['recommendations']
+    assert candidate['nutrition_per_serving'] == expected
+    stored, warnings = candidates_for_storage([candidate], result['warnings'])
+    restored, = hydrate_candidates(Repository(db, ACCOUNT), stored, warnings, request_conditions())
+    assert restored['nutrition_per_serving'] == expected
+    route = '/api/recommendations/'+result['request_id']+'/preparation'
+    form = client.post(route, headers=headers, json={'recipe_id':rid}).json['preparation']
+    confirmation = {'snapshot':form['snapshot'], 'recipe_servings':1, 'planned_servings':1, 'confirmed':True,
+                    'lines':[{'line_index':i, 'ingredient_id':'ingredient:bean', 'quantity_g':grams}
+                             for i,grams in enumerate((60,40))]}
+    created = client.post('/api/cooking-sessions', headers=headers, json={'confirmed':True,
+        'recommendation_request_id':result['request_id'], 'recipe_id':rid, 'preparation':confirmation})
+    assert created.status_code == 201, created.json
+    assert created.json['nutrition_per_serving'] == expected
+    path = '/api/cooking-sessions/'+created.json['id']
+    state = client.post(path+'/dialogue', headers=headers, json={
+        'request_id':'start','purpose':'change_tracking','action':'start'}).json['state']
+    changes = [{'ingredient_id':'ingredient:bean','operation':'add','quantity':add_grams,'unit':'g'}] if add_grams else []
+    monkeypatch.setattr(service,'deduct_known_usage',lambda *args,**kwargs: ([],[]))
+    saved = client.post(path+'/review', headers=headers, json={
+        'request_id':str(uuid4()), 'confirmed':True, 'defer_intake':True,
+        'context_version':state['context_version'], 'capture':{**state['capture'], 'phase':'review','changes':changes}})
+    assert saved.status_code == 200, saved.json
+    total = {k:v*(100+add_grams)/100 for k,v in expected.items()}
+    assert saved.json['review']['portions'][0]['nutrition'] == pytest.approx(total)
+    eaten = client.post(path+'/eat', headers=headers, json={'request_id':str(uuid4()), 'confirmed':True,
+        'percentages':[{'member_id':PERSON,'percent':percent}]})
+    assert eaten.status_code == 201, eaten.json
+    items = json.loads(db.execute('SELECT items FROM kini_private.meals').fetchone()[0])
+    assert meal_nutrition(items) == pytest.approx({k:v*percent/100 for k,v in total.items()})
+
+
 @pytest.mark.parametrize('compact', [False, True])
 def test_deferred_dishes_share_a_meal_and_replay_per_cooking_session(http, db, monkeypatch, compact):
     from app.services import lg_kini_cooking_review as service

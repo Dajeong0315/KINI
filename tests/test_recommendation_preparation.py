@@ -10,7 +10,7 @@ from app import b_runtime
 from app.services import recipe_search_snapshot as snapshot
 from app.services.lg_kini_repository import Repository
 from app.services.recommendation_preparation import PreparedHistory, prepared_history, kst_today
-from test_lg_kini_contract import ACCOUNT, OTHER, PERSON, db, http, request_conditions
+from test_lg_kini_contract import ACCOUNT, OTHER, PERSON, db, http, purchase_lot, request_conditions
 
 
 def test_selected_profile_batch_matches_sequential_and_rechecks_allergies(db, http):
@@ -40,11 +40,108 @@ def test_selected_profile_batch_matches_sequential_and_rechecks_allergies(db, ht
     assert baseline['recommendations']
     db.read_batch = batch
     assert publish() == baseline
-    assert [len(q) for q in calls] == [5, 4]
+    assert [len(q) for q in calls] == [5, 6]
     assert 'kini_private.meals' in calls[0][-1][0]
     assert all('kini_private.meals' not in sql for sql, _ in calls[1])
+    for queries in calls:
+        assert 'catalog_storage_class' in queries[1][0] and 'catalog_details' not in queries[1][0]
+        assert 'inventory_storage_classes' in queries[2][0]
+    assert calls[1][-2][1] == ('recipe:beans', 'mfds_recipe')
+    assert calls[1][-1][1] == ('ingredient:bean',)
     stale = publish()
     assert stale['status'] == 'stale_unvalidated' and not stale['recommendations']
+
+
+@pytest.mark.parametrize('change', [
+    "UPDATE kini_private.inventory_items SET quantity=0",
+    "UPDATE sources.active_data_releases SET cache_version=cache_version+1",
+    "UPDATE sources.registry SET rights_status='unknown'",
+    "UPDATE public.recipes SET nutrition='{}'",
+    "UPDATE public.ingredients SET storage_type='unknown'",
+])
+def test_changed_facts_prevent_publication(db, http, change):
+    client, headers = http
+    db.execute("UPDATE public.ingredients SET storage_type='refrigerated'")
+    purchase_lot(db, quantity=250)
+    calls = []
+
+    def batch(queries):
+        calls.append(queries)
+        if len(calls) == 2:
+            db.execute(change)
+        return [db.execute(*q) for q in queries]
+
+    db.read_batch = batch
+    response = client.post('/api/recommendations', json=request_conditions(purchase_allowed=False), headers=headers)
+    assert response.status_code == 201 and len(calls) == 2
+    assert response.json['status'] == 'stale_unvalidated' and not response.json['recommendations']
+
+
+def test_recheck_respects_demo_allowlist_and_unavailable_catalog(db, monkeypatch):
+    from app.services.lg_kini_recommendations import recommend, RecipeCatalogUnavailable
+    monkeypatch.setenv('KINI_RECIPE_SOURCE', '10000recipe')
+    db.execute("UPDATE sources.active_data_releases SET source_code='10000recipe'")
+    db.execute("UPDATE sources.registry SET code='10000recipe'")
+    db.execute("UPDATE sources.releases SET source_code='10000recipe'")
+    db.execute("UPDATE public.recipes SET id='10000recipe:999999'")
+    db.read_batch = lambda queries: [db.execute(*q) for q in queries]
+
+    def recheck():
+        return recommend(Repository(db, ACCOUNT), request_conditions(), only_recipe_id=['10000recipe:999999'],
+                         revalidate_only=True, ranker=lambda _, result: result,
+                         recheck_ingredient_ids={'ingredient:bean'})
+
+    monkeypatch.setenv('KINI_DEMO_RECIPE_IDS', '10000recipe:123456')
+    assert not recheck()['recommendations']
+    monkeypatch.delenv('KINI_DEMO_RECIPE_IDS')
+    assert recheck()['recommendations']
+    db.execute("UPDATE sources.registry SET rights_status='unknown'")
+    with pytest.raises(RecipeCatalogUnavailable):
+        recheck()
+
+
+def test_publication_still_checks_release_after_batch(db, http):
+    client, headers = http
+
+    def batch(queries):
+        rows = [db.execute(*q) for q in queries]
+        if any('FROM public.recipes' in sql for sql, _ in queries):
+            db.execute('UPDATE sources.active_data_releases SET cache_version=cache_version+1')
+        return rows
+
+    db.read_batch = batch
+    response = client.post('/api/recommendations', json=request_conditions(), headers=headers)
+    assert response.status_code == 201
+    assert response.json['status'] == 'stale_unvalidated' and not response.json['recommendations']
+
+
+def test_recheck_reads_current_storage_overrides_and_new_ingredient_ids(db, monkeypatch):
+    repo = Repository(db, ACCOUNT)
+    lot = purchase_lot(db, quantity=250)
+    purchase_lot(db, quantity=500, account=OTHER)
+    db.execute('UPDATE public.ingredients SET details=?', (json.dumps({'storage_class': 'regular'}),))
+    db.execute('UPDATE kini_private.accounts SET settings=? WHERE id=?',
+               (json.dumps({'inventory_storage_classes': {lot: 'long_term'}}), ACCOUNT))
+    db.execute('''INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type)
+                  VALUES ('new','두부','protein','{}','{}','refrigerated')''')
+    db.execute('UPDATE public.recipes SET ingredients=?',
+               (json.dumps([{'식자재ID':'new','이름':'두부','중량_g':100,'연결상태':'이름 일치'}]),))
+    db.read_batch = lambda queries: [db.execute(*q) for q in queries]
+    lookups = []
+    original = repo.ingredients
+
+    def capture(**options):
+        lookups.append(options['ids'])
+        return original(**options)
+
+    monkeypatch.setattr(repo, 'ingredients', capture)
+    for hints in ({'ingredient:bean'}, {'new'}, set()):
+        _, stock, recipes, catalog = repo.revalidation_inputs([PERSON], ['recipe:beans'], hints)
+        assert len(stock) == 1 and stock[0]['quantity_g'] == 250
+        assert stock[0]['storage_class'] == 'regular' and stock[0]['storage_class_override'] == 'long_term'
+        assert recipes[0]['ingredients'][0]['ingredient_id'] == 'new'
+        assert set(catalog) == {'new'} and catalog['new']['name'] == '두부'
+    assert lookups == [['new'], ['new']]
 
 
 def test_only_exact_scope_and_unchanged_history_can_reuse_aggregate(db):

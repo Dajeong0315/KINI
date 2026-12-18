@@ -104,6 +104,7 @@ def candidates_for_storage(candidates, warnings):
 
 def hydrate_candidates(repo, stored, warnings, conditions, *, inputs=None):
     from .lg_kini_repository import obj, number, recipe_ingredient_ids
+    from .lg_kini_cooking import ingredient_based_recipes
     from .lg_kini_recommendations import reference, stock_for, fiber_from_ingredients
     modern = [item for item in stored if isinstance(item, dict) and set(item) == CANDIDATE_KEYS]
     if not modern:
@@ -120,7 +121,7 @@ def hydrate_candidates(repo, stored, warnings, conditions, *, inputs=None):
         stock = repo.inventory() if rows else []
     else:
         rows, ingredient_catalog, stock = inputs
-    catalog = {row['id']:row for row in rows}
+    catalog = {row['id']:row for row in ingredient_based_recipes(rows, ingredient_catalog)}
     result = []
     for rank, item in enumerate(stored, 1):
         review = obj(item['review'])
@@ -141,7 +142,7 @@ def hydrate_candidates(repo, stored, warnings, conditions, *, inputs=None):
             scale = number(basis.get('amount')) if basis.get('unit') == 'serving' else None
             nutrition = {key:(value / scale if value is not None and scale else None)
                          for key,value in recipe['nutrition'].items()}
-            if nutrition.get('fiber_g') is None:
+            if nutrition.get('fiber_g') is None and recipe.get('nutrition_status') != 'estimated':
                 nutrition['fiber_g'] = fiber_from_ingredients(recipe,ingredient_catalog)
             inventory = stock_for(recipe, stock, len(conditions['participant_ids']), storage_catalog=ingredient_catalog)
             value = {**recipe, 'nutrition_per_serving':nutrition, 'stock_status':inventory['status'],
