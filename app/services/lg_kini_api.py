@@ -336,7 +336,7 @@ def fridge_unknown_objects(repo, account):
         return jsonify(status='deferred' if data['action'] == 'defer' else 'dismissed')
     if set(data) == {'object_id', 'name', 'count'} and type(data['count']) is int:
         quantity, unit = Decimal(data['count']), '개'
-    elif set(data) == {'object_id', 'name', 'quantity', 'unit'}:
+    elif set(data) - {'package_capacity'} == {'object_id', 'name', 'quantity', 'unit'}:
         unit = data['unit']
         quantity = inventory_amount(data['quantity'], unit)
     else:
@@ -353,7 +353,8 @@ def fridge_unknown_objects(repo, account):
     from .lg_kini_cooking import inventory_label_id
     ingredient_id = inventory_label_id(repo, name)
     result = register_object(repo, data['object_id'], item, ingredient_id,
-                             quantity, unit, custom_name=None if ingredient_id else name)
+                             quantity, unit, custom_name=None if ingredient_id else name,
+                             **inventory_capacity(data, unit))
     if result is None:
         return jsonify(error='이미 다른 내용으로 등록된 물건이에요.'), 409
     return jsonify(result)
@@ -807,13 +808,23 @@ def inventory_amount(value, unit):
     return Decimal(str(value))
 
 
+def inventory_capacity(data, unit):
+    from .quantity_models import PackageCapacity
+    if 'package_capacity' not in data:
+        return {}
+    capacity = PackageCapacity.model_validate(data['package_capacity'])
+    if capacity.unit != 'g' or (unit is not None and capacity.per_unit != unit):
+        raise ValueError('선택한 단위 1개당 중량을 g으로 입력해 주세요.')
+    return {'package_capacity': capacity.model_dump()}
+
+
 @api.post('/api/data/inventory/stock-in')
 @scoped
 def inventory_stock_in(repo, account):
     from .lg_kini_cooking import receive_inventory
 
     data = payload()
-    amount_keys = set(data) - {'client_event_id', 'ingredient_id', 'expiry_date'}
+    amount_keys = set(data) - {'client_event_id', 'ingredient_id', 'expiry_date', 'package_capacity'}
     if amount_keys not in ({'quantity_g'}, {'quantity', 'unit'}):
         raise ValueError()
     ingredient_id = data['ingredient_id']
@@ -825,7 +836,8 @@ def inventory_stock_in(repo, account):
     if not quantity.is_finite() or not 0 < quantity <= limit:
         return jsonify(error=f'입고 수량을 0보다 크고 {limit:,}{unit} 이하로 입력해 주세요.'), 400
     expiry_date = date.fromisoformat(data['expiry_date']) if data.get('expiry_date') is not None else None
-    result = receive_inventory(repo, uid(data['client_event_id']), ingredient_id, quantity, expiry_date, unit=unit)
+    result = receive_inventory(repo, uid(data['client_event_id']), ingredient_id, quantity, expiry_date, unit=unit,
+                               **inventory_capacity(data, unit))
     if result is None:
         return jsonify(error='이미 다른 내용으로 처리된 입고 요청이에요. 재고를 다시 조회해 주세요.'), 409
     return jsonify(result)
@@ -845,7 +857,7 @@ def inventory_quantity_update(repo, account, item_id):
     from .lg_kini_cooking import update_inventory_quantity
 
     data = payload()
-    if set(data) - {'quantity', 'unit', 'client_event_id', 'name'}:
+    if set(data) - {'quantity', 'unit', 'client_event_id', 'name', 'package_capacity'}:
         raise ValueError()
     name = inventory_label(data.get('name'))
     if 'name' in data and (not name or 'client_event_id' not in data):
@@ -854,7 +866,8 @@ def inventory_quantity_update(repo, account, item_id):
     if not quantity.is_finite() or not 0 < quantity <= 1000000:
         return jsonify(error='수량을 0보다 크고 1,000,000 이하로 입력해 주세요.'), 400
     request_id = uid(data['client_event_id']) if 'client_event_id' in data else None
-    result = update_inventory_quantity(repo, item_id, quantity, unit=data.get('unit'), request_id=request_id, name=name)
+    result = update_inventory_quantity(repo, item_id, quantity, unit=data.get('unit'), request_id=request_id,
+                                       name=name, **inventory_capacity(data, data.get('unit')))
     if result is None:
         return jsonify(error='재고가 이미 변경됐어요. 재고를 다시 조회해 주세요.'), 409
     return jsonify(status='saved', inventory_item_id=result)
@@ -1571,15 +1584,12 @@ def ingredient_nutrition(repo,account):
 @scoped
 def capacity(repo,account,item_id):
     from .quantity_models import CapacityConfirmation
+    from .lg_kini_cooking import save_lot_capacity
     value=CapacityConfirmation.model_validate(payload())
+    capacity = value.package_capacity.model_dump()
     with repo.db:
-        row=repo.db.execute('SELECT weight_info FROM kini_private.inventory_items WHERE account_id=? AND id=? FOR UPDATE',
-            (repo.account_id,inventory_item_id(item_id))).fetchone()
-        if not row: raise PermissionError()
-        details=obj(row['weight_info']); details['package_capacity']=value.package_capacity.model_dump()
-        repo.db.execute('UPDATE kini_private.inventory_items SET weight_info=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?',
-            (json.dumps(details),repo.account_id,inventory_item_id(item_id)))
-    return jsonify(inventory_item_id=inventory_item_id(item_id),package_capacity=details['package_capacity'],stock_quantity_unchanged=True)
+        save_lot_capacity(repo, inventory_item_id(item_id), capacity)
+    return jsonify(inventory_item_id=inventory_item_id(item_id),package_capacity=capacity,stock_quantity_unchanged=True)
 
 
 @api.post('/api/inventory/usage-preview')

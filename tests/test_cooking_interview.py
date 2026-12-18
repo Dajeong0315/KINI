@@ -1002,6 +1002,61 @@ def test_decimal_inventory_balance_matches_postgres_json_constraint(http,db,monk
     assert events==[event] and not pending
 
 
+def test_package_deductions_use_original_balance_fifo_and_exact_journal(http, db, monkeypatch):
+    from decimal import Decimal
+    from app.services.lg_kini_cooking_review import deduct_known_usage
+
+    client, headers = http
+    session_id = seed_cooking(db, client, headers)['id']
+    repo = Repository(db, ACCOUNT)
+    db.execute('CREATE TABLE public.ingredient_conversions(ingredient_id TEXT, basis_quantity REAL, grams REAL, unit_name TEXT, source_payload TEXT)')
+    db.execute("INSERT INTO public.ingredient_conversions VALUES ('citrus',1,88,'개',NULL)")
+    db.execute("INSERT INTO public.ingredient_conversions VALUES ('bacon',1,15,'장',NULL)")
+    for n, (key, name, unit, grams) in enumerate([
+        ('tofu', '두부', '팩', None), ('tofu', '두부', '팩', 400),
+        ('bacon', '베이컨', '개', None), ('citrus', '귤', '개', None),
+    ], 1):
+        info = {'status':'unknown'}
+        if grams:
+            info['package_capacity'] = {'amount': grams, 'unit':'g', 'per_unit':unit,
+                                        'source':'package_label', 'confirmed':True}
+        db.execute('''INSERT INTO kini_private.inventory_items
+            (id,account_id,ingredient_id,name,quantity,unit,weight_info,received_at)
+            VALUES (?,?,?,?,1,?,?,?)''', (f'I{n:06}', ACCOUNT, key, name, unit, json.dumps(info), f'2026-12-0{n}'))
+    original = db.execute
+    def execute(sql, params=()):
+        if 'apply_inventory_event' not in sql:
+            return original(sql, params)
+        for row in json.loads(params[-1], parse_float=Decimal, parse_int=Decimal):
+            assert row['before'] + row['delta'] == row['after']
+            assert row['delta'] < 0 and row['after'] >= 0
+            original('UPDATE kini_private.inventory_items SET quantity=? WHERE id=?',
+                     (float(row['after']), row['inventory_item_id']))
+        return original('SELECT ? AS event_id', (str(uuid4()),))
+    monkeypatch.setattr(db, 'execute', execute)
+
+    def use(key, grams, **options):
+        return deduct_known_usage(repo, session_id, {'usage':[{'ingredient_id':key, 'quantity_g':grams}]},
+                                  str(uuid4()), **options)
+    def amounts():
+        return [(x['quantity'], x['quantity_g']) for x in repo.inventory()]
+
+    assert amounts() == [(1,300), (1,400), (1,None), (1,88)]
+    assert not use('tofu', 100)[1]
+    assert amounts()[0] == pytest.approx((2/3, 200))
+    assert not use('tofu', 100)[1]
+    assert amounts()[0] == pytest.approx((1/3, 100))
+    assert not use('tofu', 260)[1]
+    assert amounts()[0] == pytest.approx((.6, 240))
+    assert not use('citrus', 26.4)[1]
+    assert amounts()[-1] == pytest.approx((.7, 61.6))
+    before = amounts()
+    assert use('bacon', 10)[1] and use('tofu', 250)[1] and amounts() == before
+    assert not use('bacon', None, counts={'bacon':(.5, '개')})[1]
+    assert amounts()[1] == (.5, None)
+    assert not use('tofu', 240)[1] and len(amounts()) == 2
+
+
 @pytest.mark.parametrize('expiry,balance', [('2000-01-01', 100), (None, 0), (None, -1)])
 def test_auto_deduction_never_uses_expired_or_nonpositive_stock(http, db, monkeypatch, expiry, balance):
     from app.services.lg_kini_cooking_review import deduct_known_usage

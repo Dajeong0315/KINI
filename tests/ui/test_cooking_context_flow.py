@@ -111,6 +111,49 @@ def test_typed_and_transcribed_sausage_spellings_in_one_draft(http, db, monkeypa
         assert not writes
 
 
+@pytest.mark.parametrize('transcript', ['60g', None, '없는재료 추가했어'])
+def test_pork_amount_by_voice_or_manual_review_saves_once(http, db, monkeypatch, transcript):
+    monkeypatch.setenv('KINI_COOKING_LOCAL_AI', '0')
+    monkeypatch.setenv('KINI_B_AI_MODE', 'rules-only')
+    client, headers = http
+    cooking = seed_cooking(db, client, headers)
+    db.execute("INSERT INTO public.ingredients VALUES ('pork','삼겹살','meat','{}','{}','refrigerated')")
+    db.connection.commit()
+    writes = []
+    path = f"/api/cooking-sessions/{cooking['id']}"
+    with cooking_page(client, cooking, writes, [], width=390) as page:
+        page.get_by_role('textbox', name='조리 변경 또는 질문').fill('삼겹살 60 추가해줘')
+        page.get_by_role('button', name='보내기', exact=True).click()
+        expect(page.get_by_role('log')).to_contain_text('삼겹살 추가했어요')
+        if transcript:
+            page.route('**/api/recommendations/transcribe?*', lambda route: route.fulfill(json={
+                'source_request_id':cooking['request_id'], 'transcript':transcript}))
+            page.evaluate("""async () => {
+                KiniCookingReviewUI.toggleVoice();
+                const result = await voiceConfig.transport({action:'utterance', signal:new AbortController().signal,
+                    recording:new Blob(['test'],{type:'audio/wav'}), onTranscript:voiceConfig.onTranscript});
+                voiceConfig.onReply(result.answer);
+            }""")
+        page.get_by_role('button', name='조리 완료', exact=True).click()
+        amount = page.get_by_role('spinbutton', name='삼겹살 사용량')
+        expect(amount).to_have_value('60' if transcript == '60g' else '')
+        if transcript != '60g':
+            amount.fill('60')
+        save = page.get_by_role('button', name='조리 기록 저장', exact=True)
+        if transcript == '없는재료 추가했어':
+            save.click()
+            expect(page.locator('.cooking-review-warnings')).to_be_focused()
+            page.get_by_role('button', name='인식하지 못한 요청만 제외').click()
+            expect(amount).to_have_value('60')
+        expect(page.locator('.cooking-review-warnings')).to_be_hidden()
+        assert not writes
+        save.click()
+        expect(page.locator('.cooking-review')).to_have_count(0)
+        assert writes == [path+'/review']
+        change, = client.get(path, headers=headers).json['cooking_review']['changes']
+        assert (change['ingredient_id'], change['operation'], change['quantity'], change['unit']) == ('pork','add',60,'g')
+
+
 @pytest.mark.parametrize('command,needs_amount', [('소시지 2개 넣을게', False), ('소시지 넣을게', True)])
 def test_planned_sausage_always_reviewed_before_saving(http, db, monkeypatch, command, needs_amount):
     from app.services import lg_kini_cooking_review

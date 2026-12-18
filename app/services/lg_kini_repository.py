@@ -5,8 +5,10 @@ inventory lots accept canonical I IDs or original UUIDs; cooking sessions use UU
 Private reads are account scoped.
 """
 from .recipe_cuisine import cuisine_terms
+from .unit_conversion import inventory_select
 from collections import Counter, defaultdict
 from datetime import date, timedelta
+from decimal import Decimal
 import json
 import math
 import os
@@ -30,14 +32,15 @@ RECIPE_RELEASE_SQL = '''SELECT a.release_id,a.cache_version,s.rights_status,r.st
     WHERE a.source_code=? AND a.release_status='published' '''
 _INVENTORY_SELECT = '''SELECT i.*, c.id AS catalog_id,
     c.name AS catalog_name,c.category AS catalog_category,c.details AS catalog_details,
-    c.storage_type AS catalog_storage_type,c.image_url AS catalog_image_url{extra}
+    c.storage_type AS catalog_storage_type,c.image_url AS catalog_image_url{extra}{mass}
     FROM kini_private.inventory_items i
     LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
     WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id'''
-INVENTORY_CATALOG_SQL = _INVENTORY_SELECT.format(extra='')
-INVENTORY_DISPLAY_SQL = _INVENTORY_SELECT.format(extra=',c.nutrition AS catalog_nutrition')
+INVENTORY_CATALOG_SQL = _INVENTORY_SELECT.replace('{extra}', '')
+INVENTORY_DISPLAY_SQL = _INVENTORY_SELECT.replace('{extra}', ',c.nutrition AS catalog_nutrition')
+_STOCK_SQL = 'SELECT i.*{mass} FROM kini_private.inventory_items i WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id'
 _RANKING_STOCK_SQL = '''SELECT i.id,i.ingredient_id,i.name,i.quantity,i.unit,i.weight_info,i.received_at,i.expires_on,
-    c.id AS catalog_id,c.details->>'storage_class' AS catalog_storage_class FROM kini_private.inventory_items i
+    c.id AS catalog_id,c.details->>'storage_class' AS catalog_storage_class{mass} FROM kini_private.inventory_items i
     LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
     WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id'''
 _CUISINE_SQL = """SELECT EXISTS(SELECT 1 FROM information_schema.columns
@@ -319,7 +322,7 @@ class Repository:
     def _ranking_queries(self, ids, source):
         if not ids:
             raise ValueError('참여자를 선택해 주세요.')
-        return [self._member_query(ids), (_RANKING_STOCK_SQL, (self.account_id,)),
+        return [self._member_query(ids), (inventory_select(self.db, _RANKING_STOCK_SQL), (self.account_id,)),
                 ("""SELECT settings->'inventory_storage_classes' AS inventory_storage_classes
                     FROM kini_private.accounts WHERE id=?""", (self.account_id,)),
                 (RECIPE_RELEASE_SQL, (source,))]
@@ -443,7 +446,7 @@ class Repository:
             return self.inventory(), self.release()
         source = recipe_source()
         stock, release = self.db.read_batch([
-            (INVENTORY_CATALOG_SQL, (self.account_id,)),
+            (inventory_select(self.db, INVENTORY_CATALOG_SQL), (self.account_id,)),
             (RECIPE_RELEASE_SQL, (source,)),
         ])
         return self._inventory_rows(stock), self._release_row(release.fetchone(), source)
@@ -692,15 +695,14 @@ class Repository:
     def inventory(self, *, ingredient_catalog=None, include_nutrition_status=False):
         if ingredient_catalog is None:
             query = INVENTORY_DISPLAY_SQL if include_nutrition_status else INVENTORY_CATALOG_SQL
-            rows = self.db.execute(query, (self.account_id,))
         else:
-            rows = self.db.execute(
-                'SELECT * FROM kini_private.inventory_items WHERE account_id=? AND quantity>0 ORDER BY id',
-                (self.account_id,))
+            query = _STOCK_SQL
+        rows = self.db.execute(inventory_select(self.db, query), (self.account_id,))
         return self._inventory_rows(rows, ingredient_catalog=ingredient_catalog,
                                     include_nutrition_status=include_nutrition_status)
 
     def _inventory_rows(self, rows, *, ingredient_catalog=None, include_nutrition_status=False, settings=None):
+        from .unit_conversion import inventory_mass_basis, inventory_mass_rules
         if settings is None:
             if hasattr(self, 'account_settings'):
                 settings = self.account_settings
@@ -709,8 +711,10 @@ class Repository:
                 settings = obj(account['settings']) if account else {}
         overrides = obj(settings.get('inventory_storage_classes'))
         stock = []
-        for row in rows:
-            item = dict(row); item['id'] = inventory_item_id(item['id'])
+        items = [dict(row) for row in rows]
+        rules = inventory_mass_rules(self.db, items)
+        for item in items:
+            item['id'] = inventory_item_id(item['id'])
             if ingredient_catalog is None:
                 ingredient = {key.removeprefix('catalog_'): item.pop(key)
                               for key in tuple(item) if key.startswith('catalog_')}
@@ -720,11 +724,16 @@ class Repository:
                 ingredient = ingredient_catalog.get(item.get('ingredient_id'), {})
             for key in ('received_at','opened_at','updated_at'):
                 if item.get(key) is not None: item[key]=item[key].isoformat() if hasattr(item[key],'isoformat') else str(item[key])
-            item['quantity']=number(item['quantity'])
-            info = obj(item.get('weight_info'))
-            item['quantity_g'] = number(info.get('grams')) if info.get('status') in {'known','measured','confirmed'} else None
-            if item['unit'] in {'g','kg'} and info.get('status')!='estimated':
-                item['quantity_g'] = number(item['quantity'])*(1000 if item['unit']=='kg' else 1) if number(item['quantity']) is not None else None
+            factor, source = inventory_mass_basis(item, rules.get(item.get('ingredient_id'), ()))
+            item['quantity'] = number(item['quantity'])
+            item['quantity_g'] = None
+            if factor and item['quantity'] is not None:
+                grams = factor * Decimal(str(item['quantity']))
+                # Suppress residuals from recurring package fractions, without
+                # converting a positive balance to a zero-quantity lot.
+                item['quantity_g'] = float(round(grams, 6) or grams) if source != 'si' else float(grams)
+                if source != 'si':
+                    item.update(grams_per_unit=float(factor), mass_basis_source=source)
             # Refrigerated/ambient describe a location, NOT shelf life.
             item['storage_class'] = (ingredient['storage_class'] if 'storage_class' in ingredient else
                                      obj(ingredient.get('details')).get('storage_class'))
@@ -839,7 +848,7 @@ class Repository:
         verify = cooking_catalog_available()
         statements = [
             self._member_query(ids),
-            ('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND quantity>0 ORDER BY id',
+            (inventory_select(self.db, _STOCK_SQL),
              (self.account_id,)),
             ('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)),
             (RECIPE_RELEASE_SQL, (source,)),

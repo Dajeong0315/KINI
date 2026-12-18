@@ -120,6 +120,26 @@ def test_lot_list_storage_capacity_preview_preserve_quantity(http, db, identifie
     assert json.loads(row['weight_info']) == {'status': 'unknown', 'note': 'preserve', 'package_capacity': CAPACITY}
 
 
+def test_lot_weight_overrides_default_without_changing_quantity(http, db):
+    client, headers = http
+    lot(db, 'I000001', quantity=.6, unit='팩')
+    db.execute("UPDATE kini_private.inventory_items SET name='두부' WHERE id='I000001'")
+    lot(db, 'I000002', quantity=1, unit='개')
+    db.connection.commit()
+    path = '/api/data/inventory/items/I000001'
+    first, second = client.get('/api/data/inventory', headers=headers).json['items']
+    assert first['quantity_g'] == 180 and first['grams_per_unit'] == 300 and second['quantity_g'] is None
+    result = client.put(path + '/capacity', headers=headers, json={'package_capacity':CAPACITY})
+    assert result.status_code == 200 and result.json['stock_quantity_unchanged']
+    first, second = client.get('/api/data/inventory', headers=headers).json['items']
+    assert first['quantity'] == .6 and first['quantity_g'] == 150 and second['quantity_g'] is None
+    before = snapshot(db)
+    for bad in [{'per_unit':'개'}, {'unit':'ml'}, {'amount':-5}, {'amount':True}, {'confirmed':False}]:
+        result = client.patch(path, headers=headers, json={'quantity':.5,'unit':'팩','package_capacity':{**CAPACITY,**bad}})
+        assert result.status_code in (400, 422)
+    assert snapshot(db) == before
+
+
 def item_request(client, headers, identifier, action):
     path = '/api/data/inventory/items/' + identifier
     if action == 'patch':
@@ -308,6 +328,22 @@ def test_short_event_original_unit_confirmation_never_invents_grams(http, db, un
     assert line['quantity'] == amount and line['delta'] == -amount and line['unit'] == unit
     assert 'quantity_g' not in line
     assert json.loads(row['weight_info']) == {'status': 'unknown', 'note': 'preserve'}
+
+
+@pytest.mark.parametrize('measured', [False, True])
+def test_manual_grams_keep_pack_balance_and_legacy_measured_weight(http, db, measured):
+    client, headers = http
+    lot(db, 'I000001', quantity=1, unit='팩')
+    info = {'status':'measured','grams':250} if measured else {'status':'unknown','package_capacity':CAPACITY}
+    db.execute('UPDATE kini_private.inventory_items SET weight_info=? WHERE id=?', (json.dumps(info), 'I000001'))
+    db.connection.create_function('gen_random_uuid', 0, lambda: 'E000001')
+    item = {'ingredient_id':'ingredient:bean','inventory_item_id':'I000001','quantity_g':100}
+    body = {**item, 'source':'manual','action':'stock_out','client_event_id':str(uuid4()),'detected_label':'콩'}
+    assert client.post('/api/data/inventory/events', headers=headers, json=body).status_code == 201
+    for _ in range(2):
+        assert client.post('/api/data/inventory/events/E000001/confirm',headers=headers,json=item).status_code == 200
+    row, = client.get('/api/data/inventory', headers=headers).json['items']
+    assert (row['quantity'],row['unit'],row['quantity_g']) == (.6, '팩', 150)
 
 
 @pytest.mark.parametrize('quantity', [0, -1, True, 1000001])

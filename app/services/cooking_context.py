@@ -140,6 +140,19 @@ def next_question(capture, memory, context):
     return ''
 
 
+def track_missing_quantity(capture, memory, changed):
+    """During cooking only the just-recorded, unambiguous change can take a bare amount."""
+    memory.pending_question = None
+    missing = [c for c in capture.changes if c.operation != 'exclude' and c.quantity is None]
+    if len(missing) != 1 or missing[0] not in changed or capture.unresolved_ingredient:
+        return
+    change = missing[0]
+    if change.target_unknown or change.replacement_source_unknown or key(change) in {key(t) for t in memory.quantity_skipped}:
+        return
+    memory.pending_question = PendingQuestion(kind='quantity', ingredient_id=change.ingredient_id,
+                                              member_id=change.member_id)
+
+
 def remember(memory, request, answer):
     if request.action == 'utterance':
         memory.recent_turns.append(RecentTurn(role='user', text=request.text.strip()[:500]))
@@ -150,7 +163,7 @@ def remember(memory, request, answer):
 
 def resolve_followup(text, capture, memory, context):
     """Resolve only explicit pending answers or uniquely pointed corrections."""
-    from .cooking_capture import matched, quantity, is_question, QUANTITY_PATTERN, NUMBER_PATTERN
+    from .cooking_capture import matched, quantity, is_question, QUANTITY_PATTERN, UNITLESS_REPLY
     if is_question(text):
         return None
     compact = re.sub(r'[\s,.!?。！？]', '', text)
@@ -211,8 +224,16 @@ def resolve_followup(text, capture, memory, context):
             memory.last_target = Target(ingredient_id=change.ingredient_id, member_id=change.member_id)
             memory.pending_question = None
             return '고쳤어.'
-    # An explicit use sentence is handled by the main reducer, not consumed as
-    # an answer to an old pending quantity question.
+    # "60g 넣었어" can finish the pending entry. A new ingredient, "더",
+    # or a second amount must still go through normal intent handling.
+    if (pending and pending.kind == 'quantity' and not explicit and not capture.unresolved_ingredient
+            and re.fullmatch(QUANTITY_PATTERN.pattern + r'\s*(?:을|를)?\s*(?:넣었|썼|사용했|추가했)(?:어요?|습니다)?[.!。！]*', text, re.I)):
+        amount, unit = quantity(text)
+        if amount is not None:
+            change.quantity, change.unit = amount, unit
+            memory.pending_question = None
+            return '알았어.'
+    # An explicit use sentence is handled by the main reducer.
     if re.search(r'넣|썼|쓸|사용|빼|뺐|뺄|제외|대신|바꿔|추가|더', text):
         return None
     if pending and pending.kind == 'member':
@@ -260,14 +281,14 @@ def resolve_followup(text, capture, memory, context):
         return '양 미상으로 남길게. 영향받는 계산은 반영 대기야.'
     n, unit = quantity(text)
     if n is None:
-        return '양을 숫자와 단위로 알려 줘. 예를 들면 3g이나 한 작은술이야. 모르면 모르겠어라고 말해 줘.' if pending and pending.kind == 'quantity' and re.fullmatch(rf'(?:{NUMBER_PATTERN}|하나|둘|셋|넷|조금|조금만|쪼금|약간)', compact) else None
+        return '양을 숫자와 단위로 알려 줘. 예를 들면 3g이나 한 작은술이야. 모르면 모르겠어라고 말해 줘.' if pending and pending.kind == 'quantity' and UNITLESS_REPLY.fullmatch(compact) else None
     remainder = text
     for item in explicit:
         for alias in item.get('aliases', [item['name']]):
             remainder = remainder.replace(alias, '')
     remainder = QUANTITY_PATTERN.sub('', remainder)
     remainder = re.sub(r'[\s,.!?。！？]', '', remainder)
-    if not re.fullmatch(r'(?:그거|그건|아까거|방금거)?(?:은|는|을|를)?(?:으로|로)?(?:고쳐|고쳐줘|정정해|정정해줘|수정해줘|야|이야|요)?', remainder):
+    if not re.fullmatch(r'(?:그거|그건|아까거|방금거)?(?:은|는|을|를)?(?:으로|로)?(?:고쳐|고쳐줘|정정해|정정해줘|수정해줘|야|이야|요|이요|이에요|예요|이라고|입니다)?', remainder):
         return None
     if pending is None and not re.search(r'그거|그건|아까거|방금거|고쳐|정정|수정', text):
         return None

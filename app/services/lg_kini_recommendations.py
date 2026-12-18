@@ -39,6 +39,8 @@ def reference(recipe):
 
 def verified_grams(item):
     """Unknown or estimated capacity never establishes a no-purchase guarantee."""
+    if item.get('mass_basis_source') == 'confirmed_package':
+        return number(item['quantity_g'])
     info=obj(item.get('weight_info'))
     if info.get('status')=='estimated': return None
     if item['unit'] in {'g','kg'}:

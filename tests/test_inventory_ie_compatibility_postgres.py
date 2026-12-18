@@ -105,6 +105,40 @@ def test_text_lot_event_stockin_replay_outflow_and_scope(ie_pg,actor):
         assert db.execute('SELECT quantity FROM kini_private.inventory_items WHERE id=%s',(lot,)).fetchone()[0]==0
         assert db.execute('SELECT quantity,unit FROM kini_private.inventory_items WHERE id=%s',(replacement,)).fetchone()==(Decimal(3),'개')
 
+def test_pack_mass_survives_multiple_cooking_journals(ie_pg, actor):
+    from app.services.lg_kini_cooking import receive_inventory, update_inventory_quantity
+    from app.services.lg_kini_cooking_review import deduct_known_usage
+    from app.services.lg_kini_repository import Repository
+    dsn, _ = ie_pg
+    repo, _, ingredient, _ = actor
+    capacity = dict(amount=250, unit='g', per_unit='팩', source='package_label', confirmed=True)
+    nonce = str(uuid4())
+    stock = receive_inventory(repo, nonce, ingredient, Decimal(1), None, unit='팩', package_capacity=capacity)
+    assert receive_inventory(repo, nonce, ingredient, Decimal(1), None, unit='팩',
+                             package_capacity={**capacity, 'amount':300}) is None
+    lot = stock['inventory_item_id']
+    update_inventory_quantity(repo, lot, Decimal(2), request_id=str(uuid4()), package_capacity={**capacity, 'amount':300})
+    items = Repository(repo.db, repo.account_id)
+    for amount, remaining in [(100,500), (100,400), (220,180), (180,0)]:
+        cooking = str(uuid4())
+        with psycopg.connect(dsn) as db:
+            db.execute("""INSERT INTO kini_private.cooking_sessions(id,account_id,recipe_ref,menu_name,planned_servings)
+                       VALUES(%s,%s,%s,'Test',1)""",
+                       (cooking, repo.account_id, json.dumps({'id':'test:recipe','source':'fixture','version':'1'})))
+        with repo.db:
+            ids, pending = deduct_known_usage(repo, cooking, {'usage':[{'ingredient_id':ingredient,
+                                              'quantity_g':amount}]}, str(uuid4()))
+            assert ids and not pending
+            # The historical UUID catalog in this fixture predates image_url.
+            rows = items.inventory(ingredient_catalog={ingredient:{'id':ingredient,'name':'Test'}})
+            if remaining:
+                assert len(rows) == 1 and rows[0]['unit'] == '팩'
+                assert rows[0]['quantity'] == pytest.approx(remaining / 300)
+                assert rows[0]['quantity_g'] == pytest.approx(remaining)
+            else:
+                assert not rows
+
+
 def test_review_deduction_keeps_text_event_refs_and_cannot_deduct_twice(ie_pg,actor):
     from app.services.lg_kini_cooking import receive_inventory
     from app.services.lg_kini_cooking_review import deduct_known_usage

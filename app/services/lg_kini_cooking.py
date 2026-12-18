@@ -18,6 +18,7 @@ from .lg_kini_repository import uid,obj,number,nutrients,WEEK_NUTRIENTS,meal_sna
 from .lg_kini_ids import entity_id
 from .private_ids import inventory_item_id, inventory_event_id, cooking_id, canonical_private_storage
 from .private_nonces import nonce_uuid, nonce_storage, server_key, inventory_nonce
+from .unit_conversion import SI, inventory_mass_basis, inventory_mass_rules
 
 UNMEASURED_KEY = '_unmeasured_recipe_ingredients'
 
@@ -386,7 +387,35 @@ def change(repo,identifier,data):
     return session(repo,identifier)
 
 
-def stock_out_amount(lot, data):
+def inventory_journal_json(changes):
+    # The trigger checks before + delta = after as exact PostgreSQL numerics.
+    # Serializing recurring fractions via a float can violate that equality.
+    def encode(value):
+        return format(value, 'f') if isinstance(value, Decimal) else json.dumps(value, allow_nan=False)
+    rows = [','.join(json.dumps(key) + ':' + encode(value) for key, value in row.items()) for row in changes]
+    return '[' + ','.join('{' + row + '}' for row in rows) + ']'
+
+
+def mass_balance(balance, used_g, factor):
+    """Use twelve decimal places in stock, never the rounded UI count."""
+    remaining = balance * factor - used_g
+    return Decimal(0) if remaining <= Decimal('0.000001') else (remaining / factor).quantize(Decimal('1e-12'))
+
+
+def retain_measured_weight(repo, lot, after):
+    # The DB journal clears total grams on every non-g event. Older lots
+    # may only have one measured total and no saved per-package capacity.
+    if lot['unit'] in ('g', 'kg') or after <= 0:
+        return
+    factor, source = inventory_mass_basis(lot)
+    if source != 'measured':
+        return
+    info = {**obj(lot['weight_info']), 'grams': float(after * factor)}
+    repo.db.execute('UPDATE kini_private.inventory_items SET weight_info=?::jsonb WHERE account_id=? AND id=?',
+                    (json.dumps(info), repo.account_id, lot['id']))
+
+
+def stock_out_amount(db, lot, data):
     """Explicit original-unit quantities never require a guessed mass conversion."""
     if 'quantity' in data or 'unit' in data:
         if 'quantity_g' in data or data.get('unit') != lot['unit']:
@@ -396,11 +425,19 @@ def stock_out_amount(lot, data):
         if amount is None or balance is None or not 0 < amount <= min(balance, 1000000):
             raise ValueError('보유 수량 이하의 출고량을 입력해 주세요.')
         return Decimal(str(amount))
-    from .lg_kini_recommendations import verified_grams
-    grams, before = number(data.get('quantity_g')), verified_grams(dict(lot))
-    if grams is None or before is None or not 0 < grams <= min(before, 1000000):
+    lot = dict(lot)
+    rules = inventory_mass_rules(db, [lot])
+    factor, _ = inventory_mass_basis(lot, rules.get(lot['ingredient_id'], ()))
+    grams = number(data.get('quantity_g'))
+    balance = Decimal(str(lot['quantity']))
+    if grams is None or not factor or not 0 < grams <= 1000000 or balance <= 0:
         raise ValueError('실제 보유 중량을 확인해 주세요.')
-    return Decimal(str(lot['quantity'])) * Decimal(str(grams)) / Decimal(str(before))
+    used = Decimal(str(grams))
+    if used > balance * factor + Decimal('0.000001'):
+        raise ValueError('실제 보유 중량을 확인해 주세요.')
+    if lot['unit'] in SI:
+        return min(balance, used / factor)
+    return balance - mass_balance(balance, used, factor)
 
 
 def event_create(repo,data):
@@ -427,7 +464,7 @@ def event_create(repo,data):
         lot=repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND id=? AND ingredient_id=? FOR UPDATE',
             (repo.account_id,inventory_item_id(data['inventory_item_id']),data['ingredient_id'])).fetchone()
         if not lot: raise PermissionError()
-        delta=-stock_out_amount(lot, data)
+        delta=-stock_out_amount(repo.db, lot, data)
         amount = ({'quantity':data['quantity']} if 'quantity' in data else {'quantity_g':data['quantity_g']})
         details=[{'id':str(uuid4()),'inventory_item_id':inventory_item_id(lot['id']),
                   'ingredient_id':data['ingredient_id'],**amount,'unit':lot['unit'],
@@ -440,8 +477,19 @@ def event_create(repo,data):
     return {'event_id':identifier,'status':'pending','requires_confirmation':True}
 
 
+def save_lot_capacity(repo, item_id, capacity):
+    # Keep the per-unit basis independent of the journal's remaining balance.
+    row = repo.db.execute('SELECT weight_info FROM kini_private.inventory_items WHERE account_id=? AND id=? FOR UPDATE',
+                          (repo.account_id, item_id)).fetchone()
+    if not row:
+        raise PermissionError()
+    details = {**obj(row['weight_info']), 'package_capacity': capacity}
+    repo.db.execute('UPDATE kini_private.inventory_items SET weight_info=?::jsonb,updated_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?',
+                    (json.dumps(details), repo.account_id, item_id))
+
+
 def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *, unit='g', source_fridge_id=None,
-                      photo_path=None, custom_name=None):
+                      photo_path=None, custom_name=None, package_capacity=None):
     if ingredient_id is None and (source_fridge_id is None or not custom_name):
         raise ValueError()
     if ingredient_id is not None and custom_name is not None:
@@ -452,6 +500,7 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
     fingerprint = digest({
         'action': 'stock_in', 'ingredient_id': ingredient_id,
         **({'custom_name': custom_name} if custom_name is not None else {}),
+        **({'package_capacity': package_capacity} if package_capacity else {}),
         **quantity_key,
         'expiry_date': expiry_date.isoformat() if expiry_date else None,
     })
@@ -502,6 +551,8 @@ def receive_inventory(repo, request_id, ingredient_id, quantity, expiry_date, *,
             ) AS event_id""",
             (repo.account_id, request_id, fingerprint, str(uuid4()), item_id, ingredient_id, unit, quantity, quantity),
         ).fetchone()
+        if package_capacity:
+            save_lot_capacity(repo, item_id, package_capacity)
         result = {'status': 'applied', 'inventory_item_id': item_id, 'event_id': inventory_event_id(event['event_id'])}
         expired = []
         if source_fridge_id is not None:
@@ -549,6 +600,7 @@ def adjust_inventory_quantity(repo, item_id, item, after, reason, *, request_id=
         (repo.account_id, request_id or str(uuid4()), fingerprint or digest({'item': item_id, 'after': str(after), 'reason': reason}),
          str(uuid4()), item_id, item['unit'], before, after, after - before, reason),
     )
+    retain_measured_weight(repo, item, after)
 
 
 def remove_inventory_item(repo, identifier):
@@ -565,9 +617,7 @@ def replace_inventory_lot(repo, item_id, item, quantity, unit, request_id, finge
     reason = 'inventory_name_correction' if rename else 'inventory_unit_correction'
     weight_info = {'status': 'unknown', 'grams': None}
     previous = obj(item['weight_info'])
-    capacity = previous.get('package_capacity')
-    if capacity is not None:
-        weight_info['package_capacity'] = capacity
+    # A new ingredient or unit must not inherit the previous product's weight.
     if item.get('loc_x') is not None and item.get('loc_y') is not None:
         weight_info['photo_source_id'] = previous.get('photo_source_id') or item_id
     # Older installations do not have the Vision slot columns.
@@ -605,12 +655,15 @@ def replace_inventory_lot(repo, item_id, item, quantity, unit, request_id, finge
     return replacement
 
 
-def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_id=None, name=None):
+def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_id=None, name=None, package_capacity=None):
     item_id = inventory_item_id(identifier)
     with repo.db:
         item = lock_inventory_item(repo, item_id)
         target_unit = unit or item['unit']
+        if package_capacity and package_capacity['per_unit'] != target_unit:
+            raise ValueError('재고 단위와 중량 기준이 다릅니다.')
         fingerprint = digest({'item': item_id, 'quantity': str(quantity.normalize()), 'unit': target_unit,
+                              **({'package_capacity': package_capacity} if package_capacity else {}),
                               **({'name': name} if name is not None else {})})
         if request_id:
             prior = repo.db.execute('''SELECT payload_hash,event_type,status,items FROM kini_private.inventory_events
@@ -623,10 +676,13 @@ def update_inventory_quantity(repo, identifier, quantity, *, unit=None, request_
         if item['quantity'] <= 0:
             return None
         if target_unit != item['unit'] or (name is not None and name != item['name']):
-            return replace_inventory_lot(repo, item_id, item, quantity, target_unit,
-                                         request_id or str(uuid4()), fingerprint, name)
-        adjust_inventory_quantity(repo, item_id, item, quantity, 'inventory_quantity_correction',
-                                  request_id=request_id, fingerprint=fingerprint)
+            item_id = replace_inventory_lot(repo, item_id, item, quantity, target_unit,
+                                            request_id or str(uuid4()), fingerprint, name)
+        else:
+            adjust_inventory_quantity(repo, item_id, item, quantity, 'inventory_quantity_correction',
+                                      request_id=request_id, fingerprint=fingerprint)
+        if package_capacity:
+            save_lot_capacity(repo, item_id, package_capacity)
         return item_id
 
 
@@ -654,13 +710,16 @@ def confirm_event(repo,identifier,data):
         lot=repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND id=? AND ingredient_id=? FOR UPDATE',
             (repo.account_id,inventory_item_id(data['inventory_item_id']),data['ingredient_id'])).fetchone()
         if not lot: raise PermissionError()
-        used=stock_out_amount(lot,data)
-        quantity=float(lot['quantity']); after=float(Decimal(str(lot['quantity']))-used)
-        details=[{**draft,'before':quantity,'after':after,'delta':float(Decimal(str(after))-Decimal(str(quantity))),
+        lot = dict(lot)
+        used = stock_out_amount(repo.db, lot, data)
+        quantity = Decimal(str(lot['quantity']))
+        after = quantity - used
+        details=[{**draft,'before':quantity,'after':after,'delta':-used,
                   'confirmation_hash':fingerprint}]
         # The database journal trigger applies the balance exactly once.
         repo.db.execute("UPDATE kini_private.inventory_events SET items=?::jsonb,status='applied',applied_at=CURRENT_TIMESTAMP WHERE account_id=? AND id=?",
-            (json.dumps(details),repo.account_id,inventory_event_id(identifier)))
+            (inventory_journal_json(details),repo.account_id,inventory_event_id(identifier)))
+        retain_measured_weight(repo, lot, after)
     return {'event_id':inventory_event_id(identifier),'status':'applied','requires_confirmation':False}
 
 

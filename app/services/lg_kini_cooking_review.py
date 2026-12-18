@@ -21,10 +21,12 @@ from .lg_kini_ids import entity_id
 from .private_ids import inventory_item_id, inventory_event_id, uuid_id
 from .lg_kini_repository import meal_nutrition, meal_snapshot, number, nutrients, obj, uid
 from .meal_reporting import kst_today
-from .unit_conversion import SI, catalog_mass_factor, catalog_unit_rules
+from .unit_conversion import (SI, catalog_mass_factor, catalog_unit_rules, inventory_mass_basis,
+                              inventory_mass_rules, inventory_select)
 from .lg_kini_cooking import (
     UNMEASURED_KEY, adjusted_recipe_nutrition, cooking_ingredient_lines, dialogue_context, digest, ingredient_deltas,
     ingredient_weights, lock_account, recipe_candidate, recipe_nutrition_basis, session, cooking_nonce, cooking_draft,
+    inventory_journal_json, mass_balance, retain_measured_weight,
 )
 
 KEY = '_confirmed_cooking_review'
@@ -355,8 +357,7 @@ def explicit_counts(draft, review):
 
 
 def deduct_known_usage(repo, identifier, review, request_id, *, counts=None):
-    """Reuse A's atomic journal; never infer weight for count/unknown stock."""
-    grams_per_unit = {'g': 1, 'kg': 1000}
+    """Apply known usage in FIFO order, journaling each lot in its original unit."""
     # This uses the same lock order as A's apply_inventory_event.
     repo.db.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))', (repo.account_id,))
     prior = repo.db.execute("SELECT id FROM kini_private.inventory_events WHERE account_id=? AND cooking_session_id=? AND status='applied'",
@@ -374,43 +375,57 @@ def deduct_known_usage(repo, identifier, review, request_id, *, counts=None):
     if any(not item.get('ingredient_id') or item['ingredient_id'] in needed
            for row in unlinked for item in obj(row['items'], list)):
         return [], [{'reason': 'unlinked_A_stock_out_requires_reconciliation'}]
-    lots = [dict(r) for r in repo.db.execute('SELECT * FROM kini_private.inventory_items WHERE account_id=? ORDER BY received_at,id FOR UPDATE',
-                                            (repo.account_id,)).fetchall()]
-    changes, pending = [], []
+    sql = inventory_select(repo.db, '''SELECT i.*{mass} FROM kini_private.inventory_items i
+        WHERE i.account_id=? AND i.quantity>0 ORDER BY i.received_at,i.id FOR UPDATE''')
+    lots = [dict(r) for r in repo.db.execute(sql, (repo.account_id,)).fetchall()]
+    changes, pending, measured = [], [], []
     today = kst_today()
+    rules = inventory_mass_rules(repo.db, [r for r in lots if r['ingredient_id'] in needed
+                                           and r['ingredient_id'] not in (counts or {})])
     for usage in review['usage']:
         count = (counts or {}).get(usage['ingredient_id'])
         amount = count[0] if count else usage['quantity_g']
-        factors = {count[1]: 1} if count else grams_per_unit
-        available = [r for r in lots if r['ingredient_id'] == usage['ingredient_id'] and
-                     r['unit'] in factors and (count or obj(r.get('weight_info')).get('status') != 'estimated') and
-                     number(r['quantity']) is not None and number(r['quantity']) > 0 and
-                     (not r.get('expires_on') or str(r['expires_on'])[:10] >= str(today))]
-        balance_total = sum(Decimal(str(r['quantity'])) * factors[r['unit']] for r in available)
+        available = []
+        for lot in lots:
+            if (lot['ingredient_id'] != usage['ingredient_id'] or (number(lot['quantity']) or 0) <= 0
+                    or (lot.get('expires_on') and str(lot['expires_on'])[:10] < str(today))):
+                continue
+            if count:
+                factor = Decimal(1) if lot['unit'] == count[1] else None
+            else:
+                factor, _ = inventory_mass_basis(lot, rules.get(lot['ingredient_id'], ()))
+            if factor:
+                available.append((lot, factor))
+        balance_total = sum(Decimal(str(r['quantity'])) * factor for r, factor in available)
         remaining = Decimal(str(amount)) if amount is not None else None
         tolerance = Decimal(0) if count else Decimal('0.000001')
-        if remaining is None or (not count and not usage.get('inventory_exact', True)) or balance_total + tolerance < remaining:
+        if (remaining is None or (not count and not usage.get('inventory_exact', True))
+                or (remaining > 0 and not available) or balance_total + tolerance < remaining):
             pending.append({'ingredient_id': usage['ingredient_id'], 'reason': 'usage_or_stock_quantity_unconfirmed'})
             continue
-        for lot in available:
+        for lot, factor in available:
             balance = Decimal(str(lot['quantity']))
-            factor = factors[lot['unit']]
             used = min(remaining, balance * factor)
             if used > 0:
-                before = float(balance)
-                after = float(balance - used / factor)
+                after = (mass_balance(balance, used, factor) if not count and lot['unit'] not in SI
+                         else balance - used / factor)
+                if lot['unit'] not in ('g', 'kg') and after > 0:
+                    measured.append((dict(lot), after))
                 changes.append({'id': str(uuid4()), 'inventory_item_id': inventory_item_id(lot['id']), 'ingredient_id': usage['ingredient_id'],
-                                'unit': lot['unit'], 'before': before, 'after': after,
-                                'delta': float(Decimal(str(after)) - Decimal(str(before)))})
+                                'unit': lot['unit'], 'before': balance, 'after': after,
+                                'delta': after - balance})
                 lot['quantity'] = after
                 remaining -= used
     if not changes:
         return [], pending
     from .private_ids import canonical_private_storage
     cooking_cast = 'text' if canonical_private_storage() else 'uuid'
+    payload = inventory_journal_json(changes)
     event = repo.db.execute(f"""SELECT kini_private.apply_inventory_event(
         ?,?::uuid,?,'cooking','manual',?::{cooking_cast},?::jsonb) AS event_id""",
-        (repo.account_id, request_id, digest(changes), identifier, json.dumps(changes))).fetchone()
+        (repo.account_id, request_id, digest(payload), identifier, payload)).fetchone()
+    for lot, after in measured:
+        retain_measured_weight(repo, lot, after)
     return [inventory_event_id(event['event_id'])], pending
 
 

@@ -267,11 +267,46 @@
     if (value < 0 && value > -1) return `1${suffix} 미만 감소`;
     return ingredientNumber.format(value) + suffix;
   }
+  const packageUnits = new Set(['개', '알', '팩', '봉', '통', '병', '모', '장']);
+  function inventoryNumber(value, unit) {
+    const amount = displayNumber.format(value);
+    return amount === "0" && value > 0 ? '0.1' + unit + ' 미만' : amount + unit;
+  }
   function storedInventoryAmount(item) {
     if (!Number.isFinite(item.quantity)) return "수량 미확인";
     const unit = item.unit || "";
-    const amount = displayNumber.format(item.quantity);
-    return amount === "0" && item.quantity > 0 ? `0.1${unit} 미만` : amount + unit;
+    const amount = inventoryNumber(item.quantity, unit);
+    if (!packageUnits.has(unit)) return amount;
+    if (Number.isFinite(item.quantity_g) && item.quantity_g > 0)
+      return amount + ' (' + inventoryNumber(item.quantity_g, 'g') + ')';
+    return amount + ' (중량 미확인)';
+  }
+  function packageWeightField(unit, name, item = null) {
+    const wrap = node('div', undefined, 'inventory-weight');
+    let weight;
+    function refresh() {
+      const u = unit.input.value;
+      wrap.replaceChildren();
+      weight = null;
+      wrap.hidden = !packageUnits.has(u);
+      if (wrap.hidden) return;
+      const original = item?.unit === u && name.input.value.trim() === item.displayName.trim();
+      const tofu = u === '팩' && name.input.value.trim() === '두부';
+      const basis = (original && item.grams_per_unit) || (tofu ? 300 : null);
+      const current = original && ['confirmed_package','measured'].includes(item.mass_basis_source);
+      const input = field('1' + u + '당 중량 (g, 선택)', {type:'number', min:0.001, max:1000000, step:'any'});
+      weight = input.input;
+      weight.inputMode = 'decimal';
+      weight.placeholder = basis ? (current ? '현재 ' : '기본 ') + inventoryNumber(basis, 'g') : '포장에 표시된 중량';
+      wrap.append(input.wrap, note(basis
+        ? '실제 중량이 다르면 입력해 주세요. 남은 수량에 맞춰 계산해요.'
+        : '중량 기준이 없으면 g 단위 재고 차감을 보류해요.'));
+    }
+    unit.input.addEventListener('change', refresh);
+    name.input.addEventListener('input', refresh);
+    refresh();
+    return {wrap, read: () => weight?.value ? {amount:weight.valueAsNumber, unit:'g', per_unit:unit.input.value,
+      source:'user_measured', confirmed:true} : undefined};
   }
   const connectionLabels = {
     pending: "연동 예정", insufficient: "데이터 부족", empty: "데이터 없음",
@@ -777,6 +812,8 @@
         row.lots ??= [{ ...row }];
         row.lots.push(item);
         row.quantity += item.quantity;
+        row.quantity_g = Number.isFinite(row.quantity_g) && Number.isFinite(item.quantity_g)
+          ? row.quantity_g + item.quantity_g : null;
       }
     }
     return rows;
@@ -3468,10 +3505,14 @@
     const form = node("form");
     const editor = node("div", undefined, "scenario-controls");
     const name = field("식재료명", { value: item.displayName });
+    const packageAmount = operating && packageUnits.has(item.unit) && Number.isFinite(item.quantity);
+    const shown = packageAmount ? Number(displayNumber.format(item.quantity).replaceAll(',', '')) : null;
     const quantity = field(operating ? "수량" : "수량 (g)", {
       type: "number", min: 0, max: 1000000, step: "any",
-      value: (operating ? item.quantity : item.quantity_g) ?? "",
+      value: packageAmount ? shown || "" : (operating ? item.quantity : item.quantity_g) ?? "",
     });
+    const initialQuantity = quantity.input.value;
+    if (packageAmount && !shown) quantity.input.placeholder = '0.1' + item.unit + ' 미만';
     const unitOptions = inventoryUnits.includes(item.unit) || !item.unit ? inventoryUnits : [...inventoryUnits, item.unit];
     const unit = field("단위", {value: item.unit || 'g', options: unitOptions.map(value => [value, value])});
     const received = field("보관일", { value: storage?.date || "미확인" });
@@ -3480,13 +3521,14 @@
     name.input.required = true;
     name.input.maxLength = Math.max(150, item.displayName.length);
     unit.input.disabled = !canWrite;
-    quantity.input.required = true;
+    quantity.input.required = !packageAmount || !!shown;
+    const weight = operating && packageWeightField(unit, name, item);
     const save = button("변경 저장", () => {}, "primary");
     save.type = "submit";
     save.disabled = !canWrite;
     footer.append(save);
     editor.append(name.wrap);
-    if (operating) editor.append(received.wrap, unit.wrap, quantity.wrap);
+    if (operating) editor.append(received.wrap, unit.wrap, quantity.wrap, weight.wrap);
     else editor.append(quantity.wrap, received.wrap);
     form.append(editor);
     if (!operating) form.append(connectionState("pending", "기존 재고 수정은 연동 예정이에요."));
@@ -3499,12 +3541,19 @@
         const nextName = label !== item.displayName.trim() ? label : undefined;
         if (!label || label.toLowerCase() === "unknown" || (nextName && [...label].length > 150))
           throw new Error("식재료명을 1~150자로 입력해 주세요. unknown은 사용할 수 없어요.");
-        const value = quantity.input.valueAsNumber;
+        const unchanged = quantity.input.value === initialQuantity;
+        const value = unchanged ? item.quantity : quantity.input.valueAsNumber;
         if (!(value > 0)) throw new Error("수량은 0보다 크게 입력해 주세요. 재고를 없애려면 삭제를 선택해 주세요.");
         const nextUnit = unit.input.value !== item.unit ? unit.input.value : undefined;
-        await api.updateInventoryQuantity(item.id, value, nextUnit, nextName);
+        const capacity = weight.read();
+        if (unchanged && !nextUnit && !nextName) {
+          if (!capacity) return closeDialog();
+          await api.confirmCapacity(item.id, capacity);
+        } else {
+          await api.updateInventoryQuantity(item.id, value, nextUnit, nextName, capacity);
+        }
         closeDialog();
-        inventoryMessage = nextName ? `${label} 식재료 정보를 변경했어요.` : `${item.displayName} 재고 수량을 변경했어요.`;
+        inventoryMessage = nextName || capacity ? `${label} 식재료 정보를 변경했어요.` : `${item.displayName} 재고 수량을 변경했어요.`;
         await api.inventory();
       });
     };
@@ -3521,11 +3570,14 @@
       save = button("입고 확정", () => {}, "primary");
     save.type = "submit";
     name.input.required = qty.input.required = confirm.input.required = true;
-    form.append(name.wrap, qty.wrap, unit.wrap, note("보관일은 입고 확정일로 기록돼요."), confirm.wrap, save);
+    const weight = operating ? packageWeightField(unit, name) : null;
+    form.append(name.wrap, qty.wrap, unit.wrap);
+    if (weight) form.append(weight.wrap);
+    form.append(note("보관일은 입고 확정일로 기록돼요."), confirm.wrap, save);
     form.onsubmit = (e) => {
       e.preventDefault();
       run(async () => {
-        const saved = await api.addInventory(name.input.value.trim(), Number(qty.input.value), null, unit.input.value);
+        const saved = await api.addInventory(name.input.value.trim(), Number(qty.input.value), null, unit.input.value, weight?.read());
         inventoryMessage = lgKini || window.KINI_DB_CONTRACT === "lg_kini_v2"
           ? "식재료를 입고했어요." : `재고 항목 ${saved.inventory_item_id}을 등록했습니다.`;
         Object.assign(inventoryView, inventoryDefaults, { layout: inventoryView.layout });
@@ -4049,7 +4101,8 @@
     const actions = node('div', undefined, 'fridge-object-actions');
     actions.append(later, save);
     const skip = button('등록하지 않기', () => reviewAction(state, id, 'dismiss'), 'skip-object');
-    form.append(photo, note('원하는 이름과 수량을 입력해 주세요. 목록에 없는 물건도 등록할 수 있어요.'), name.wrap, amount, actions, skip);
+    const weight = packageWeightField(unit, name);
+    form.append(photo, note('원하는 이름과 수량을 입력해 주세요. 목록에 없는 물건도 등록할 수 있어요.'), name.wrap, amount, weight.wrap, actions, skip);
     if (!state.shared) form.append(note('나중에 선택 시 다음 촬영 전까지만 확인 대기 목록에서 볼 수 있어요.'));
     openDialog('사진 속 물건을 확인해 주세요', form);
     const visible = () => state.session === s.session && form.isConnected && dialog.open;
@@ -4085,7 +4138,7 @@
       run(async () => {
         if (!label || label.toLowerCase() === 'unknown') throw Error('물건 이름을 입력해 주세요.');
         try {
-          await api.registerFridgeObject(id, label, quantity, unit.input.value);
+          await api.registerFridgeObject(id, label, quantity, unit.input.value, weight.read());
         } catch (error) {
           if (error.status === 409 && visible()) {
             removePending();

@@ -30,6 +30,37 @@ def turn(ctx, previous=None, text='', action='utterance', interpret=None):
         state=previous['state'] if previous else None),interpret_capture=interpret)
 
 
+@pytest.mark.parametrize('reply', ['60g', '60그램이야', '육십 그램이요', '60g 넣었어', '60g을 추가했어요.'])
+def test_cooking_quantity_reply_fills_the_last_missing_add_once(context, reply):
+    context['ingredients'].append({'ingredient_id':5, 'name':'삼겹살'})
+    r = turn(context, turn(context), '삼겹살 60 추가해줘')
+    change, = r['state']['capture']['changes']
+    assert change['quantity'] is None and change['unit'] is None
+    assert '단위' in r['answer']
+    r = turn(context, r, reply, interpret=lambda *_: pytest.fail('No model needed for an amount'))
+    change, = r['state']['capture']['changes']
+    assert (change['ingredient_id'], change['operation'], change['quantity'], change['unit']) == (5, 'add', 60, 'g')
+    assert '삼겹살' in r['answer'] and '60g' in r['answer']
+    assert not r['state']['capture']['unresolved_ingredient']
+    assert turn(context, r, '80g')['state']['capture'] == r['state']['capture']
+
+
+@pytest.mark.parametrize('other', ['설탕 더 넣었어', '없는재료 넣었어', '설탕은 언제 넣어?', '소금 빼줘'])
+def test_bare_quantity_does_not_guess_across_topics_or_unresolved_changes(context, other):
+    r = turn(context, turn(context), '소금 더 넣었어')
+    r = turn(context, r, other)
+    assert turn(context, r, '60g')['state']['capture'] == r['state']['capture']
+
+
+def test_cooking_quantity_needs_unit_and_preserves_member_and_planned_use(context):
+    r = turn(context, turn(context), '민수 것에는 소금 추가할게')
+    r = turn(context, r, '3')
+    assert '단위' in r['answer'] and r['state']['capture']['changes'][0]['quantity'] is None
+    assert turn(context, r, '3g 넣어도 돼?')['state']['capture'] == r['state']['capture']
+    change, = turn(context, r, '3g')['state']['capture']['changes']
+    assert change['member_id'] == 9 and change['planned'] and change['quantity'] == 3
+
+
 def test_bare_quantity_answers_one_question_at_a_time_and_does_not_overwrite_later(context):
     r=turn(context)
     r=turn(context,r,'소금 더 넣었어')

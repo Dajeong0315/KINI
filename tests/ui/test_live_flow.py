@@ -2153,13 +2153,16 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
     assert not writes
 
 
-@pytest.mark.parametrize('optional', [True, False])
-def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_page, optional):
+@pytest.mark.parametrize('optional,device,width,height', [
+    (True, 'fridge', 820, 1180), (False, 'fridge', 820, 1180),
+    (False, 'mobile', 390, 844), (False, 'fridge', 1280, 820),
+])
+def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_page, optional, device, width, height):
     from playwright.sync_api import expect
 
     base, _ = live
     page = browser_page
-    page.set_viewport_size({'width': 820, 'height': 1180})
+    page.set_viewport_size({'width': width, 'height': height})
     page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
     account = '10000000-0000-4000-8000-000000000001'
     member = '10000000-0000-4000-8000-000000000002'
@@ -2168,7 +2171,8 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
     recipe_id = 'inventory-review-tofu'
     recipe_name = '두부 채소볶음'
     recipe = {'name': recipe_name, 'external_id': recipe_id, 'nutrition': {},
-              'ingredients_text': '두부 100g, 소금 적당량', 'steps': ['두부를 자른다.'],
+              'ingredients_text': '두부 100g, 소금 적당량',
+              'steps': ['두부를 자른다.'] + [f'준비한 채소 {i}번째를 넣어 볶는다.' for i in range(1, 21)],
               'missing_cooking_weights': [{'line_index': 1, 'name': '소금', 'optional': optional}]}
     if not optional:
         recipe['image_url'] = base + '/static/images/ingredients/tofu.webp'
@@ -2246,7 +2250,7 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
 
     page_date = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
     page.route('**/api/**', synthetic_api)
-    page.goto(base + '/fridge#recommend')
+    page.goto(f'{base}/{device}#recommend')
     sign_in(page)
     page.get_by_role('checkbox', name='전체 선택').check()
     page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).click()
@@ -2261,7 +2265,7 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
         expect(start).to_be_disabled()
         dialog.get_by_role('spinbutton', name='소금 사용량 (g)').fill('1.25')
     start.click()
-    page.wait_for_url(base + '/fridge#cook')
+    page.wait_for_url(f'{base}/{device}#cook')
     cooking = page.locator('[data-view=cook]')
     expect(cooking.get_by_text('음성 서비스 연결 대기 중', exact=True)).to_have_count(0)
     expect(cooking.get_by_text('재료와 조리 순서', exact=True)).to_be_visible()
@@ -2282,6 +2286,7 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
         display:{phase:'listening'},
         start(){
           bottomCookingCapture.opened++;
+          window.cookingCallbacks = options;
           window.simulateCookingVoice=(phase,label)=>{
             this.display.phase=phase;
             options.onStatus(label,'합성 조리 답변');
@@ -2292,13 +2297,34 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
       });
     }''')
     nav_voice=page.get_by_role('button',name='음성 서비스',exact=True)
+    command = cooking.get_by_role('textbox', name='조리 변경 또는 질문')
+    command.fill('입력 중인 질문')
+    original_input = command.element_handle()
+    def position():
+        return original_input.evaluate('''async input => {
+            await new Promise(requestAnimationFrame);
+            return [scrollY, input.getBoundingClientRect().top, input.isConnected];
+        }''')
+    page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
+    before = position()
+    assert before[0] > 0
     nav_voice.click()
+    assert position() == before
     expect(nav_voice).to_have_attribute('aria-pressed','true')
     expect(cooking.get_by_role('button', name='음성 입력 중지', exact=True)).to_have_count(0)
     expect(page.locator('#voice-nav-reply')).to_contain_text('합성 조리 답변')
+    page.evaluate("cookingCallbacks.onTranscript('양파는 언제 넣어?')")
     page.evaluate("simulateCookingVoice('thinking','답변 준비 중')")
+    assert position() == before
     expect(nav_voice).to_be_disabled()
+    # The cook can scroll back to a step while waiting for the reply.
+    page.evaluate('window.scrollBy(0, -180)')
+    reading = position()
+    assert 0 < reading[0] < before[0]
+    page.evaluate("cookingCallbacks.onReply('두부를 자른 다음에 넣어 주세요.')")
     page.evaluate("simulateCookingVoice('speaking','음성 안내 중')")
+    assert position() == reading
+    expect(cooking.get_by_role('log')).to_contain_text('두부를 자른 다음에 넣어 주세요.')
     expect(nav_voice).to_be_enabled()
     nav_voice.click()
     expect(nav_voice).to_have_attribute('data-voice-phase','listening')
@@ -2310,9 +2336,15 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
       navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
     }""")
     assert page.evaluate('window.bottomCookingCapture')=={'opened':2,'stopped':2}
+    assert position() == reading
+    nav_voice.click()
+    page.evaluate("cookingCallbacks.onStatus('', '', true)")
+    assert position() == reading
+    expect(command).to_have_value('입력 중인 질문')
     page.evaluate('() => {window.createCookingVoice=window.originalCookingCapture;}')
     cooking.get_by_role('button', name='조리 완료', exact=True).click()
     expect(cooking.locator('.cooking-menu .badge')).to_have_text('조리 완료')
+    assert page.evaluate('window.scrollY') == 0
     if 'image_url' in recipe:
         expect(photo).to_be_visible()
         assert photo.evaluate('img => [img.clientWidth, img.clientHeight]') == cooking_size
@@ -2350,13 +2382,13 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
     else:
         assert start_payloads[0]['missing_weights_g'] == {'1': 1.25}
     cooking.get_by_role('button',name='조리 기록 저장', exact=True).click()
-    page.wait_for_url(base + '/fridge#home')
+    page.wait_for_url(f'{base}/{device}#home')
     expect(cooking.get_by_role('heading', name='조리 종료 요약')).to_have_count(0)
     assert len(saved_reviews) == 1 and saved_reviews[0]['defer_intake'] is True
     assert saved_reviews[0]['context_version'] == ('b' if optional else 'a')*64
     assert not eaten
     page.get_by_role('button',name='식사 기록하기',exact=True).click()
-    page.wait_for_url(base + '/fridge#report')
+    page.wait_for_url(f'{base}/{device}#report')
     intake = page.get_by_role('button',name='섭취량 입력',exact=True)
     expect(intake).to_be_in_viewport()
     box = page.locator('.pending-intakes')
@@ -3096,7 +3128,7 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
          'quantity': quantity, 'quantity_g': grams, 'received_at': '2026-12-06'}
         for index, (name, quantity, unit, grams) in enumerate([
             ('달걀', 4, '개', 240), ('우유', 500, 'ml', None), ('당근', 500, 'g', 500),
-            ('물', .75, 'L', None),
+            ('물', .75, 'L', None), ('두부', 2 / 3, '팩', 200), ('베이컨', .03, '개', 3),
         ], 2)
     ]
     replies = {
@@ -3104,17 +3136,21 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
         f'households/{account}': {'id': account, 'name': '합성 가구', 'members': []},
         'inventory/normalize': {'ingredient': {'ingredient_id': 'ingredient:tofu'}, 'conversion': {'quantity_g': None}},
     }
-    additions, edits = [], []
+    additions, edits, confirmations = [], [], []
 
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1].split('?', 1)[0]
         if path == 'data/inventory':
             route.fulfill(json={'items': stock})
+        elif path.endswith('/capacity'):
+            confirmations.append(route.request.post_data_json)
+            route.fulfill(json={'status': 'saved'})
         elif path == 'data/inventory/stock-in':
             body = route.request.post_data_json
             additions.append(body)
             stock.append({'id': '10000000-0000-4000-8000-000000000008', 'name': '두부',
-                          'quantity': body['quantity'], 'unit': body['unit'], 'quantity_g': None})
+                          'quantity': body['quantity'], 'unit': body['unit'],
+                          'quantity_g': body['quantity'] * body['package_capacity']['amount']})
             route.fulfill(json={'status': 'applied', 'inventory_item_id': stock[-1]['id']})
         elif route.request.method == 'PATCH':
             body = route.request.post_data_json
@@ -3130,10 +3166,20 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
     sign_in(page)
     page.get_by_role('button', name='상세보기', exact=True).click()
     table = page.get_by_role('table', name='보유 식재료 목록')
-    for amount in ('4개', '500ml', '500g', '0.8L'):
+    for amount in ('4개 (240g)', '500ml', '500g', '0.8L', '0.7팩 (200g)'):
         expect(table.locator('td[data-label="수량"]', has_text=amount)).to_have_text(amount)
+    search = page.get_by_role('searchbox', name='식재료 검색')
+    search.fill('베이컨')
+    expect(table.locator('td[data-label="수량"]')).to_have_text('0.1개 미만 (3g)')
+    search.fill('')
 
     dialog = page.get_by_role('dialog')
+    page.get_by_role('button', name='두부 수정', exact=True).click()
+    expect(dialog.get_by_label('수량', exact=True)).to_have_value('0.7')
+    dialog.get_by_label('1팩당 중량 (g, 선택)').fill('320')
+    dialog.get_by_role('button', name='변경 저장').click()
+    expect(dialog).not_to_be_visible()
+    assert not edits and confirmations[0]['package_capacity']['amount'] == 320
     page.get_by_role('button', name='물 수정', exact=True).click()
     expect(dialog.get_by_label('수량', exact=True)).to_have_value('0.75')
     dialog.get_by_role('button', name='취소', exact=True).click()
@@ -3143,7 +3189,7 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
     dialog.get_by_label('수량', exact=True).fill('2.555')
     dialog.get_by_label('단위', exact=True).select_option('개')
     dialog.get_by_role('button', name='변경 저장').click()
-    expect(table.locator('td[data-label="수량"]', has_text='2.6개')).to_have_text('2.6개')
+    expect(table.locator('td[data-label="수량"]', has_text='2.6개')).to_have_text('2.6개 (중량 미확인)')
     assert len(edits) == 1 and (edits[0]['quantity'], edits[0]['unit']) == (2.555, '개')
     assert edits[0]['client_event_id']
 
@@ -3151,9 +3197,12 @@ def test_operating_inventory_uses_saved_units_for_add_edit_and_display(live, bro
     dialog.get_by_label('등록할 정확한 재료명').fill('두부')
     dialog.get_by_label('수량', exact=True).fill('2')
     dialog.get_by_label('단위', exact=True).select_option('모')
+    dialog.get_by_label('1모당 중량 (g, 선택)').fill('360')
     dialog.get_by_role('checkbox', name='재료명·수량·단위를 확인했습니다').check()
     dialog.get_by_role('button', name='입고 확정').click()
-    expect(table.locator('td[data-label="수량"]', has_text='2모')).to_have_text('2모')
+    search.fill('두부')
+    expect(table.locator('td[data-label="수량"]', has_text='2모')).to_have_text('2모 (720g)')
+    assert additions[0]['package_capacity']['amount'] == 360
     assert len(additions) == 1 and (additions[0]['quantity'], additions[0]['unit']) == (2, '모')
     assert 'quantity_g' not in additions[0]
 
@@ -3169,7 +3218,7 @@ def test_inventory_vision_photos_keep_catalog_fallback(live, browser_page, devic
     prefix = 'https://synthetic.supabase.co/storage/v1/object/sign/fridge-photos/F000001/c1/'
     photos = {'I000001':prefix+'obj_1.jpg?token=test', 'I000002':prefix+'obj_2.jpg?token=test'}
     items = [dict(id=f'I{n:06}', ingredient_id='apple', name='사과', quantity=n, unit='개',
-                  received_at='2026-12-06', image_url=catalog) for n in range(1,4)]
+                  quantity_g=n * (100+n), received_at='2026-12-06', image_url=catalog) for n in range(1,4)]
     items[1]['received_at'] = '2026-12-05T15:00:00Z'
     items[2]['received_at'] = '2026-12-06T14:59:59Z'
     items += [
@@ -3194,14 +3243,14 @@ def test_inventory_vision_photos_keep_catalog_fallback(live, browser_page, devic
     sign_in(page)
     cards = page.locator('.inventory-card-grid .inventory-card')
     expect(page.locator('#inventory-results .pagination .data-note')).to_contain_text('/ 5개')
-    expect(cards.first.locator('.inventory-card-amount')).to_have_text('6개')
+    expect(cards.first.locator('.inventory-card-amount')).to_have_text('6개 (614g)')
     expect(cards.first.locator('img')).to_have_attribute('src',photos['I000001'])
     with page.expect_response(lambda r: r.url == photos['I000002']) as failed:
         cards.first.click()
     assert failed.value.status == 404
     grouped = page.get_by_role('dialog', name='사과', exact=True)
-    expect(grouped.get_by_text('6개',exact=True)).to_be_visible()
-    expect(grouped.locator('.inventory-lot-info strong')).to_have_text(['1개','2개','3개'])
+    expect(grouped.get_by_text('6개 (614g)',exact=True)).to_be_visible()
+    expect(grouped.locator('.inventory-lot-info strong')).to_have_text(['1개 (101g)','2개 (204g)','3개 (309g)'])
     expect(grouped.get_by_role('checkbox')).to_have_count(3)
     assert grouped.evaluate('el => el.scrollWidth <= el.clientWidth')
     images = grouped.locator('.inventory-lots .inventory-item-photo')
@@ -3271,7 +3320,7 @@ def test_operating_inventory_card_and_table_show_lot_details(live, browser_page,
     storage_badge = card.locator('.badge').inner_text()
     card.press('Enter')
     detail = page.get_by_role('dialog', name='콩', exact=True)
-    for value in ('두류', '3개', '2026-12-06'):
+    for value in ('두류', '3개 (중량 미확인)', '2026-12-06'):
         expect(detail.get_by_text(value, exact=True)).to_be_visible()
     expect(detail.locator('.inventory-popup-storage .badge')).to_have_text(storage_badge)
     storage = detail.get_by_role('checkbox', name='장기보관 식재료', exact=True)
@@ -3419,7 +3468,7 @@ def test_unknown_fridge_popup_delays_and_registers_each_object(live, browser_pag
         expect(popup.get_by_role('img')).to_be_visible()
         expect(popup.get_by_role('img')).to_have_js_property('naturalWidth', 300 if label == '콩' else 1)
         popup.get_by_label('물건 이름',exact=True).fill(label)
-        popup.get_by_role('spinbutton').fill(quantity)
+        popup.get_by_label('수량', exact=True).fill(quantity)
         popup.get_by_label('단위',exact=True).select_option(unit)
         popup.get_by_role('button',name='등록하기',exact=True).click()
         expect(notice).to_have_text(f'{label} {quantity}{unit} 입고 완료')

@@ -1503,6 +1503,8 @@
             state.cooking = current;
             state.cookingDialogue = null;
             cookingReviewSubmission = null;
+            inventoryEpoch++;
+            state.inventoryRecipes = { status: "idle" };
             state.inventory = null; state.inventoryStatus = 'idle';
             return {status:'cooking_saved', review:current.cooking_review};
           }
@@ -1516,6 +1518,8 @@
         if (state.cooking?.id !== id || epoch !== sessionEpoch) throw new APIError('조리 화면이 변경됐어요.', 409);
         state.cooking.cooking_review = result.review;
         state.cookingDialogue = null;
+        inventoryEpoch++;
+        state.inventoryRecipes = { status: "idle" };
         state.inventory = null; state.inventoryStatus = 'idle';
         cookingReviewSubmission = null;
         return result;
@@ -1937,9 +1941,9 @@
         unlocked();
         return request('/api/fridges/unknown-objects', { object_id: id, action }, true);
       },
-      async registerFridgeObject(id, name, quantity, unit) {
+      async registerFridgeObject(id, name, quantity, unit, package_capacity) {
         unlocked();
-        const result = await request('/api/fridges/unknown-objects', { object_id: id, name, quantity, unit }, true);
+        const result = await request('/api/fridges/unknown-objects', { object_id: id, name, quantity, unit, package_capacity }, true);
         invalidate();
         state.inventoryRecipes = { status: "idle" };
         state.inventory = null;
@@ -1955,10 +1959,11 @@
         invalidate();
         state.inventoryRecipes = { status: "idle" };
       },
-      async updateInventoryQuantity(itemId, quantity, unit, name) {
+      async updateInventoryQuantity(itemId, quantity, unit, name, packageCapacity) {
         unlocked();
         const body = unit === undefined ? { quantity } : { quantity, unit };
         if (name !== undefined) body.name = name;
+        if (packageCapacity) body.package_capacity = packageCapacity;
         const changeKey = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' || unit !== undefined || name !== undefined
           ? JSON.stringify([itemId, body]) : null;
         if (changeKey) {
@@ -1996,9 +2001,13 @@
       previewUsage(inventoryItemId, body) {
         return request('/api/inventory/usage-preview', { ...body, inventory_item_id: inventoryItemId }, true);
       },
-      confirmCapacity(inventoryItemId, packageCapacity) {
-        return request(`/api/data/inventory/items/${inventoryItemId}/capacity`,
+      async confirmCapacity(inventoryItemId, packageCapacity) {
+        unlocked();
+        const result = await request(`/api/data/inventory/items/${encodeURIComponent(inventoryItemId)}/capacity`,
           { package_capacity: packageCapacity }, true, 'PUT');
+        invalidate();
+        state.inventoryRecipes = { status: "idle" };
+        return result;
       },
       async resolveVisionIngredient(name) {
         const normalized = await request('/api/inventory/normalize', { name, quantity: 1, unit: 'g' }, true);
@@ -2126,7 +2135,7 @@
           dialogueBusy = false;
         }
       },
-      async addInventory(name, quantity, expiry_date, unit = "g") {
+      async addInventory(name, quantity, expiry_date, unit = "g", packageCapacity) {
         unlocked();
         const operating = globalThis.KINI_DB_CONTRACT === 'lg_kini_v2';
         const n = await request(
@@ -2143,6 +2152,7 @@
         const body = {
           ingredient_id: n.ingredient.ingredient_id,
           ...(operating ? {quantity, unit} : {quantity_g: n.conversion.quantity_g}),
+          ...(operating && packageCapacity ? {package_capacity: packageCapacity} : {}),
           expiry_date: expiry_date || null,
         };
         const key = JSON.stringify([name, body]);

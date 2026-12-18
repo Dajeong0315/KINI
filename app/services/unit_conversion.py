@@ -1,6 +1,9 @@
 """Retain original units and provenance; density and package size are never guessed."""
 import json
 import math
+import sqlite3
+from collections import defaultdict
+from decimal import Decimal
 from pathlib import Path
 
 from .quantity_models import PackageCapacity
@@ -14,7 +17,8 @@ def catalog_unit_rules(rows, unit):
         payload = row['source_payload'] or {}
         if isinstance(payload, str):
             payload = json.loads(payload)
-        rule = payload.get('unit_rules', {}).get(unit)
+        units = payload.get('unit_rules') if isinstance(payload, dict) else None
+        rule = units.get(unit) if isinstance(units, dict) else None
         if rule is not None:
             yield rule
         elif row['unit_name'] == unit:
@@ -26,12 +30,89 @@ def catalog_mass_factor(rules):
     from .lg_kini_repository import number, obj
     factors = set()
     for rule in rules:
-        if obj(rule['source_payload']).get('required_pattern'):
+        if not hasattr(rule, 'keys') or not {'grams','basis_quantity'} <= set(rule.keys()):
+            return None
+        if 'source_payload' in rule.keys() and obj(rule['source_payload']).get('required_pattern'):
             continue
         grams, basis = number(rule['grams']), number(rule['basis_quantity'])
-        if grams and basis and math.isfinite(grams / basis):
+        if grams and grams > 0 and basis and basis > 0 and math.isfinite(grams / basis):
             factors.add(grams / basis)
     return next(iter(factors)) if len(factors) == 1 else None
+
+
+def inventory_mass_basis(item, rules=()):
+    """Return grams per original unit, never a rounded or previously displayed balance."""
+    from .lg_kini_repository import number, obj
+    unit = item['unit']
+    info = obj(item.get('weight_info'))
+    if unit not in SI and (capacity := info.get('package_capacity')):
+        try:
+            capacity = PackageCapacity.model_validate(capacity)
+        except ValueError:
+            return None, None
+        if capacity.per_unit == unit:
+            if capacity.unit not in ('g', 'kg'):
+                return None, None
+            return Decimal(str(capacity.amount)) * SI[capacity.unit][1], 'confirmed_package'
+    if info.get('status') == 'estimated':
+        return None, None
+    if unit in ('g', 'kg'):
+        return Decimal(SI[unit][1]), 'si'
+    if info.get('status') in {'exact', 'known', 'measured', 'confirmed'}:
+        grams = number(info.get('grams'))
+        if grams and grams > 0 and item['quantity'] > 0:
+            return Decimal(str(grams)) / Decimal(str(item['quantity'])), 'measured'
+    if unit in SI or not item.get('ingredient_id'):
+        return None, None
+    matched = list(catalog_unit_rules(rules, unit))
+    if not matched and unit == '알' and item.get('name') in ('달걀', '계란'):
+        matched = list(catalog_unit_rules(rules, '개'))
+    factor = catalog_mass_factor(matched)
+    if factor:
+        return Decimal(str(factor)), 'ingredient_reference'
+    if not matched and unit == '팩' and item.get('name') == '두부':
+        return Decimal(300), 'tofu_pack_default'
+    return None, None
+
+
+def inventory_select(db, sql):
+    """Keep PostgreSQL stock reads in the existing batch, with no extra DB flight."""
+    projection = ''
+    if getattr(db, 'is_postgres', False):
+        projection = """, CASE WHEN i.quantity > 0 AND i.ingredient_id IS NOT NULL
+            AND i.unit NOT IN ('g','kg','ml','mL','L','l') THEN (
+                SELECT jsonb_agg(jsonb_build_object('unit_name',u.unit_name,'grams',u.grams,
+                    'basis_quantity',u.basis_quantity,'source_payload',u.source_payload))
+                FROM public.ingredient_conversions u WHERE u.ingredient_id=i.ingredient_id
+            ) END AS inventory_rules"""
+    return sql.format(mass=projection)
+
+
+def inventory_mass_rules(db, items):
+    """Consume server-only conversion data, grouping legacy reads by ingredient."""
+    grouped = defaultdict(list)
+    missing = set()
+    for item in items:
+        key = item.get('ingredient_id')
+        if 'inventory_rules' in item:
+            rows = item.pop('inventory_rules')
+            if rows:
+                grouped[key] = rows
+        elif key and item['unit'] not in SI and (item.get('quantity') or 0) > 0:
+            missing.add(key)
+    ids = sorted(missing - grouped.keys())
+    if ids:
+        try:
+            rows = db.execute('''SELECT ingredient_id,unit_name,grams,basis_quantity,source_payload
+                FROM public.ingredient_conversions WHERE ingredient_id IN (''' + ','.join('?' for _ in ids) + ')',
+                tuple(ids))
+        except sqlite3.OperationalError as exc:
+            if 'no such table: public.ingredient_conversions' not in str(exc):
+                raise
+            return grouped
+        for row in rows:
+            grouped[row['ingredient_id']].append(row)
+    return grouped
 
 
 def convert_quantity(db, quantity, unit, ingredient_id=None, *, package_capacity=None,

@@ -74,6 +74,7 @@ def is_question(text):
 
 NUMBER_PATTERN = r'(?:\d+(?:\.\d+)?|[일이삼사오육칠팔구십백천]+|반|한|두|세|네)'
 QUANTITY_PATTERN = re.compile(rf'({NUMBER_PATTERN})\s*(킬로그램|kg|그램|g|밀리리터|ml|리터|L|큰\s*술|작은\s*술|숟가락|티\s*스푼|스푼|종이\s*컵|송이|줄기|개|모|통|봉|팩|장|알|쪽)', re.I)
+UNITLESS_REPLY = re.compile(rf'(?:{NUMBER_PATTERN}|하나|둘|셋|넷|조금|조금만|쪼금|약간)')
 
 
 def spoken_number(value):
@@ -221,7 +222,7 @@ def _amount_entry(text, item):
                              + r'(?:\s*(?:더\s*)?넣어)?[.!。！]*', text, re.I))
 
 
-def _change_reply(changes, ingredients, context):
+def _change_reply(changes, ingredients, context, *, prompt_quantity=False):
     people = {p['id']: p['name'] for p in context.get('participants', [])}
     entries = []
     for change in changes:
@@ -239,7 +240,9 @@ def _change_reply(changes, ingredients, context):
         else:
             entries.append(f'{name}{amount} 사용을 기록했어요.')
     answer = ' '.join(entries)
-    if any(c.quantity is None and c.operation != 'exclude' for c in changes):
+    if prompt_quantity:
+        answer += ' 사용량은 단위와 함께 이어서 말하거나 조리 완료 화면에서 입력해 주세요.'
+    elif any(c.quantity is None and c.operation != 'exclude' for c in changes):
         answer += ' 조리 완료 화면에서 사용량을 수정할 수 있어요.'
     return answer
 
@@ -272,7 +275,8 @@ def review_rows(capture, context):
 def advance_capture(context, request, *, state_factory, select_step=None, interpret=None):
     from .cooking_dialogue import COMMANDS, StaleDialogue, compact
     from .cooking_context_parse import simple_compound, explicit_restatement
-    from .cooking_context import CookingContext, Target, aliases, key, validate_memory, next_question, remember, resolve_followup
+    from .cooking_context import (CookingContext, Target, aliases, key, validate_memory, next_question,
+                                  remember, resolve_followup, track_missing_quantity)
     context = aliases(context)
     state = request.state.model_copy(deep=True) if request.state else state_factory(
         cooking_session_id=context['session_id'], context_version=context['version'])
@@ -477,11 +481,17 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
             answer = '재료와 사용량을 함께 알려 주세요. 예를 들어 “소금 3g 추가해 줘”처럼요.'
     state.capture = capture = Capture.model_validate(capture.model_dump(mode='json'))
     changed = [c for c in capture.changes if before.get(key(c)) != c.model_dump(mode='json')]
+    if (capture.phase == 'cooking' and state.mode not in {'paused', 'ended'}
+            and action in {'utterance', 'next', 'previous', 'repeat', 'details'}):
+        # A new topic expires the shortcut, even if it did not change the draft.
+        if changed or not UNITLESS_REPLY.fullmatch(body):
+            track_missing_quantity(capture, memory, changed)
     if changed:
         c = changed[-1]
         memory.last_target = Target(ingredient_id=c.ingredient_id, member_id=c.member_id)
         if answer in {'알았어.', '고쳤어.'}:
-            answer = _change_reply(changed, ingredients, context)
+            answer = _change_reply(changed, ingredients, context, prompt_quantity=bool(
+                capture.phase == 'cooking' and memory.pending_question))
     validate_memory(memory, context, capture)
     if capture.phase == 'review' and memory.pending_question:
         pending = next((c for c in capture.changes if key(c) == key(memory.pending_question)), None)
