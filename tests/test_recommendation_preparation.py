@@ -18,6 +18,7 @@ def test_selected_profile_batch_matches_sequential_and_rechecks_allergies(db, ht
     db.execute('INSERT INTO kini_private.members(id,account_id,name,age) VALUES (?,?,?,?)',
                (OTHER, ACCOUNT, 'Not selected', 30))
     calls = []
+    stamps = []
 
     def publish():
         response = client.post('/api/recommendations', json=request_conditions(), headers=headers)
@@ -26,6 +27,8 @@ def test_selected_profile_batch_matches_sequential_and_rechecks_allergies(db, ht
         result.pop('request_id')
         for item in result['recommendations']:
             item.pop('id', None)
+            # The stamp, like the request ID, must differ between requests.
+            stamps.append(item['source_preview'].pop('snapshot'))
         return result
 
     def batch(queries):
@@ -40,6 +43,7 @@ def test_selected_profile_batch_matches_sequential_and_rechecks_allergies(db, ht
     assert baseline['recommendations']
     db.read_batch = batch
     assert publish() == baseline
+    assert len(stamps) == len(set(stamps)) == 2
     assert [len(q) for q in calls] == [5, 6]
     assert 'kini_private.meals' in calls[0][-1][0]
     assert all('kini_private.meals' not in sql for sql, _ in calls[1])
@@ -272,7 +276,11 @@ def test_source_inspection_reads_only_relevant_details_and_keeps_ambiguous_match
         repo._cooking_inputs([PERSON], dish['id'], source_only=True)
 
 
-def test_one_shot_worker_never_waits_or_shares_another_session(monkeypatch):
+@pytest.mark.parametrize('path, body', [
+    ('/api/recommendations', b'{}'),
+    ('/api/recommendation-conversations/CV000001/turns', b'{"action":"confirm"}'),
+])
+def test_one_shot_worker_never_waits_or_shares_another_session(monkeypatch, path, body):
     messages = iter([({'prepared': True}, 200, []), ('recommendation_stage', 'candidate_loading'),
                      ('recommendation_stage', 'candidate_filtering'), ({'status': 'ok'}, 201, [])])
     sent = []
@@ -287,11 +295,52 @@ def test_one_shot_worker_never_waits_or_shares_another_session(monkeypatch):
     assert slot.take('Bearer other') is None
     with slot.lock:
         assert slot.take(args[4]) is None
-    real = ('POST', '/api/recommendations', *args[2:])
+    real = ('POST', path, '', body, *args[4:])
     result = b_runtime.bounded('http', real, 30, slot=slot)
     assert sent == [real] and result[1] == 201
     assert 'candidate_loading;dur=' in result[3] and 'synthetic' not in result[3]
     assert slot.take(args[4]) is None
+
+
+def test_prepared_worker_rejects_other_turns_and_writes():
+    turns = '/api/recommendation-conversations/CV000001/turns'
+    for method, path, body in [
+        ('POST', turns, b'{"action":"refine"}'), ('POST', turns, b'{"action":"end"}'),
+        ('POST', turns, b'{'), ('POST', turns, b'[]'), ('GET', turns, b'{"action":"confirm"}'),
+        ('POST', '/api/cooking-sessions/1/turns', b'{"action":"confirm"}'),
+    ]:
+        assert not b_runtime._recommendation_request((method, path, '', body))
+
+
+def test_only_explicit_confirmation_and_ranking_share_the_scoped_slot(monkeypatch):
+    from app.services.recommendation_dialogue_worker import worker
+    monkeypatch.setenv('KINI_DB_CONTRACT', 'lg_kini_v2')
+    monkeypatch.setenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER', 'local')
+    for name in ('KINI_PREPARE_RECOMMENDATIONS', 'KINI_WARM_PUBLIC_RECIPES', 'KINI_PERSISTENT_READS'):
+        monkeypatch.setenv(name, '1')
+    monkeypatch.setattr(b_runtime, 'settings', lambda: ('rules-only', 'postgres', 60))
+    monkeypatch.setattr('scripts.ops.check_server_db.check', lambda: None)
+    monkeypatch.setattr(snapshot, 'start', lambda: None)
+    calls = []
+    def dispatch(operation, args, budget, *, slot=None):
+        calls.append((budget, slot))
+        return {'status':'synthetic'}, 200
+    monkeypatch.setattr(b_runtime, 'bounded', dispatch)
+    refinements = []
+    def local(args, timeout):
+        refinements.append((args[1], timeout))
+        return {'status':'conditions_proposed'}, 200, []
+    monkeypatch.setattr(worker, 'call', local)
+    client = b_runtime.create_app().test_client()
+    path = '/api/recommendation-conversations/10000000-0000-4000-8000-000000000099/turns'
+    for action in ('refine', 'cancel', 'confirm'):
+        assert client.post(path, json={'action':action}).status_code == 200
+    assert client.post('/api/recommendations', json={}).status_code == 200
+    assert client.post('/api/recommendations/refine', json={}).status_code == 200
+    assert refinements == [('/api/recommendations/refine', 35)]
+    assert calls[:2] == [(35, None), (35, None)]
+    assert calls[2] == calls[3] and calls[2][0] == 60
+    assert isinstance(calls[2][1], b_runtime._NextRecommendation)
 
 
 @pytest.mark.parametrize('valid_session', [True, False])

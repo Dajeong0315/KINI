@@ -43,6 +43,10 @@ _RANKING_STOCK_SQL = '''SELECT i.id,i.ingredient_id,i.name,i.quantity,i.unit,i.w
 _CUISINE_SQL = """SELECT EXISTS(SELECT 1 FROM information_schema.columns
     WHERE table_schema='public' AND table_name='recipes' AND column_name='cuisine') AS available"""
 RANKING_FIELDS = 'id,name,category,nutrition,storage_type'
+# The shortlist needs a label reminder, not the full product metadata.
+PREVIEW_FIELDS = RANKING_FIELDS + """, (CAST(details->>'compound' AS TEXT) IN ('true','1')
+    OR details->>'component_ingredient_ids' IS NOT NULL
+    OR details->>'reviewed_product_composition' IS NOT NULL) AS label_check"""
 
 PUBLIC_RECIPE_SOURCES = frozenset({'mfds_recipe', '10000recipe'})
 MANRE_CANDIDATE_LIMIT = 80
@@ -365,7 +369,7 @@ class Repository:
                 WHERE source_code=? AND release_status='published') ORDER BY id""", (*recipe_ids, source)))
         if ingredient_ids:
             marks = ','.join('?' for _ in ingredient_ids)
-            queries.append((f'SELECT {RANKING_FIELDS} FROM public.ingredients WHERE id IN ({marks}) ORDER BY id',
+            queries.append((f'SELECT {PREVIEW_FIELDS} FROM public.ingredients WHERE id IN ({marks}) ORDER BY id',
                             tuple(sorted(ingredient_ids))))
         members, inventory, settings, release, rows, *catalog = self.db.read_batch(queries)
         people, stock, active = self._ranking_scope(ids, source, members, inventory, settings, release)
@@ -380,7 +384,7 @@ class Repository:
         # A line may have been relinked while the external ranker was running.
         missing = needed - ingredient_ids
         if missing:
-            ingredients.update(self.ingredients(include_images=False, ids=sorted(missing), ranking=True))
+            ingredients.update(self.ingredients(include_images=False, ids=sorted(missing), preview=True))
         return people, stock, recipes, ingredients
 
     def member_feature_consent(self, member_id, scope):
@@ -641,12 +645,12 @@ class Repository:
         rows = self.recipes(term=term, limit=limit, offset=offset, release=release, summary=summary) if offset < total else []
         return rows, total, release
 
-    def ingredients(self, *, include_images=True, ids=None, ranking=False):
+    def ingredients(self, *, include_images=True, ids=None, ranking=False, preview=False):
         """Read catalog facts and, when requested, the public image URL."""
         if ids is not None and not ids:
             return {}
-        fields = RANKING_FIELDS if ranking else INGREDIENT_FIELDS
-        if (ranking and not include_images and ids and len(ids) >= 50 and getattr(self.db, 'is_postgres', False)):
+        fields = PREVIEW_FIELDS if preview else RANKING_FIELDS if ranking else INGREDIENT_FIELDS
+        if (ranking and not preview and not include_images and ids and len(ids) >= 50 and getattr(self.db, 'is_postgres', False)):
             from .recipe_search_snapshot import ranking_ingredients
             cached = ranking_ingredients(self.db, fields, ids)
             if cached is not None:
@@ -943,6 +947,13 @@ class Repository:
             "SELECT kini_private.next_resource_id('CA') AS id FROM generate_series(1, ?) AS g(n) ORDER BY n",
             (len(items),))]
 
+    def condition_ingredient_names(self, *conditions):
+        """Only ingredient rules need the name index, including ambiguous aliases."""
+        keys = ('required_ingredients', 'featured_ingredients', 'excluded_ingredients', 'ingredient_preferences')
+        if not any(c.get(k) for c in conditions if 'menu' not in c for k in keys):
+            return None
+        return {row['id']: row for row in self.db.execute('SELECT id,name FROM public.ingredients ORDER BY id')}
+
     def save_recommendation(self, conditions, result, *, request_key=None):
         """An explicit scoped write; compact_v2 never puts execution logs in conditions."""
         from .recommendation_storage import enabled, conditions_for_storage, candidates_for_storage, OUTCOME_KEYS
@@ -956,13 +967,7 @@ class Repository:
         warnings=list(result.get('warnings', []))
         if compact:
             candidates_stored,warnings = candidates_for_storage(candidates,warnings)
-            # Resolving ingredient rules needs only catalog names. Ordinary
-            # recommendations have no such rules and need no second catalog read.
-            names = None
-            if any(conditions.get(k) for k in ('required_ingredients','featured_ingredients',
-                                               'excluded_ingredients','ingredient_preferences')):
-                names = {row['id']: row for row in self.db.execute('SELECT id,name FROM public.ingredients ORDER BY id')}
-            conditions = conditions_for_storage(conditions, names)
+            conditions = conditions_for_storage(conditions, self.condition_ingredient_names(conditions))
             status = {'recommendations_available':'completed', 'no_safe_recommendation':'no_safe_recommendation',
                       'api_error':'api_error'}.get(result.get('status'),'failed')
             if result.get('ai_error_code')=='provider_timeout': status='provider_timeout'

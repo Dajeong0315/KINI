@@ -220,11 +220,11 @@ class Conversations:
                 data['confirmed_turn_id'] = nonce(proposal_identity) if proposal_identity else uid(data['confirmed_turn_id'])
             # The old UUID payload is the immutable retry identity, not the CV/CT display identity.
             digest = fingerprint(data)
+            effective_consent = data.get('external_dialogue_consent') is True or self.has_dialogue_consent()
             if (os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local') == 'openai'
                     and data['action'] == 'refine'
-                    and not (data.get('external_dialogue_consent') is True or self.has_dialogue_consent())):
+                    and not effective_consent):
                 raise ConversationError('dialogue_consent_required', 403)
-            effective_consent = data.get('external_dialogue_consent') is True or self.has_dialogue_consent()
             old = self.lookup_turn(sid, data['turn_id'])
             if old:
                 if old['payload_hash'] != digest:
@@ -333,7 +333,7 @@ class Conversations:
             stored_base,stored_after,stored_changed = base,after,changed
             extracted = audit.get('extracted_changes',{})
             if compact_storage():
-                ingredients = self.repo.ingredients(include_images=False)
+                ingredients = self.repo.condition_ingredient_names(base, after)
                 stored_base = conditions_for_storage(base,ingredients)
                 stored_after = conditions_for_storage(after,ingredients)
                 stored_changed = changed_for_storage(changed)
@@ -364,6 +364,7 @@ class Conversations:
             self.db.execute('UPDATE kini_private.conversation_sessions SET current_revision=?,last_activity_at=clock_timestamp(),'
                 'status=?,ended_at=CASE WHEN ? THEN clock_timestamp() ELSE NULL END WHERE account_id=? AND id=?',
                 (revision,'ended' if action in {'end','confirm'} else 'active',action in {'end','confirm'},self.account,sid))
+        published = None
         if action == 'confirm':
             # Claim has committed. Neither a duplicate request nor history GET
             # can call execute again, including after a worker timeout/crash.
@@ -378,9 +379,20 @@ class Conversations:
                     self.db.execute("UPDATE kini_private.conversation_turns SET execution_status='succeeded',result_recommendation_id=? "
                         'WHERE account_id=? AND session_id=? AND id=?',
                         (recommendation_id(result['request_id']),self.account,sid,stored_turn_id))
+                published = result
         with self.db:
             parent = self.session(sid)
-            return self.response(self.lookup_turn(sid,data['turn_id']), session=parent)
+            reply = self.response(self.lookup_turn(sid,data['turn_id']), session=parent)
+        # Only this fresh, revalidated publication can accompany a confirmation.
+        # Replay and recovery still go through the scoped recommendation GET.
+        if (published and reply['execution_status'] == 'succeeded'
+                and reply.get('result_request_id') == published['request_id']
+                and published.get('participant_ids') == after['participant_ids']
+                and published.get('status') in {'recommendations_available', 'no_safe_recommendation'}):
+            from .recommendation_storage import OUTCOME_KEYS
+            public = (*OUTCOME_KEYS, 'request_id', 'participant_ids', 'recommendations', 'allergy_review_candidates')
+            reply['recommendation'] = {key: published[key] for key in public if key in published}
+        return reply
 
     def history(self, sid, *, after_revision=0):
         if type(after_revision) is not int or after_revision<0: raise ValueError()

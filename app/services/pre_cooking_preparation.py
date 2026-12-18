@@ -193,12 +193,65 @@ def snapshot(ctx, recipe):
     return fingerprint([ctx['base_scope'], recipe])
 
 
+def preview_scope(people, stock):
+    """Common fields of the ranking and cooking reads. Never send the raw scope."""
+    from .pre_cooking_substitutions import fingerprint
+    fields = ('id', 'ingredient_id', 'quantity', 'unit', 'quantity_g', 'received_at',
+              'expires_on', 'storage_class', 'storage_class_override')
+    return fingerprint([people, [[item.get(k) for k in fields] for item in stock]])
+
+
+def source_preview(recipe, catalog, scope, candidate):
+    """Only offer a one-step start for an unambiguous, already portioned original."""
+    from .pre_cooking_substitutions import fingerprint
+    from .lg_kini_recommendations import reference
+    from .recipe_adaptation import compound_ingredient
+    lines = recipe['ingredients']
+    servings = number(recipe.get('servings'))
+    if (not servings or servings <= 0 or not recipe.get('steps') or not 1 <= len(lines) <= 100
+            or recipe.get('servings_status') == 'needs_review' or recipe.get('_reviewed_public_reference')):
+        return None
+    published = published_recipe_nutrition({'candidate':candidate, 'ingredients':catalog}, recipe)
+    rows = []
+    for line in lines:
+        row = catalog.get(line.get('ingredient_id'))
+        if (not row or not row.get('name') or (number(line.get('quantity_g')) or 0) <= 0
+                or line.get('mapping_status') in {'연결 확인 필요', '기존 연결 확인 필요', 'unreviewed', 'pending'}
+                or not (complete_nutrition(row) or (published and plain_water_with_unknown_sodium(row)))):
+            return None
+        rows.append(row)
+    facts = [[r['id'], r['name'], r.get('storage_type'), r['nutrition']] for r in rows]
+    stamp = fingerprint([scope, reference(recipe), recipe['name'], recipe['steps'], servings,
+                         recipe.get('servings_status'), lines, facts])
+    return {'snapshot':stamp, 'names':[r['name'] for r in rows],
+            'label_checks':list(dict.fromkeys(r['name'] for r in rows if r.get('label_check') or compound_ingredient(r)))}
+
+
+def preview_confirmation(ctx, stamp):
+    """Rebuild from locked server inputs. A preview cannot supply new IDs or quantities."""
+    from .pre_cooking_substitutions import fingerprint
+    from .recipe_adaptation import AdaptationUnavailable
+    recipe = ctx['raw_recipe']
+    preview = source_preview(recipe, ctx['ingredients'], preview_scope(ctx['people'], ctx['stock']), ctx['candidate'])
+    if not preview or fingerprint([ctx['recommendation']['id'], preview['snapshot']]) != stamp:
+        raise AdaptationUnavailable('preparation_refresh_required', '재료나 식사 정보가 바뀌었어요. 최신 분량을 확인해 주세요.')
+    count = ctx['servings']
+    return {'confirmed':True, 'snapshot':snapshot(ctx, ctx['recipe']),
+            'recipe_servings':count, 'planned_servings':count,
+            'lines':[{'line_index':index, 'ingredient_id':line['ingredient_id'],
+                      'quantity_g':line['quantity_g'] * count / recipe['servings']}
+                     for index, line in enumerate(recipe['ingredients'])]}
+
+
 def form(repo, ctx, recipe, *, selected=False):
+    from .recipe_adaptation import compound_ingredient
     catalog = ctx['ingredients']
     published = published_recipe_nutrition(ctx, recipe)
     rows = []
+    label_checks = []
     for index, line in enumerate(recipe['ingredients']):
         options = mapping_options(line, catalog, ctx.get('mapping_index'))
+        label_checks.extend(row['name'] for row in options if compound_ingredient(row))
         rows.append({'line_index': index, 'name': line['name'], 'original_text': line.get('original_text'),
               'quantity_status':line.get('quantity_status'), 'quantity_basis':line.get('quantity_basis'),
             'quantity_g': line.get('quantity_g'), 'original_quantity': line.get('quantity'), 'original_unit': line.get('unit'),
@@ -210,7 +263,7 @@ def form(repo, ctx, recipe, *, selected=False):
     return {'recipe_id': recipe['id'], 'name': recipe['name'], 'snapshot': snapshot(ctx, recipe),
             'recipe_servings': recipe.get('servings'), 'servings_status': recipe.get('servings_status'),
             'planned_servings': ctx['servings'], 'lines': rows, 'steps': recipe['steps'],
-            'published_nutrition_available': bool(published),
+            'published_nutrition_available': bool(published), 'label_checks':list(dict.fromkeys(label_checks)),
             'target': 'alternative' if selected else 'source'}
 
 

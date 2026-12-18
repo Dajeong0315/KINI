@@ -204,19 +204,27 @@ def test_soft_preferences_survive_compact_confirmation_but_stay_out_of_history_w
 
 def test_confirmation_executes_once_uses_turn_request_key_and_replay_never_calls_model(setup,monkeypatch):
     sid=start(setup);first=post(setup,sid,turn('20분으로 해줘')).json
+    history = object()
+    monkeypatch.setitem(setup[0].config, 'B_PREPARED_HISTORY', history)
     calls=[]
     def execute(repo,conditions,*,request_key):
+        assert repo.prepared_history is history
         calls.append(request_key)
         # New connection observes the claim BEFORE execution and no row lock is held.
         with closing(setup[-1]()) as db:
             db.set_lg_scope(account_id=setup[2])
             assert db.execute('SELECT execution_status FROM kini_private.conversation_turns WHERE id=?',(request_key,)).fetchone()[0]=='processing'
-        return repo.save_recommendation(conditions,{'status':'no_safe_recommendation','recommendations':[]},request_key=request_key)
+        return repo.save_recommendation(conditions,{'status':'no_safe_recommendation','recommendations':[],
+            'participant_ids':conditions['participant_ids']},request_key=request_key)
     monkeypatch.setattr('app.services.lg_kini_api.publish_recommendation',execute)
     data=turn('좋아, 그 조건으로 추천해줘',1,action='confirm',confirmed_turn_id=first['turn_id'])
     response=post(setup,sid,data);assert response.status_code==200,response.json
     assert response.json['execution_status']=='succeeded'
-    assert post(setup,sid,data).json==response.json
+    assert 'B_PREPARED_HISTORY' not in setup[0].config
+    reply = response.json
+    inline = reply.pop('recommendation')
+    assert inline['request_id'] == reply['result_request_id'] and inline['status'] == 'no_safe_recommendation'
+    assert post(setup,sid,data).json==reply
     client=setup[0].test_client()
     assert client.get(f'/api/recommendation-conversations/{sid}/turns/{data["turn_id"]}',headers=setup[1]).status_code==200
     assert client.get(f'/api/recommendation-conversations/{sid}',headers=setup[1]).status_code==200

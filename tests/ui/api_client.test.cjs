@@ -1222,6 +1222,30 @@ test('first text automatically starts storage and voice shares the server revisi
   assert.equal(calls.some(call=>call.path==='/api/recommendations/refine'),false);
 });
 
+for (const mismatch of [null, 'request', 'family']) {
+test('stored confirmation reuses the published menu only for the same request and family: '+mismatch,async()=>{
+  const {api,calls,second}=await storedDialogueClient({
+    turnResponse:(body,value)=>body.action==='confirm' ? response({...value,recommendation:{
+      request_id:mismatch==='request' ? api.state.result.request_id : value.result_request_id,
+      participant_ids:mismatch==='family' ? ['other'] : value.conditions.participant_ids,
+      status:'recommendations_available',recommendations:[{catalog_recipe_id:'recipe:inline',name:'새 메뉴'}],
+    }}) : null,
+  });
+  await api.startRecommendationConversation();
+  await api.refineRecommendation('20분으로 해줘');
+  const previous=api.state.result;
+  if (mismatch) {
+    await assert.rejects(api.confirmRecommendationConversation(),error=>error.status===409);
+    assert.equal(api.state.result,previous);
+  } else {
+    await api.confirmRecommendationConversation();
+    assert.equal(api.state.result.request_id,second);
+    assert.equal(api.state.result.recommendations[0].catalog_recipe_id,'recipe:inline');
+  }
+  assert.equal(calls.filter(c=>c.path==='/api/recommendations/'+second).length,0);
+});
+}
+
 test('a lost stored turn is recovered before the next condition without repeating inference',async()=>{
   const {api,calls}=await storedDialogueClient({lose:true});
   await api.startRecommendationConversation();

@@ -180,6 +180,43 @@ def test_resource_namespaces_remain_distinct():
     assert uuid_id(str(uuid4()))
 
 
+def test_refine_reads_scoped_conditions_and_only_hydrates_for_different(v2, http, monkeypatch):
+    client, headers = http
+    source = save(Repository(v2, ACCOUNT))
+    path = '/api/recommendations/refine'
+    original = Repository.recommendation
+    reads = []
+    def tracked(repo, rid):
+        reads.append(rid)
+        return original(repo, rid)
+    monkeypatch.setattr(Repository, 'recommendation', tracked)
+    def refine(text, rid=source['request_id']):
+        return client.post(path, headers=headers, json={'request_id':rid, 'text':text})
+    assert refine('20분으로 해줘', 'RC999999').status_code == 403
+    quick = refine('20분으로 해줘')
+    assert quick.status_code == 200 and quick.json['source_request_id'] == source['request_id']
+    assert quick.json['conditions']['cook_time_limit_minutes'] == 20 and reads == []
+    different = refine('다른 메뉴 추천해줘')
+    assert different.status_code == 200 and reads == [source['request_id']]
+    assert different.json['conditions']['excluded_catalog_recipe_ids'] == [
+        item['catalog_recipe_id'] for item in source['recommendations']]
+
+
+def test_condition_index_only_loads_id_name_and_keeps_ambiguous_matches(v2, monkeypatch):
+    repo = Repository(v2, ACCOUNT)
+    queries = []
+    def names(sql):
+        queries.append(sql)
+        return [{'id':'a','name':'콩'}, {'id':'b','name':'콩 (건조)'}, {'id':'c','name':'양파'}]
+    monkeypatch.setattr(v2, 'execute', names)
+    base = request_conditions()
+    assert repo.condition_ingredient_names(base) is None and not queries
+    after = request_conditions(excluded_ingredients=['콩'], required_ingredients=['양파'])
+    rules = conditions_for_storage(after, repo.condition_ingredient_names(base, after))['ingredient_rules']
+    assert {r['name']: r['ingredient_id'] for r in rules} == {'콩':None, '양파':'c'}
+    assert queries == ['SELECT id,name FROM public.ingredients ORDER BY id']
+
+
 
 def test_conversation_v2_proposal_confirm_and_replay_keep_eight_key_storage(v2, monkeypatch):
     from app.services.recommendation_conversations import Conversations, NOTICE
@@ -214,8 +251,10 @@ def test_conversation_v2_proposal_confirm_and_replay_keep_eight_key_storage(v2, 
     service=Conversations(repo,Conditions,execute=run)
     sid=str(uuid4());proposal_id=str(uuid4());confirm_id=str(uuid4())
     service.start({'session_id':sid,'request_id':initial['request_id'],'storage_notice_version':NOTICE})
-    proposal=service.apply(sid,{'turn_id':proposal_id,'base_revision':0,'action':'refine',
-        'text':'일식으로 바꿔줘','input_mode':'text'})
+    with monkeypatch.context() as checks:
+        checks.setattr(repo, 'ingredients', lambda **kw: pytest.fail('no full ingredient lookup on proposal'))
+        proposal=service.apply(sid,{'turn_id':proposal_id,'base_revision':0,'action':'refine',
+            'text':'일식으로 바꿔줘','input_mode':'text'})
     assert proposal['conditions']['cuisine']=='japanese'
     assert proposal['changed_fields']==['cuisine']
     assert executions==[]
@@ -229,7 +268,11 @@ def test_conversation_v2_proposal_confirm_and_replay_keep_eight_key_storage(v2, 
     confirmed=service.apply(sid,body)
     assert confirmed['result_request_id']=='RC000002'
     assert confirmed['execution_status']=='succeeded'
-    assert service.apply(sid,body)['result_request_id']=='RC000002'
+    assert confirmed['recommendation']['request_id'] == 'RC000002'
+    assert confirmed['recommendation']['participant_ids'] == [PERSON]
+    assert not ({'profile_snapshot', 'weekly_memory'} & confirmed['recommendation'].keys())
+    replay = service.apply(sid,body)
+    assert replay['result_request_id']=='RC000002' and 'recommendation' not in replay
     assert executions==[confirm_id]
 
 

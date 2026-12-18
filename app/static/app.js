@@ -1162,20 +1162,28 @@
     recentMeals(root);
   }
   let preparationTimer, preparationSession, preparationSelection = '', preparing = false;
+  let preparationStarted = 0;
   function scheduleRecommendationPreparation() {
     if (!window.KINI_PREPARE_RECOMMENDATIONS) return;
+    // Each successful ranking consumes one worker, even for the same family.
     const selected = current === 'recommend' && s.session && !active() && s.selected.length
-      ? JSON.stringify([...s.selected].sort()) : '';
+      ? JSON.stringify([[...s.selected].sort(), s.result?.request_id]) : '';
     if (preparationSession === s.session && preparationSelection === selected) return;
     clearTimeout(preparationTimer);
     preparationSession = s.session;
     preparationSelection = selected;
     if (!selected || preparing) return;
     preparationTimer = setTimeout(async () => {
-      if (busy || current !== 'recommend' || !s.session) return;
+      if (busy || current !== 'recommend' || !s.session) {
+        preparationSelection = '';
+        return; // run() renders again when the foreground action finishes.
+      }
       preparing = true;
       const session = s.session;
-      try { await api.prepareRecommendation(); }
+      preparationStarted = Date.now();
+      try {
+        if (!await api.prepareRecommendation()) preparationStarted = 0;
+      }
       finally {
         preparing = false;
         if (session !== s.session || selected !== preparationSelection) {
@@ -1573,11 +1581,13 @@
 
   function showRecommendedRecipe(root, recipe, participants) {
     const scale = participants > 0 && recipe.servings > 0 ? participants / recipe.servings : null;
-    const text = (recipe.ingredients || []).map(line =>
-      scale && line.quantity_g > 0 && line.name
-        ? recipeIngredientLabel(line.name, line.quantity_g * scale)
-        : (scale ? line.name : line.original_text || line.name)
-    ).filter(Boolean).join(", ");
+    const text = (recipe.ingredients || []).map((line, index) => {
+      const mapped = recipe.source_preview?.names?.[index];
+      const name = mapped && mapped !== line.name ? `${line.name} (${mapped})` : line.name;
+      return scale && line.quantity_g > 0 && name
+        ? recipeIngredientLabel(name, line.quantity_g * scale)
+        : (scale ? name : line.original_text || name);
+    }).filter(Boolean).join(", ");
     recipeOverview(root, text || recipe.ingredients_text || "재료 정보가 없어요.", recipe.steps, scale ? participants : null);
   }
 
@@ -2028,6 +2038,8 @@
     conversation.draft = draft;
     conversation.changeSummary = "";
     if (!draft || !showChange) return;
+    // Refresh on a new proposal after a long conversation, never on an idle timer.
+    if (!preparing && Date.now() - preparationStarted >= 35000) preparationSelection = '';
 
     const focusLabels = {higher_protein:"단백질 늘리기",higher_fiber:"식이섬유 늘리기",lower_sodium:"나트륨 줄이기",lower_carbohydrate:"탄수화물 줄이기"};
     const phrases = {
@@ -2215,6 +2227,11 @@
     }
   }
 
+  function recipeStartNote(checks) {
+    if (!checks?.length) return note("재료와 분량, 알레르기 조건을 확인한 뒤 시작해 주세요.");
+    return node("p", `${checks.join("·")}에 들어가는 성분은 제품마다 달라요. 사용 전 포장의 원재료와 알레르기·혼입 표시를 확인해 주세요.`, "inline-warning");
+  }
+
   function recipe(root, inDialog = false) {
     const r = selectedRecipe();
     const revised = globalThis.KINI_DB_CONTRACT === "lg_kini_v2";
@@ -2243,7 +2260,7 @@
       const hasAllergies = s.household?.members?.some(member =>
         s.selected.includes(member.id) && Array.isArray(member.allergies) &&
         member.allergies.some(allergy => typeof allergy === "string" && allergy.trim()));
-      if (hasAllergies && r.can_start_cooking !== false && !globalThis.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION)
+      if (hasAllergies && !r.source_preview?.label_checks?.length && r.can_start_cooking !== false && !globalThis.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION)
         p.append(note("실제 사용할 제품의 알레르기 성분표와 교차접촉 표시를 확인해 주세요."));
     } else {
       quality(p, r);
@@ -2295,7 +2312,7 @@
       const retry = button("다시 확인", () => inspect());
       const result = s.result, session = s.session;
       const currentRecipe = () => root.isConnected && s.result === result && s.session === session && s.picked === r.recipe_id;
-      async function inspect() {
+      async function inspect(changed = false) {
         recipeInspection?.controller.abort();
         const controller = new AbortController();
         recipeInspection = {root, controller};
@@ -2309,6 +2326,10 @@
               const inspected = await api.recipePreparation(r.recipe_id, {target:"source", action:"inspect"}, {signal:controller.signal});
               if (!live()) return;
               await showRecipePreparation(list, r.recipe_id, { inspected, footer, onStart:startRecipe, steps:r.steps });
+              if (changed && live()) {
+                ingredients.open = true;
+                footer.prepend(note("추천 이후 정보가 바뀌었어요. 최신 재료와 분량을 다시 확인해 주세요."));
+              }
               return;
             } catch (error) {
               if (controller.signal.aborted || !root.isConnected) return;
@@ -2336,8 +2357,23 @@
           if (recipeInspection?.controller === controller) recipeInspection = null;
         }
       }
-      // Start one read when the detail opens. Toggling the recipe never resubmits it.
-      inspect();
+      // Fresh originals carry their checked quantities. The POST rechecks under lock.
+      const ready = r.source_preview;
+      if (preview && r.servings > 0 && result.participant_ids?.length &&
+          ready?.names?.length === r.ingredients.length && /^[a-f0-9]{64}$/.test(ready.snapshot)) {
+        const submit = button("이 재료로 조리 시작", () => run(async () => {
+          if (!currentRecipe() || active()) return;
+          try {
+            await startRecipe(true, {confirmed:true, source_preview:ready.snapshot});
+          } catch (error) {
+            if (error.code !== "preparation_refresh_required" || !currentRecipe()) throw error;
+            await inspect(true);
+          }
+        }, submit), "primary");
+        footer.append(recipeStartNote(ready.label_checks), submit);
+      } else {
+        inspect();
+      }
       return ingredients;
     }
 
@@ -2470,8 +2506,8 @@
     if (simple) {
       const unavailable = form.lines.some(row => !row.ingredient_options.length);
       if (entries.some(entry => !entry.card.hidden)) root.closest("details").open = true;
-      actions.append(note(unavailable ? "연결된 식품이 없는 재료가 있어요. 다른 메뉴를 선택해 주세요."
-        : "재료와 분량, 알레르기 조건을 확인한 뒤 시작해 주세요."));
+      actions.append(unavailable ? note("연결된 식품이 없는 재료가 있어요. 다른 메뉴를 선택해 주세요.")
+        : recipeStartNote(form.label_checks));
       submit.disabled = active() || unavailable;
     } else {
       actions.append(confirmed.wrap);
