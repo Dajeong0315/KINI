@@ -51,7 +51,7 @@ def meal_service_no_cache(response):
 
 
 COOKIE='kini_household_session'
-from .private_ids import uuid_id, inventory_item_id, inventory_event_id, cooking_id
+from .private_ids import uuid_id, inventory_item_id, inventory_event_id, cooking_id, recommendation_id
 UUIDString=Annotated[str,BeforeValidator(uuid_id)]
 CookingID=Annotated[str,BeforeValidator(cooking_id)]
 OpaqueId=Annotated[str,Field(pattern=r'^[A-Za-z0-9_:.-]{1,160}$')]
@@ -232,7 +232,7 @@ def scoped(fn):
                 if fn.__name__ == 'prepare_recommendation' and getattr(db, 'is_postgres', False):
                     db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
                 account=identity(db); repo=Repository(db,account['id'])
-                if fn.__name__ == 'recommendations':
+                if fn.__name__ in {'recommendations', 'conversation_turn'}:
                     repo.prepared_history = current_app.config.pop('B_PREPARED_HISTORY', None)
                 # This snapshot belongs only to this authenticated request.
                 if request.method == 'GET':
@@ -660,11 +660,12 @@ def refine_recommendation(repo,account):
     from .recommendation_refinement import refine, pending_base
     data=payload()
     if set(data)-{'request_id','text','prior_turns','pending_conditions','prior_answers','awaiting_clarification','external_dialogue_consent'}: raise ValueError()
-    source=repo.recommendation(data['request_id'])
+    source_id=recommendation_id(data['request_id'])
+    source_conditions=repo.recommendation_conditions(source_id)
     effective_consent = data.get('external_dialogue_consent') is True or dialogue_consent(account)
     if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai' and not effective_consent:
         return jsonify(code='dialogue_consent_required',error='대화 텍스트의 OpenAI 전달 안내를 확인하고 동의해 주세요.'),403
-    stored={k:v for k,v in source['conditions'].items() if k in Conditions.model_fields}
+    stored={k:v for k,v in source_conditions.items() if k in Conditions.model_fields}
     conditions=pending_base(stored,data.get('pending_conditions'),model=Conditions)
     try:
         result=refine(conditions,data['text'],prior_turns=data.get('prior_turns',[]),
@@ -677,8 +678,8 @@ def refine_recommendation(repo,account):
         return jsonify(status='refinement_unavailable',message='조건 해석이 지연되고 있어요. 기존 조건은 유지됩니다. 다시 말씀해 주세요.'),503
     if result['status']=='conditions_proposed' and 'different' in result['conditions'].get('ranking_preferences', []):
         from .recommendation_refinement import exclude_prior_menus
-        exclude_prior_menus(result['conditions'],source)
-    return jsonify(source_request_id=source['id'],**result)
+        exclude_prior_menus(result['conditions'],repo.recommendation(source_id))
+    return jsonify(source_request_id=source_id,**result)
 
 
 def conversation_route(fn):

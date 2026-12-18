@@ -943,6 +943,13 @@ class Repository:
             "SELECT kini_private.next_resource_id('CA') AS id FROM generate_series(1, ?) AS g(n) ORDER BY n",
             (len(items),))]
 
+    def condition_ingredient_names(self, *conditions):
+        """Only ingredient rules need the name index, including ambiguous aliases."""
+        keys = ('required_ingredients', 'featured_ingredients', 'excluded_ingredients', 'ingredient_preferences')
+        if not any(c.get(k) for c in conditions if 'menu' not in c for k in keys):
+            return None
+        return {row['id']: row for row in self.db.execute('SELECT id,name FROM public.ingredients ORDER BY id')}
+
     def save_recommendation(self, conditions, result, *, request_key=None):
         """An explicit scoped write; compact_v2 never puts execution logs in conditions."""
         from .recommendation_storage import enabled, conditions_for_storage, candidates_for_storage, OUTCOME_KEYS
@@ -956,13 +963,7 @@ class Repository:
         warnings=list(result.get('warnings', []))
         if compact:
             candidates_stored,warnings = candidates_for_storage(candidates,warnings)
-            # Resolving ingredient rules needs only catalog names. Ordinary
-            # recommendations have no such rules and need no second catalog read.
-            names = None
-            if any(conditions.get(k) for k in ('required_ingredients','featured_ingredients',
-                                               'excluded_ingredients','ingredient_preferences')):
-                names = {row['id']: row for row in self.db.execute('SELECT id,name FROM public.ingredients ORDER BY id')}
-            conditions = conditions_for_storage(conditions, names)
+            conditions = conditions_for_storage(conditions, self.condition_ingredient_names(conditions))
             status = {'recommendations_available':'completed', 'no_safe_recommendation':'no_safe_recommendation',
                       'api_error':'api_error'}.get(result.get('status'),'failed')
             if result.get('ai_error_code')=='provider_timeout': status='provider_timeout'

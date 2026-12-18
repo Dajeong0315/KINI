@@ -308,7 +308,12 @@ def test_mobile_selection_prepares_once_without_holding_up_the_recommendation(li
     page = browser_page
     page.add_init_script('window.KINI_PREPARE_RECOMMENDATIONS = true;')
     pending = []
-    page.route('**/api/recommendations/prepare', lambda route: pending.append(route))
+    def prepare(route):
+        if not pending:
+            pending.append(route)
+        else:
+            route.fulfill(json={'prepared':True})
+    page.route('**/api/recommendations/prepare', prepare)
     with page.expect_request(base + '/api/recommendations/prepare') as request:
         open_recommend(page, base)
     assert request.value.post_data_json == {'household_id': 1, 'participant_ids': [3]}
@@ -317,7 +322,12 @@ def test_mobile_selection_prepares_once_without_holding_up_the_recommendation(li
     with page.expect_response(base + '/api/recommendations'):
         submit.click()
     assert len(pending) == 1
-    pending[0].fulfill(status=503, json={'error': 'unavailable'})
+    # The first attempt was still in flight when the user asked for a menu.
+    # Replenish once for the next request, with the same participants.
+    with page.expect_response(lambda reply: reply.url == base + '/api/recommendations/prepare'
+                              and reply.status == 200) as next_response:
+        pending[0].fulfill(status=503, json={'error': 'unavailable'})
+    assert next_response.value.request.post_data_json == request.value.post_data_json
     expect(page.get_by_role('button', name='다시 추천받기', exact=True)).to_be_enabled()
     expect(page.get_by_role('heading', name='맞춤 메뉴 ·', exact=False)).to_be_visible()
 

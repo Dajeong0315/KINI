@@ -1162,20 +1162,28 @@
     recentMeals(root);
   }
   let preparationTimer, preparationSession, preparationSelection = '', preparing = false;
+  let preparationStarted = 0;
   function scheduleRecommendationPreparation() {
     if (!window.KINI_PREPARE_RECOMMENDATIONS) return;
+    // Each successful ranking consumes one worker, even for the same family.
     const selected = current === 'recommend' && s.session && !active() && s.selected.length
-      ? JSON.stringify([...s.selected].sort()) : '';
+      ? JSON.stringify([[...s.selected].sort(), s.result?.request_id]) : '';
     if (preparationSession === s.session && preparationSelection === selected) return;
     clearTimeout(preparationTimer);
     preparationSession = s.session;
     preparationSelection = selected;
     if (!selected || preparing) return;
     preparationTimer = setTimeout(async () => {
-      if (busy || current !== 'recommend' || !s.session) return;
+      if (busy || current !== 'recommend' || !s.session) {
+        preparationSelection = '';
+        return; // run() renders again when the foreground action finishes.
+      }
       preparing = true;
       const session = s.session;
-      try { await api.prepareRecommendation(); }
+      preparationStarted = Date.now();
+      try {
+        if (!await api.prepareRecommendation()) preparationStarted = 0;
+      }
       finally {
         preparing = false;
         if (session !== s.session || selected !== preparationSelection) {
@@ -2028,6 +2036,8 @@
     conversation.draft = draft;
     conversation.changeSummary = "";
     if (!draft || !showChange) return;
+    // Refresh on a new proposal after a long conversation, never on an idle timer.
+    if (!preparing && Date.now() - preparationStarted >= 35000) preparationSelection = '';
 
     const focusLabels = {higher_protein:"단백질 늘리기",higher_fiber:"식이섬유 늘리기",lower_sodium:"나트륨 줄이기",lower_carbohydrate:"탄수화물 줄이기"};
     const phrases = {

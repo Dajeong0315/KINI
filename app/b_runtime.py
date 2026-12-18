@@ -6,6 +6,7 @@ reuse app processes while rechecking authentication for every request.
 """
 from contextlib import closing
 from hashlib import sha256
+import json
 import logging
 import multiprocessing as mp
 import os
@@ -411,6 +412,31 @@ def _serve_http(app, args):
             response.headers.getlist('Set-Cookie'))
 
 
+def _recommendation_request(args):
+    """Only an actual ranking request may consume the prepared worker."""
+    method, path, _, body = args[:4]
+    if method != 'POST':
+        return False
+    if path == '/api/recommendations':
+        return True
+    if not re.fullmatch(r'/api/recommendation-conversations/[^/]+/turns', path):
+        return False
+    try:
+        data = json.loads(body)
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get('action') == 'confirm'
+
+
+def _prepare_ranking(mode):
+    # Imports only. No model, API client, prompt, key or privacy decision is prepared.
+    if mode == 'real' and os.getenv('KINI_RECOMMENDATION_PIPELINE') == 'langchain':
+        from app.services.ai.langchain_ranker import assert_no_external_tracing
+        assert_no_external_tracing()
+        from langchain_openai import ChatOpenAI
+        from langchain_core.prompts import ChatPromptTemplate
+
+
 def child(pipe, operation, args):
     # Suppress third-party/Flask traceback, body, token and exception logging.
     logging.disable(logging.CRITICAL)
@@ -441,12 +467,13 @@ def child(pipe, operation, args):
                     pipe.send(prepared)
                     return
                 prepare_public()
+                _prepare_ranking(mode)
                 pipe.send(prepared)
                 # No transaction, DB connection or client stays open while waiting.
                 if not pipe.poll(max(0, expires - time.monotonic())):
                     return
                 args = pipe.recv()
-                if args[:2] != ('POST', '/api/recommendations'):
+                if not _recommendation_request(args):
                     raise ValueError()
             pipe.send(_serve_http(app, args))
     except Exception:
@@ -543,7 +570,7 @@ def bounded(operation, args, budget, *, slot=None):
                 from app.services.recommendation_preparation import LIFETIME
                 slot.pending = (sha256(args[4].encode()).digest(), started + LIFETIME, process, receiver)
                 keep = True
-            if args and args[:2] == ('POST', '/api/recommendations') and stage and len(result) == 3:
+            if stage and args and len(result) == 3 and _recommendation_request(args):
                 timings.append(f'{stage};dur={(time.monotonic()-previous)*1000:.1f}')
                 return (*result, ', '.join(timings))
             return result
@@ -654,7 +681,7 @@ def create_app():
             '/api/external-meals/analyze','/api/external-meals/identify',
             '/api/external-meals/catalog/identify','/api/external-meals/catalog/nutrition'} or
             bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/substitutions(?:/evidence)?',request.path)))
-        recommendation_execution = request.path == '/api/recommendations'
+        recommendation_execution = request.method == 'POST' and request.path == '/api/recommendations'
         preparation_execution = revised and request.method == 'POST' and bool(re.fullmatch(r'/api/recommendations/[^/]+/preparation',request.path))
         if revised and request.method=='POST' and re.fullmatch(r'/api/recommendation-conversations/[^/]+/turns',request.path):
             data=request.get_json(silent=True)
@@ -694,13 +721,15 @@ def create_app():
                         return response
                     except TimeoutError: return jsonify(failure('deadline_exceeded')), 504
                     except RuntimeError: return jsonify(failure('dependency_unavailable')), 503
-            if request.path=='/api/recommendations/refine' and os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai':
+            cloud_dialogue = os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local') == 'openai'
+            if (request.method == 'POST' and request.path == '/api/recommendations/refine'
+                    and (cloud_dialogue or (revised and next_recommendation))):
                 from app.services.recommendation_dialogue_worker import worker
                 try:
                     result=worker.call((request.method,request.path,query,body,
                         request.headers.get('Authorization',''),request.headers.get('Cookie',''),
                         request.is_secure or request.headers.get('X-Forwarded-Proto')=='https',
-                        request.content_type or 'application/json'),timeout=min(budget,20))
+                        request.content_type or 'application/json'),timeout=min(budget,20 if cloud_dialogue else 35))
                     response=jsonify(result[0]);response.status_code=result[1]
                     for cookie in result[2]: response.headers.add('Set-Cookie',cookie)
                     return response
@@ -741,7 +770,7 @@ def create_app():
                 request.headers.get('X-Forwarded-Proto') == 'https', request.content_type or 'application/json')
             if revised and next_recommendation and args[:2] == ('POST', '/api/recommendations/prepare'):
                 result = next_recommendation.prepare(args, budget)
-            elif revised and next_recommendation and args[:2] == ('POST', '/api/recommendations'):
+            elif revised and next_recommendation and recommendation_execution:
                 result = bounded('http', args, budget, slot=next_recommendation)
             else:
                 result = bounded('http', args,

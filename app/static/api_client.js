@@ -850,7 +850,8 @@
 
     async function loadConversationResult(reply,previous,epoch,signal) {
       if (!validPrivateId(reply.result_request_id)) throw new APIError('추천 결과를 확인하지 못했어요.',409);
-      const result=await request(`/api/recommendations/${reply.result_request_id}`,undefined,true,undefined,{signal,timeoutMs:25000});
+      const result=(reply.execution_status==='succeeded' && reply.recommendation) ||
+        await request(`/api/recommendations/${reply.result_request_id}`,undefined,true,undefined,{signal,timeoutMs:25000});
       if (state.result!==previous || epoch!==sessionEpoch || signal?.aborted)
         throw new APIError('추천 화면이나 가구가 변경되었습니다.',409);
       if (!['recommendations_available','no_safe_recommendation'].includes(result.status) ||
@@ -1849,9 +1850,10 @@
       async prepareRecommendation() {
         if (!globalThis.KINI_PREPARE_RECOMMENDATIONS || !state.session || !state.selected.length) return;
         try {
-          await request('/api/recommendations/prepare', {
+          const reply = await request('/api/recommendations/prepare', {
             household_id: state.household.id, participant_ids: [...state.selected],
           }, true, 'POST', { timeoutMs: 11000, background: true });
+          return reply?.prepared === true;
         } catch { /* Optional preparation never replaces or blocks a recommendation. */ }
       },
       recommend,

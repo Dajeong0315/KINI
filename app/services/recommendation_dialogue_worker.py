@@ -2,6 +2,7 @@
 import atexit
 import logging
 import multiprocessing as mp
+import os
 import threading
 import time
 
@@ -11,7 +12,8 @@ def dialogue_process(pipe):
     try:
         from app.b_runtime import internal_app, settings
         # Import only; startup never transmits text or calls a paid model.
-        import langchain_openai
+        if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER') == 'openai':
+            import langchain_openai
         app = internal_app(settings()[0])
         while True:
             data = pipe.recv()
