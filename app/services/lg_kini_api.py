@@ -229,7 +229,11 @@ def scoped(fn):
     def wrapper(*args,**kwargs):
         try:
             with closing(open_db()) as db:
+                if fn.__name__ == 'prepare_recommendation' and getattr(db, 'is_postgres', False):
+                    db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
                 account=identity(db); repo=Repository(db,account['id'])
+                if fn.__name__ == 'recommendations':
+                    repo.prepared_history = current_app.config.pop('B_PREPARED_HISTORY', None)
                 # This snapshot belongs only to this authenticated request.
                 if request.method == 'GET':
                     repo.account_settings = obj(account.get('settings'))
@@ -578,6 +582,23 @@ def preview_nutrition_targets(repo,account,household_id):
 def members(repo,account,household_id=None):
     if household_id is not None and entity_id(household_id)!=repo.account_id: raise PermissionError()
     return jsonify(members=repo.members(include_feature_consents=True))
+
+
+@api.post('/api/recommendations/prepare')
+@scoped
+def prepare_recommendation(repo, account):
+    from .recommendation_preparation import prepare_history
+    data = payload()
+    ids = data.get('participant_ids')
+    if (set(data) != {'household_id', 'participant_ids'} or not isinstance(ids, list)
+            or not 1 <= len(ids) <= 8 or len({entity_id(i) for i in ids}) != len(ids)):
+        raise ValueError()
+    if entity_id(data['household_id']) != repo.account_id:
+        raise PermissionError()
+    if not current_app.config.get('B_PREPARING_RECOMMENDATION'):
+        return jsonify(prepared=False)
+    current_app.config['B_PREPARED_HISTORY'] = prepare_history(repo, ids)
+    return jsonify(prepared=True)
 
 
 @api.post('/api/recommendations')

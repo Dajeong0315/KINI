@@ -90,9 +90,9 @@
       return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     }
     async function request(path, body, authenticated = path !== "/api/auth/login" && Boolean(token), method,
-      { signal, binary = false, timeoutMs } = {}) {
+      { signal, binary = false, timeoutMs, background = false } = {}) {
       if (authenticated && (!token || Date.now() >= state.session.expiresAt)) {
-        clearSession();
+        if (!background) clearSession();
         throw new APIError("다시 로그인해 주세요.", 401);
       }
       const c = new AbortController(),
@@ -128,7 +128,7 @@
         }
         if (authenticated && issuedEpoch !== sessionEpoch)
           throw new APIError("가구 또는 세션이 변경되었습니다. 다시 조회해 주세요.", 409);
-        if (authenticated && r.status === 401) clearSession();
+        if (!background && authenticated && r.status === 401) clearSession();
         if (!r.ok)
           throw new APIError(
             v.error || v.message || "서버 요청에 실패했습니다.",
@@ -1813,6 +1813,14 @@
       },
       mealFeedback,
       refreshData,
+      async prepareRecommendation() {
+        if (!globalThis.KINI_PREPARE_RECOMMENDATIONS || !state.session || !state.selected.length) return;
+        try {
+          await request('/api/recommendations/prepare', {
+            household_id: state.household.id, participant_ids: [...state.selected],
+          }, true, 'POST', { timeoutMs: 11000, background: true });
+        } catch { /* Optional preparation never replaces or blocks a recommendation. */ }
+      },
       recommend,
       recommendByVoice,
       refineRecommendation,

@@ -335,6 +335,22 @@ function identity(path) {
   if (path === "/api/households/1") return response({id:1,members:[{id:3}]});
 }
 
+test('background recommendation preparation only sends selected IDs and preserves the session on failure', async () => {
+  const {api,calls}=client(path => identity(path) || response({error:'unavailable'},401),
+    {KINI_DB_CONTRACT:'lg_kini_v2',KINI_PREPARE_RECOMMENDATIONS:true});
+  await api.login('synthetic','synthetic-password',1);
+  const session=api.state.session;
+  await api.prepareRecommendation();
+  api.selectMembers([3]);
+  await api.prepareRecommendation();
+  const requests=calls.filter(call => call.path==='/api/recommendations/prepare');
+  assert.equal(requests.length,1);
+  assert.deepEqual(requests[0].body,{household_id:1,participant_ids:[3]});
+  assert.equal(api.state.session,session);
+  assert.deepEqual([...api.state.selected],[3]);
+  assert(!calls.some(call=>call.path==='/api/recommendations'));
+});
+
 test('cooking questions use transient dialogue state and clear it on logout', async () => {
   let turns=0;
   const {api,calls}=client((path,options) => {
