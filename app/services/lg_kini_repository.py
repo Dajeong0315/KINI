@@ -450,7 +450,7 @@ class Repository:
 
     def recipes(self, *, ids=None, term='', max_minutes=None, limit=None, offset=0,
                 stock_ids=(), require_stock=False, release=None, summary=False, required_names=(), cuisine=None,
-                search=False, references_only=False):
+                search=False, references_only=False, available_stock_ids=None):
         release = self.release() if release is None else release
         if not release or (ids is not None and not ids) or (require_stock and not stock_ids):
             return []
@@ -498,12 +498,30 @@ class Repository:
             conditions.append('estimated_cook_time_minutes BETWEEN 1 AND ?')
             parameters.append(max_minutes)
         postgres = getattr(self.db, 'is_postgres', False)
+        if postgres and available_stock_ids is not None:
+            # The structured recipe lines are the facts used by stock_for.
+            # Reject only a known positive cold ingredient with no usable lot.
+            # Unresolved storage types, unknown amounts and zero-weight lines
+            # still reach normal validation. Ambient ingredients are assumed on hand.
+            conditions.append("""NOT EXISTS (
+                SELECT 1
+                FROM jsonb_array_elements(COALESCE(recipes.ingredients,'[]'::jsonb)) AS item(line)
+                JOIN public.ingredients i ON i.id=item.line->>'식자재ID'
+                WHERE jsonb_typeof(item.line)='object'
+                  AND NOT jsonb_exists(item.line,'항목유형')
+                  AND i.storage_type IN ('refrigerated','frozen')
+                  AND CASE WHEN jsonb_typeof(item.line->'중량_g')='number'
+                           THEN (item.line->>'중량_g')::numeric > 0 ELSE false END
+                  AND NOT (i.id=ANY(?::text[]))
+            )""")
+            parameters.append(list(available_stock_ids))
         fields = recipe_fields(summary, postgres, search, has_cuisine)
         filtered = 'FROM public.recipes WHERE ' + ' AND '.join(conditions)
         if (postgres and search and not stock_ids and ids is None and limit is None and not offset
                 and release['source'] == '10000recipe'):
             from .recipe_search_snapshot import search as snapshot_search
-            time_only = max_minutes if not term and not required_names and cuisine is None else None
+            time_only = (max_minutes if not term and not required_names and cuisine is None
+                         and available_stock_ids is None else None)
             rows = snapshot_search(self.db, release, fields, filtered, parameters, time_only=time_only)
             if rows is not None:
                 return [recipe(row, release['version'], release['source']) for row in rows]

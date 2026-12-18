@@ -88,7 +88,7 @@ class RecipeCatalogUnavailable(ValueError):
     pass
 
 
-def recommendation_recipes(repo, req, stock_ids, only_recipe_id, *, release=None):
+def recommendation_recipes(repo, req, stock_ids, only_recipe_id, *, release=None, available_stock_ids=None):
     ids = [only_recipe_id] if isinstance(only_recipe_id, str) else only_recipe_id
     if recipe_source() != '10000recipe':
         return repo.recipes(ids=ids, release=release) if release else repo.recipes(ids=ids)
@@ -106,6 +106,7 @@ def recommendation_recipes(repo, req, stock_ids, only_recipe_id, *, release=None
     return repo.recipes(ids=allowed, term=req.get('desired_menu') or '', max_minutes=req.get('cook_time_limit_minutes'),
                         limit=MANRE_CANDIDATE_LIMIT if allowed is not None else None,
                         stock_ids=stock_ids if allowed is not None else (), search=allowed is None,
+                        available_stock_ids=available_stock_ids if allowed is None else None,
                         release=release,required_names=req.get('required_ingredients',()),cuisine=req.get('cuisine'))
 
 
@@ -224,7 +225,14 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     allergies = {label: allergy_key(label) for person in people for label in person['allergies']
                  if isinstance(label, str)}
     stock_ids = sorted({item['ingredient_id'] for item in stock if item.get('ingredient_id') is not None})
-    recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id, release=release)
+    stock_index = _stock_index(stock)
+    # Keep the preview's full exclusion diagnostics and explicit recipe
+    # lookups. Only broad, no-purchase searches need the SQL prefilter.
+    available_stock_ids = None
+    if not req.get('purchase_allowed') and not include_allergy_review:
+        available_stock_ids = sorted(iid for iid, grams in stock_index[0].items() if grams > 0)
+    recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id, release=release,
+                                     available_stock_ids=available_stock_ids)
     ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)), ranking=True)
     # Revalidation compares current safety, stock, recipe and nutrition facts.
     # Meal-history scores only affect ranking and were already calculated for
@@ -238,7 +246,6 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     preferences = req.get('ranking_preferences', [])
     preference_scores = {}
     if ranker is None: report('candidate_filtering')
-    stock_index = _stock_index(stock)
     selected_ids = {only_recipe_id} if isinstance(only_recipe_id,str) else set(only_recipe_id or ())
     desired = canonical(req['desired_menu']) if req.get('desired_menu') else None
     excluded_terms = [canonical(t) for t in req.get('excluded_ingredients',[])]
