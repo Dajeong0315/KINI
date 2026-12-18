@@ -646,3 +646,122 @@ def test_production_cooking_journal_and_meal_json_under_real_triggers(inventory_
         plan = db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=%s',
                           (started.json['id'],)).fetchone()[0][0][META]
         assert plan['evidence']['kind'] == 'confirmed_original'
+
+
+def test_recommendation_stock_prefilter_preserves_live_candidates(inventory_accounts, monkeypatch):
+    from contextlib import closing
+    import psycopg
+    from psycopg.types.json import Jsonb
+    from app.services.lg_kini_repository import Repository, recipe_fields
+    from app.services.lg_kini_recommendations import recommend
+    from app.services import recipe_search_snapshot as snapshot
+
+    accounts, connect = inventory_accounts
+    monkeypatch.setenv('KINI_RECIPE_SOURCE', '10000recipe')
+    monkeypatch.delenv('KINI_DEMO_RECIPE_IDS', raising=False)
+    monkeypatch.setenv(snapshot._SNAPSHOT, '')
+    release_id = uuid4()
+    rice, egg, fish, carrot, unknown = (
+        'prefilter:rice', 'prefilter:egg', 'prefilter:fish', 'prefilter:carrot', 'prefilter:unknown')
+
+    def line(ingredient, grams):
+        return {'식자재ID':ingredient, '이름':ingredient, '중량_g':grams, '연결상태':'이름 일치'}
+
+    recipes = {
+        'ambient': [line(rice, 100)],
+        'stocked': [line(rice, 100), line(egg, 100)],
+        'missing': [line(carrot, 100)],
+        'frozen': [line(fish, 100)],
+        'insufficient': [line(egg, 300)],
+        'zero': [line(rice, 100), line(fish, 0)],
+        'unknown_amount': [line(egg, None)],
+        'unknown_storage': [line(unknown, 10)],
+        'section': [{'항목유형':'재료 구분 제목', **line(fish, 100)}, line(rice, 100)],
+    }
+    nutrition = {'기준량':1,'기준단위':'serving','열량_kcal':200,'단백질_g':10,
+                 '탄수화물_g':30,'지방_g':5,'나트륨_mg':100,'식이섬유_g':2}
+    with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
+        admin.execute("""INSERT INTO sources.registry(code,name,documentation_url,rights_status)
+                         VALUES ('10000recipe','Synthetic','https://example.test','approved')""")
+        admin.execute("""INSERT INTO sources.releases(id,source_code,source_revision,status,published_at,import_reference)
+                         VALUES (%s,'10000recipe','stock-test','published',now(),'synthetic')""", (release_id,))
+        admin.execute("INSERT INTO sources.active_data_releases(source_code,release_id) VALUES ('10000recipe',%s)",
+                      (release_id,))
+        for ingredient, storage in ((rice,'ambient'),(egg,'refrigerated'),(fish,'frozen'),
+                                    (carrot,'refrigerated'),(unknown,'unknown')):
+            admin.execute("INSERT INTO public.ingredients(id,name,category,storage_type) VALUES (%s,%s,'test',%s)",
+                          (ingredient, ingredient, storage))
+        for key, lines in recipes.items():
+            admin.execute("""INSERT INTO sources.source_records(release_id,external_id,kind,payload_json,payload_sha256)
+                             VALUES (%s,%s,'recipe','{}',repeat('a',64))""", (release_id,key))
+            admin.execute("""INSERT INTO public.recipes(id,name,category,release_id,external_id,servings,
+                             estimated_cook_time_minutes,nutrition,ingredients,cooking_steps)
+                             VALUES (%s,%s,'밥',%s,%s,1,15,%s,%s,%s)""",
+                          ('prefilter:'+key,key,release_id,key,Jsonb(nutrition),Jsonb(lines),Jsonb(['cook'])))
+        # The normalized relation can be stale; the structured recipe lines
+        # used by stock_for are authoritative for the prefilter too.
+        admin.execute("""INSERT INTO public.recipe_ingredients(recipe_id,line_no,ingredient_id,quantity_g)
+                         VALUES ('prefilter:ambient',1,%s,100)""", (fish,))
+    with closing(connect()) as db:
+        db.set_lg_scope(account_id=str(accounts[0]))
+        repo = Repository(db,str(accounts[0]))
+        people = repo.members()[:1]
+        people[0].update(allergy_status='none',allergies=[],constraints=[],preferences=[])
+        stock = [{'ingredient_id':egg,'quantity':150,'unit':'g','weight_info':{}},
+                 {'ingredient_id':carrot,'quantity':150,'unit':'g','weight_info':{},'expires_on':'2000-01-01'},
+                 {'ingredient_id':fish,'quantity':150,'unit':'g','weight_info':{'status':'estimated'}}]
+        release = repo.release()
+        memory = {'directions':[],'recent_recipe_counts':{},'ingredient_counts':{},'learned':[],
+                  'participants':[],'preference_scores':{}}
+        monkeypatch.setattr(repo,'recommendation_inputs',lambda *_args,**_kwargs: (people,stock,release,memory))
+        request = {'household_id':str(accounts[0]),'participant_ids':[people[0]['id']],
+                   'meal_type':'dinner','cook_time_limit_minutes':30,'purchase_allowed':False,
+                   'required_ingredients':[],'featured_ingredients':[],'excluded_ingredients':[]}
+
+        def keys(rows):
+            return {row['id'].removeprefix('prefilter:') for row in rows}
+
+        expected = {'ambient','stocked','insufficient','zero','unknown_amount','unknown_storage','section'}
+        assert keys(repo.recipes(release=release,search=True,max_minutes=30,available_stock_ids=[egg])) == expected
+        assert keys(repo.recipes(release=release,search=True,max_minutes=30,available_stock_ids=[])) == (
+            expected-{'stocked','insufficient'})
+        assert keys(repo.recipes(release=release,search=True,max_minutes=30)) == set(recipes)
+
+        fields = recipe_fields(False,True,search=True,cuisine=repo._has_recipe_cuisine())
+        rows = {}
+        for record in db.execute(f'SELECT {snapshot._VERSION} AS _version, {fields} FROM public.recipes WHERE release_id=? ORDER BY id',
+                                 (release['release_id'],)):
+            row = dict(record)
+            row['servings'] = float(row['servings'])
+            rows[row['id']] = (row.pop('_version'),row)
+        snapshot._publish(release,fields,rows)
+        assert keys(repo.recipes(release=release,search=True,max_minutes=30,available_stock_ids=[egg])) == expected
+        assert keys(repo.recipes(release=release,search=True,max_minutes=30,available_stock_ids=[])) == (
+            expected-{'stocked','insufficient'})
+
+        identity = lambda _request,result: result
+        before = recommend(repo,request,ranker=identity,include_allergy_review=True,result_limit=30)
+        after = recommend(repo,request,ranker=identity,result_limit=30)
+        def selected(result):
+            return [row['recipe_id'] for row in result['recommendations']]
+        assert selected(before) == selected(after)
+        assert set(selected(after)) == {'prefilter:ambient','prefilter:stocked','prefilter:zero','prefilter:section'}
+        assert before['allergy_review_candidates'] == after['allergy_review_candidates']
+        assert 'prefilter:insufficient' in {row['catalog_recipe_id'] for row in after['excluded']}
+        assert 'prefilter:missing' not in {row['catalog_recipe_id'] for row in after['excluded']}
+        purchase = recommend(repo,{**request,'purchase_allowed':True},ranker=identity,result_limit=30)
+        assert set(selected(purchase)) >= {'prefilter:missing','prefilter:frozen','prefilter:insufficient'}
+        explicit = recommend(repo,request,ranker=identity,only_recipe_id='prefilter:missing')
+        assert not explicit['recommendations'] and explicit['excluded'][0]['catalog_recipe_id']=='prefilter:missing'
+        people[0].update(allergy_status='declared',allergies=[egg])
+        before = recommend(repo,request,ranker=identity,include_allergy_review=True,result_limit=30)
+        after = recommend(repo,request,ranker=identity,result_limit=30)
+        assert selected(before) == selected(after)
+        assert before['allergy_review_candidates'] == after['allergy_review_candidates']
+        assert [row['recipe_id'] for row in after['allergy_review_candidates']] == ['prefilter:stocked']
+
+        # A storage-type correction changes the live SQL manifest even while
+        # the public recipe projection is still in memory.
+        with psycopg.connect(os.environ['KINI_ACCOUNT_RLS_TEST_ADMIN_URL']) as admin:
+            admin.execute("UPDATE public.ingredients SET storage_type='ambient' WHERE id=%s", (carrot,))
+        assert keys(repo.recipes(release=release,search=True,max_minutes=30,available_stock_ids=[egg])) == expected|{'missing'}
