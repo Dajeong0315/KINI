@@ -66,18 +66,29 @@ def test_choose_preview_and_start_same_draft(ui_server,generic_case,db,device,wi
         saved=json.loads(db.execute('SELECT ingredients FROM kini_private.cooking_sessions').fetchone()[0])
         assert saved[0]['name']==target and saved[0]['quantity_g']==70
         assert saved[0]['_pre_cooking_plan']['steps'][0].startswith(target)
-        # First lifecycle writes must come from UI controls, including review
-        # and meal completion, rather than pre-creating records through APIs.
+        # Reviewing the adapted recipe does not commit usage or create a meal.
         page.get_by_role('button',name='조리 완료',exact=True).click()
-        page.get_by_role('button',name='확인하고 조리 기록 저장',exact=True).click()
-        page.get_by_role('button',name='식사 완료',exact=True).click()
-        page.get_by_role('heading',name='식사 기록 완료',exact=True).wait_for()
+        pw.expect(page.get_by_role('heading',name='재료 사용량 확인')).to_be_visible()
+        pw.expect(page.locator('.cooking-review-baseline')).to_contain_text(target+' 70g')
+        assert page.evaluate('globalThis.__adaptationClient.state.cooking.status')=='active'
+        assert db.execute('SELECT count(*) FROM kini_private.meals').fetchone()[0]==0
+        page.get_by_role('button',name='조리 기록 저장',exact=True).click()
+        page.wait_for_url('**#home')
+        pw.expect(page.get_by_role('button',name='식사 기록하기',exact=True)).to_be_visible()
         assert db.execute('SELECT count(*) FROM kini_private.cooking_sessions').fetchone()[0]==1
         # This SQLite fixture has no measured inventory. Real PG deduction is
         # checked separately by the live rehearsal, without simulating its RPC.
         assert db.execute('SELECT count(*) FROM kini_private.inventory_events').fetchone()[0]==0
-        assert page.evaluate('globalThis.__adaptationClient.state.cooking.cooking_review.inventory_pending.length')==2
+        session_id=db.execute('SELECT id FROM kini_private.cooking_sessions').fetchone()[0]
+        review=client.get('/api/cooking-sessions/'+session_id,headers=headers).json['cooking_review']
+        assert review['defer_intake'] and len(review['inventory_pending'])==2
+        assert db.execute('SELECT count(*) FROM kini_private.meals').fetchone()[0]==0
+        assert page.evaluate('globalThis.__adaptationClient.state.cooking') is None
+        page.get_by_role('button',name='식사 기록하기',exact=True).click()
+        page.get_by_role('button',name='섭취량 입력',exact=True).click()
+        page.get_by_role('button',name='식사 기록 저장',exact=True).click()
+        pw.expect(page.get_by_role('button',name='섭취량 입력',exact=True)).to_have_count(0)
         assert db.execute('SELECT count(*) FROM kini_private.meals').fetchone()[0]==1
-        assert page.evaluate('globalThis.__adaptationClient.state.cooking.status')=='completed'
+        assert client.get('/api/cooking-sessions/'+session_id,headers=headers).json['status']=='completed'
         assert errors==[]
         browser.close()

@@ -36,6 +36,13 @@ _INVENTORY_SELECT = '''SELECT i.*, c.id AS catalog_id,
     WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id'''
 INVENTORY_CATALOG_SQL = _INVENTORY_SELECT.format(extra='')
 INVENTORY_DISPLAY_SQL = _INVENTORY_SELECT.format(extra=',c.nutrition AS catalog_nutrition')
+_RANKING_STOCK_SQL = '''SELECT i.id,i.ingredient_id,i.name,i.quantity,i.unit,i.weight_info,i.received_at,i.expires_on,
+    c.id AS catalog_id,c.details AS catalog_details FROM kini_private.inventory_items i
+    LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
+    WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id'''
+_CUISINE_SQL = """SELECT EXISTS(SELECT 1 FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='recipes' AND column_name='cuisine') AS available"""
+RANKING_FIELDS = 'id,name,category,nutrition,storage_type'
 
 PUBLIC_RECIPE_SOURCES = frozenset({'mfds_recipe', '10000recipe'})
 MANRE_CANDIDATE_LIMIT = 80
@@ -269,8 +276,7 @@ def meal_nutrition(items):
 def recipe_cuisine_available(db):
     if not getattr(db, 'is_postgres', False):
         return True
-    return bool(db.execute("""SELECT 1 FROM information_schema.columns
-        WHERE table_schema='public' AND table_name='recipes' AND column_name='cuisine'""").fetchone())
+    return bool(db.execute(_CUISINE_SQL).fetchone()['available'])
 
 
 class Repository:
@@ -284,14 +290,60 @@ class Repository:
             self._recipe_cuisine_available = recipe_cuisine_available(self.db)
         return self._recipe_cuisine_available
 
-    def members(self, ids=None, *, include_feature_consents=False):
-        rows = self.db.execute('SELECT * FROM kini_private.members WHERE account_id=? ORDER BY id', (self.account_id,))
-        people = [profile(row, include_feature_consents=include_feature_consents) for row in rows]
+    def _member_query(self, ids, *, ids_only=False):
+        query = 'SELECT ' + ('id' if ids_only else '*') + ' FROM kini_private.members WHERE account_id=?'
+        params = (self.account_id,)
         if ids is not None:
-            wanted = {entity_id(i) for i in ids}
-            people = [p for p in people if p['id'] in wanted]
-            if len(people) != len(wanted): raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
-        return people
+            selected = sorted({entity_id(i) for i in ids})
+            query += ' AND id IN (' + ','.join('?' for _ in selected) + ')' if selected else ' AND FALSE'
+            params += tuple(selected)
+        return query + ' ORDER BY id', params
+
+    @staticmethod
+    def _selected_members(rows, ids):
+        rows = list(rows)
+        if ids is not None and {entity_id(r['id']) for r in rows} != {entity_id(i) for i in ids}:
+            raise PermissionError('선택한 구성원의 접근 권한이 없습니다.')
+        return rows
+
+    def members(self, ids=None, *, include_feature_consents=False):
+        ids = tuple(ids) if ids is not None else None
+        rows = self.db.execute(*self._member_query(ids))
+        return [profile(row, include_feature_consents=include_feature_consents)
+                for row in self._selected_members(rows, ids)]
+
+    def recommendation_inputs(self, ids, *, revalidate_only, today):
+        """One scoped flight for independent inputs, repeated fresh before publication."""
+        from .recommendation_preparation import prepared_history
+        if not ids:
+            raise ValueError('참여자를 선택해 주세요.')
+        source = recipe_source()
+        queries = [self._member_query(ids), (_RANKING_STOCK_SQL, (self.account_id,)),
+                   ('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)),
+                   (RECIPE_RELEASE_SQL, (source,))]
+        check_cuisine = self._recipe_cuisine_available is None and getattr(self.db, 'is_postgres', False)
+        if check_cuisine:
+            queries.append((_CUISINE_SQL, ()))
+        prepared = None
+        if not revalidate_only:
+            prepared = prepared_history(self, ids, today)
+            queries.append(prepared.validation_query() if prepared else
+                           self._meal_query('0001-01-01', str(today), ids))
+        people, stock, settings, release, *extra = self.db.read_batch(queries)
+        people = [profile(row) for row in self._selected_members(people, ids)]
+        account = settings.fetchone()
+        stock = self._inventory_rows(stock, settings=obj(account['settings']) if account else {})
+        release = self._release_row(release.fetchone(), source)
+        if check_cuisine:
+            self._recipe_cuisine_available = bool(extra.pop(0).fetchone()['available'])
+        memory = None
+        if not revalidate_only:
+            if prepared and prepared.matches(extra[0], release):
+                memory = prepared.memory
+            else:
+                meals = None if prepared else self._meal_rows(extra[0], set(ids))
+                memory = weekly_memory(self, people, today=today, meals=meals)
+        return people, stock, release, memory
 
     def member_feature_consent(self, member_id, scope):
         from .feature_consents import state
@@ -398,7 +450,7 @@ class Repository:
 
     def recipes(self, *, ids=None, term='', max_minutes=None, limit=None, offset=0,
                 stock_ids=(), require_stock=False, release=None, summary=False, required_names=(), cuisine=None,
-                search=False):
+                search=False, references_only=False):
         release = self.release() if release is None else release
         if not release or (ids is not None and not ids) or (require_stock and not stock_ids):
             return []
@@ -407,6 +459,11 @@ class Repository:
         if ids is not None:
             conditions.append('id IN (' + ','.join('?' for _ in ids) + ')')
             parameters.extend(ids)
+        if references_only:
+            # Compact history references need identity only, not ingredients and instructions.
+            rows = self.db.execute('SELECT id FROM public.recipes WHERE ' + ' AND '.join(conditions), parameters)
+            return [{'id':r['id'], 'release_id':release['release_id'], 'version':release['version'],
+                     'catalog_source':release['source']} for r in rows]
         if term:
             conditions.append("lower(name) LIKE lower(?) ESCAPE '!'")
             parameters.append(recipe_name_pattern(term))
@@ -532,7 +589,12 @@ class Repository:
         """Read catalog facts and, when requested, the public image URL."""
         if ids is not None and not ids:
             return {}
-        fields = 'id,name,category,nutrition,storage_type' if ranking else INGREDIENT_FIELDS
+        fields = RANKING_FIELDS if ranking else INGREDIENT_FIELDS
+        if (ranking and not include_images and ids and len(ids) >= 50 and getattr(self.db, 'is_postgres', False)):
+            from .recipe_search_snapshot import ranking_ingredients
+            cached = ranking_ingredients(self.db, fields, ids)
+            if cached is not None:
+                return cached
         if include_images:
             fields += ',image_url'
         query = f'SELECT {fields} FROM public.ingredients'
@@ -540,6 +602,26 @@ class Repository:
             query += ' WHERE id IN (' + ','.join('?' for _ in ids) + ')'
         rows = self.db.execute(query + ' ORDER BY id', tuple(ids or ()))
         return {row['id']: dict(row) for row in rows}
+
+    def cooking_ingredients(self, ids, *, with_conversions):
+        """Fetch only this dish's facts, in one trip even for several count units."""
+        if not with_conversions or not ids:
+            return self.ingredients(include_images=False, ids=ids)
+        marks = ','.join('?' for _ in ids)
+        rows = self.db.execute(f'''SELECT i.id,i.name,i.category,i.nutrition,i.details,i.storage_type,
+                   c.unit_name,c.grams,c.basis_quantity,c.source_payload
+            FROM public.ingredients i LEFT JOIN public.ingredient_conversions c ON c.ingredient_id=i.id
+            WHERE i.id IN ({marks}) ORDER BY i.id''', tuple(ids))
+        result = {}
+        for row in rows:
+            key = row['id']
+            if key not in result:
+                result[key] = {field: row[field] for field in INGREDIENT_FIELDS.split(',')}
+                result[key]['conversion_rows'] = []
+            if row['unit_name'] is not None:
+                result[key]['conversion_rows'].append({field: row[field] for field in
+                    ('unit_name', 'grams', 'basis_quantity', 'source_payload')})
+        return result
 
     def inventory_ingredient_ids(self):
         rows = self.db.execute('''SELECT DISTINCT ingredient_id FROM kini_private.inventory_items
@@ -558,12 +640,13 @@ class Repository:
         return self._inventory_rows(rows, ingredient_catalog=ingredient_catalog,
                                     include_nutrition_status=include_nutrition_status)
 
-    def _inventory_rows(self, rows, *, ingredient_catalog=None, include_nutrition_status=False):
-        if hasattr(self, 'account_settings'):
-            settings = self.account_settings
-        else:
-            account = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)).fetchone()
-            settings = obj(account['settings']) if account else {}
+    def _inventory_rows(self, rows, *, ingredient_catalog=None, include_nutrition_status=False, settings=None):
+        if settings is None:
+            if hasattr(self, 'account_settings'):
+                settings = self.account_settings
+            else:
+                account = self.db.execute('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)).fetchone()
+                settings = obj(account['settings']) if account else {}
         overrides = obj(settings.get('inventory_storage_classes'))
         stock = []
         for row in rows:
@@ -595,13 +678,16 @@ class Repository:
             stock.append(item)
         return stock
 
+    def _meal_query(self, start, end, wanted):
+        clause = ' AND member_id IN (' + ','.join('?' for _ in wanted) + ')' if wanted else ''
+        return ('''SELECT * FROM kini_private.meals WHERE account_id=?
+            AND meal_date>=? AND meal_date<=?''' + clause + ' ORDER BY meal_date,id',
+            (self.account_id,start,end, *(sorted(wanted) if wanted else ())))
+
     def meals(self, start, end, member_ids=None):
         wanted = {entity_id(i) for i in member_ids} if member_ids is not None else None
         if wanted == set(): return []
-        clause = ' AND member_id IN (' + ','.join('?' for _ in wanted) + ')' if wanted else ''
-        rows = self.db.execute('''SELECT * FROM kini_private.meals WHERE account_id=?
-            AND meal_date>=? AND meal_date<=?''' + clause + ' ORDER BY meal_date,id',
-            (self.account_id,start,end, *(sorted(wanted) if wanted else ())))
+        rows = self.db.execute(*self._meal_query(start, end, wanted))
         return self._meal_rows(rows, wanted)
 
     def report_inputs(self, start, end, member_id=None):
@@ -669,32 +755,80 @@ class Repository:
 
     def recommendation_conditions(self, request_id):
         """Read saved conditions without hydrating recipes, inventory or outcomes."""
+        return self.cooking_scope(request_id)['conditions']
+
+    def cooking_scope(self, request_id):
+        """Read current ownership, eaters and rules without rebuilding every suggested dish."""
         from .recommendation_storage import conditions_for_runtime
-        row = self.db.execute('SELECT conditions,participant_ids FROM kini_private.recommendations WHERE account_id=? AND id=?',
-            (self.account_id, recommendation_id(request_id))).fetchone()
+        row = self.db.execute('SELECT participant_ids,conditions FROM kini_private.recommendations '
+                              'WHERE account_id=? AND id=?',
+                              (self.account_id, recommendation_id(request_id))).fetchone()
         if not row:
             raise PermissionError('추천에 접근할 수 없습니다.')
-        conditions = obj(row['conditions'])
+        ids, conditions = obj(row['participant_ids'], list), obj(row['conditions'])
         if 'menu' in conditions:
-            return conditions_for_runtime(conditions, self.account_id, obj(row['participant_ids'], list))
-        return conditions
+            conditions = conditions_for_runtime(conditions, self.account_id, ids)
+        return {'participant_ids': ids, 'conditions': conditions}
 
-    def preparation_inputs(self, request_id, recipe_id):
+    def _cooking_inputs(self, ids):
+        """Pipeline independent, account-scoped reads. Never cache profiles or stock."""
+        from .recipe_search_snapshot import (COOKING_CATALOG_VERSION, cooking_catalog,
+                                             cooking_catalog_available)
+        source = recipe_source()
+        verify = cooking_catalog_available()
+        check_cuisine = self._recipe_cuisine_available is None
+        statements = [
+            self._member_query(ids),
+            ('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND quantity>0 ORDER BY id',
+             (self.account_id,)),
+            ('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)),
+            (RECIPE_RELEASE_SQL, (source,)),
+            (COOKING_CATALOG_VERSION if verify else
+             f'SELECT {INGREDIENT_FIELDS} FROM public.ingredients ORDER BY id', ()),
+        ]
+        if check_cuisine:
+            statements.append((_CUISINE_SQL, ()))
+        members, inventory, settings, release, catalog, *extra = self.db.read_batch(statements)
+        people = [profile(row) for row in self._selected_members(members, ids)]
+        active = self._release_row(release.fetchone(), source)
+        if not active:
+            raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
+        if check_cuisine:
+            self._recipe_cuisine_available = bool(extra[0].fetchone()['available'])
+        ingredients = (cooking_catalog(INGREDIENT_FIELDS, catalog.fetchone()['digest']) if verify else
+                       {row['id']:dict(row) for row in catalog})
+        if ingredients is None:
+            ingredients = self.ingredients(include_images=False)
+        account = settings.fetchone()
+        stock = self._inventory_rows(inventory, ingredient_catalog=ingredients,
+                                     settings=obj(account['settings']) if account else {})
+        return active, ingredients, stock, people
+
+    def preparation_inputs(self, request_id, recipe_id, *, stored=None, with_people=False):
         """Load the selected candidate and its current evidence once per request."""
-        result = self._stored_recommendation(request_id)
+        result = stored if stored is not None else self._stored_recommendation(request_id)
+        if result['id'] != recommendation_id(request_id) or str(result['account_id']) != str(self.account_id):
+            raise PermissionError('추천에 접근할 수 없습니다.')
         if result['status'] not in {'completed', 'no_safe_recommendation'}:
             raise ValueError('추천을 다시 확인해 주세요.')
         selected = [item for item in result['candidates'] if item.get('recipe_id') == recipe_id]
         if not selected:
             raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
         result['candidates'] = selected
-        recipe = next(iter(self.recipes(ids=[recipe_id])), None)
+        batched = with_people and getattr(self.db, 'is_postgres', False) and hasattr(self.db, 'read_batch')
+        if batched:
+            release, ingredients, stock, people = self._cooking_inputs(result['participant_ids'])
+        recipe = next(iter(self.recipes(ids=[recipe_id], release=release if batched else None)), None)
         if not recipe:
             raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
-        ingredients = self.ingredients(include_images=False)
-        stock = self.inventory(ingredient_catalog=ingredients)
+        if not batched:
+            ingredients = self.ingredients(include_images=False)
+            stock = self.inventory(ingredient_catalog=ingredients)
+            if with_people:
+                people = self.members(result['participant_ids'])
         inputs = ([recipe], ingredients, stock)
-        return self._restore_recommendation(result, inputs=inputs), recipe, ingredients, stock
+        facts = self._restore_recommendation(result, inputs=inputs), recipe, ingredients, stock
+        return (*facts, people) if with_people else facts
 
     def _restore_recommendation(self, result, *, inputs=None):
         from .recommendation_storage import conditions_for_runtime, hydrate_candidates, read_outcome
@@ -758,9 +892,13 @@ class Repository:
             status = 'completed' if result.get('status') in {'recommendations_available','no_safe_recommendation'} and candidates else 'failed'
         with self.db:
             from .private_deletion import assert_not_deleted
-            self.db.execute('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(self.account_id,)).fetchone()
-            assert_not_deleted(self)
-            self.members(runtime_conditions['participant_ids'])
+            locked = self.db.execute('SELECT id,settings FROM kini_private.accounts WHERE id=? FOR UPDATE',
+                                     (self.account_id,)).fetchone()
+            if not locked:
+                raise PermissionError()
+            assert_not_deleted(self, account_settings=obj(locked['settings']))
+            ids = runtime_conditions['participant_ids']
+            self._selected_members(self.db.execute(*self._member_query(ids, ids_only=True)), ids)
             if compact: identifier = new_private_id(self.db,'RC')
             columns = ',warnings' if compact else ''
             marks = ',?::jsonb' if compact else ''
@@ -783,7 +921,7 @@ class Repository:
 
 
 
-def weekly_memory(repo, people, *, today=None):
+def weekly_memory(repo, people, *, today=None, meals=None):
     """Rebuild from current confirmed per-profile meals; do not update profiles."""
     from .recipe_combinations import canonical
     from .weekly_preferences import week_bounds, score_preferences, POLICY_VERSION
@@ -794,14 +932,16 @@ def weekly_memory(repo, people, *, today=None):
         'basis':'previous_completed_kst_calendar_week','directions':[], 'participants':[],
         'recipe_counts':{},'recent_recipe_counts':{},'ingredient_counts':{},'learned':[]}
     previous,last,monday = week_bounds(today)
-    meals = repo.meals('0001-01-01',str(today),[p['id'] for p in people])
+    if meals is None:
+        meals = repo.meals('0001-01-01',str(today),[p['id'] for p in people])
     compact_recipe_ids={item['recipe_id'] for meal in meals for item in meal['items']
                         if isinstance(item,dict) and isinstance(item.get('recipe_id'),str)
                         and not obj(item.get('recipe_ref')).get('id')}
     current_refs={}
     if compact_recipe_ids:
         from .lg_kini_recommendations import reference
-        current_refs={r['id']:reference(r) for r in repo.recipes(ids=sorted(compact_recipe_ids))}
+        options = {'references_only': True} if isinstance(repo, Repository) else {}
+        current_refs={r['id']:reference(r) for r in repo.recipes(ids=sorted(compact_recipe_ids), **options)}
     preference_state = {'explicit':[], 'ratings':{}, 'meals':defaultdict(lambda:defaultdict(set))}
     current_ratings = {}
     names_by_recipe = defaultdict(set)

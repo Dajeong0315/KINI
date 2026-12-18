@@ -831,6 +831,49 @@ def test_original_starts_in_one_post_with_only_selected_recipe(setup, monkeypatc
     assert not cache.values
 
 
+@pytest.mark.parametrize('compact', [False, True])
+def test_prepared_review_uses_persisted_version_and_revalidates_profile(setup, db, monkeypatch, compact):
+    client, headers, rid, *_ = setup
+    if compact:
+        db.execute("ALTER TABLE kini_private.cooking_sessions ADD COLUMN review TEXT DEFAULT '{}'")
+        monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', 'compact_v2')
+        monkeypatch.setenv('KINI_COOKING_LINE_IDS', 'short_v1')
+    recipe = 'recipe:chicken'
+    form = client.post(f'/api/recommendations/{rid}/preparation', headers=headers,
+                       json={'recipe_id':recipe,'action':'inspect'}).json['preparation']
+    prep = {'confirmed':True, 'snapshot':form['snapshot'], 'recipe_servings':1, 'planned_servings':1,
+            'lines':[{k:r[k] for k in ('line_index','ingredient_id','quantity_g')} for r in form['lines']]}
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        response = client.post('/api/cooking-sessions', headers=headers, json={
+            'recipe_id':recipe, 'recommendation_request_id':rid, 'confirmed':True, 'preparation':prep})
+    finally:
+        db.connection.set_trace_callback(None)
+    assert response.status_code == 201
+    reads = [q for q in queries if q.strip().startswith('SELECT')]
+    assert sum('FROM public.recipes ' in q for q in reads) == 1
+    assert sum('FROM kini_private.recommendations ' in q for q in reads) == 1
+    assert not any('FROM kini_private.meals ' in q or 'SELECT * FROM kini_private.cooking_sessions' in q for q in reads)
+    created = response.json
+    path = '/api/cooking-sessions/' + created['id']
+    seed = created['initial_dialogue']
+    assert seed['cooking_session_id'] == created['id']
+    assert seed['capture']['participant_ids'] == [PERSON]
+    assert set(seed) == {'cooking_session_id','context_version','mode','capture'}
+    started = client.post(path+'/dialogue', headers=headers, json={
+        'request_id':'check','purpose':'change_tracking','action':'start'})
+    assert seed['context_version'] == started.json['state']['context_version']
+    assert seed['capture'] == started.json['state']['capture']
+    db.execute('UPDATE kini_private.members SET allergies=? WHERE id=?', (json.dumps(['닭고기']),PERSON))
+    db.connection.commit()
+    body = {'confirmed':True, 'request_id':str(uuid4()), 'defer_intake':True,
+            'context_version':seed['context_version'], 'capture':dict(seed['capture'],phase='review')}
+    stale = client.post(path+'/review', headers=headers, json=body)
+    assert stale.status_code == 409 and stale.json['code'] == 'cooking_review_context_changed'
+    assert not client.get(path, headers=headers).json['cooking_review']
+
+
 def test_inline_start_rejects_changed_profile_and_current_allergy(setup, db):
     client, headers, rid, *_ = setup
     def prepare():

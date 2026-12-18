@@ -34,6 +34,18 @@ def next_turn(context, response, text='', action='utterance'):
     return turn(context, DialogueRequest.model_fields['state'].annotation.__args__[0].model_validate(response['state']), text, action)
 
 
+def test_ingredient_edits_keep_original_diners(context):
+    context['participants'].append({'id':10,'name':'둘째'})
+    context['ingredients'].extend([{'ingredient_id':4,'name':'양파'}, {'ingredient_id':5,'name':'당근'}])
+    replaced=next_turn(context,turn(context),'양파 대신 당근 50g 넣었어')
+    capture=replaced['state']['capture']
+    assert [(c['ingredient_id'],c['operation'],c['quantity']) for c in capture['changes']] == [
+        (4,'exclude',None), (5,'set',50)]
+    review=next_turn(context,replaced,action='complete')
+    assert review['state']['capture']['participant_ids']==[9,10]
+    assert '함께 먹는 가족' not in review['answer']
+
+
 def test_changes_acknowledge_questions_do_not_mutate_and_amount_waits(context):
     start=turn(context)
     changed=next_turn(context,start,'소금 좀 더 넣었어')
@@ -251,13 +263,13 @@ def test_cooking_completion_opens_review_without_reading_ingredient_photos(http,
         db.connection.set_trace_callback(None)
     assert completed.status_code == 200
     assert [query for query in queries if 'FROM public.ingredients' in query] == [
-        "SELECT name FROM public.ingredients WHERE id='ingredient:bean'",
-        'SELECT id,name FROM public.ingredients ORDER BY id',
+        "SELECT id,name FROM public.ingredients WHERE id IN ('ingredient:bean')",
     ]
     assert completed.json['state']['capture']['phase'] == 'review'
     assert completed.json['state']['capture']['participant_ids'] == [PERSON]
     assert completed.json['state']['context_version'] == state['context_version']
     assert completed.json['effect'] == 'review_usage'
+    assert '조리 기록 저장' in completed.json['answer']
     assert completed.json['persisted'] is False
 
 
@@ -412,6 +424,305 @@ def test_invalid_profile_quantity_requires_confirmation_and_refresh(http,db):
     assert saved.status_code == 200
     assert saved.json['review']['portions'][0]['weight'] == .5
     assert saved.json['review']['leftover_ratio'] == .25
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("shares", [(30,50), (50,0)])
+def test_deferred_intake_shares_use_whole_batch_and_single_stock_event(http, db, monkeypatch, compact, shares):
+    client, headers = http
+    other = str(uuid4())
+    db.execute('INSERT INTO kini_private.members(id,account_id,name,age,profile) VALUES (?,?,?,?,?)',
+               (other,ACCOUNT,'아빠',35,json.dumps({'habitual_servings':.5})))
+    db.connection.commit()
+    suggested = client.post('/api/recommendations', headers=headers,
+                            json=request_conditions(participant_ids=[PERSON,other])).json
+    created = client.post('/api/cooking-sessions', headers=headers, json={'confirmed':True,
+        'recommendation_request_id':suggested['request_id'], 'recipe_id':suggested['recommendations'][0]['recipe_id']}).json
+    path = '/api/cooking-sessions/' + created['id']
+    if compact:
+        db.execute("ALTER TABLE kini_private.cooking_sessions ADD COLUMN review TEXT DEFAULT '{}'")
+        monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v2')
+        monkeypatch.setenv('KINI_COOKING_LINE_IDS','short_v1')
+    db.execute('CREATE TABLE public.ingredient_conversions(ingredient_id TEXT, basis_quantity REAL, grams REAL, unit_name TEXT, source_payload TEXT)')
+    db.execute("INSERT INTO public.ingredient_conversions VALUES ('ingredient:bean',1,100,'개',NULL)")
+    stock = str(uuid4())
+    db.execute('INSERT INTO kini_private.inventory_items(id,account_id,ingredient_id,name,quantity,unit) VALUES (?,?,?,?,?,?)',
+               (stock,ACCOUNT,'ingredient:bean','콩',5,'개'))
+    db.connection.commit()  # Keep setup independent of the rejected review's rollback.
+    journal = []
+    execute = db.execute
+    def intercept(sql,params=()):
+        if 'pg_advisory_xact_lock' in sql:
+            return execute('SELECT 1')
+        if 'apply_inventory_event' in sql:
+            journal.extend(json.loads(params[-1]))
+            return execute('SELECT ? AS event_id',(str(uuid4()),))
+        return execute(sql,params)
+    monkeypatch.setattr(db,'execute',intercept)
+    state = client.post(path+'/dialogue',headers=headers,json={
+        'request_id':'start','purpose':'change_tracking','action':'start'}).json['state']
+    body = {'confirmed':True,'request_id':str(uuid4()),'context_version':state['context_version'],
+            'defer_intake':True,'capture':{'phase':'review','participant_ids':[PERSON,other],
+                'changes':[{'ingredient_id':'ingredient:bean','operation':'set','quantity':2,'unit':'개'}]}}
+    report = '/api/reports/nutrition?include_history=1&include_pending=1&period=week'
+    assert client.get(report,headers=headers).json['pending_cooking']==[]
+    removed = deepcopy(body)
+    removed['capture']['participant_ids'] = [PERSON]
+    rejected = client.post(path+'/review',headers=headers,json=removed)
+    assert rejected.status_code == 400 and rejected.json['code'] == 'cooking_participants_changed'
+    assert not journal
+    saved = client.post(path+'/review',headers=headers,json=body)
+    assert saved.status_code==200, saved.json
+    assert client.post(path+'/review',headers=headers,json=body).json['replayed']
+    assert [(l['before'],l['after'],l['unit']) for l in journal]==[(5,3,'개')]
+    pending = client.get(report,headers=headers).json
+    assert pending['history']['total']==0 and len(pending['pending_cooking'])==1
+    batch = pending['pending_cooking'][0]
+    assert batch['session_id']==created['id'] and batch['meal_slot']=='dinner'
+    assert [p['member_id'] for p in batch['members']] == [PERSON,other]
+    changed, = batch['changes']
+    facts = changed.pop('input_facts')
+    assert changed == {'name':'콩','operation':'set','quantity':2,'unit':'개',
+                       'replaces':None,'member_id':None}
+    assert facts['input_g'] == 200 and facts['grams_per_unit'] == 100
+    assert facts['nutrition']['energy_kcal'] == 200
+    assert 'request_key' not in str(batch)
+    assert client.get(report+'&household_id='+OTHER,headers=headers).status_code==403
+    meal = {'confirmed':True,'request_id':str(uuid4())}
+    assert batch['meal_slot'] == 'dinner'
+    if compact:  # Older clients may echo the same saved date and meal.
+        meal.update(meal_slot='dinner', eaten_at=batch['cooked_on']+'T12:00:00+09:00')
+    valid_shares = [{'member_id':PERSON,'percent':30},{'member_id':other,'percent':50}]
+    for override in ({'meal_slot':'lunch'}, {'eaten_at':'2000-01-01T12:00:00+09:00'}):
+        rejected = client.post(path+'/eat',headers=headers,json={**meal, 'percentages':valid_shares, **override})
+        assert rejected.status_code == 400 and rejected.json['code'] == 'intake_schedule_locked'
+    def record(first,second,mid=other):
+        return client.post(path+'/eat',headers=headers,json={**meal,'percentages':[
+            {'member_id':PERSON,'percent':first},{'member_id':mid,'percent':second}]})
+    for a,b in [(0,0),(60,50),(-1,50),(True,50),(50.5,40)]:
+        assert record(a,b).status_code==400
+    assert record(30,50,PERSON).status_code==400
+    assert record(30,50,OTHER).status_code==400
+    assert client.post(path+'/eat',headers=headers,json=meal).status_code==400
+    assert db.execute('SELECT COUNT(*) FROM kini_private.meals').fetchone()[0]==0
+    # Original profile weights were 2:1. A non-diner stays in the batch but has no meal.
+    assert record(*shares).status_code==201
+    assert record(*shares).json['replayed']
+    assert record(50,30).status_code==400
+    assert len(journal)==1
+    meals = db.execute('SELECT member_id,meal_date,meal_slot,items FROM kini_private.meals').fetchall()
+    expected = {mid:pct/100 for mid,pct in zip((PERSON,other), shares) if pct}
+    assert len(meals)==len(expected)
+    for row in meals:
+        item = json.loads(row['items'])[0]
+        share = expected[row['member_id']]
+        assert str(row['meal_date']) == batch['cooked_on'] and row['meal_slot'] == 'dinner'
+        assert item['ingredients'][0]['consumed_quantity']==pytest.approx(200*share)
+        for nutrient, total in [('energy_kcal',400),('protein_g',40),('carbohydrate_g',40),('sodium_mg',100)]:
+            assert item['nutrition'][nutrient]['amount']==pytest.approx(total*share)
+    assert client.get(path,headers=headers).json['cooking_review']['leftover_ratio']==(100-sum(shares))/100
+    summary = client.get(report,headers=headers).json
+    assert summary['pending_cooking']==[] and summary['nutrition_totals']['energy_kcal']==400*sum(shares)/100
+
+
+@pytest.mark.parametrize('compact', [False, True])
+def test_deferred_dishes_share_a_meal_and_replay_per_cooking_session(http, db, monkeypatch, compact):
+    from app.services import lg_kini_cooking_review as service
+    from app.services.lg_kini_repository import meal_snapshot
+    from app.services.meal_storage import items_json
+    from app.services.private_nonces import server_key
+    client, headers = http
+    second = str(uuid4())
+    db.execute('INSERT INTO kini_private.members(id,account_id,name,age,profile) VALUES (?,?,?,?,?)',
+               (second, ACCOUNT, '아빠', 35, json.dumps({'habitual_servings': 1})))
+    db.connection.commit()
+    paths = []
+    for participants in ([PERSON, second], [PERSON]):
+        rec = client.post('/api/recommendations', headers=headers,
+                          json=request_conditions(participant_ids=participants)).json
+        created = client.post('/api/cooking-sessions', headers=headers, json={'confirmed': True,
+            'recommendation_request_id':rec['request_id'], 'recipe_id':rec['recommendations'][0]['recipe_id']})
+        assert created.status_code == 201, created.json
+        paths.append('/api/cooking-sessions/' + created.json['id'])
+    if compact:
+        db.execute("ALTER TABLE kini_private.cooking_sessions ADD COLUMN review TEXT DEFAULT '{}'")
+        monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', 'compact_v2')
+        monkeypatch.setenv('KINI_COOKING_LINE_IDS', 'short_v1')
+        monkeypatch.setenv('KINI_SERVER_NONCES', 'n23_v1')
+    stock_calls = []
+    monkeypatch.setattr(service, 'deduct_known_usage', lambda *a, **kw: (stock_calls.append(1) or ([], [])))
+    for path in paths:
+        state = client.post(path+'/dialogue', headers=headers, json={
+            'request_id':'start', 'purpose':'change_tracking', 'action':'start'}).json['state']
+        saved = client.post(path+'/review', headers=headers, json={
+            'request_id':str(uuid4()), 'confirmed':True, 'defer_intake':True,
+            'context_version':state['context_version'], 'capture':{**state['capture'], 'phase':'review'}})
+        assert saved.status_code == 200, saved.json
+    report = '/api/reports/nutrition?include_history=1&include_pending=1&period=week'
+    pending = client.get(report, headers=headers).json['pending_cooking']
+    assert len(pending) == 2
+    day = pending[0]['cooked_on']
+    direct = meal_snapshot(str(uuid4()), '밥', 1, 'servings', {'energy_kcal': 150}, basis={'source':'test'})
+    original = items_json([direct])
+    feedback = json.dumps({'taste':'good'})
+    for slot in ('dinner', 'lunch'):
+        db.execute("""INSERT INTO kini_private.meals(account_id,member_id,meal_date,meal_slot,status,
+            items,feedback,save_request_key,payload_hash) VALUES (?,?,?,?,'confirmed',?,?,?,?)""",
+            (ACCOUNT, PERSON, day, slot, original, feedback, server_key(str(uuid4())), 'b'*64))
+    db.connection.commit()
+    def dinner():
+        return db.execute("SELECT * FROM kini_private.meals WHERE member_id=? AND meal_slot='dinner'", (PERSON,)).fetchone()
+    initial = dinner()
+    first = {'confirmed':True,'request_id':str(uuid4()),'percentages':[
+        {'member_id':PERSON,'percent':30},{'member_id':second,'percent':50}]}
+    extra = {'confirmed':True,'request_id':str(uuid4()),'percentages':[{'member_id':PERSON,'percent':100}]}
+    def eat(index, payload):
+        return client.post(paths[index]+'/eat', headers=headers, json=payload)
+    # A second diner's unfinished draft must roll back the first diner's append.
+    db.execute("""INSERT INTO kini_private.meals(account_id,member_id,meal_date,meal_slot,status,items)
+                  VALUES (?,?,?,'dinner','draft','[]')""", (ACCOUNT, second, day))
+    db.connection.commit()
+    blocked = eat(0, first)
+    assert blocked.status_code == 409 and blocked.json['code'] == 'meal_draft_conflict'
+    assert dinner()['items'] == original and dinner()['revision'] == initial['revision']
+    assert len(client.get(report, headers=headers).json['pending_cooking']) == 2
+    db.execute("DELETE FROM kini_private.meals WHERE member_id=? AND status='draft'", (second,))
+    db.connection.commit()
+    one = eat(0, first)
+    assert one.status_code == 201 and initial['id'] in one.json['record_ids'], one.json
+    assert eat(1, {**extra,'request_id':first['request_id']}).status_code == 409
+    two = eat(1, extra)
+    assert two.status_code == 201 and two.json['record_ids'] == [initial['id']], two.json
+    for i, body, original_result in [(0, first, one), (1, extra, two)]:
+        replay = eat(i, body)
+        assert replay.json['replayed'] and replay.json['record_ids'] == original_result.json['record_ids']
+        assert eat(i, {**body,'request_id':str(uuid4())}).status_code == 400
+    changed = deepcopy(first)
+    changed['percentages'][0]['percent'] = 20
+    assert eat(0, changed).status_code == 400
+    row = dinner()
+    assert row['revision'] == initial['revision'] + 2 and row['feedback'] == feedback
+    foods = json.loads(row['items'])
+    assert len(foods) == 3 and foods[0] == json.loads(original)[0]
+    assert [item['cooking_session_id'] for item in foods[1:]] == [p.split('/')[-1] for p in paths]
+    assert len(stock_calls) == 2
+    after = client.get(report, headers=headers).json
+    assert not after['pending_cooking'] and after['history']['total'] == 3
+    combined = next(record for record in after['history']['records'] if record['record_id'] == initial['id'])
+    assert combined['recipe_name'] == ', '.join(food['name'] for food in foods)
+    assert combined['nutrition_totals']['energy_kcal'] == pytest.approx(470)
+    assert combined['nutrition_totals']['protein_g'] == pytest.approx(32)
+    assert combined['items'][0]['nutrition']['protein_g'] is None
+    people = {p['member_id']:p for p in after['members']}
+    assert people[PERSON]['meal_comparison']['meal_count'] == 2  # lunch + one dinner
+    assert people[PERSON]['meal_comparison']['nutrient_meal_counts']['protein_g'] == 1
+    assert people[second]['meal_comparison']['meal_count'] == 1
+    assert people[PERSON]['nutrition_totals']['energy_kcal'] == pytest.approx(150 + 150 + 120 + 200)
+    assert people[second]['nutrition_totals']['energy_kcal'] == pytest.approx(200)
+    assert db.execute("SELECT items FROM kini_private.meals WHERE meal_slot='lunch'").fetchone()[0] == original
+
+
+def test_cooking_counts_and_mass_use_one_scoped_query_and_same_nutrition(http, db):
+    client, headers = http
+    draft = seed_cooking(db, client, headers)
+    db.execute('CREATE TABLE public.ingredient_conversions(ingredient_id TEXT, basis_quantity REAL, grams REAL, unit_name TEXT, source_payload TEXT)')
+    for key, name, kcal in [('egg','달걀',140), ('onion','양파',29), ('sausage','소시지',241)]:
+        db.execute("INSERT INTO public.ingredients VALUES (?,?,?,?,'{}','refrigerated')",
+                   (key,name,'food',json.dumps({'기준량':100,'기준단위':'g','열량_kcal':kcal,
+                       '단백질_g':10,'탄수화물_g':5,'지방_g':2,'나트륨_mg':50})))
+    rule = {'unit_rules':{'개':{'source_payload':{},'basis_quantity':2,'grams':100}}}
+    db.execute("INSERT INTO public.ingredient_conversions VALUES ('egg',1,1,'g',?)", (json.dumps(rule),))
+    db.execute("INSERT INTO public.ingredient_conversions VALUES ('onion',1,110,'개',NULL)")
+    def review(inputs):
+        changes = [Change(ingredient_id=key, quantity=amount, unit=unit, operation='add')
+                   for key, amount, unit in inputs]
+        capture = Capture(phase='review', participant_ids=[PERSON], changes=changes)
+        return materialize(Repository(db,ACCOUNT), draft, capture, defer_intake=True)
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        counts = review([('egg',2,'알'),('onion',.5,'개'),('sausage',2,'개')])
+    finally:
+        db.connection.set_trace_callback(None)
+    reads = [q for q in queries if 'FROM public.ingredients' in q and 'nutrition' in q]
+    assert len(reads) == 1 and 'JOIN public.ingredient_conversions' in reads[0] and 'WHERE i.id IN' in reads[0]
+    mass = review([('egg',100,'g'),('onion',.055,'kg'),('sausage',76,'g')])
+    actual = counts['portions'][0]['nutrition']
+    assert actual == mass['portions'][0]['nutrition']
+    assert actual['energy_kcal'] == pytest.approx(200 + 140 + .55*29 + .76*241)
+    assert actual['protein_g'] == pytest.approx(20 + 2.31*10)
+    assert [f['input_g'] for f in counts['change_facts']] == [100,55,76]
+    assert counts['change_facts'][2]['nutrition']['energy_kcal'] == pytest.approx(183.16)
+    assert counts['change_facts'][2]['reference_name'] == '프랑크소시지'
+    assert all(not line['inventory_exact'] for line in counts['usage'] if line['ingredient_id'] in {'egg','onion','sausage'})
+    # A unit-specific rule supersedes the reference. A conflict never falls back to an example.
+    db.execute("INSERT INTO public.ingredient_conversions VALUES ('sausage',1,30,'개',NULL)")
+    assert review([('sausage',2,'개')])['change_facts'][0]['input_g'] == 60
+    db.execute("INSERT INTO public.ingredient_conversions VALUES ('sausage',1,60,'개',NULL)")
+    assert review([('sausage',2,'개')])['change_facts'] == [{}]
+    assert review([('sausage',2,'팩')])['change_facts'] == [{}]
+    assert review([('sausage',100,'ml')])['change_facts'] == [{}]
+    assert review([('sausage',50,'g')])['change_facts'][0]['input_g'] == 50
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_added_sausage_in_pending_batch_then_half_eaten(http, db, monkeypatch, legacy):
+    from app.services.lg_kini_cooking_review import KEY
+    from app.services.pre_cooking_substitutions import META, fingerprint
+    from app.services.cooking_storage import update_ingredients
+    client, headers = http
+    draft = seed_cooking(db, client, headers)
+    db.execute("ALTER TABLE kini_private.cooking_sessions ADD COLUMN review TEXT DEFAULT '{}'")
+    monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION','compact_v2')
+    monkeypatch.setenv('KINI_COOKING_LINE_IDS','short_v1')
+    db.execute('CREATE TABLE public.ingredient_conversions(ingredient_id TEXT, basis_quantity REAL, grams REAL, unit_name TEXT, source_payload TEXT)')
+    db.execute("INSERT INTO public.ingredients VALUES ('sausage','소시지','meat',?,'{}','refrigerated')",
+               (json.dumps({'기준량':100,'기준단위':'g','열량_kcal':241,'단백질_g':14.41}),))
+    repo = Repository(db,ACCOUNT)
+    lines = draft['ingredients']
+    base = [{k: line[k] for k in ('ingredient_id','name','quantity_g')} for line in lines]
+    lines[0][META] = {'steps':['조리'], 'ingredients_hash':fingerprint(base),
+                      'planned_servings':draft['planned_servings'],
+                      'nutrition_per_serving':{'energy_kcal':200,'protein_g':20}}
+    capture = Capture(phase='review',participant_ids=[PERSON],
+                      changes=[Change(ingredient_id='sausage',quantity=2,unit='개')])
+    review = materialize(repo,draft,capture,defer_intake=True)
+    review.update(request_key=str(uuid4()),payload_hash='a'*64)
+    if legacy:
+        del review['change_facts']
+        portion, = review['portions']
+        portion['nutrition'] = dict.fromkeys(portion['nutrition'])
+        for line in [*portion['ingredients'],*review['usage']]:
+            if line['ingredient_id']=='sausage':
+                line['quantity_g']=None
+                line['conversion_source']='ingredient_reference_or_unknown'
+    else:
+        # New batches must use their frozen values even after a catalog change.
+        db.execute("UPDATE public.ingredients SET nutrition='{}' WHERE id='sausage'")
+    lines[0][KEY] = review
+    update_ingredients(repo,draft['id'],lines)
+    db.connection.commit()
+    queries = []
+    db.connection.set_trace_callback(queries.append)
+    try:
+        report = client.get('/api/reports/nutrition?include_history=1&include_pending=1&period=week',headers=headers)
+    finally:
+        db.connection.set_trace_callback(None)
+    assert sum('JOIN public.ingredient_conversions' in q for q in queries) == int(legacy)
+    assert not any('UPDATE kini_private.cooking_sessions' in q for q in queries)
+    pending, = report.json['pending_cooking']
+    added, = pending['changes']
+    assert not pending['energy_unavailable'] and added['is_new']
+    assert added['input_facts']['input_g'] == 76
+    assert added['input_facts']['nutrition']['energy_kcal'] == pytest.approx(183.16)
+    body = {'confirmed':True,'request_id':str(uuid4()),'percentages':[{'member_id':PERSON,'percent':50}]}
+    response = client.post('/api/cooking-sessions/'+draft['id']+'/eat',headers=headers,json=body)
+    assert response.status_code==201, response.json
+    meal = json.loads(db.execute('SELECT items FROM kini_private.meals').fetchone()[0])[0]
+    assert meal['nutrition']['energy_kcal']['amount'] == pytest.approx((200*draft['planned_servings'] + 183.16)/2, abs=.01)
+    sausage, = [i for i in meal['ingredients'] if i['ingredient_id']=='sausage']
+    assert sausage['consumed_quantity'] == pytest.approx(38)
+    assert db.execute('SELECT count(*) FROM kini_private.inventory_events').fetchone()[0] == 0
 
 
 def test_weighted_portions_leftover_and_personal_exclusion(db):

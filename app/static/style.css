@@ -254,8 +254,8 @@ details[open] > summary { margin-bottom: 8px; }
 }
 .nav-voice[data-voice-phase="speaking"]:not(:disabled) { --voice-color: #4949d6; }
 .nav-voice[data-voice-phase="speaking"] .voice-speaker { display: block; }
-.nav-voice[data-voice-phase]:not([data-voice-phase="idle"], [data-voice-phase="listening"]) .icon-mic { display: none; }
-.nav-voice[data-voice-phase]:not([data-voice-phase="idle"], [data-voice-phase="listening"], [data-voice-phase="speaking"])::before {
+.nav-voice[data-voice-phase]:not([data-voice-phase="idle"], [data-voice-phase="reminder"], [data-voice-phase="listening"]) .icon-mic { display: none; }
+.nav-voice[data-voice-phase]:not([data-voice-phase="idle"], [data-voice-phase="reminder"], [data-voice-phase="listening"], [data-voice-phase="speaking"])::before {
   content: "";
   width: 21px;
   height: 21px;

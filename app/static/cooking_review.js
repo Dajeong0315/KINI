@@ -2,11 +2,13 @@
 (() => {
   let voice, options, host, sessionId, status = '', reply = '', commandText = '';
   let interrupted = false, busy = false, actionFailed = false;
-  const voiceProcessing = () => ['connecting','transcribing','checking_conditions','thinking'].includes(voice?.display?.phase);
+  const voiceProcessing = () => ['connecting','transcribing','checking_conditions','thinking','recovering','preparing_audio'].includes(voice?.display?.phase);
+  let previewIngredientId = null;
   const servingDrafts = new Map();
   const displayNumber = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 1});
-  const changeLabels = {add: '추가', exclude: '제외', set: '사용량 변경'};
+  const displayGrams = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
   const units = ['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술', '스푼', '숟가락', '티스푼', '종이컵'];
+  const countUnits = new Set(['개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽']);
   const el = (tag, text, cls) => {
     const n = document.createElement(tag);
     if (text != null) n.textContent = text;
@@ -44,8 +46,10 @@
     } catch { /* The visible alert remains available when sound is blocked. */ }
   }
   function stop() {
+    const wasActive = Boolean(voice);
     voice?.stop(); voice = null; reply = ''; interrupted = false;
     if (options?.state.session === null) { chat.clear();host?.replaceChildren(); options=null;host=null;sessionId=null; }
+    else if (wasActive && current()) { status = ''; refreshStatus(); }
   }
   function current() { return options && options.isCurrent() && options.state.cooking?.id === sessionId; }
   function clearConversationContext() {
@@ -64,9 +68,9 @@
     }
     const locked = busy || voiceProcessing();
     if (current()) options.onPhase?.(host.dataset.cookingPhase, locked);
-    host?.querySelectorAll('[data-cooking-block="true"], .cooking-review-grid :is(select, input[type="checkbox"])')
+    host?.querySelectorAll('[data-cooking-block="true"], .cooking-edit select')
       .forEach(control => { control.disabled = locked; });
-    host?.querySelectorAll('.cooking-review-grid input[type="number"]')
+    host?.querySelectorAll('.cooking-edit input[type="number"]')
       .forEach(input => { input.readOnly = locked; });
   }
   function gap(error) {
@@ -99,15 +103,20 @@
   }
   function startVoice() {
     if (!current() || voice || busy) return;
-    if (options.state.cookingDialogue?.capture?.phase === 'confirmed') {
-      status='조리 저장 결과를 먼저 확인해 주세요.';draw();return;
-    }
+    if (host.dataset.cookingPhase !== 'cooking') return;
     interrupted = false;
     actionFailed = false;
     const {api, state} = options;
     voice = window.createCookingVoice({
       onTranscript(text) { if (current()) chat.add('user', text); },
-      transport: api.cookingVoiceTurn,
+      async transport(packet) {
+        const result = await api.cookingVoiceTurn(packet);
+        if (['review_usage','save_cooking_review'].includes(result.effect) && current() && !packet.signal.aborted) {
+          stop();
+          await act(openReview);
+        }
+        return result;
+      },
       onReply(text) {
         if (!current()) return;
         reply = text;
@@ -115,17 +124,14 @@
         draw();
       },
       initialState: state.cookingDialogue,
-      listenImmediately: Boolean(state.cooking.cooking_review),
       turnTimeoutMs: 60000,
-      // Shared capture requires sustained speech while echo cancellation and
-      // noise suppression are active; short playback noise is discarded.
-      allowInterruption: true,
-      onStatus(message, answer) { if (current()) {
+      onStatus(message, answer, finished) { if (current()) {
+        if (finished) voice = null;
         status = message; reply = answer || ''; refreshStatus();
       } },
       onError: gap,
       onUnauthorized() { const previous=host;api.clearSession();stop();previous?.replaceChildren(el('p','다시 로그인해 주세요.')); },
-      onEnd() { voice = null; reply = ''; status = state.cooking?.status === 'completed' ? '식사 기록에 반영했어요.' : state.cooking?.cooking_review ? '조리 기록을 저장했어요.' : '음성 입력을 종료했어요.'; draw(); },
+      onEnd() { voice = null; reply = ''; status = '음성 입력을 종료했어요.'; draw(); },
     });
     voice.start(); draw();
   }
@@ -154,12 +160,6 @@
     select.append(option);
   }
 
-  function card(title) {
-    const section = el('section', null, 'cooking-review-card');
-    section.append(el('h3', title));
-    return section;
-  }
-
   function updateWarnings(capture) {
     const panel = host.querySelector('.cooking-review-warnings');
     if (!panel) return;
@@ -169,16 +169,17 @@
     if (missingServings.length)
       messages.push(missingServings.map(person => person.name).join(', ') + '의 평소 식사량을 입력하고 저장해 주세요.');
     if (capture.unresolved_ingredient)
-      messages.push('인식하지 못한 재료가 있어요. 아래 입력칸에 재료 이름을 다시 입력해 주세요.');
+      messages.push('인식하지 못한 재료가 있어요. 조리로 돌아가 재료 이름을 다시 알려 주세요.');
     if (capture.changes.some(change => change.target_unknown ||
         (change.member_id && !capture.participant_ids.includes(change.member_id))))
-      messages.push('적용 대상이 미확인인 변경이 있어요. 공통 또는 함께 먹는 가족을 선택해 주세요.');
+      messages.push('적용 대상이 미확인인 변경이 있어요. 해당 재료의 적용 대상을 선택해 주세요.');
     if (capture.changes.some(change => change.replacement_source_unknown))
       messages.push('교체할 원래 재료를 선택해 주세요.');
     if (capture.missing_segments)
       messages.push('음성 수신 누락 ' + capture.missing_segments + '구간 · 빠진 변경이 있는지 확인해 주세요.');
     panel.hidden = messages.length === 0;
     panel.querySelector('ul').replaceChildren(...messages.map(message => el('li', message)));
+    updateUnmeasured(capture);
   }
 
   function servingForm(person) {
@@ -210,24 +211,125 @@
     return form;
   }
 
+  function changeAmount(change) {
+    if (change.operation === 'exclude') return '제외';
+    const added = change.operation === 'add' || change.is_new === true;
+    if (change.quantity == null || !change.unit) return added ? '추가량 미입력' : '사용량 미입력';
+    const amount = change.quantity + change.unit;
+    if (change.replaces) return amount + ' 교체';
+    return added ? amount + ' 추가' : '총 ' + amount;
+  }
+
+  // Session amounts already cover all planned servings. Multiple recipe lines
+  // for the same ingredient are one total, as in the server's cooking review.
+  function originalGrams(cooking, id) {
+    const lines = [...(cooking.ingredients || []), ...(cooking.unmeasured_ingredients || [])]
+      .filter(line => line.ingredient_id === id);
+    if (!lines.length) return undefined;
+    if (lines.some(line => !Number.isFinite(line.quantity_g))) return null;
+    return lines.reduce((sum, line) => sum + line.quantity_g, 0);
+  }
+
+  const gramsText = grams => grams > 0 && grams < .01 ? '0.01g 미만' : displayGrams.format(grams) + 'g';
+
+  function initialAmount(grams, unit) {
+    if (!Number.isFinite(grams) || !['g', 'kg'].includes(unit)) return null;
+    const rounded = grams >= .01 ? Number(grams.toFixed(2)) : grams;
+    return unit === 'kg' ? Number((rounded / 1000).toPrecision(12)) : rounded;
+  }
+
+  function showComparison(root, change, original, people) {
+    const personal = change.member_id != null && people.length > 1;
+    const before = personal ? '개인 분량' : change.target_unknown ? '대상 확인 필요' :
+      original === undefined ? '새 재료' : original === null ? '기존량 미확인' : '기존 ' + gramsText(original);
+    root.replaceChildren(el('span', before));
+    const measured = !personal && !change.target_unknown && Number.isFinite(original);
+    if (measured) root.append(el('span', '→'));
+    if (change.quantity < 0 || change.quantity > 10000) {
+      root.append(el('strong', '사용량을 확인해 주세요.'));
+      return;
+    }
+    if (!measured || (change.operation !== 'exclude' &&
+        (change.quantity == null || !['g', 'kg'].includes(change.unit)))) {
+      root.append(el('strong', changeAmount(change)));
+      return;
+    }
+    const grams = change.operation === 'exclude' ? 0 : change.quantity * (change.unit === 'kg' ? 1000 : 1);
+    const after = change.operation === 'add' ? original + grams : grams;
+    const diff = gramsText(after) === gramsText(original) ? 0 : after - original;
+    root.append(el('strong', change.operation === 'exclude' ? '제외' : '총 ' + gramsText(after)));
+    const delta = diff === 0 ? '변경 없음' : gramsText(Math.abs(diff)) + (diff > 0 ? ' 증가' : ' 감소');
+    root.append(el('span', delta, 'cooking-amount-delta'));
+  }
+
+  function ingredientName(state, id) {
+    const cooking = state.cooking;
+    return state.cookingIngredientLabels?.[id] || state.ingredientNames?.[id] ||
+      cooking.cooking_review?.usage?.find(line => line.ingredient_id === id)?.name ||
+      cooking.ingredients?.find(line => line.ingredient_id === id)?.name ||
+      cooking.unmeasured_ingredients?.find(line => line.ingredient_id === id)?.name || '재료';
+  }
+
+  function updateUnmeasured(capture) {
+    const note = host.querySelector('.cooking-review-unmeasured');
+    if (!note) return;
+    const missing = [], added = [];
+    for (const line of options.state.cooking.unmeasured_ingredients) {
+      const id = line.ingredient_id;
+      const changes = capture.changes.filter(c => id != null && !c.target_unknown && !c.replacement_source_unknown &&
+        (c.member_id == null || capture.participant_ids.includes(c.member_id)) &&
+        (c.ingredient_id === id || c.replacement_source_id === id));
+      // An extra amount doesn't resolve an unknown starting quantity. A personal
+      // override only resolves that person's share of the original ingredient.
+      const resolved = changes.filter(c => c.replacement_source_id === id || c.operation === 'exclude' ||
+        (c.operation === 'set' && c.quantity != null && c.unit));
+      if (resolved.some(c => c.member_id == null) || (capture.participant_ids.length &&
+          capture.participant_ids.every(member => resolved.some(c => c.member_id === member)))) continue;
+      const hasExtra = changes.some(c => c.ingredient_id === id && c.operation === 'add' && c.quantity != null);
+      (hasExtra ? added : missing).push(line.name);
+    }
+    note.textContent = [missing.length && '조리 시작 시 사용량 미입력 · ' + missing.join(', '),
+      added.length && '추가 전 분량 미입력 · ' + added.join(', ')].filter(Boolean).join(' / ');
+    note.hidden = !note.textContent;
+  }
+
   function changeRow(change, capture, state, people, index) {
-    const name = state.cookingIngredientLabels?.[change.ingredient_id] ||
-      state.ingredientNames?.[change.ingredient_id] || '재료';
+    const name = ingredientName(state, change.ingredient_id);
     const key = 'change-' + change.ingredient_id + '-' + index;
     const row = el('li', null, 'cooking-review-change');
     const header = el('div', null, 'cooking-review-row-heading');
     const identity = el('div', null, 'cooking-review-ingredient');
-    identity.append(el('h4', name), el('span', changeLabels[change.operation], 'cooking-review-tag tag-' + change.operation));
-    if (change.planned) identity.append(el('span', '사용 예정 · 실제 사용 확인', 'cooking-review-tag tag-pending'));
+    const original = originalGrams(state.cooking, change.ingredient_id);
+    const preview = !capture.changes.includes(change);
+    const comparison = el('p', null, 'cooking-amount-comparison');
+    comparison.setAttribute('aria-live', 'polite');
+    showComparison(comparison, change, original, people);
+    identity.append(el('h3', name));
+    if (change.planned) identity.append(el('span', '사용 예정 · 저장 시 반영', 'cooking-review-tag tag-pending'));
     header.append(identity, button('이 변경 기록 지우기', () => {
+      if (preview) previewIngredientId = null;
       capture.changes = capture.changes.filter(entry => entry !== change);
       clearConversationContext();
       draw();
-      host.querySelector('.cooking-review-changes h3')?.focus();
+      host.querySelector('.cooking-review-heading h2')?.focus();
     }, 'text-button cooking-review-remove'));
-    row.append(header);
+    row.append(header, comparison);
+
+    const updateChange = () => {
+      if (preview) {
+        const unchanged = change.quantity == null ||
+          (change.member_id == null && change.quantity === initialAmount(original, change.unit));
+        previewIngredientId = unchanged ? change.ingredient_id : null;
+        if (unchanged) capture.changes = capture.changes.filter(entry => entry !== change);
+        else if (!capture.changes.includes(change)) capture.changes.push(change);
+      }
+      clearConversationContext();
+      showComparison(comparison, change, original, people);
+      updateWarnings(capture);
+    };
 
     const controls = el('div', null, 'cooking-review-change-fields');
+    let refreshDefault;
     if (change.operation !== 'exclude') {
       const quantity = numberField(name + ' 사용량', change.quantity, 10000, key + '-quantity');
       quantity.placeholder = '양 미상';
@@ -235,33 +337,58 @@
       unit.setAttribute('aria-label', name + ' 단위');
       unit.dataset.cookingFocus = key + '-unit';
       for (const value of units) choice(unit, value, value);
-      unit.value = change.unit || 'g';
+      const stock = state.inventory?.items?.find(item => item.ingredient_id === change.ingredient_id);
+      unit.value = change.unit || (units.includes(stock?.unit) ? stock.unit : 'g');
       const update = () => {
         change.quantity = Number.isFinite(quantity.valueAsNumber) ? quantity.valueAsNumber : null;
         change.unit = change.quantity == null ? null : unit.value;
-        clearConversationContext();
+        updateChange();
       };
-      quantity.oninput = unit.onchange = update;
-      controls.append(field('사용량', quantity), field('단위', unit));
+      // A batch weight is not a count or an individual portion.
+      if (preview) refreshDefault = () => {
+        quantity.value = change.member_id == null ? initialAmount(original, unit.value) ?? '' : '';
+        update();
+      };
+      const enterQuantity = () => { refreshDefault = null; update(); };
+      quantity.oninput = enterQuantity;
+      controls.append(field(change.operation === 'add' ? '추가량' : '총사용량', quantity), field('단위', unit));
+      const presets = el('div', null, 'button-row cooking-quantity-presets');
+      const showPresets = () => {
+        presets.replaceChildren();
+        if (!countUnits.has(unit.value)) return;
+        for (const n of [0.25, 0.5, 1, 2]) presets.append(button(n + unit.value, () => {
+          quantity.value = String(n);
+          enterQuantity();
+        }));
+      };
+      unit.onchange = () => {
+        if (refreshDefault) refreshDefault();
+        else update();
+        showPresets();
+      };
+      showPresets();
+      row.append(presets);
     } else {
       controls.classList.add('cooking-review-exclusion');
     }
 
-    const target = el('select');
-    target.setAttribute('aria-label', name + ' 적용 대상');
-    target.dataset.cookingFocus = key + '-target';
-    if (change.target_unknown) choice(target, '?', '대상 확인 필요');
-    choice(target, '', '공통');
-    for (const person of people) choice(target, person.id, person.name);
-    target.value = change.target_unknown ? '?' : change.member_id || '';
-    target.onchange = () => {
-      change.member_id = target.value && target.value !== '?' ? target.value : null;
-      change.target_unknown = target.value === '?';
-      clearConversationContext();
-      updateWarnings(capture);
-    };
-    controls.append(field('적용 대상', target));
-    row.append(controls);
+    if (people.length > 1 || change.target_unknown || change.member_id != null) {
+      const target = el('select');
+      target.setAttribute('aria-label', name + ' 적용 대상');
+      target.dataset.cookingFocus = key + '-target';
+      if (change.target_unknown) choice(target, '?', '대상 확인 필요');
+      choice(target, '', '공통');
+      for (const person of people) choice(target, person.id, person.name);
+      target.value = change.target_unknown ? '?' : change.member_id ?? '';
+      target.onchange = () => {
+        change.member_id = target.value && target.value !== '?' ? target.value : null;
+        change.target_unknown = target.value === '?';
+        if (refreshDefault) refreshDefault();
+        else updateChange();
+      };
+      controls.append(field('적용 대상', target));
+    }
+    if (controls.childElementCount) row.append(controls);
 
     if (change.replacement_source_unknown || change.replacement_source_id) {
       const source = el('select');
@@ -284,128 +411,129 @@
     return row;
   }
 
-  function renderSummary(capture, state) {
+  function renderSummary(root, capture, state) {
     const warnings = el('aside', null, 'cooking-review-warnings');
     warnings.setAttribute('aria-live', 'polite');
     warnings.append(el('h3', '확인이 필요한 항목'), el('ul'));
-    host.append(warnings);
-    updateWarnings(capture);
+    root.append(warnings);
 
-    const people = state.selected.map(id => state.household?.members.find(p => p.id === id) ||
+    const people = capture.participant_ids.map(id => state.household?.members.find(p => p.id === id) ||
       {id, name: '구성원'});
-    const grid = el('div', null, 'cooking-review-grid');
-    const changes = card('재료 변경');
-    changes.classList.add('cooking-review-changes');
-    changes.querySelector('h3').tabIndex = -1;
-    if (capture.changes.length) {
+    const originals = [...(state.cooking.unmeasured_ingredients || []), ...(state.cooking.ingredients || [])];
+    const recipe = new Map(originals.filter(line => line.ingredient_id)
+      .map(line => [line.ingredient_id, line.name || ingredientName(state, line.ingredient_id)]));
+    if (recipe.size) {
+      const amounts = [...recipe].map(([id, name]) => {
+        const grams = originalGrams(state.cooking, id);
+        return Number.isFinite(grams) ? name + ' ' + gramsText(grams) : name;
+      });
+      const baseline = el('div', null, 'cooking-review-baseline');
+      baseline.append(el('h3', '조리 시작 시 재료'), el('p', amounts.join(', ')));
+      root.append(baseline);
+    }
+    const editable = new Map([...recipe].filter(([id]) =>
+      !capture.changes.some(c => c.member_id == null &&
+        (c.ingredient_id === id || c.replacement_source_id === id))));
+    const rows = [...capture.changes];
+    // Opening a row alone must not save an edit or affect inventory.
+    if (editable.has(previewIngredientId)) {
+      const original = originalGrams(state.cooking, previewIngredientId);
+      const unit = original > 10000 ? 'kg' : 'g';
+      const quantity = initialAmount(original, unit);
+      rows.push({ingredient_id:previewIngredientId, operation:'set', member_id:null,
+        quantity, unit:quantity == null ? null : unit});
+      editable.delete(previewIngredientId);
+    } else previewIngredientId = null;
+    const changes = el('section', null, 'cooking-review-changes');
+    changes.setAttribute('aria-label', '재료 변경 내역');
+    if (rows.length) {
+      changes.append(el('h3', '재료 변경 내역'));
       const list = el('ul', null, 'cooking-review-list');
-      capture.changes.forEach((change, index) => list.append(changeRow(change, capture, state, people, index)));
+      rows.forEach((change, index) => list.append(changeRow(change, capture, state, people, index)));
       changes.append(list);
     } else {
-      changes.append(el('p', '기록된 재료 변경이 없어요.', 'cooking-review-muted'));
+      changes.append(el('p', '아직 바꾼 재료가 없어요.', 'cooking-review-muted'));
     }
-    const unmeasured = state.cooking.unmeasured_ingredients || [];
-    if (unmeasured.length) {
-      const names = unmeasured.map(line => line.name).join(', ');
-      changes.append(el('p', '조리 시작 시 사용량 미입력 · ' + names, 'cooking-review-muted'));
-    }
-
-    const side = el('div', null, 'cooking-review-side');
-    const participants = card('함께 먹는 가족');
-    const members = el('div', null, 'cooking-review-members');
-    for (const person of people) {
-      const label = el('label', null, 'cooking-review-member');
-      const input = el('input');
-      const form = person.habitual_servings == null ? servingForm(person) : null;
-      input.type = 'checkbox';
-      input.checked = capture.participant_ids.includes(person.id);
-      input.dataset.cookingFocus = 'member-' + person.id;
-      input.onchange = () => {
-        capture.participant_ids = input.checked ? [...new Set([...capture.participant_ids, person.id])] :
-          capture.participant_ids.filter(id => id !== person.id);
-        clearConversationContext();
-        if (form) form.hidden = !input.checked;
-        updateWarnings(capture);
+    if (state.cooking.unmeasured_ingredients?.length)
+      changes.append(el('p', null, 'cooking-review-muted cooking-review-unmeasured'));
+    if (editable.size) {
+      const select = el('select');
+      choice(select, '', '재료를 선택해 주세요');
+      const ids = [...editable.keys()];
+      ids.forEach((id, i) => choice(select, String(i), editable.get(id)));
+      select.onchange = () => {
+        if (!select.value) return;
+        previewIngredientId = ids[Number(select.value)];
+        draw();
+        host.querySelector('.cooking-review-change:last-child input')?.focus();
       };
-      const text = el('span', null, 'cooking-review-member-text');
-      text.append(el('strong', person.name), el('small', person.habitual_servings == null
-        ? '평소 식사량 미설정' : '평소 ' + displayNumber.format(person.habitual_servings) + '인분'));
-      label.append(input, text);
-      members.append(label);
-      if (form) {
-        form.hidden = !input.checked;
-        members.append(form);
-      }
+      changes.append(field('레시피 재료 총사용량 수정', select));
     }
-    participants.append(members);
 
-    const leftovers = card('남긴 음식');
-    const percent = numberField('남겨둘 음식 (%)', capture.leftover_ratio * 100, 100, 'leftovers');
-    percent.oninput = () => {
-      capture.leftover_declared = percent.value !== '';
-      capture.leftover_ratio = (percent.valueAsNumber || 0) / 100;
-      clearConversationContext();
-    };
-    leftovers.append(field('전체 조리량 중 비율 (%)', percent));
-    side.append(participants, leftovers);
-    grid.append(changes, side);
-    host.append(grid);
+    changes.append(el('p', '재료를 추가하거나 빼려면 조리로 돌아가서 알려 주세요.', 'cooking-review-muted'));
+    root.append(changes);
+    for (const person of state.household?.members || []) {
+      if (capture.participant_ids.includes(person.id) && person.habitual_servings == null) root.append(servingForm(person));
+    }
+    updateWarnings(capture);
   }
 
-  function renderSavedReview(cooking, review, api) {
-    const intakes = [];
-    const portions = card('가족별 추정 섭취량');
-    portions.append(el('p', review.estimation_label + ' · ' + (review.leftover_declared
-      ? '남긴 음식 ' + displayNumber.format(review.leftover_ratio * 100) + '%' : '전량 배분 가정'), 'cooking-review-muted'));
-    const list = el('ul', null, 'cooking-review-list cooking-review-portions');
-    for (const portion of review.portions) {
-      const row = el('li');
-      row.append(el('strong', portion.name), el('span',
-        displayNumber.format(portion.servings) + '인분 · 평소 식사량 비율 ' + displayNumber.format(portion.weight)));
-      if (cooking.status !== 'completed') {
-        const allocated = review.leftover_ratio < 1 ? portion.servings / (1-review.leftover_ratio) : 0;
-        const input=numberField(portion.name+' 실제 섭취량 (인분)',portion.servings,allocated,'intake-'+portion.member_id);
-        input.min='0'; input.required=true;
-        row.append(field('실제 먹은 인분',input));
-        intakes.push({member_id:portion.member_id,input});
-      }
-      if (Object.values(portion.nutrition).some(value => value == null))
-        row.append(el('small', '일부 영양정보는 반영 대기예요.'));
-      list.append(row);
-    }
-    portions.append(list);
-    if (review.inventory_pending?.length)
-      portions.append(el('p', '사용량·재고가 미확인인 재료는 재고 반영 대기예요.', 'cooking-review-muted'));
-    if (review.missing_segments)
-      portions.append(el('p', '음성 수신 누락 ' + review.missing_segments + '구간이 있어요.', 'cooking-review-muted'));
-    host.append(portions);
-    if (cooking.status !== 'completed') {
-      const actions = el('div', null, 'cooking-review-actions');
-      actions.append(button('식사 완료', () => {
-        if(intakes.some(row=>!row.input.reportValidity())) return;
-        act(async () => { stop(); await api.finishCookingMeal(intakes.map(row=>({member_id:row.member_id,servings:row.input.valueAsNumber}))); });
-      }, 'primary'),
-        button(voice ? '음성 입력 중지' : '음성으로 식사 완료 알리기', () => voice ? (stop(), draw()) : startVoice()));
-      host.append(actions);
-    }
-  }
-
-  async function finishCooking() {
+  async function openReview() {
     const {api, state} = options;
-    const readSummary = Boolean(voice);
-    await act(async () => {
-      if (voice) stop();
-      if (!state.cookingDialogue?.capture) await api.cookingCommand('start');
-      await api.cookingCommand('complete');
-    });
-    if (readSummary && current() && state.cookingDialogue?.capture?.phase === 'review') startVoice();
+    const owner = sessionId;
+    stop();
+    if (!state.cookingDialogue?.capture) {
+      status = '조리 정보를 불러오고 있어요.';
+      refreshStatus();
+      await api.cookingCommand('start');
+    }
+    if (!current() || sessionId !== owner) return;
+    state.cookingDialogue.capture.phase = 'review';
+    state.cookingDialogue.mode = 'reviewing';
+  }
+
+  function returnToCooking() {
+    const dialogue = options.state.cookingDialogue;
+    if (busy || dialogue?.capture?.phase !== 'review') return;
+    dialogue.capture.phase = 'cooking';
+    dialogue.mode = 'listening';
+    previewIngredientId = null;
+    status = '';
+    actionFailed = false;
+    draw();
+  }
+
+  async function saveBatch() {
+    const {api, state, onCompleted} = options;
+    const owner = sessionId;
+    const capture = state.cookingDialogue.capture;
+    if (capture.phase !== 'confirmed') {
+      if (capture.phase !== 'review') return;
+      if (capture.unresolved_ingredient || capture.changes.some(c => c.target_unknown || c.replacement_source_unknown ||
+          (c.member_id != null && !capture.participant_ids.includes(c.member_id)))) {
+        throw Error('확인하지 못한 재료나 적용 대상을 먼저 수정해 주세요.');
+      }
+      if (!capture.participant_ids.length) throw Error('조리 시작 때 선택한 가족 정보를 다시 확인해 주세요.');
+      if (host.querySelector('.cooking-review-serving-form input')) {
+        throw Error('선택한 가족의 평소 식사량을 먼저 저장해 주세요.');
+      }
+      if ([...host.querySelectorAll('.cooking-review-change input')].some(input => !input.checkValidity()))
+        throw Error('사용량을 확인해 주세요.');
+    }
+    status = '조리 기록을 저장하고 있어요.';
+    refreshStatus();
+    const result = await api.completeCooking();
+    if (sessionId === owner) {
+      chat.clear();
+      onCompleted?.(result);
+    }
   }
 
   function renderComposer(api, state) {
     const form = el('form', null, 'cooking-review-composer');
     const input = el('input');
     input.maxLength = 500;
-    input.placeholder = '예: 계란 2개 추가해 줘';
+    input.placeholder = '예: 양파 대신 당근 50g 넣었어';
     input.setAttribute('aria-label', '조리 변경 또는 질문');
     input.dataset.cookingFocus = 'command';
     input.value = commandText;
@@ -416,6 +544,7 @@
       event.preventDefault();
       const text = input.value.trim();
       if (!text || busy || voiceProcessing()) return;
+      if (voice) stop();
       const owner = sessionId;
       chat.add('user', text);
       status = '답변 준비 중';
@@ -424,47 +553,35 @@
         if (!current() || owner !== sessionId) return;
         const result = await api.cookingCommand('utterance', text);
         if (!current() || owner !== sessionId) return;
+        if (commandText.trim() === text) commandText = '';
+        if (['review_usage','save_cooking_review'].includes(result.effect)) return openReview();
         reply = result.answer;
         chat.add('assistant', reply);
-        if (commandText.trim() === text) commandText = '';
-        if (result.effect === 'save_cooking_review') { await api.saveCookingReview(); stop(); }
       });
     };
     form.append(field('조리 변경 또는 질문', input), send);
     host.append(form, chat.list);
   }
 
-  function renderControls(api, state, capture, phase) {
-    const tools = el('div', null, 'cooking-review-actions');
-    if (phase === 'review') {
-      const toggleVoice = () => voice ? (stop(), draw()) : startVoice();
-      renderSummary(capture, state);
-      renderComposer(api, state);
-      tools.append(button(voice ? '음성 입력 중지' : '음성으로 요약 수정·확인', toggleVoice),
-        button('최신 조리안으로 요약 다시 확인', () => act(async () => {
-          stop();
-          await api.refreshCookingCapture();
-        }), 'text-button'));
-      host.append(tools);
-      const footer = el('div', null, 'cooking-review-footer');
-      footer.append(el('p', '나머지 재료는 레시피대로 사용했는지 확인해 주세요. 사용량은 비우면 양 미상으로 저장돼요.'),
-        button('확인하고 조리 기록 저장', () => {
-          const unsetServing = host.querySelector('.cooking-review-serving-form:not([hidden]) input');
-          if (unsetServing) {
-            unsetServing.focus();
-            return;
-          }
-          if ([...host.querySelectorAll('input[type="number"]')].some(input =>
-            !input.closest('.cooking-review-serving-form') && !input.reportValidity())) return;
-          act(async () => { stop(); await api.saveCookingReview(); });
-        }, 'primary'));
-      host.append(footer);
-      return;
-    }
-    host.append(el('p', '음성이나 텍스트로 재료 변경을 기록할 수 있어요.', 'cooking-review-muted'));
+  function renderCooking(api, state) {
+    host.append(el('p', '마이크를 한 번 누르고 말하거나 글로 입력해 주세요.', 'cooking-review-muted'));
     renderComposer(api, state);
-    tools.classList.add('cooking-review-finish');
-    tools.append(button('조리 완료', finishCooking, capture ? 'primary' : 'outline'));
+    const tools = el('div', null, 'cooking-review-actions cooking-review-finish');
+    tools.append(button('조리 완료', () => act(openReview), 'primary'));
+    host.append(tools);
+  }
+
+  function renderReview(api, state, capture) {
+    const editor = el('div', null, 'cooking-edit');
+    editor.append(el('p', '실제로 쓴 재료와 양을 확인해 주세요. 양을 모르면 비워 둘 수 있어요.', 'cooking-review-muted'));
+    host.append(editor);
+    renderSummary(editor, capture, state);
+    if (actionFailed) editor.append(button('최신 조리 정보로 다시 확인',
+      () => act(() => api.refreshCookingCapture()), 'text-button'));
+    const tools = el('div', null, 'cooking-review-actions cooking-review-save');
+    tools.append(button('조리로 돌아가기', returnToCooking),
+      button('조리 기록 저장', () => act(saveBatch), 'primary'));
+    host.append(el('p', '저장 후 먹은 비율은 영양 관리에서 입력해 주세요.', 'cooking-review-muted'));
     host.append(tools);
   }
 
@@ -476,15 +593,13 @@
     const focused = host.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = focused?.dataset.cookingFocus;
     const selection = focusKey === 'command' ? [focused.selectionStart, focused.selectionEnd] : null;
+    const capture = state.cookingDialogue?.capture;
+    const retry = capture?.phase === 'confirmed';
+    const review = capture?.phase === 'review';
     const previousPhase = host.dataset.cookingPhase;
-    const review = cooking.cooking_review, capture = state.cookingDialogue?.capture;
-    const phase = review ? 'saved' : capture?.phase || 'ready';
-    host.dataset.cookingPhase = phase;
+    host.dataset.cookingPhase = retry ? 'confirmed' : review ? 'review' : 'cooking';
     host.replaceChildren();
-
-    const title = phase === 'review' ? '조리 종료 요약' : phase === 'saved' ?
-      (cooking.status === 'completed' ? '식사 기록 완료' : '조리 기록 저장 · 식사 완료 대기') :
-      phase === 'confirmed' ? '조리 기록 저장 확인' : '조리 중 대화';
+    const title = retry ? '조리 기록 저장 확인' : review ? '재료 사용량 확인' : '조리 중 대화';
     const header = el('header', null, 'cooking-review-heading');
     const heading = el('h2', title);
     heading.tabIndex = -1;
@@ -498,19 +613,19 @@
     message.setAttribute('role', 'status');
     host.append(header, message);
 
-    if (review) {
-      chat.clear();
-      renderSavedReview(cooking, review, api);
-    } else if (phase === 'confirmed') {
-      host.append(el('p', '새 변경을 저장하기 전에 이전 요청 결과를 확인해 주세요.'),
-        button('저장 결과 확인·같은 요청 재시도', () => act(async () => { await api.saveCookingReview(); stop(); }), 'primary'));
+    if (retry) {
+      host.append(el('p', '저장 결과를 먼저 확인해 주세요. 같은 요청으로만 다시 시도해요.'),
+        button('저장 결과 확인·같은 요청 재시도', () => act(saveBatch), 'primary'));
+    } else if (review) {
+      renderReview(api, state, capture);
     } else {
-      renderControls(api, state, capture, phase);
+      renderCooking(api, state);
     }
     refreshStatus();
 
-    if (previousPhase && previousPhase !== phase && ['review', 'saved'].includes(phase)) {
-      heading.focus();
+    if (previousPhase && previousPhase !== host.dataset.cookingPhase) {
+      heading.focus({preventScroll:true});
+      window.scrollTo({top:0,behavior:'instant'});
     } else if (focusKey) {
       const next = [...host.querySelectorAll('[data-cooking-focus]')].find(input => input.dataset.cookingFocus === focusKey);
       next?.focus({preventScroll: true});
@@ -518,12 +633,17 @@
     }
   }
   window.KiniCookingReviewUI = {
-    stop, createChat, clearChat: chat.clear,
-    voiceState: () => ({active:Boolean(voice),busy:busy || voiceProcessing(),display:voice?.display}),
+    stop, createChat, changeAmount, clearChat: chat.clear,
+    voiceState: () => ({active:Boolean(voice),busy:busy || voiceProcessing() ||
+      (current() && host?.dataset.cookingPhase !== 'cooking'),display:voice?.display}),
     toggleVoice() {
-      if (!current()) return;
-      if (voice) { stop();status='음성 입력을 중지했어요.';draw(); }
-      else startVoice();
+      if (!current() || busy || voiceProcessing()) return;
+      if (voice) {
+        const speaking = voice.display?.phase === 'speaking';
+        stop();
+        if (!speaking) { status='음성 입력을 중지했어요.';draw();return; }
+      }
+      startVoice();
     },
     mount(root, next) {
       if (sessionId !== next.state.cooking.id) {
@@ -531,6 +651,7 @@
         chat.clear();
         status = commandText = '';
         actionFailed = false;
+        previewIngredientId = null;
         servingDrafts.clear();
       }
       options=next;sessionId=next.state.cooking.id;
@@ -540,8 +661,6 @@
     },
   };
   window.addEventListener('offline',gap);
-  window.addEventListener('online',()=>{if(interrupted&&current())startVoice();});
-  navigator.mediaDevices?.addEventListener?.('devicechange',()=>{if(interrupted&&current())startVoice();});
   window.visualViewport?.addEventListener('resize', () => {
     const input = document.activeElement;
     if (!current() || !host?.contains(input) || !input.matches('input:not([type="checkbox"])')) return;
@@ -549,5 +668,4 @@
     const {offsetTop, height} = window.visualViewport;
     if (top < offsetTop + 12 || bottom > offsetTop + height - 12) input.scrollIntoView({block: 'center'});
   });
-  window.addEventListener('pagehide',stop);
 })();

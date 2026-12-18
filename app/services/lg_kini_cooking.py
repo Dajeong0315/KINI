@@ -26,21 +26,18 @@ def digest(value):
     return sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
 
-def lock_account(repo):
+def lock_account(repo, *, profiles=False):
     statements=[('SELECT id FROM kini_private.accounts WHERE id=? FOR UPDATE',(repo.account_id,)),
                 ('SELECT pg_advisory_xact_lock(hashtextextended(?,81202))',(repo.account_id,))]
+    if profiles:
+        # Profile edits also take row locks. Keep the same lock order in one flight.
+        statements.append(('SELECT id FROM kini_private.members WHERE account_id=? ORDER BY id FOR UPDATE',
+                           (repo.account_id,)))
     if callable(getattr(repo.db,'read_batch',None)):
         # Pipeline preserves server execution order: row lock, then journal lock.
         repo.db.read_batch(statements)
     else:
-        for query,args in statements: repo.db.execute(query,args).fetchone()
-
-
-def lock_profiles(repo):
-    # Member updates take row locks too, so confirmation cannot race a profile
-    # change between the latest safety check and the cooking-session insert.
-    repo.db.execute('SELECT id FROM kini_private.members WHERE account_id=? ORDER BY id FOR UPDATE',
-                    (repo.account_id,)).fetchall()
+        for query,args in statements: repo.db.execute(query,args).fetchall()
 
 
 def cooking_nonce(draft):
@@ -66,7 +63,8 @@ def _owned_recipe(repo, draft):
     return value if value and value['id'] == draft['recipe_ref'].get('id') else None
 
 
-def session(repo,identifier):
+def cooking_draft(repo, identifier):
+    """Authorize the session once. Dialogue and review need no meal or display totals."""
     identifier=cooking_id(identifier)
     if identifier.startswith('CS') and not canonical_private_storage():
         raise ValueError('현재 조리 식별자 형식을 확인해 주세요.')
@@ -77,19 +75,25 @@ def session(repo,identifier):
         row=repo.db.execute('SELECT * FROM kini_private.cooking_sessions WHERE account_id=? AND id=?',
             (repo.account_id,identifier)).fetchone()
     if not row: raise PermissionError()
+    return _decode_draft(repo, row)
+
+
+def _decode_draft(repo, row, recipe=None):
     result=decode_row(row)
     result['id']=uid(result['id']); result['ingredients']=obj(result['ingredients'],list); result['recipe_ref']=obj(result['recipe_ref'])
+    if recipe is not None and recipe['id'] != result['recipe_ref']['id']:
+        raise ValueError('조리 레시피를 다시 확인해 주세요.')
     if set(result['recipe_ref'])=={'id'}:
-        rows=repo.recipes(ids=[result['recipe_ref']['id']])
-        current = rows[0] if rows else _owned_recipe(repo, result)
-        if current:
+        rows=[recipe] if recipe is not None else repo.recipes(ids=[result['recipe_ref']['id']])
+        recipe = rows[0] if rows else _owned_recipe(repo, result)
+        if recipe:
             from .lg_kini_recommendations import reference
-            result['recipe_ref']=reference(current)
+            result['recipe_ref']=reference(recipe)
             if not rows:
                 # Existing clients use session steps before the general active
                 # catalog endpoint; an inactive owned recipe must stay bounded.
-                result['steps']=current['steps']
-                result['instructions_status']='linked' if current['steps'] else 'unavailable'
+                result['steps']=recipe['steps']
+                result['instructions_status']='linked' if recipe['steps'] else 'unavailable'
     for index,line in enumerate(result['ingredients']):
         if 'id' not in line:line['id']=str(uuid5(UUID(cooking_nonce(result)),'ingredient/'+str(index)))
     ingredients = result['ingredients']
@@ -97,16 +101,25 @@ def session(repo,identifier):
     result['recipe_id']=result['recipe_ref']['id']; result['household_id']=repo.account_id
     result['planned_servings']=number(result['planned_servings'])
     result['request_id']=uid(result['recommendation_id']) if result['recommendation_id'] else None
+    from .lg_kini_cooking_review import stored_review
+    result['cooking_review'] = stored_review(result)
+    return result, recipe
+
+
+def session(repo, identifier):
+    result, _ = cooking_draft(repo, identifier)
     meals=repo.db.execute('SELECT id FROM kini_private.meals WHERE account_id=? AND save_request_key=? ORDER BY id',
         (repo.account_id,server_key(cooking_nonce(result)))).fetchall()
     result['meal_record_id']=entity_id(meals[0]['id']) if meals else None
+    return _session_view(repo, result)
+
+
+def _session_view(repo, result, *, recommendation=None):
     from .pre_cooking_substitutions import effective_steps, stored_plan
     changed_steps = effective_steps(result)
     if changed_steps is not None:
         result['steps'] = changed_steps
         result['instructions_status'] = 'linked' if changed_steps else 'changed_plan_review_required'
-    from .lg_kini_cooking_review import stored_review
-    result['cooking_review'] = stored_review(result)
     if result['cooking_review']:
         review = result['cooking_review']
         result['effective_ingredients'] = review['usage']
@@ -119,7 +132,7 @@ def session(repo,identifier):
         result['nutrition_source'] = 'confirmed_cooking_plan'
     else:
         result['nutrition_per_serving'], result['nutrition_source'] = cooking_nutrition(
-            repo, result, use_published_default=changed_steps is None)
+            repo, result, use_published_default=changed_steps is None, recommendation=recommendation)
     result['family_plans'] = (stored_plan(result) or {}).get('family_plans', [])
     return result
 
@@ -203,12 +216,12 @@ def adjusted_recipe_nutrition(candidate, servings, actual, catalog, *, remaining
              for key, value in totals.items()}, source)
 
 
-def cooking_nutrition(repo, draft, *, use_published_default=True, ingredient_catalog=None):
+def cooking_nutrition(repo, draft, *, use_published_default=True, ingredient_catalog=None, recommendation=None):
     servings = draft.get('planned_servings')
     lines = cooking_ingredient_lines(draft)
     if not servings or not lines:
         return dict.fromkeys(WEEK_NUTRIENTS), 'cooking_ingredients'
-    candidate = (recipe_candidate(repo.recommendation(draft['request_id']), draft['recipe_ref'])
+    candidate = (recipe_candidate(recommendation or repo.recommendation(draft['request_id']), draft['recipe_ref'])
                  if use_published_default and draft.get('request_id') else None)
     if candidate and candidate.get('nutrition_status') == 'estimated':
         candidate = None
@@ -252,24 +265,9 @@ def create(repo,data):
     if candidate.get('can_start_cooking') is False:
         raise ValueError('알레르기 충돌 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.')
     from .lg_kini_recommendations import recommend
-    current=recommend(repo,recommendation['conditions'],only_recipe_id=candidate['catalog_recipe_id'],ranker=lambda req,result:result)
-    if not current['recommendations']: raise ValueError('프로필 또는 안전 조건이 변경됐습니다. 다시 추천해 주세요.')
-    checked=current['recommendations'][0]
-    if checked.get('can_start_cooking') is False:
-        raise ValueError('알레르기 충돌 재료가 있어요. 재료를 대체하거나 다른 메뉴를 선택해 주세요.')
-    if checked.get('servings_status') in {'estimated','needs_review'}:
-        raise ValueError('추정 인분과 실제 재료 중량을 먼저 확인해 주세요.')
-    from .pre_cooking_preparation import needed
-    original=next(iter(repo.recipes(ids=[candidate['catalog_recipe_id']])),None)
-    if original is None or (original.get('_reviewed_public_reference') and needed(original,repo.ingredients())):
-        raise ValueError('실제 재료·분량·식품 영양 항목을 먼저 확인해 주세요.')
-    if any(candidate.get(k)!=checked.get(k) for k in ('recipe_ref','ingredients','nutrition_per_serving','cook_time_minutes','stock_status')):
-        raise ValueError('레시피 또는 재고 조건이 변경됐습니다. 다시 추천해 주세요.')
-    from .lg_kini_recommendations import references_current
     ref=candidate['recipe_ref']
-    if not references_current(repo,[candidate]):raise ValueError('레시피가 변경됐습니다.')
-    people=repo.members(recommendation['participant_ids']); servings=len(people)
-    if not people: raise ValueError()
+    servings=len(set(recommendation['participant_ids']))
+    if not servings: raise ValueError()
     lines = candidate['ingredients']
     recipe_servings = number(candidate.get('servings'))
     if not recipe_servings or not lines:
@@ -300,13 +298,26 @@ def create(repo,data):
         # unmeasured lines separately inside the existing snapshot JSON.
         ingredients[0][UNMEASURED_KEY] = unmeasured
     with repo.db:
-        lock_account(repo)
-        lock_profiles(repo)
-        latest=recommend(repo,recommendation['conditions'],only_recipe_id=candidate['catalog_recipe_id'],ranker=lambda req,result:result)
+        lock_account(repo, profiles=True)
+        # One current safety/stock check under the locks. No meal history ranking.
+        latest=recommend(repo,recommendation['conditions'],only_recipe_id=candidate['catalog_recipe_id'],
+                         ranker=lambda req,result:result, revalidate_only=True)
         if not latest['recommendations'] or latest['recommendations'][0].get('can_start_cooking') is False:
             raise ValueError('가족 또는 조리 조건이 변경됐습니다. 재료와 메뉴를 다시 확인해 주세요.')
-        if any(checked.get(k)!=latest['recommendations'][0].get(k) for k in ('recipe_ref','ingredients','nutrition_per_serving','stock_status')):
+        checked = latest['recommendations'][0]
+        if checked.get('servings_status') in {'estimated','needs_review'}:
+            raise ValueError('추정 인분과 실제 재료 중량을 먼저 확인해 주세요.')
+        if any(candidate.get(k)!=checked.get(k) for k in ('recipe_ref','ingredients','nutrition_per_serving','cook_time_minutes','stock_status')):
             raise ValueError('레시피 또는 재고가 변경됐습니다. 다시 확인해 주세요.')
+        people = latest['profile_snapshot']
+        if {p['id'] for p in people} != set(recommendation['participant_ids']):
+            raise PermissionError()
+        from .pre_cooking_preparation import needed
+        from .lg_kini_recommendations import references_current
+        original=next(iter(repo.recipes(ids=[candidate['catalog_recipe_id']])),None)
+        if original is None or (original.get('_reviewed_public_reference') and needed(original,repo.ingredients())):
+            raise ValueError('실제 재료·분량·식품 영양 항목을 먼저 확인해 주세요.')
+        if not references_current(repo,[candidate]):raise ValueError('레시피가 변경됐습니다.')
         rows=repo.db.execute("SELECT id,recipe_ref FROM kini_private.cooking_sessions WHERE account_id=? AND recommendation_id=? AND status='active'",
             (repo.account_id,recommendation['id'])).fetchall()
         if rows:
@@ -316,10 +327,11 @@ def create(repo,data):
             identifier=rows[0]['id']
         else:
             identifier=str(uuid4())
-            inserted=insert_cooking(repo,identifier,recommendation['id'],ref,candidate['name'],servings,ingredients)
-            if canonical_private_storage(): identifier=str(inserted.fetchone()['id'])
+            inserted=insert_cooking(repo,identifier,recommendation['id'],ref,candidate['name'],servings,
+                                    ingredients, return_row=True).fetchone()
             repo.db.execute('UPDATE kini_private.recommendations SET selected_candidate_id=? WHERE account_id=? AND id=?',
                 (candidate['id'],repo.account_id,recommendation['id']))
+            return prepared_session(repo, inserted, recipe=original, people=people, recommendation=recommendation)
     return session(repo,identifier)
 
 
@@ -694,28 +706,58 @@ def complete(repo,identifier,data):
     return {'record_id':sorted(record_ids)[0],'record_ids':sorted(record_ids),'status':'saved','nutrition_per_serving':draft['nutrition_per_serving'],'ingredients':draft['ingredients']}
 
 
-def dialogue_context(repo,draft):
+def prepared_session(repo, row, *, recipe, people, stock=None, catalog=None, recommendation=None):
+    """Only a fresh INSERT can use this transaction's checked recipe, profiles and stock."""
+    from .cooking_capture import Capture
+    draft, recipe = _decode_draft(repo, row, recipe)
+    draft['meal_record_id'] = None
+    context = dialogue_context(repo, draft, recipe=recipe, people=people, stock=stock, catalog=catalog)
+    draft['initial_dialogue'] = {
+        'cooking_session_id': draft['id'], 'context_version': context['version'], 'mode': 'listening',
+        'capture': Capture(participant_ids=[p['id'] for p in people]).model_dump(mode='json'),
+    }
+    return _session_view(repo, draft, recommendation=recommendation)
+
+
+def dialogue_context(repo, draft, *, recipe=None, people=None, stock=None, catalog=None):
     from .family_meals import known_food_conflict
-    from .lg_kini_repository import PUBLIC_RECIPE_SOURCES
-    source=obj(draft.get('recipe_ref')).get('source')
-    release=repo.release(source) if source in PUBLIC_RECIPE_SOURCES else repo.release()
-    r=next(iter(repo.recipes(ids=[draft['recipe_id']],release=release)),None) if release else None
+    from .lg_kini_repository import PUBLIC_RECIPE_SOURCES, enabled
+    r = recipe
+    if r is None:
+        source=obj(draft.get('recipe_ref')).get('source')
+        release=repo.release(source) if source in PUBLIC_RECIPE_SOURCES else repo.release()
+        r=next(iter(repo.recipes(ids=[draft['recipe_id']],release=release)),None) if release else None
     if not r:
         r=_owned_recipe(repo,draft)
     if not r: raise ValueError('현재 레시피를 다시 확인해 주세요.')
-    recommendation=repo.recommendation(draft['request_id']); people=repo.members(recommendation['participant_ids'])
+    if people is None:
+        people = repo.members(repo.recommendation(draft['request_id'])['participant_ids'])
     lines = cooking_ingredient_lines(draft)
     ingredients=[{'ingredient_id':i['ingredient_id'],'name':i['name'],'aliases':[i['name']]} for i in lines if i.get('ingredient_id') and i.get('name')]
     units={i['ingredient_id']:[] for i in ingredients}
     if units:
         marks = ','.join('?' for _ in units)
-        rows = repo.db.execute(f'''SELECT ingredient_id,unit FROM kini_private.inventory_items
-            WHERE account_id=? AND quantity>0 AND ingredient_id IN ({marks}) ORDER BY id''',
-            (repo.account_id, *units))
-        for item in rows:
-            if item['unit'] in {'개','모','통','봉','팩','장','알','송이','줄기','쪽'}:
+        if stock is None:
+            stock = repo.db.execute(f'''SELECT ingredient_id,unit FROM kini_private.inventory_items
+                WHERE account_id=? AND quantity>0 AND ingredient_id IN ({marks}) ORDER BY id''',
+                (repo.account_id, *units))
+        for item in stock:
+            if item['ingredient_id'] in units and item['unit'] in {'개','모','통','봉','팩','장','알','송이','줄기','쪽'}:
                 units[item['ingredient_id']].append(item['unit'])
-    blocked=[i['ingredient_id'] for i in ingredients if any(known_food_conflict(repo.db,p,[i['name']],i['ingredient_id']) or p['constraints'] for p in people)]
+        if catalog is None and enabled():
+            catalog = {row['id']: row for row in repo.db.execute(
+                f'SELECT id,name FROM public.ingredients WHERE id IN ({marks})', tuple(units))}
+
+    def blocked_for_family(line):
+        iid, names = line['ingredient_id'], [line['name']]
+        # The v2 check also needs the live canonical name. Fetch it once per dish.
+        if enabled() and catalog is not None:
+            if iid in catalog:
+                names.append(catalog[iid]['name'])
+            iid = None
+        return any(known_food_conflict(repo.db, p, names, iid) or p['constraints'] for p in people)
+
+    blocked=[i['ingredient_id'] for i in ingredients if blocked_for_family(i)]
     scale=draft['planned_servings']/r['servings'] if r['servings'] else None
     expected={i['ingredient_id']:(i['quantity_g']*scale if i['quantity_g'] is not None else None)
               for i in r['ingredients'] if scale and i['ingredient_id']}

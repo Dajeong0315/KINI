@@ -5,6 +5,7 @@ Requests have wall deadlines; explicitly enabled read/refinement workers may
 reuse app processes while rechecking authentication for every request.
 """
 from contextlib import closing
+from hashlib import sha256
 import logging
 import multiprocessing as mp
 import os
@@ -400,6 +401,16 @@ def dependencies_ready(mode, storage):
         return available
 
 
+def _serve_http(app, args):
+    method, path, query, body, authorization, cookie, secure = args[:7]
+    response = app.test_client(use_cookies=False).open(path + ('?' + query if query else ''),
+        method=method, data=body, content_type=args[7] if len(args)>7 else 'application/json',
+        base_url='https://localhost' if secure else 'http://localhost',
+        headers={'Authorization': authorization, 'Cookie': cookie})
+    return (response.get_json(silent=True) or failure('invalid_response'), response.status_code,
+            response.headers.getlist('Set-Cookie'))
+
+
 def child(pipe, operation, args):
     # Suppress third-party/Flask traceback, body, token and exception logging.
     logging.disable(logging.CRITICAL)
@@ -414,31 +425,106 @@ def child(pipe, operation, args):
                         'external_ai': 'disabled' if mode == 'rules-only' else 'openai' if mode == 'real' else 'fake',
                         'synthetic_external_fault': os.getenv('KINI_B_SYNTHETIC_EXTERNAL_FAULT') or None}, 200))
         else:
-            method, path, query, body, authorization, cookie, secure = args[:7]
-            content_type = args[7] if len(args)>7 else 'application/json'
             app=internal_app(mode, authorize_speech=operation == 'speech_authorize')
             app.config['B_RECOMMENDATION_PROGRESS'] = lambda stage: pipe.send(('recommendation_stage', stage))
-            response = app.test_client(use_cookies=False).open(path + ('?' + query if query else ''),
-                method=method, data=body, content_type=content_type,
-                base_url='https://localhost' if secure else 'http://localhost',
-                headers={'Authorization': authorization, 'Cookie': cookie})
-            pipe.send((response.get_json(silent=True) or failure('invalid_response'), response.status_code,
-                       response.headers.getlist('Set-Cookie')))
+            if operation == 'prepare':
+                from app.services.recommendation_preparation import LIFETIME
+                from app.services.recipe_search_snapshot import prepare_public
+                expires = time.monotonic() + LIFETIME
+                if args[:2] != ('POST', '/api/recommendations/prepare') or storage != 'postgres':
+                    raise ValueError()
+                app.config['B_PREPARING_RECOMMENDATION'] = True
+                prepared = _serve_http(app, args)
+                app.config.pop('B_PREPARING_RECOMMENDATION')
+                args = None
+                if prepared[1] != 200 or prepared[0].get('prepared') is not True:
+                    pipe.send(prepared)
+                    return
+                prepare_public()
+                pipe.send(prepared)
+                # No transaction, DB connection or client stays open while waiting.
+                if not pipe.poll(max(0, expires - time.monotonic())):
+                    return
+                args = pipe.recv()
+                if args[:2] != ('POST', '/api/recommendations'):
+                    raise ValueError()
+            pipe.send(_serve_http(app, args))
     except Exception:
         pipe.send((failure('dependency_unavailable'), 503))
     finally:
         pipe.close()
 
 
-def bounded(operation, args, budget):
-    context = mp.get_context('spawn')
-    receiver, sender = context.Pipe(duplex=False)
-    process = context.Process(target=child, args=(sender, operation, args), daemon=True)
+def _stop_child(process, receiver):
+    receiver.close()
+    if process.pid:
+        if process.is_alive():
+            process.terminate()
+        process.join(timeout=.2)
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=.2)
+
+
+class _NextRecommendation:
+    """At most one speculative worker. Never queue a real request behind preparation."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pending = None
+
+    def take(self, authorization):
+        if not self.lock.acquire(False):
+            return None
+        try:
+            if not self.pending:
+                return None
+            key, expires, process, receiver = self.pending
+            if time.monotonic() >= expires or not process.is_alive():
+                self.pending = None
+                _stop_child(process, receiver)
+            elif key == sha256(authorization.encode()).digest():
+                self.pending = None
+                return process, receiver
+        finally:
+            self.lock.release()
+
+    def prepare(self, args, budget):
+        if args[4][:7].lower() != 'bearer ':
+            return {'error': '다시 로그인해 주세요.'}, 401
+        if not self.lock.acquire(False):
+            return {'prepared': False}, 200
+        try:
+            if self.pending:
+                key, expires, process, receiver = self.pending
+                if (time.monotonic() < expires and process.is_alive()
+                        and key != sha256(args[4].encode()).digest()):
+                    return {'prepared': False}, 200
+                _stop_child(process, receiver)
+                self.pending = None
+            return bounded('prepare', args, min(10, budget), slot=self)
+        finally:
+            self.lock.release()
+
+
+def bounded(operation, args, budget, *, slot=None):
     started = time.monotonic()
+    warm = slot.take(args[4]) if slot and operation == 'http' else None
+    if warm:
+        process, receiver = warm
+    else:
+        context = mp.get_context('spawn')
+        receiver, sender = context.Pipe(duplex=operation == 'prepare')
+        process = context.Process(target=child, args=(sender, operation, args), daemon=True)
     stage = None
+    keep = False
+    timings = []
+    previous = started
     try:
-        process.start()
-        sender.close()
+        if warm:
+            receiver.send(args)
+        else:
+            process.start()
+            sender.close()
         while receiver.poll(max(0, budget - (time.monotonic() - started))):
             try:
                 result = receiver.recv()
@@ -446,10 +532,20 @@ def bounded(operation, args, budget):
                 return failure('worker_failed'), 503
             if isinstance(result, tuple) and len(result) == 2 and result[0] == 'recommendation_stage':
                 from app.services.recommendation_progress import STAGES
-                if isinstance(result[1], str) and result[1] in STAGES: stage = result[1]
+                if isinstance(result[1], str) and result[1] in STAGES:
+                    now = time.monotonic()
+                    timings.append(f"{stage or 'startup'};dur={(now - previous)*1000:.1f}")
+                    stage, previous = result[1], now
                 # Progress never extends the original wall deadline.
                 if time.monotonic() - started >= budget: break
                 continue
+            if operation == 'prepare' and result[1] == 200 and result[0].get('prepared') is True:
+                from app.services.recommendation_preparation import LIFETIME
+                slot.pending = (sha256(args[4].encode()).digest(), started + LIFETIME, process, receiver)
+                keep = True
+            if args and args[:2] == ('POST', '/api/recommendations') and stage and len(result) == 3:
+                timings.append(f'{stage};dur={(time.monotonic()-previous)*1000:.1f}')
+                return (*result, ', '.join(timings))
             return result
         result = failure('deadline_exceeded')
         if stage is not None:
@@ -457,16 +553,13 @@ def bounded(operation, args, budget):
             result['processing_stage'] = stage
             result['message'] += ' 지연 단계: ' + STAGES[stage] + '.'
         return result, 504
+    except (OSError, EOFError):
+        return failure('worker_failed'), 503
     finally:
-        if process.pid:
-            if process.is_alive():
-                process.terminate()
-            process.join(timeout=.2)
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=.2)
-        receiver.close()
-        sender.close()
+        if not keep:
+            _stop_child(process, receiver)
+        if not warm:
+            sender.close()
 
 
 def create_app():
@@ -485,6 +578,10 @@ def create_app():
     app.register_blueprint(thinq_demo)
     app.config['MAX_CONTENT_LENGTH'] = VOICE_MAX_BYTES
     gate = threading.BoundedSemaphore(1)
+    next_recommendation = (_NextRecommendation() if storage == 'postgres'
+        and os.getenv('KINI_PREPARE_RECOMMENDATIONS', '1') == '1'
+        and os.getenv('KINI_WARM_PUBLIC_RECIPES') == '1'
+        and os.getenv('KINI_PERSISTENT_READS') == '1' else None)
     from app.services import gpu_stt
     gpu_endpoint = gpu_stt.configured_endpoint()
     gpu_gate = threading.BoundedSemaphore(gpu_stt.SLOTS)
@@ -499,6 +596,8 @@ def create_app():
         from app.services.lg_kini_repository import enabled
         if enabled():
             page=page.replace('<head>','<head><script>window.KINI_DB_CONTRACT="lg_kini_v2";</script>',1)
+            if next_recommendation:
+                page=page.replace('<head>','<head><script>window.KINI_PREPARE_RECOMMENDATIONS=true;</script>',1)
             if os.getenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION') == '1':
                 page=page.replace('<head>','<head><script>window.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION=true;</script>',1)
             if os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER','local')=='openai':
@@ -636,13 +735,21 @@ def create_app():
                     return jsonify(source_request_id=checked[0]['source_request_id'],audio_base64=base64.b64encode(wav).decode('ascii'),mime_type='audio/wav')
                 except TimeoutError: return jsonify(error='음성 처리 시간이 초과됐습니다. 기존 조건은 유지됩니다.'),504
                 except Exception: return jsonify(error='음성 처리를 완료하지 못했습니다. 다시 말씀해 주세요.'),503
-            result = bounded('http', (request.method, request.path,
+            args = (request.method, request.path,
                 query, body, request.headers.get('Authorization', ''),
                 request.headers.get('Cookie', ''), request.is_secure or
-                request.headers.get('X-Forwarded-Proto') == 'https', request.content_type or 'application/json'),
-                min(budget,15) if request.path in {VOICE_TRANSCRIBE_PATH,'/api/meal-reminders/voice/claim','/api/meal-reminders/voice/transcribe'} else
+                request.headers.get('X-Forwarded-Proto') == 'https', request.content_type or 'application/json')
+            if revised and next_recommendation and args[:2] == ('POST', '/api/recommendations/prepare'):
+                result = next_recommendation.prepare(args, budget)
+            elif revised and next_recommendation and args[:2] == ('POST', '/api/recommendations'):
+                result = bounded('http', args, budget, slot=next_recommendation)
+            else:
+                result = bounded('http', args,
+                    min(budget,15) if request.path in {VOICE_TRANSCRIBE_PATH,'/api/meal-reminders/voice/claim','/api/meal-reminders/voice/transcribe'} else
                 budget if recommendation_execution else min(budget,60) if preparation_execution and budget > 60 else min(budget,35))
             response = jsonify(result[0])
+            if len(result) > 3:
+                response.headers['Server-Timing'] = result[3]
             response.status_code = result[1]
             for cookie in result[2] if len(result) > 2 else ():
                 response.headers.add('Set-Cookie', cookie)

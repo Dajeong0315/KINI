@@ -88,11 +88,11 @@ class RecipeCatalogUnavailable(ValueError):
     pass
 
 
-def recommendation_recipes(repo, req, stock_ids, only_recipe_id):
+def recommendation_recipes(repo, req, stock_ids, only_recipe_id, *, release=None):
     ids = [only_recipe_id] if isinstance(only_recipe_id, str) else only_recipe_id
     if recipe_source() != '10000recipe':
-        return repo.recipes(ids=ids)
-    release = repo.release()
+        return repo.recipes(ids=ids, release=release) if release else repo.recipes(ids=ids)
+    release = release or repo.release()
     if not release:
         raise RecipeCatalogUnavailable('만개의레시피 카탈로그 승인과 활성 릴리스가 필요해요.')
     demo_ids = os.getenv('KINI_DEMO_RECIPE_IDS', '').strip()
@@ -211,22 +211,29 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     from .recommendation_progress import report
     # Revalidation has its own stage; it must not look like an initial search.
     if ranker is None: report('candidate_loading')
-    people=repo.members(req['participant_ids'])
+    release = memory = None
+    if hasattr(repo, 'recommendation_inputs') and hasattr(repo.db, 'read_batch'):
+        people, stock, release, memory = repo.recommendation_inputs(
+            req['participant_ids'], revalidate_only=revalidate_only, today=kst_today())
+    else:
+        people = repo.members(req['participant_ids'])
+        stock = repo.inventory()
     if not people: raise ValueError('참여자를 선택해 주세요.')
     taste_profiles = [person for person in people if any(person.get(key) for key in
                      ('spiciness', 'saltiness', 'sweetness', 'meal_styles'))]
     allergies = {label: allergy_key(label) for person in people for label in person['allergies']
                  if isinstance(label, str)}
-    stock = repo.inventory()
     stock_ids = sorted({item['ingredient_id'] for item in stock if item.get('ingredient_id') is not None})
-    recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id)
+    recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id, release=release)
     ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)), ranking=True)
     # Revalidation compares current safety, stock, recipe and nutrition facts.
     # Meal-history scores only affect ranking and were already calculated for
     # the selected candidates; loading the full history twice can exhaust the
     # request deadline without changing any compared field.
-    memory=({'directions':[], 'recent_recipe_counts':{}, 'ingredient_counts':{},
-             'learned':[], 'participants':[]} if revalidate_only else weekly_memory(repo,people))
+    if revalidate_only:
+        memory = {'directions':[], 'recent_recipe_counts':{}, 'ingredient_counts':{}, 'learned':[], 'participants':[]}
+    elif memory is None:
+        memory = weekly_memory(repo, people)
     candidates,excluded=[],[]
     preferences = req.get('ranking_preferences', [])
     preference_scores = {}

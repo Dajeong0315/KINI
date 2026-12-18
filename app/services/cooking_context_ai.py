@@ -1,4 +1,4 @@
-"""Loopback-only semantic proposals, grounded in literal spans and draft targets."""
+"""Loopback-only cooking dialogue. External spelling lookup takes public catalog names only."""
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,35 @@ import requests
 from .cooking_context import key
 from .ollama_options import model_memory_options
 from .ollama import configured_model
+
+
+class PublicSpellings(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    spellings: list[str] = Field(max_length=6)
+
+
+def public_spellings(catalog_name):
+    """Generate variants from one public label. Never send the user's spelling or context."""
+    if (os.getenv('KINI_B_AI_MODE') != 'real' or os.getenv('KINI_B_EXTERNAL_APPROVED') != '1'
+            or os.getenv('KINI_RECOMMENDATION_DIALOGUE_PROVIDER') != 'openai'
+            or not re.fullmatch('[가-힣]{3,16}', catalog_name)):
+        return ()
+    from .family_meals import inspect_payload
+    from .ai.langchain_ranker import LangChainRanker
+    from .ai.runtime_inspector import OllamaPrivacyInspector
+    payload = {'ingredient': catalog_name}
+    try:
+        inspect_payload(payload, OllamaPrivacyInspector(timeout=2))
+        result, _ = LangChainRanker()._invoke(
+            payload, PublicSpellings,
+            'For this public Korean ingredient label, list up to six common Korean misspellings '
+            'or speech transcription variants of exactly the same food. Never include alternatives, '
+            'subtypes, brands, related ingredients, or a more generic product. Return [] if uncertain.',
+            timeout_seconds=4, max_output_tokens=256)
+        return PublicSpellings.model_validate(result).spellings
+    except (ValueError, KeyError, TypeError, RuntimeError, ImportError, OSError):
+        # Privacy refusal, exhausted budget and network failures all require clarification.
+        return ()
 
 
 class Proposal(BaseModel):

@@ -229,7 +229,11 @@ def scoped(fn):
     def wrapper(*args,**kwargs):
         try:
             with closing(open_db()) as db:
+                if fn.__name__ == 'prepare_recommendation' and getattr(db, 'is_postgres', False):
+                    db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
                 account=identity(db); repo=Repository(db,account['id'])
+                if fn.__name__ == 'recommendations':
+                    repo.prepared_history = current_app.config.pop('B_PREPARED_HISTORY', None)
                 # This snapshot belongs only to this authenticated request.
                 if request.method == 'GET':
                     repo.account_settings = obj(account.get('settings'))
@@ -578,6 +582,23 @@ def preview_nutrition_targets(repo,account,household_id):
 def members(repo,account,household_id=None):
     if household_id is not None and entity_id(household_id)!=repo.account_id: raise PermissionError()
     return jsonify(members=repo.members(include_feature_consents=True))
+
+
+@api.post('/api/recommendations/prepare')
+@scoped
+def prepare_recommendation(repo, account):
+    from .recommendation_preparation import prepare_history
+    data = payload()
+    ids = data.get('participant_ids')
+    if (set(data) != {'household_id', 'participant_ids'} or not isinstance(ids, list)
+            or not 1 <= len(ids) <= 8 or len({entity_id(i) for i in ids}) != len(ids)):
+        raise ValueError()
+    if entity_id(data['household_id']) != repo.account_id:
+        raise PermissionError()
+    if not current_app.config.get('B_PREPARING_RECOMMENDATION'):
+        return jsonify(prepared=False)
+    current_app.config['B_PREPARED_HISTORY'] = prepare_history(repo, ids)
+    return jsonify(prepared=True)
 
 
 @api.post('/api/recommendations')
@@ -950,6 +971,9 @@ def meal_feedback(repo,account,record_id):
 def nutrition_report(repo,account):
     from .lg_kini_reporting import report
     include_history=request.args.get('include_history')
+    include_pending=request.args.get('include_pending')
+    if include_pending not in {None, '1'} or (include_pending and not include_history):
+        raise ValueError('섭취량 대기 조회 옵션을 확인해 주세요.')
     if include_history not in {None, '1'} or (include_history and request.path.endswith('/needs')):
         raise ValueError('식사 기록 조회 옵션을 확인해 주세요.')
     options = {}
@@ -958,6 +982,9 @@ def nutrition_report(repo,account):
                    'offset': max(0,int(request.args.get('offset',0)))}
     start,end=period(); value=report(repo,start,end,request.args.get('member_id'),**options)
     value['period']=request.args.get('period','week')
+    if include_pending:
+        from .lg_kini_cooking_review import pending_intakes
+        value['pending_cooking'] = pending_intakes(repo, request.args.get('member_id'))
     if request.path.endswith('/needs'):
         value.update(date=str(end),notice='영양소별로 값이 있는 끼니마다 하루 기준의 1/3을 적용합니다.')
         for person in value['members']:
@@ -1417,24 +1444,39 @@ def instructions(repo,account,recipe_id):
 @api.post('/api/cooking-sessions/<session_id>/dialogue')
 @scoped
 def cooking_dialogue(repo,account,session_id):
-    from .lg_kini_cooking import session,dialogue_context
+    from .lg_kini_cooking import cooking_draft,dialogue_context
     from .cooking_dialogue import advance
     from .cooking_dialogue_ai import understand,select_step,understand_capture
-    draft=session(repo,session_id)
+    draft, recipe = cooking_draft(repo, session_id)
     if draft['status'] == 'cancelled':
         return jsonify(error='이미 취소한 조리입니다. 메뉴를 다시 추천받아 주세요.', code='cooking_not_active'), 409
     if draft['status']!='active': return jsonify(error='이미 완료한 조리입니다.',code='cooking_not_active'),409
     if draft.get('cooking_review'):
         return jsonify(error='조리 요약을 이미 저장했어요. 식사 완료를 알려 주세요.',code='cooking_review_saved'),409
     value=CookingDialogueInput.model_validate(payload())
-    context = dialogue_context(repo, draft)
+    people = repo.members(repo.cooking_scope(draft['request_id'])['participant_ids'])
+    context = dialogue_context(repo, draft, recipe=recipe, people=people)
     if value.purpose == 'change_tracking':
+        from .cooking_context_ai import public_spellings
         from .family_meals import known_food_conflict
-        recommendation = repo.recommendation(draft['request_id'])
-        people = repo.members(recommendation['participant_ids'])
         context['base_ingredients'] = list(context['ingredients'])
-        rows = repo.db.execute('SELECT id,name FROM public.ingredients ORDER BY id')
-        context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in rows]
+        # Only speech/text matching requires the full dictionary. Existing changes
+        # and conversation pointers on resume must still be validated.
+        changes = value.state.capture.changes if value.state and value.state.capture else []
+        memory = value.state.conversation_context if value.state else None
+        linked = {c.ingredient_id for c in changes}
+        linked.update(c.replacement_source_id for c in changes if c.replacement_source_id is not None)
+        if memory:
+            linked.update(t.ingredient_id for t in [memory.pending_question, memory.last_target,
+                                                    *memory.quantity_skipped] if t)
+        if value.action == 'utterance' or linked:
+            sql, args = 'SELECT id,name FROM public.ingredients', ()
+            if value.action != 'utterance':
+                args = tuple(linked)
+                sql += ' WHERE id IN (' + ','.join('?' for _ in args) + ')'
+            rows = repo.db.execute(sql + ' ORDER BY id', args)
+            context['ingredients'] = [{'ingredient_id': i['id'], 'name': i['name'], 'aliases': [i['name']]} for i in rows]
+        context['public_spellings'] = public_spellings
         context['participants'] = people
         context['blocked_ids'] = []
         context['safety_check'] = lambda ingredient: any(known_food_conflict(repo.db, p, [ingredient['name']], ingredient['ingredient_id']) for p in people)
