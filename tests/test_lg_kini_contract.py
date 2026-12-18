@@ -1767,6 +1767,7 @@ def test_only_confirmed_cooking_records_can_be_rated(http, db, monkeypatch, loca
     client, headers = http
     if local:
         from contextlib import contextmanager
+        from app.lg_kini import api as preview_routes  # Register inventory routes before Flask freezes the blueprint.
         from app.services import lg_kini_preview_api as preview, postgres_repository
 
         @contextmanager
@@ -1778,7 +1779,7 @@ def test_only_confirmed_cooking_records_can_be_rated(http, db, monkeypatch, loca
         monkeypatch.setattr(preview, 'account_for_token', lambda connection, token: ({'id': ACCOUNT}, None))
         monkeypatch.setattr(postgres_repository, 'PostgresConnection', lambda connection: connection)
         app = Flask('test_local_feedback')
-        app.register_blueprint(preview.api)
+        app.register_blueprint(preview_routes)
 
         @app.errorhandler(preview.ScopeError)
         def preview_error(error):

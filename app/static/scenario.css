@@ -877,7 +877,9 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.inventory-card-amount { color: var(--muted); font-size: .86rem; font-weight: 600; }
+.inventory-card-amount { color: var(--muted); font-size: .86rem; font-weight: 600; word-break: keep-all; }
+.inventory-weight { grid-column: 1 / -1; min-width: 0; }
+.inventory-weight[hidden] { display: none; }
 .inventory-lot-heading, .inventory-lot-controls {
   display: flex;
   align-items: center;
