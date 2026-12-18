@@ -1166,14 +1166,15 @@
       state.preCooking={...state.preCooking,recipeId,preview:result};
       return result;
     }
-    async function recipePreparation(recipeId, body = {}) {
+    async function recipePreparation(recipeId, body = {}, {signal} = {}) {
       const scope=preCookingScope(recipeId);
       const target = body.target || 'source';
       const result=await request(`/api/recommendations/${scope.requestId}/preparation`,{
         recipe_id:recipeId,...body,
         ...(target === 'alternative' && state.preCooking?.recipeId===recipeId && state.preCooking.preparationToken
           ? {preparation_token:state.preCooking.preparationToken}: {})},true,undefined,
-        {timeoutMs:globalThis.KINI_RECOMMENDATION_WAIT_MS ? 70000 : 40000}).catch(error => {
+        {signal, timeoutMs:target === 'source' && body.action === 'inspect' ? 15000 :
+          globalThis.KINI_RECOMMENDATION_WAIT_MS ? 70000 : 40000}).catch(error => {
         if (error.code === 'deadline_exceeded' || error.code === 'request_timeout')
           throw new APIError('재료·인분 확인 시간이 초과됐어요. 다시 시도해 주세요.', error.status, {code: error.code});
         throw error;

@@ -43,37 +43,50 @@ def test_family_sdk_failure_codes_do_not_retain_provider_text(monkeypatch,scenar
     assert len(calls)==1
 
 
-@pytest.mark.parametrize('substitution', [False, True])
-def test_sdk_responses_schema_and_minimal_payload(monkeypatch, substitution):
+@pytest.mark.parametrize('operation,model,effort', [
+    ('menu', 'gpt-6-luna', 'none'),
+    ('menu', 'gpt-6.2-sol', 'low'),
+    ('substitution', 'gpt-6-luna', None),
+    ('pre_cooking_leads', 'gpt-6-luna', None),
+])
+def test_sdk_responses_schema_and_minimal_payload(monkeypatch, operation, model, effort):
     pytest.importorskip('langchain_openai')
     import httpx
     from app.services.ai.langchain_ranker import LangChainRanker
     from app.services.ai import call_budget
     monkeypatch.setenv('OPENAI_API_KEY', 'synthetic-key-only')
-    monkeypatch.setenv('OPENAI_RECOMMENDATION_MODEL', 'gpt-6-luna')
+    monkeypatch.setenv('OPENAI_RECOMMENDATION_MODEL', model)
     for key in ('LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_TRACING'):
         monkeypatch.delenv(key, raising=False)
     reservations, requests = [], []
     monkeypatch.setattr(call_budget, 'reserve', lambda *args: reservations.append(args))
-    selection = {'candidate_codes': ['candidate_1']} if substitution else {
-        'recommendations': [{'candidate_code': 'candidate_1', 'reason_codes': ['time_fit']}]}
+    selection = {
+        'menu': {'recommendations': [{'candidate_code': 'candidate_1', 'reason_codes': ['time_fit']}]},
+        'substitution': {'candidate_codes': ['candidate_1']},
+        'pre_cooking_leads': {'candidates': []},
+    }[operation]
     def send(client, request, **kwargs):
         assert str(request.url) == 'https://api.openai.com/v1/responses'
         body = json.loads(request.content)
         requests.append(body)
-        assert body['store'] is False and body['model'] == 'gpt-6-luna'
-        assert 'reasoning' not in body
+        assert body['store'] is False and body['model'] == model
+        if effort is None:
+            assert 'reasoning' not in body
+        else:
+            assert body['reasoning'] == {'effort': effort}
         assert body['text']['format']['type'] == 'json_schema'
         assert body['text']['format']['strict'] is True
         return httpx.Response(200, request=request, json={'id': 'resp_synthetic', 'object': 'response',
-            'status': 'completed', 'created_at': 1, 'model': 'gpt-6-luna',
+            'status': 'completed', 'created_at': 1, 'model': model,
             'output': [{'id': 'msg_synthetic', 'type': 'message', 'status': 'completed', 'role': 'assistant',
                 'content': [{'type': 'output_text', 'text': json.dumps(selection), 'annotations': []}]}],
             'usage': {'input_tokens': 100, 'output_tokens': 20, 'total_tokens': 120}})
     monkeypatch.setattr(httpx.Client, 'send', send)
     nutrition = dict(energy_kcal=100., protein_g=10., carbohydrate_g=20., fat_g=1., sodium_mg=5.)
     ranker = LangChainRanker()
-    if substitution:
+    if operation == 'pre_cooking_leads':
+        output, meta = ranker.pre_cooking_leads({'source_ingredient': '두부'})
+    elif operation == 'substitution':
         output, meta = ranker.rank_substitutions({'schema_version': 'private-substitution-v1',
             'goal': 'higher_protein', 'original_nutrition_per_serving': nutrition,
             'candidates': [{'candidate_code': 'candidate_1', 'nutrition_per_serving': nutrition}]})

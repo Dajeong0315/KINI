@@ -42,7 +42,8 @@ def test_ranking_schema_requires_top_three_without_inventing_extra_candidates(ru
     for size in (2, 4):
         candidates = [deepcopy(rules['recommendations'][0]) for _ in range(size)]
         payload = prepare_payload(REQUEST, {**rules, 'recommendations': candidates}, Inspector())
-        def invoke(facts, model, policy):
+        def invoke(facts, model, policy, *, menu_ranking):
+            assert menu_ranking is True
             schema = model.model_json_schema()['properties']['recommendations']
             assert schema['minItems'] == schema['maxItems'] == min(3, size)
             return {'recommendations': []}, {}

@@ -101,6 +101,7 @@ def test_preparation_reads_selected_recipe_and_stock_once(v2, monkeypatch):
         monkeypatch.setattr(repo, name, trace(name, getattr(repo, name)))
     restored, recipe, ingredients, stock = repo.preparation_inputs(rid, selected)
     assert recipe['id'] == selected and ingredients
+    assert '_outcome' not in restored['conditions']
     assert [c['recipe_id'] for c in restored['candidates']] == [selected]
     assert calls == [('recipes', [selected]), ('ingredients', None), ('inventory', None)]
     with pytest.raises(PermissionError):

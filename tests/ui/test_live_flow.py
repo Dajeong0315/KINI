@@ -463,7 +463,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
                 pending_inspections.append((route, {'status': 'preparation_required', 'preparation': {
                     'snapshot': 'synthetic-snapshot', 'recipe_servings': 1,
                     'steps': replies['recipes/recipe:0/instructions']['steps'],
-                    'planned_servings': 2 if inspection_count == 1 else 1,
+                    'planned_servings': 2,
                     'published_nutrition_available': True,
                     'lines': [{'line_index': 0, 'name': '물', 'ingredient_id': 'ingredient:water',
                                'quantity_g': 10, 'ingredient_options': [
@@ -536,7 +536,10 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     grid.get_by_role('button', name=f'{menu[3]} 조리법 확인').click()
     next_detail = page.get_by_role('dialog', name=menu[3], exact=True)
     expect(next_detail.get_by_role('img', name=f'{menu[3]} 완성 사진')).to_be_visible()
+    expect(next_detail.get_by_role('button', name='이 재료로 조리 시작')).to_be_disabled()
+    assert len(pending_inspections) == 1
     next_detail.get_by_role('button', name='닫기', exact=True).click()
+    pending_inspections.clear()
     for _ in range(8):
         next_page.click()
     expect(next_page).to_be_disabled()
@@ -592,7 +595,12 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     detail = page.get_by_role('dialog', name='식혜 팥빙수', exact=True)
     expect(detail.locator('.recipe-nutrition dt')).to_have_text(nutrition_labels)
     assert detail.evaluate('(dialog) => dialog.scrollWidth <= dialog.clientWidth')
+    start = detail.get_by_role('button', name='이 재료로 조리 시작')
+    expect(start).to_be_disabled()
+    expect(start).to_be_in_viewport()
+    assert len(pending_inspections) == 1
     page.keyboard.press('Escape')
+    pending_inspections.clear()
     if detail_device == 'mobile':
         page.set_viewport_size({'width': 390, 'height': 844})
     grid.get_by_role('button', name='식혜 팥빙수 조리법 확인').click()
@@ -610,9 +618,13 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     summary = disclosure.locator('summary').filter(has_text='재료와 조리 순서')
     expect(summary).to_be_visible()
     assert disclosure.get_attribute('open') is None
-    assert inspection_count == 0
+    expect(start).to_be_disabled()
+    assert inspection_count == 3
+    expected_inspections = 3
     if detail_device == 'mobile' and not missing_weight:
         page.keyboard.press('Escape')
+        pending_inspections.clear()
+        expected_inspections += 1
         page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).click()
         page.get_by_role('button', name=f'{menu[0]} 조리법 보기').click()
         detail.get_by_role('button', name='재료 확인', exact=True).click()
@@ -621,9 +633,25 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     ingredients = disclosure.locator('.recipe-ingredient-text')
     expect(ingredients).to_have_text('물 10g')
     expect(disclosure.locator('.cooking-instructions li')).to_have_text(['팥을 삶는다.'])
-    expect(disclosure.get_by_role('button', name='이 재료로 조리 시작')).to_have_count(0)
+    expect(start).to_be_disabled()
+    expect(start).to_be_in_viewport()
     assert len(pending_inspections) == 1
     pending, response = pending_inspections.pop()
+    if detail_device == 'fridge':
+        with page.expect_request('**/preparation'):
+            pending.fulfill(status=504, json={'ai_error_code': 'deadline_exceeded'})
+        expect(start).to_be_disabled()
+        assert len(pending_inspections) == 1
+        pending, response = pending_inspections.pop()
+        pending.fulfill(status=504, json={'ai_error_code': 'deadline_exceeded'})
+        expect(detail.get_by_text('재료 확인이 지연됐어요.', exact=False)).to_be_visible()
+        expect(ingredients).to_have_text('물 10g')
+        expect(start).to_be_disabled()
+        assert not cooking_requests
+        with page.expect_request('**/preparation'):
+            detail.get_by_role('button', name='다시 확인', exact=True).click()
+        pending, response = pending_inspections.pop()
+        expected_inspections += 2
     pending.fulfill(json=response)
     expect(ingredients).to_have_text('물 20g, 소금' if missing_weight else '물 20g, 소금 0.5g')
     expect(disclosure.locator('.recipe-ingredient:visible')).to_have_count(int(missing_weight))
@@ -637,7 +665,6 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(photo).to_be_visible()
     expect(nutrition).to_be_visible()
     assert detail.evaluate('(dialog) => dialog.scrollWidth <= dialog.clientWidth')
-    start = disclosure.get_by_role('button', name='이 재료로 조리 시작')
     expect(start).to_be_enabled()
     if missing_weight:
         start.click()
@@ -646,10 +673,10 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         detail.get_by_role('spinbutton', name='소금 전체 사용량(g)').fill('0.5')
         expect(ingredients).to_have_text('물 20g, 소금 0.5g')
     summary.click()
-    expect(start).to_be_hidden()
+    expect(start).to_be_visible()
     summary.press('Enter')
     expect(start).to_be_visible()
-    assert inspection_count == 1
+    assert inspection_count == expected_inspections
     assert instruction_requests == []
     assert cooking_requests == []
     requests = []

@@ -232,6 +232,19 @@
   min-width: 0;
 }
 .recipe-detail-actions { padding-block-start: 16px; border-top: 1px solid var(--line); }
+.recipe-start-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 12px 14px max(12px, env(safe-area-inset-bottom));
+  gap: 8px;
+  background: var(--paper);
+  border-radius: var(--radius);
+  box-shadow: 0 -4px 14px #171a230a;
+}
+.recipe-start-actions .data-note { margin: 0; }
+.recipe-start-actions .outline { justify-self: start; }
+.recipe-ingredient-list :is(input, select, button) { scroll-margin-block: 72px 150px; }
 .recipe-ingredient {
   display: grid;
   min-width: 0;
