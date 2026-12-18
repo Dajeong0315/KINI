@@ -115,6 +115,11 @@ def test_separate_cooking_review_without_meal_pages(width, height):
         expect(page.get_by_text('인식하지 못한 재료',exact=False)).to_be_visible()
         expect(page.get_by_text('음성 수신 누락 2구간',exact=False)).to_be_visible()
         expect(page.get_by_text('적용 대상이 미확인',exact=False)).to_be_visible()
+        page.get_by_role('button',name='인식하지 못한 요청만 제외').click()
+        page.get_by_role('button',name='조리 기록 저장',exact=True).click()
+        expect(page.locator('.cooking-review-warnings')).to_be_focused()
+        expect(page.get_by_text('적용 대상이 미확인',exact=False)).to_be_visible()
+        assert page.evaluate('saves')==0
         note = page.locator('.cooking-review-unmeasured')
         expect(note).to_have_text('조리 시작 시 사용량 미입력 · 소금, 고추')
         carrot = page.get_by_role('spinbutton',name='당근 사용량')

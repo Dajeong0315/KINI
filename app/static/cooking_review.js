@@ -161,21 +161,26 @@
     select.append(option);
   }
 
+  function unresolvedChanges(capture) {
+    const messages = [];
+    if (capture.unresolved_ingredient)
+      messages.push('인식하지 못한 재료가 있어요. 아래 목록에 빠진 재료가 있으면 조리로 돌아가 알려 주세요. 모두 맞으면 인식하지 못한 요청만 제외해 주세요.');
+    if (capture.changes.some(change => change.target_unknown ||
+        (change.member_id != null && !capture.participant_ids.includes(change.member_id))))
+      messages.push('적용 대상이 미확인인 변경이 있어요. 해당 재료의 적용 대상을 선택해 주세요.');
+    if (capture.changes.some(change => change.replacement_source_unknown))
+      messages.push('교체할 원래 재료를 선택해 주세요.');
+    return messages;
+  }
+
   function updateWarnings(capture) {
     const panel = host.querySelector('.cooking-review-warnings');
     if (!panel) return;
-    const messages = [];
+    const messages = unresolvedChanges(capture);
     const missingServings = (options.state.household?.members || [])
       .filter(person => capture.participant_ids.includes(person.id) && person.habitual_servings == null);
     if (missingServings.length)
       messages.push(missingServings.map(person => person.name).join(', ') + '의 평소 식사량을 입력하고 저장해 주세요.');
-    if (capture.unresolved_ingredient)
-      messages.push('인식하지 못한 재료가 있어요. 조리로 돌아가 재료 이름을 다시 알려 주세요.');
-    if (capture.changes.some(change => change.target_unknown ||
-        (change.member_id && !capture.participant_ids.includes(change.member_id))))
-      messages.push('적용 대상이 미확인인 변경이 있어요. 해당 재료의 적용 대상을 선택해 주세요.');
-    if (capture.changes.some(change => change.replacement_source_unknown))
-      messages.push('교체할 원래 재료를 선택해 주세요.');
     if (capture.missing_segments)
       messages.push('음성 수신 누락 ' + capture.missing_segments + '구간 · 빠진 변경이 있는지 확인해 주세요.');
     panel.hidden = messages.length === 0;
@@ -414,8 +419,19 @@
 
   function renderSummary(root, capture, state) {
     const warnings = el('aside', null, 'cooking-review-warnings');
+    warnings.tabIndex = -1;
     warnings.setAttribute('aria-live', 'polite');
     warnings.append(el('h3', '확인이 필요한 항목'), el('ul'));
+    if (capture.unresolved_ingredient) {
+      const dismiss = button('인식하지 못한 요청만 제외', () => {
+        // Keep all recognized changes and their individual confirmation requirements.
+        capture.unresolved_ingredient = false;
+        clearConversationContext();
+        dismiss.remove();
+        updateWarnings(capture);
+      });
+      warnings.append(dismiss);
+    }
     root.append(warnings);
 
     const people = capture.participant_ids.map(id => state.household?.members.find(p => p.id === id) ||
@@ -510,10 +526,6 @@
     const capture = state.cookingDialogue.capture;
     if (capture.phase !== 'confirmed') {
       if (capture.phase !== 'review') return;
-      if (capture.unresolved_ingredient || capture.changes.some(c => c.target_unknown || c.replacement_source_unknown ||
-          (c.member_id != null && !capture.participant_ids.includes(c.member_id)))) {
-        throw Error('확인하지 못한 재료나 적용 대상을 먼저 수정해 주세요.');
-      }
       if (!capture.participant_ids.length) throw Error('조리 시작 때 선택한 가족 정보를 다시 확인해 주세요.');
       if (host.querySelector('.cooking-review-serving-form input')) {
         throw Error('선택한 가족의 평소 식사량을 먼저 저장해 주세요.');
@@ -583,7 +595,13 @@
       () => act(() => api.refreshCookingCapture()), 'text-button'));
     const tools = el('div', null, 'cooking-review-actions cooking-review-save');
     tools.append(button('조리로 돌아가기', returnToCooking),
-      button('조리 기록 저장', () => act(saveBatch), 'primary'));
+      button('조리 기록 저장', () => {
+        if (unresolvedChanges(capture).length) {
+          editor.querySelector('.cooking-review-warnings').focus();
+          return;
+        }
+        act(saveBatch);
+      }, 'primary'));
     host.append(el('p', '저장 후 먹은 비율은 영양 관리에서 입력해 주세요.', 'cooking-review-muted'));
     host.append(tools);
   }
