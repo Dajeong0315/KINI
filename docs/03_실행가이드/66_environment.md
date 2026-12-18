@@ -443,6 +443,9 @@ B 실행기는 분석/사진 식별 JSON에만 기존 음성과 같은 2MiB 상�
 - **ENV-REC-PREP-02** 재시작 후 메뉴 추천에서 가족을 선택하고 개발자 도구의 네트워크 탭에서 `/api/recommendations/prepare`를 확인한다. 서버 프로세스마다 준비 작업은 1개로 제한한다. 준비 기한은 최대 10초이며 실제 추천은 준비가 끝날 때까지 대기하지 않는다. `/api/recommendations` 응답의 `Server-Timing`에서 자료 조회, 조건 검사, 재검증, 저장 등 실제 실행된 단계별 시간을 확인한다.
 - **ENV-REC-PREP-03** 메모리나 DB 부하가 늘면 `KINI_PREPARE_RECOMMENDATIONS=0`으로 바꾸고 재시작한다. 선택 시 사전 조회가 중지되며 추천 요청 안에서 조회를 묶는 동작은 유지된다. 공개 파일 준비도 중지하려면 ENV-RECIPE-SEARCH-1215 설정을 따른다.
 
+- **ENV-REC-PREP-04** 상위 ENV-REC-PREP-02, API-REC-PREP-04·05. 2026-12-18 이원준/Codex. PostgreSQL 후보 재검증 조회 묶음은 별도 설정 없이 적용된다. `KINI_DEMO_RECIPE_IDS`로 시연 목록을 지정하면 기존 개별 조회 경로를 유지한다. 검수 시 같은 식사 대상과 조건으로 최초 추천과 조건 변경 후 재추천의 `candidate_revalidation` 시간을 구분해 확인한다. `stale_unvalidated`가 나오면 가구 조건·재고·공개 레시피 변경 여부를 확인하고 다시 추천한다.
+- **ENV-REC-PREP-05** 상위 ENV-REC-PREP-04. 2026-12-18 로컬에서 demo 가구의 동일 후보 3개를 PostgreSQL 읽기 전용 트랜잭션에서 기존 main(`04b5ef0`)과 수정 코드로 번갈아 각 3회 검증했다. 저장 직전 공개 버전 확인을 포함한 재검증 중앙값은 353ms에서 145ms로 줄었고 결과는 모두 일치했다. DB 연결·첫 후보 검색·외부 AI 호출·저장은 측정에서 제외했다. GPU 서버의 전체 추천 시간은 [확인 필요]다.
+
 ## ENV-REC-RANK-20261218 · 메뉴 추천 순위 결정의 추론 설정
 
 상위 AI-RANK-LATENCY-20261209, ENV-REC-PREP-20261217. 2026-12-18 이원준/Codex. 서버 담당은 `KINI_B_AI_MODE=real`, `KINI_RECOMMENDATION_PIPELINE=langchain`, `OPENAI_RECOMMENDATION_MODEL=gpt-6-luna`인 환경에서 확인한다. 별도 환경 변수는 필요 없다.

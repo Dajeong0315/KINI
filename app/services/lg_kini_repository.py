@@ -37,7 +37,7 @@ _INVENTORY_SELECT = '''SELECT i.*, c.id AS catalog_id,
 INVENTORY_CATALOG_SQL = _INVENTORY_SELECT.format(extra='')
 INVENTORY_DISPLAY_SQL = _INVENTORY_SELECT.format(extra=',c.nutrition AS catalog_nutrition')
 _RANKING_STOCK_SQL = '''SELECT i.id,i.ingredient_id,i.name,i.quantity,i.unit,i.weight_info,i.received_at,i.expires_on,
-    c.id AS catalog_id,c.details AS catalog_details FROM kini_private.inventory_items i
+    c.id AS catalog_id,c.details->>'storage_class' AS catalog_storage_class FROM kini_private.inventory_items i
     LEFT JOIN public.ingredients c ON c.id=i.ingredient_id
     WHERE i.account_id=? AND i.quantity>0 ORDER BY i.id'''
 _CUISINE_SQL = """SELECT EXISTS(SELECT 1 FROM information_schema.columns
@@ -312,15 +312,25 @@ class Repository:
         return [profile(row, include_feature_consents=include_feature_consents)
                 for row in self._selected_members(rows, ids)]
 
+    def _ranking_queries(self, ids, source):
+        if not ids:
+            raise ValueError('참여자를 선택해 주세요.')
+        return [self._member_query(ids), (_RANKING_STOCK_SQL, (self.account_id,)),
+                ("""SELECT settings->'inventory_storage_classes' AS inventory_storage_classes
+                    FROM kini_private.accounts WHERE id=?""", (self.account_id,)),
+                (RECIPE_RELEASE_SQL, (source,))]
+
+    def _ranking_scope(self, ids, source, members, inventory, settings, release):
+        people = [profile(row) for row in self._selected_members(members, ids)]
+        account = settings.fetchone()
+        stock = self._inventory_rows(inventory, settings=dict(account) if account else {})
+        return people, stock, self._release_row(release.fetchone(), source)
+
     def recommendation_inputs(self, ids, *, revalidate_only, today):
         """One scoped flight for independent inputs, repeated fresh before publication."""
         from .recommendation_preparation import prepared_history
-        if not ids:
-            raise ValueError('참여자를 선택해 주세요.')
         source = recipe_source()
-        queries = [self._member_query(ids), (_RANKING_STOCK_SQL, (self.account_id,)),
-                   ('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)),
-                   (RECIPE_RELEASE_SQL, (source,))]
+        queries = self._ranking_queries(ids, source)
         check_cuisine = self._recipe_cuisine_available is None and getattr(self.db, 'is_postgres', False)
         if check_cuisine:
             queries.append((_CUISINE_SQL, ()))
@@ -329,11 +339,8 @@ class Repository:
             prepared = prepared_history(self, ids, today)
             queries.append(prepared.validation_query() if prepared else
                            self._meal_query('0001-01-01', str(today), ids))
-        people, stock, settings, release, *extra = self.db.read_batch(queries)
-        people = [profile(row) for row in self._selected_members(people, ids)]
-        account = settings.fetchone()
-        stock = self._inventory_rows(stock, settings=obj(account['settings']) if account else {})
-        release = self._release_row(release.fetchone(), source)
+        members, inventory, settings, release, *extra = self.db.read_batch(queries)
+        people, stock, release = self._ranking_scope(ids, source, members, inventory, settings, release)
         if check_cuisine:
             self._recipe_cuisine_available = bool(extra.pop(0).fetchone()['available'])
         memory = None
@@ -344,6 +351,37 @@ class Repository:
                 meals = None if prepared else self._meal_rows(extra[0], set(ids))
                 memory = weekly_memory(self, people, today=today, meals=meals)
         return people, stock, release, memory
+
+    def revalidation_inputs(self, ids, recipe_ids, ingredient_ids):
+        """Batch fresh reads for the shortlist. Only lookup IDs come from the first pass."""
+        if not recipe_ids:
+            raise ValueError('확인할 레시피를 선택해 주세요.')
+        ingredient_ids = set(ingredient_ids)
+        source = recipe_source()
+        queries = self._ranking_queries(ids, source)
+        marks = ','.join('?' for _ in recipe_ids)
+        queries.append((f"""SELECT recipes.* FROM public.recipes WHERE id IN ({marks})
+            AND release_id IN (SELECT release_id FROM sources.active_data_releases
+                WHERE source_code=? AND release_status='published') ORDER BY id""", (*recipe_ids, source)))
+        if ingredient_ids:
+            marks = ','.join('?' for _ in ingredient_ids)
+            queries.append((f'SELECT {RANKING_FIELDS} FROM public.ingredients WHERE id IN ({marks}) ORDER BY id',
+                            tuple(sorted(ingredient_ids))))
+        members, inventory, settings, release, rows, *catalog = self.db.read_batch(queries)
+        people, stock, active = self._ranking_scope(ids, source, members, inventory, settings, release)
+        if not active:
+            # Preserve the normal source-specific unavailable response.
+            return people, stock, None, {}
+        recipes = [recipe(row, active['version'], source) for row in rows
+                   if str(row['release_id']) == active['release_id']]
+        needed = recipe_ingredient_ids(recipes)
+        catalog_rows = catalog[0] if catalog else ()
+        ingredients = {row['id']: dict(row) for row in catalog_rows if row['id'] in needed}
+        # A line may have been relinked while the external ranker was running.
+        missing = needed - ingredient_ids
+        if missing:
+            ingredients.update(self.ingredients(include_images=False, ids=sorted(missing), ranking=True))
+        return people, stock, recipes, ingredients
 
     def member_feature_consent(self, member_id, scope):
         from .feature_consents import state
@@ -684,7 +722,8 @@ class Repository:
             if item['unit'] in {'g','kg'} and info.get('status')!='estimated':
                 item['quantity_g'] = number(item['quantity'])*(1000 if item['unit']=='kg' else 1) if number(item['quantity']) is not None else None
             # Refrigerated/ambient describe a location, NOT shelf life.
-            item['storage_class'] = obj(ingredient.get('details')).get('storage_class')
+            item['storage_class'] = (ingredient['storage_class'] if 'storage_class' in ingredient else
+                                     obj(ingredient.get('details')).get('storage_class'))
             item['storage_class_override'] = overrides.get(item['id'])
             item['storage_type'] = ingredient.get('storage_type','unknown')
             item['canonical_name'] = ingredient.get('name') or item['name']
