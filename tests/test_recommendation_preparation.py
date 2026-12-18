@@ -133,21 +133,46 @@ def test_cooking_batch_reads_fresh_scope_and_checks_public_catalog_version(db, m
     db.read_batch = batch
     repo = Repository(db, ACCOUNT)
     direct = repo.ingredients(include_images=False)
-    assert repo._cooking_inputs([PERSON]) == (repo.release(), direct, repo.inventory(ingredient_catalog=direct),
-                                             repo.members([PERSON]))
+    dish = repo.recipes(ids=['recipe:beans'])[0]
+    assert repo._cooking_inputs([PERSON], dish['id']) == (
+        dish, direct, repo.inventory(ingredient_catalog=direct), repo.members([PERSON]), version)
     snapshot._publish(version, INGREDIENT_FIELDS, direct, key=snapshot._COOKING)
     original = repo.ingredients
     with monkeypatch.context() as mp:
         mp.setattr(repo, 'ingredients', lambda **kw: pytest.fail('unnecessary catalog download'))
-        assert repo._cooking_inputs([PERSON])[1] == direct
+        assert repo._cooking_inputs([PERSON], dish['id'], source_only=True)[1] == direct
     db.execute("UPDATE public.ingredients SET name='updated' WHERE id='ingredient:bean'")
     db.execute("UPDATE kini_private.members SET name='updated' WHERE id=?", (PERSON,))
     version = 'second'
-    _, fresh, _, people = repo._cooking_inputs([PERSON])
+    _, fresh, _, people, digest = repo._cooking_inputs([PERSON], dish['id'], source_only=True)
+    assert digest == 'second'
     assert fresh == original(include_images=False) != direct and people[0]['name'] == 'updated'
     assert len(calls) == 3
     with pytest.raises(PermissionError):
-        repo._cooking_inputs([OTHER])
+        repo._cooking_inputs([OTHER], dish['id'])
+
+
+def test_source_inspection_reads_only_relevant_details_and_keeps_ambiguous_matches(db, monkeypatch):
+    monkeypatch.delenv(snapshot._COOKING, raising=False)
+    db.execute("INSERT INTO public.ingredients VALUES ('other','양파','other','{}','{}','ambient')")
+    db.execute("INSERT INTO public.ingredients VALUES ('ambiguous','콩 (10g)','other','{}','{}','ambient')")
+    calls = []
+    def batch(statements):
+        calls.append(statements)
+        return [db.execute("SELECT 'live' AS digest") if sql == snapshot.COOKING_CATALOG_VERSION
+                else db.execute(sql, params) for sql, params in statements]
+    db.read_batch = batch
+    repo = Repository(db, ACCOUNT)
+    dish, selected, stock, people, digest = repo._cooking_inputs([PERSON], 'recipe:beans', source_only=True)
+    assert len(calls) == 1
+    assert not any('nutrition,details' in sql for sql, _ in calls[0])
+    assert set(selected) == {'ingredient:bean', 'ambiguous'}
+    assert stock == repo.inventory() and people == repo.members([PERSON])
+    assert digest == 'live'
+    assert 'other' in repo._cooking_inputs([PERSON], dish['id'])[1]
+    db.execute("UPDATE sources.registry SET rights_status='unknown'")
+    with pytest.raises(ValueError, match='레시피가 변경'):
+        repo._cooking_inputs([PERSON], dish['id'], source_only=True)
 
 
 def test_one_shot_worker_never_waits_or_shares_another_session(monkeypatch):

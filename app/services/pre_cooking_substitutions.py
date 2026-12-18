@@ -120,7 +120,7 @@ def outcome(status, reason, candidates=None, **extra):
 def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, preparation_token=None, cache=None,
             include_recipe_candidates=True, stored=None):
     recommendation, recipe, ingredients, stock, people = repo.preparation_inputs(
-        request_id, recipe_id, stored=stored, with_people=True)
+        request_id, recipe_id, stored=stored, with_people=True, source_only=not include_recipe_candidates)
     candidate = next((c for c in recommendation['candidates'] if c['recipe_id'] == recipe_id), None)
     from .lg_kini_repository import MANRE_CANDIDATE_LIMIT, recipe_source
     if not candidate or not recipe or candidate['recipe_ref'] != reference(recipe):
@@ -142,8 +142,12 @@ def context(repo, request_id, recipe_id, servings=None, *, allow_pending=False, 
     # The selected recipe already came from the current approved release.
     release = {'source':recipe.get('catalog_source', 'mfds_recipe'), 'release_id':recipe['release_id'],
                'version':recipe['version']}
+    # The same live version binds all visible catalog rows for the small
+    # source preview, a full substitution search and the final start check.
+    catalog_version = recommendation.pop('_preparation_catalog_digest', None)
     scope = fingerprint([repo.account_id, request_id, recipe, people, count,
-                         recommendation['conditions'], ingredients, stock, release, policy_version()])
+                         recommendation['conditions'], catalog_version or ingredients,
+                         stock, release, policy_version()])
     ctx = {'recommendation': recommendation, 'candidate': candidate, 'recipe': recipe, 'raw_recipe':recipe, 'people': people,
            'servings': count, 'ingredients': ingredients, 'stock': stock, 'scope': scope, 'base_scope': scope, 'recipes': recipes,
            'preparation_token': preparation_token, 'allow_pending': allow_pending}

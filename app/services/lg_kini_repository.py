@@ -788,41 +788,57 @@ class Repository:
             conditions = conditions_for_runtime(conditions, self.account_id, ids)
         return {'participant_ids': ids, 'conditions': conditions}
 
-    def _cooking_inputs(self, ids):
-        """Pipeline independent, account-scoped reads. Never cache profiles or stock."""
+    def _cooking_inputs(self, ids, recipe_id, *, source_only=False, overrides=()):
+        """Read the current recipe, scope and public catalog version in one flight."""
         from .recipe_search_snapshot import (COOKING_CATALOG_VERSION, cooking_catalog,
                                              cooking_catalog_available)
         source = recipe_source()
         verify = cooking_catalog_available()
-        check_cuisine = self._recipe_cuisine_available is None
         statements = [
             self._member_query(ids),
             ('SELECT * FROM kini_private.inventory_items WHERE account_id=? AND quantity>0 ORDER BY id',
              (self.account_id,)),
             ('SELECT settings FROM kini_private.accounts WHERE id=?', (self.account_id,)),
             (RECIPE_RELEASE_SQL, (source,)),
-            (COOKING_CATALOG_VERSION if verify else
-             f'SELECT {INGREDIENT_FIELDS} FROM public.ingredients ORDER BY id', ()),
+            (COOKING_CATALOG_VERSION, ()),
+            ('''SELECT recipes.* FROM public.recipes WHERE id=? AND release_id IN
+                (SELECT release_id FROM sources.active_data_releases
+                 WHERE source_code=? AND release_status='published')''', (recipe_id, source)),
         ]
-        if check_cuisine:
-            statements.append((_CUISINE_SQL, ()))
-        members, inventory, settings, release, catalog, *extra = self.db.read_batch(statements)
+        names_sql = 'SELECT id,name FROM public.ingredients ORDER BY id'
+        if not verify:
+            statements.append((names_sql if source_only else
+                               f'SELECT {INGREDIENT_FIELDS} FROM public.ingredients ORDER BY id', ()))
+        members, inventory, settings, release, version, recipes, *extra = self.db.read_batch(statements)
         people = [profile(row) for row in self._selected_members(members, ids)]
         active = self._release_row(release.fetchone(), source)
-        if not active:
+        row = recipes.fetchone()
+        if not active or not row or str(row['release_id']) != active['release_id']:
             raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
-        if check_cuisine:
-            self._recipe_cuisine_available = bool(extra[0].fetchone()['available'])
-        ingredients = (cooking_catalog(INGREDIENT_FIELDS, catalog.fetchone()['digest']) if verify else
-                       {row['id']:dict(row) for row in catalog})
-        if ingredients is None:
-            ingredients = self.ingredients(include_images=False)
+        dish = recipe(row, active['version'], source)
+        digest = version.fetchone()['digest']
+        ingredients = cooking_catalog(INGREDIENT_FIELDS, digest) if verify else None
+        inventory = list(inventory)
+        if source_only and ingredients is None:
+            # Keep every possible exact-name match (including ambiguous names)
+            # without transferring nutrition and provenance for unrelated foods.
+            from .pre_cooking_preparation import label_key
+            names = {label_key(line['name']) for line in dish['ingredients']}
+            needed = recipe_ingredient_ids([dish])
+            needed.update(line['ingredient_id'] for line in overrides if line.get('ingredient_id'))
+            needed.update(item['ingredient_id'] for item in inventory if item['ingredient_id'])
+            index = extra[0] if extra else self.db.execute(names_sql)
+            needed.update(item['id'] for item in index if label_key(item['name']) in names)
+            ingredients = self.ingredients(include_images=False, ids=sorted(needed))
+        elif ingredients is None:
+            ingredients = ({item['id']:dict(item) for item in extra[0]} if extra else
+                           self.ingredients(include_images=False))
         account = settings.fetchone()
         stock = self._inventory_rows(inventory, ingredient_catalog=ingredients,
                                      settings=obj(account['settings']) if account else {})
-        return active, ingredients, stock, people
+        return dish, ingredients, stock, people, digest
 
-    def preparation_inputs(self, request_id, recipe_id, *, stored=None, with_people=False):
+    def preparation_inputs(self, request_id, recipe_id, *, stored=None, with_people=False, source_only=False):
         """Load the selected candidate and its current evidence once per request."""
         result = stored if stored is not None else self._stored_recommendation(request_id)
         if result['id'] != recommendation_id(request_id) or str(result['account_id']) != str(self.account_id):
@@ -835,11 +851,15 @@ class Repository:
         result['candidates'] = selected
         batched = with_people and getattr(self.db, 'is_postgres', False) and hasattr(self.db, 'read_batch')
         if batched:
-            release, ingredients, stock, people = self._cooking_inputs(result['participant_ids'])
-        recipe = next(iter(self.recipes(ids=[recipe_id], release=release if batched else None)), None)
-        if not recipe:
-            raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
-        if not batched:
+            recipe, ingredients, stock, people, digest = self._cooking_inputs(
+                result['participant_ids'], recipe_id, source_only=source_only,
+                overrides=(line for candidate in selected
+                           for line in (candidate.get('overrides') or {}).get('ingredients', [])))
+            result['_preparation_catalog_digest'] = digest
+        else:
+            recipe = next(iter(self.recipes(ids=[recipe_id])), None)
+            if not recipe:
+                raise ValueError('레시피가 변경됐습니다. 다시 추천해 주세요.')
             ingredients = self.ingredients(include_images=False)
             stock = self.inventory(ingredient_catalog=ingredients)
             if with_people:
@@ -854,7 +874,10 @@ class Repository:
             result['warnings'] = obj(result.get('warnings'),list)
             result['conditions'] = conditions_for_runtime(result['conditions'], self.account_id, result['participant_ids'])
             result['candidates'] = hydrate_candidates(self, result['candidates'], result['warnings'], result['conditions'], inputs=inputs)
-            result['conditions']['_outcome'] = read_outcome(self, result)
+            # Preparation uses the stored review and current evidence, not
+            # recommendation-display metadata from the operation log.
+            if inputs is None:
+                result['conditions']['_outcome'] = read_outcome(self, result)
             return result
         minimal=[c for c in result['candidates'] if set(obj(c.get('recipe_ref')))=={'id'}]
         if minimal:
