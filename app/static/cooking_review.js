@@ -87,7 +87,7 @@
         : error?.name === 'NotAllowedError' || error?.name === 'SecurityError'
           ? '마이크 권한이 허용되지 않았어요. 이 사이트의 마이크 권한을 확인하거나 화면의 조리 순서를 이용해 주세요.'
           : '음성 수신이 중단됐어요. 기존 기록은 유지했어요. 연결·권한을 확인해 주세요.';
-    reply = ''; tone(); draw();
+    reply = ''; tone(); refreshStatus();
   }
   async function act(work) {
     if (busy || voiceProcessing()) return;
@@ -121,7 +121,7 @@
         if (!current()) return;
         reply = text;
         chat.add('assistant', text);
-        draw();
+        refreshStatus();
       },
       initialState: state.cookingDialogue,
       turnTimeoutMs: 60000,
@@ -131,9 +131,10 @@
       } },
       onError: gap,
       onUnauthorized() { const previous=host;api.clearSession();stop();previous?.replaceChildren(el('p','다시 로그인해 주세요.')); },
-      onEnd() { voice = null; reply = ''; status = '음성 입력을 종료했어요.'; draw(); },
+      onEnd() { voice = null; reply = ''; status = '음성 입력을 종료했어요.'; refreshStatus(); },
     });
-    voice.start(); draw();
+    // Keep the composer and the user's reading position while the mic changes state.
+    voice.start(); refreshStatus();
   }
   function field(text, control) {
     const label = el('label', null, 'cooking-review-field');
@@ -563,8 +564,10 @@
     host.append(form, chat.list);
   }
 
-  function renderCooking(api, state) {
-    host.append(el('p', '마이크를 한 번 누르고 말하거나 글로 입력해 주세요.', 'cooking-review-muted'));
+  function renderCooking(api, state, message) {
+    const feedback = el('div', null, 'cooking-review-feedback');
+    feedback.append(message, el('p', '마이크를 한 번 누르고 말하거나 글로 입력해 주세요.', 'cooking-review-muted'));
+    host.append(feedback);
     renderComposer(api, state);
     const tools = el('div', null, 'cooking-review-actions cooking-review-finish');
     tools.append(button('조리 완료', () => act(openReview), 'primary'));
@@ -611,7 +614,8 @@
     const message = el('p', null, 'cooking-review-status');
     message.dataset.cookingStatus = '';
     message.setAttribute('role', 'status');
-    host.append(header, message);
+    host.append(header);
+    if (retry || review) host.append(message);
 
     if (retry) {
       host.append(el('p', '저장 결과를 먼저 확인해 주세요. 같은 요청으로만 다시 시도해요.'),
@@ -619,7 +623,7 @@
     } else if (review) {
       renderReview(api, state, capture);
     } else {
-      renderCooking(api, state);
+      renderCooking(api, state, message);
     }
     refreshStatus();
 
@@ -641,7 +645,7 @@
       if (voice) {
         const speaking = voice.display?.phase === 'speaking';
         stop();
-        if (!speaking) { status='음성 입력을 중지했어요.';draw();return; }
+        if (!speaking) { status='음성 입력을 중지했어요.';refreshStatus();return; }
       }
       startVoice();
     },

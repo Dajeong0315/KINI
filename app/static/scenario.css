@@ -345,6 +345,16 @@
 .batch-intake-fields :is(label, input, select) { min-width: 0; max-width: 100%; }
 .batch-intake-total[data-invalid="true"] { color: var(--danger); background: var(--danger-bg); }
 .cooking-review-muted { color: var(--muted); }
+/* Keep the instruction's space when a shorter mic status takes its place. */
+.cooking-review-feedback { display: grid; }
+.cooking-review-feedback > p { grid-area: 1 / 1; align-self: center; }
+.cooking-review-feedback .cooking-review-status:not([hidden]) + p { visibility: hidden; }
+.cooking-review-feedback .cooking-review-status:not(.cooking-review-error) {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-weight: 700;
+}
 .cooking-review-status, .cooking-review-warnings {
   padding: 13px 16px;
   border: 1px solid var(--leaf-line);
