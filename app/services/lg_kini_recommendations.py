@@ -241,7 +241,8 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
             available_stock_ids = sorted(iid for iid, grams in stock_index[0].items() if grams > 0)
         recipes = recommendation_recipes(repo, req, stock_ids, only_recipe_id, release=release,
                                          available_stock_ids=available_stock_ids)
-        ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)), ranking=True)
+        ingredients = repo.ingredients(include_images=False, ids=sorted(recipe_ingredient_ids(recipes)),
+                                       ranking=not revalidate_only, preview=revalidate_only)
     # Revalidation compares current safety, stock, recipe and nutrition facts.
     # Meal-history scores only affect ranking and were already calculated for
     # the selected candidates; loading the full history twice can exhaust the
@@ -259,6 +260,9 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
     # The recipe feed mixes 계란 and 달걀, sometimes only in the original line.
     # Apply this only to this request's exclusions, never to a member's profile.
     exclude_egg = any(t in {'계란','달걀'} for t in excluded_terms)
+    if revalidate_only:
+        from .pre_cooking_preparation import preview_scope, source_preview
+        scope = preview_scope(people, stock)
     for recipe in ingredient_based_recipes(recipes, ingredients):
         if recipe.get('_adaptation_draft'):continue  # Select through the source's reviewed-change flow only.
         if only_recipe_id is not None and recipe['id'] not in selected_ids: continue
@@ -366,6 +370,10 @@ def recommend(repo, req, *, ranker=None, only_recipe_id=None, include_allergy_re
             'featured_ingredient_evidence':featured,
             'warnings':warnings,'requires_confirmation':bool(warnings),'data_quality':'confirmation_required' if warnings else 'verified',
             'adjustments':[],'scores':{},'personalization_score':0,'source':reference(recipe)})
+        if revalidate_only and not conflicts:
+            preview = source_preview(recipe, ingredients, scope, candidates[-1])
+            if preview:
+                candidates[-1]['source_preview'] = preview
     goals=set().union(*(profile_goal_codes(p) for p in people))
     focus=list(req.get('nutrition_focus',[]))
     goal_focus={'protein_management':'higher_protein','fiber_intake':'higher_fiber',

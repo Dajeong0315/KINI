@@ -1420,11 +1420,13 @@ def test_recommendation_reads_only_needed_ingredient_fields_once_per_pass(http, 
         db.connection.set_trace_callback(None)
     assert response.status_code == 201 and response.json['recommendations'], response.json
     catalog_queries = [query for query in queries if 'FROM public.ingredients' in query]
-    # Initial ranking and fresh validation each use one catalog read.
-    assert catalog_queries == [
-        'SELECT id,name,category,nutrition,storage_type FROM public.ingredients '
-        "WHERE id IN ('ingredient:bean') ORDER BY id",
-    ] * 2
+    # Only the fresh pass also projects a boolean for the product-label reminder.
+    ranking, fresh = catalog_queries
+    fields = 'SELECT id,name,category,nutrition,storage_type'
+    source = " FROM public.ingredients WHERE id IN ('ingredient:bean') ORDER BY id"
+    assert ranking == fields + source
+    assert fresh.startswith(fields + ',') and fresh.endswith(' AS label_check' + source)
+    assert 'image' not in fresh and ',details,' not in fresh
 
 
 def test_logout_invalidates_previous_bearer(http):

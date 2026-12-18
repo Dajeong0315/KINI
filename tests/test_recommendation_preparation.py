@@ -18,6 +18,7 @@ def test_selected_profile_batch_matches_sequential_and_rechecks_allergies(db, ht
     db.execute('INSERT INTO kini_private.members(id,account_id,name,age) VALUES (?,?,?,?)',
                (OTHER, ACCOUNT, 'Not selected', 30))
     calls = []
+    stamps = []
 
     def publish():
         response = client.post('/api/recommendations', json=request_conditions(), headers=headers)
@@ -26,6 +27,8 @@ def test_selected_profile_batch_matches_sequential_and_rechecks_allergies(db, ht
         result.pop('request_id')
         for item in result['recommendations']:
             item.pop('id', None)
+            # The stamp, like the request ID, must differ between requests.
+            stamps.append(item['source_preview'].pop('snapshot'))
         return result
 
     def batch(queries):
@@ -40,6 +43,7 @@ def test_selected_profile_batch_matches_sequential_and_rechecks_allergies(db, ht
     assert baseline['recommendations']
     db.read_batch = batch
     assert publish() == baseline
+    assert len(stamps) == len(set(stamps)) == 2
     assert [len(q) for q in calls] == [5, 6]
     assert 'kini_private.meals' in calls[0][-1][0]
     assert all('kini_private.meals' not in sql for sql, _ in calls[1])

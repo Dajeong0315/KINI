@@ -424,6 +424,9 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
             for index, name in enumerate(menu)
         ],
     }
+    result['recommendations'][4].update(
+        ingredients=[{'name':'간장','quantity_g':10}],
+        source_preview={'names':['진간장'], 'snapshot':'a'*64, 'label_checks':['진간장']})
     replies = {
         'auth/login': {'access_token': 'synthetic-token', 'household_id': account, 'role': 'owner', 'expires_at': 4102444800},
         f'households/{account}': {'id': account, 'name': '합성 가구', 'members': [{'id': member, 'name': '엄마'}]},
@@ -543,6 +546,29 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     expect(grid.locator('.recommendation-card-nutrition > p')).to_have_text(['1인분 영양', '1인분 영양', '영양 정보 미제공'])
     expect(grid.locator('article img')).to_have_count(3)
     expect(pager.get_by_text('2 / 10')).to_be_visible()
+    grid.get_by_role('button', name=f'{menu[4]} 조리법 확인').click()
+    quick = page.get_by_role('dialog', name=menu[4], exact=True)
+    quick_start = quick.get_by_role('button', name='이 재료로 조리 시작')
+    expect(quick_start).to_be_enabled()
+    expect(quick_start).to_be_in_viewport()
+    expect(quick.get_by_text('진간장에 들어가는 성분', exact=False)).to_be_visible()
+    quick.locator('summary').filter(has_text='재료와 조리 순서').click()
+    expect(quick.locator('.recipe-ingredient-text')).to_have_text('간장 (진간장) 10g')
+    assert inspection_count == 0
+    if detail_device == 'fridge':
+        page.route('**/api/cooking-sessions', lambda route: route.fulfill(
+            status=400, json={'code':'preparation_refresh_required', 'error':'다시 확인해 주세요.'}), times=1)
+        with page.expect_request('**/cooking-sessions') as attempted, page.expect_request('**/preparation'):
+            quick_start.click()
+        assert attempted.value.post_data_json['preparation'] == {'confirmed':True, 'source_preview':'a'*64}
+        expect(quick_start).to_be_disabled()
+        pending, updated = pending_inspections.pop()
+        pending.fulfill(json=updated)
+        expect(quick.get_by_text('추천 이후 정보가 바뀌었어요.', exact=False)).to_be_visible()
+        expect(quick_start).to_be_enabled()
+        assert not cooking_requests
+        inspection_count = 0
+    quick.get_by_role('button', name='닫기', exact=True).click()
     grid.get_by_role('button', name=f'{menu[3]} 조리법 확인').click()
     next_detail = page.get_by_role('dialog', name=menu[3], exact=True)
     expect(next_detail.get_by_role('img', name=f'{menu[3]} 완성 사진')).to_be_visible()

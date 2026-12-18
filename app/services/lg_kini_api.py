@@ -617,6 +617,7 @@ def publish_recommendation(repo,conditions, *, request_key=None, result_limit=No
     result=recommend(repo,conditions,only_recipe_id=conditions.get('inventory_recipe_external_id'),result_limit=result_limit)
     recommendations = result.get('recommendations', [])
     chosen=[*recommendations,*result.get('allergy_review_candidates',[])]
+    previews = {}
     if chosen:
         report('candidate_revalidation')
         fresh=recommend(repo,conditions,only_recipe_id=[c['catalog_recipe_id'] for c in chosen],
@@ -626,6 +627,11 @@ def publish_recommendation(repo,conditions, *, request_key=None, result_limit=No
         if any(c['catalog_recipe_id'] not in by_id or any(c.get(k)!=by_id[c['catalog_recipe_id']].get(k)
             for k in ('recipe_ref','nutrition_per_serving','ingredients','cook_time_minutes','stock_status','can_start_cooking','allergen_conflicts')) for c in chosen):
             result.update(status='stale_unvalidated',recommendations=[],allergy_review_candidates=[],requires_confirmation=True)
+        else:
+            for item in recommendations:
+                verified = by_id[item['catalog_recipe_id']]
+                if verified.get('source_preview') and all(item.get(k) == verified.get(k) for k in ('steps', 'name', 'servings')):
+                    previews[item['catalog_recipe_id']] = verified['source_preview']
     # Recheck public release immediately before publishing; never persist a
     # raw profile, history, weekly memory or a model prompt in conditions JSON.
     from .lg_kini_recommendations import references_current
@@ -633,7 +639,15 @@ def publish_recommendation(repo,conditions, *, request_key=None, result_limit=No
         result.update(status='stale_unvalidated',recommendations=[],allergy_review_candidates=[],requires_confirmation=True)
     result.pop('profile_snapshot',None); result.pop('weekly_memory',None)
     report('saving_recommendation')
-    return repo.save_recommendation(conditions,result,request_key=request_key)
+    saved = repo.save_recommendation(conditions,result,request_key=request_key)
+    # Only the fresh HTTP result carries this hint, never stored history or the AI prompt.
+    if previews:
+        from .pre_cooking_substitutions import fingerprint
+        for item in saved['recommendations']:
+            preview = previews.get(item['catalog_recipe_id'])
+            if preview:
+                item['source_preview'] = {**preview, 'snapshot':fingerprint([saved['request_id'], preview['snapshot']])}
+    return saved
 
 
 @api.get('/api/recommendations/<request_id>')

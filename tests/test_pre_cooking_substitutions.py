@@ -800,6 +800,75 @@ def test_confirmed_food_variant_supplies_range_nutrition_but_does_not_clear_alle
     with pytest.raises(ValueError):subject.validate_final(Repository(db,ACCOUNT),ctx,ctx['recipe'])
 
 
+def original_preview_request(setup, db):
+    client, headers, *_ = setup
+    db.execute("UPDATE public.ingredients SET name='진간장',details=? WHERE id='ingredient:chicken'",
+               (json.dumps({'compound':True}),))
+    response = client.post('/api/recommendations', json=request_conditions(), headers=headers)
+    assert response.status_code == 201, response.json
+    item = next(c for c in response.json['recommendations'] if c['recipe_id'] == 'recipe:chicken')
+    hint = item['source_preview']
+    assert hint['names'] == ['진간장', '쌀']
+    assert hint['label_checks'] == ['진간장']
+    assert all('source_preview' not in r for r in response.json['allergy_review_candidates'])
+    return {'recipe_id':item['recipe_id'], 'recommendation_request_id':response.json['request_id'],
+            'confirmed':True, 'preparation':{'confirmed':True, 'source_preview':hint['snapshot']}}
+
+
+@pytest.mark.parametrize('compact', [False, True])
+def test_original_compound_preview_start_and_finish(setup, db, monkeypatch, compact):
+    monkeypatch.delenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION', raising=False)
+    client, headers, *_ = setup
+    body = original_preview_request(setup, db)
+    if compact:
+        db.execute("ALTER TABLE kini_private.cooking_sessions ADD COLUMN review TEXT DEFAULT '{}'")
+        monkeypatch.setenv('KINI_PRIVATE_STORAGE_VERSION', 'compact_v2')
+        monkeypatch.setenv('KINI_COOKING_LINE_IDS', 'short_v1')
+    path = '/api/cooking-sessions'
+    response = client.post(path, headers=headers, json=body)
+    assert response.status_code == 201, response.json
+    created = response.json
+    assert [line['quantity_g'] for line in created['ingredients']] == [50, 100]
+    assert client.post(path, headers=headers, json=body).json['id'] == created['id']
+    seed = created['initial_dialogue']
+    review = client.post(path+'/'+created['id']+'/review', headers=headers, json={
+        'confirmed':True, 'request_id':str(uuid4()), 'defer_intake':True,
+        'context_version':seed['context_version'], 'capture':dict(seed['capture'],phase='review')})
+    assert review.status_code == 200, review.json
+
+
+def test_original_older_result_inspection_still_allows_compound(setup, db, monkeypatch):
+    monkeypatch.delenv('KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION', raising=False)
+    client, headers, rid, *_ = setup
+    db.execute("UPDATE public.ingredients SET name='파마산치즈' WHERE id='ingredient:chicken'")
+    recipe = 'recipe:chicken'
+    form = client.post(f'/api/recommendations/{rid}/preparation', headers=headers,
+                       json={'recipe_id':recipe, 'action':'inspect'}).json['preparation']
+    assert form['label_checks'] == ['파마산치즈']
+    prep = {'confirmed':True, 'snapshot':form['snapshot'], 'recipe_servings':1, 'planned_servings':1,
+            'lines':[{k:r[k] for k in ('line_index','ingredient_id','quantity_g')} for r in form['lines']]}
+    response = client.post('/api/cooking-sessions', headers=headers, json={
+        'recipe_id':recipe, 'recommendation_request_id':rid, 'confirmed':True, 'preparation':prep})
+    assert response.status_code == 201, response.json
+
+
+def test_original_preview_refuses_changed_or_untrusted_inputs(setup, db):
+    client, headers, *_ = setup
+    body = original_preview_request(setup, db)
+    def submit(**extra):
+        return client.post('/api/cooking-sessions', headers=headers,
+                           json={**body, 'preparation':{**body['preparation'], **extra}})
+    assert submit(lines=[]).status_code == 400
+    assert submit(confirmed=False).status_code == 400
+    assert submit(source_preview='0'*64).json['code'] == 'preparation_refresh_required'
+    db.execute("UPDATE public.ingredients SET details=? WHERE id='ingredient:chicken'",
+               (json.dumps({'compound':True,'component_ingredient_ids':['ingredient:shrimp']}),))
+    assert submit().json['code'] == 'family_condition_conflict'
+    db.execute("UPDATE kini_private.members SET allergies=? WHERE id=?", (json.dumps(['달걀']),PERSON))
+    assert submit().json['code'] == 'preparation_refresh_required'
+    assert not db.execute('SELECT id FROM kini_private.cooking_sessions').fetchall()
+
+
 def test_original_starts_in_one_post_with_only_selected_recipe(setup, monkeypatch):
     client, headers, rid, cache, *_ = setup
     recipe_id = 'recipe:chicken'

@@ -154,9 +154,19 @@ def prepare_inspection(repo,ctx,source_id,item,proof,inspector):
     return True
 
 
-def check_composition(repo, ctx, recipe):
+def compound_ingredient(row):
+    details = obj(row.get('details'))
+    return bool(details.get('compound') or details.get('component_ingredient_ids')
+                or details.get('reviewed_product_composition') or re.search(
+                    r'소스|육수|드레싱|카레|장국|시판|가공|혼합|간장|된장|고추장|굴소스|어묵|맛살|햄|치즈|마가린|양념|통조림|고추참치',
+                    row['name'].replace(' ', '')))
+
+
+def check_composition(repo, ctx, recipe, *, original=False):
     """Unknown compound labels cannot establish absence of a family restriction.
 
+    Missing composition on a user-selected original is advisory. An AI
+    substitution still needs verified evidence. Always inspect known components.
     Optional components contract is server catalog data, never model/client data.
     It describes the actual product, including nested sauces and broth.
     """
@@ -188,14 +198,16 @@ def check_composition(repo, ctx, recipe):
             raise AdaptationUnavailable('family_condition_conflict','복합 재료에 제외한 성분이 남아 있어요.')
         if any(known_food_conflict(repo.db, p, [row['name']]) for p in ctx['people']):
             raise AdaptationUnavailable('family_condition_conflict', '최종 재료에 가족의 제한 성분이 남아 있어요.')
-        compound = bool(details.get('compound')) or bool(re.search(
-            r'소스|육수|드레싱|카레|장국|시판|가공|혼합|간장|된장|고추장|굴소스|어묵|맛살|햄|치즈|마가린|양념|통조림|고추참치', row['name']))
-        if not compound or not active: return
+        if not active or not compound_ingredient(row): return
         ids = details.get('component_ingredient_ids')
         if details.get('composition_status') != 'verified' or not isinstance(ids, list) or not ids or not details.get('composition_source'):
-            if not demo_allow_unknown:
+            if not (original or demo_allow_unknown):
                 raise AdaptationUnavailable('composition_unknown', row['name'] + '의 제품·전체 성분표 확인이 필요해요.')
         if not isinstance(ids, list): return
+        # A focused original lookup may omit ingredients of a nested sauce.
+        missing = [iid for iid in ids if iid not in catalog]
+        if missing and original:
+            catalog.update(repo.ingredients(include_images=False, ids=missing))
         for iid in ids:
             if iid not in catalog:
                 if demo_allow_unknown: continue

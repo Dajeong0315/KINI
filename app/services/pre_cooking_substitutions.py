@@ -172,7 +172,7 @@ def original_only_requirements(ctx, source_id):
              *conditions.get('featured_ingredients', [])] if not missing_required([term], [source['name']])}
 
 
-def validate_final(repo, ctx, recipe, *, family_source_id=None):
+def validate_final(repo, ctx, recipe, *, family_source_id=None, original=False):
     """Local final-composition check, also used inside the start transaction."""
     conditions = ctx['recommendation']['conditions']
     catalog = {**ctx['ingredients'], **recipe.get('_nutrition_overrides', {})}
@@ -230,7 +230,7 @@ def validate_final(repo, ctx, recipe, *, family_source_id=None):
             if c['kind'] != 'meal_sodium_max_mg' or not limit or nutrition['sodium_mg'] > limit:
                 raise ValueError('변경안이 등록된 영양 제한을 충족하지 못합니다.')
     from .recipe_adaptation import check_composition
-    check_composition(repo, ctx, recipe)
+    check_composition(repo, ctx, recipe, original=original)
     return scaled, nutrition
 
 
@@ -852,10 +852,19 @@ def start(repo, data, *, cache=None):
             or any(not isinstance(member, str) or not member for member in original_members)
             or len(original_members) != len(set(original_members))):
         raise ValueError('대체안을 확인한 뒤 시작해 주세요.')
+    preview_stamp = None
     if inline:
-        from .pre_cooking_preparation import Confirmation, materialize
-        confirmation = Confirmation.model_validate(data['preparation']).model_dump()
-        confirmation_hash = digest(['source', confirmation])
+        from .pre_cooking_preparation import Confirmation, materialize, preview_confirmation
+        supplied = data['preparation']
+        if isinstance(supplied, dict) and 'source_preview' in supplied:
+            preview_stamp = supplied['source_preview']
+            if (set(supplied) != {'source_preview', 'confirmed'} or supplied['confirmed'] is not True
+                    or not isinstance(preview_stamp, str) or not re.fullmatch('[a-f0-9]{64}', preview_stamp)):
+                raise ValueError('추천 재료를 다시 확인해 주세요.')
+            confirmation_hash = digest(['source_preview', preview_stamp])
+        else:
+            confirmation = Confirmation.model_validate(supplied).model_dump()
+            confirmation_hash = digest(['source', confirmation])
     else:
         token = data[token_field]
         if not isinstance(token, str) or not re.fullmatch('[a-f0-9]{64}', token): raise ValueError('대체안을 다시 확인해 주세요.')
@@ -883,11 +892,13 @@ def start(repo, data, *, cache=None):
             if inline:
                 if ctx['recommendation']['status'] != 'completed' or ctx['candidate'].get('can_start_cooking') is False:
                     raise ValueError('원본 메뉴로 조리를 시작할 수 없습니다. 추천 조건과 알레르기를 확인해 주세요.')
+                if preview_stamp:
+                    confirmation = preview_confirmation(ctx, preview_stamp)
                 prepared, _ = materialize(repo, ctx, ctx['recipe'], confirmation)
                 ctx.update(recipe=prepared, servings=prepared['_planned_servings'], source_confirmed=True)
             from .pre_cooking_preparation import needed
             if needed(ctx['recipe'], ctx['ingredients']): raise ValueError('실제 재료·분량·식품 영양 항목을 확인해 주세요.')
-            ingredients, nutrition = validate_final(repo, ctx, ctx['recipe'])
+            ingredients, nutrition = validate_final(repo, ctx, ctx['recipe'], original=True)
             plan = {'menu_name':ctx['recipe']['name'], 'planned_servings':ctx['servings'], 'ingredients':ingredients,
                     'nutrition_per_serving':nutrition, 'steps':ctx['recipe']['steps']}
             catalog = {**ctx['ingredients'], **ctx['recipe'].get('_nutrition_overrides', {})}
