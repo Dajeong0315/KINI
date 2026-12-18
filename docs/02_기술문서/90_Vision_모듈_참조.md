@@ -274,6 +274,7 @@ python tools/eval_reid.py          # → eval_reid/report.md, eval_reid/similari
 **한계**
 - 증강은 2D 변형이라 용기를 실제로 돌렸을 때 보이는 옆면·뒷면은 만들 수 없습니다 → 확인된 실제 사진을 갤러리에 더해 보완합니다.
 - 같은 모양의 불투명 용기는 사진만으로 구분할 수 없습니다. 억지로 판정하지 않고 확인 필요(후보 이름)로 넘깁니다 → 뚜껑에 이름 스티커를 붙이면 글씨 우선 방식(4-0a)으로 가장 정확합니다.
+- **옮긴 Unknown (2026-12-16, `UNKNOWN_MOVED_SIM` 0.75)**: 갤러리(등록 이름표)가 없는 Unknown 도, 이번 사진에서 자리를 못 찾은 Unknown 트랙과 생김새(DINOv2) 유사도가 0.75 이상이면 같은 물체가 옮겨진 것으로 보고 트랙 번호를 유지합니다(디스플레이가 이름 입력을 다시 묻지 않음). 시연 노트북 실측: 같은 Unknown 을 다른 칸으로 옮김 0.86~0.97, Unknown ↔ 귤·베이컨 ≤ 0.17, 서로 다른 Unknown 끼리 0.09~0.22. 기억된 같은 물체가 옮겨지면 '꺼냄 + 넣음' 대신 '옮김' 하나로 기록하고, 결과 상자에 이번 촬영에 처음 들어왔는지(`is_new`)를 표시합니다.
 - `MATCH_SIM`(0.85)·`NEAR_SIM`(0.80) 은 아직 임시값입니다. 지시서 초깃값(0.75·0.65)에서 올린 근거는 실제 냉장고 샘플 1쌍(같은 물체 0.93~0.98, 옆의 다른 물체 0.78~0.84)과 매장 사진 평가(추천 0.82)뿐입니다. 실제 용기를 돌려 찍은 사진으로 `tools/eval_reid.py` 를 돌려 정해야 합니다.
 - 탐지 결과에 분할 마스크가 없어 배경 지우기는 GrabCut 으로 대신합니다. 매장 사진 평가(시험 5장)에서 정답률이 오히려 낮고(60% → 20%) 비교 1장이 약 0.8초로 느려 기본은 끔(`REID_BG_MASK = None`).
 - 속도 (i7-9700 + 내장 그래픽, OpenVINO): 등록 1회 약 1.2~1.6초 (첫 등록은 약 5초), 물체 1개 비교 약 40ms. 실시간 화면은 Unknown 상자만 비교합니다.
@@ -360,7 +361,7 @@ logs/
 | `tools/flush_outbox.py` | 쌓인 대기열을 지금 다시 보냄 |
 
 ### 동작
-- 코드가 DB 에 쓰는 것은 **4가지뿐**입니다: ① `inventory_items` INSERT(입고 lot, 수량 0 — 같은 트랜잭션에서 ②가 수량을 넣음) ② `select kini_private.apply_inventory_event(...)`(`source='vision'`, applied) ③ `inventory_items.user_note` UPDATE ④ `fridges.latest_photo` UPDATE(원격 보기 사진 위치, 2026-12-10). pending 이벤트를 만들거나 원장·잔량을 UPDATE·DELETE 하지 않습니다. 프로그램은 DDL·권한 변경을 하지 않습니다 (④의 컬럼은 아래 마이그레이션으로 추가).
+- 코드가 DB 에 쓰는 것은 **5가지뿐**입니다: ① `inventory_items` INSERT(입고 lot, 수량 0 — 같은 트랜잭션에서 ②가 수량을 넣음) ② `select kini_private.apply_inventory_event(...)`(`source='vision'`, applied) ③ `inventory_items.user_note` UPDATE ④ `fridges.latest_photo` UPDATE(원격 보기 사진 위치, 2026-12-10) ⑤ `fridges.latest_objects` UPDATE(냉장고 디스플레이용 객체 crop 목록, 2026-12-15). pending 이벤트를 만들거나 원장·잔량을 UPDATE·DELETE 하지 않습니다. 프로그램은 DDL·권한 변경을 하지 않습니다 (④의 컬럼은 아래 마이그레이션으로 추가).
 - **단위는 '개'(`config.VISION_COUNT_UNIT`)만** 씁니다. 사진 속 개수를 g 사용량·소비·폐기로 바꾸지 않습니다. 입고 lot 의 중량은 `unknown`, 잔량이 0 이 된 lot 도 `date_out`·`out_reason` 을 정하지 않습니다(앱·사람이 판단).
 - **입고**: 재료·칸·소비기한이 같은 것끼리 새 lot 1개. 앱의 입고와 같은 순서(가구 행 잠금 → `hashtextextended(account_id,81202)` advisory lock → 요청 키 확인 → lot 0 생성 → 원장)입니다.
 - **출고**: 같은 가구·같은 냉장고(`SUPABASE_FRIDGE_ID`)의 '개' lot 에서만 뺍니다. 같은 칸 → 소비기한 빠른 것 → 먼저 들어온 것 순. 다른 냉장고·다른 가구 lot 은 고르지 않습니다.
@@ -393,6 +394,13 @@ logs/
   - 앱(프론트) 연결: `kini_app` 은 기존 fridges 조회 권한·가구 정책으로 `latest_photo` 를 읽을 수 있습니다(수정 불가).
     버킷이 비공개이므로 앱 **서버**가 Secret 키로 `path` 의 서명 URL(짧은 만료)을 만들어 화면에 주고, 브라우저에 키를 두지 않습니다.
     `latest_photo` 가 NULL 이면 '아직 사진 없음', `captured_at` 으로 '몇 분 전 촬영'을 표시
+- **냉장고 디스플레이 — 객체 crop 목록 (2026-12-15, `FRIDGE_OBJECTS_ENABLED`, 기본 켬)**: 같은 문 닫힘 촬영(after)에서 인식한 상자를
+  Unknown 포함으로 잘라(여백 8%, 긴 변 최대 512px, 최대 40개, Unknown 먼저) 같은 비공개 버킷의 `<냉장고 id>/<촬영 id>/obj_<번호>.jpg` 로 올리고
+  `kini_private.fridges.latest_objects` 에 `{bucket, capture_id, captured_at, count, unknown_count, new_unknown_count, objects: [{object_id, index, unknown, item_id, name, ingredient_id, loc, change, score, track_id, is_new, needs_name, bucket, path}]}` 를 적습니다.
+  - Unknown 이름은 디스플레이(앱)가 사용자에게 받습니다. Vision 은 Unknown 을 재고에 쓰지 않습니다(`SUPABASE_EXCLUDE_LABELS`)
+  - y/n 확인에서 n(거절)이면 재인식 트랙도 되돌리므로 목록을 바꾸지 않습니다. 이미 더 최근 촬영 목록이 있으면 바꾸지 않습니다
+  - 이전 촬영의 crop 파일은 지웁니다. 업로드 실패는 로그만 남기고 재고 반영은 계속합니다
+  - `latest_objects` 컬럼 마이그레이션 파일은 이 저장소에서 찾지 못했습니다. 앱(`app/services/fridge_photos.py`)은 이 컬럼을 읽습니다. LG_KINI 적용 여부 [확인 필요]
 
 ### Vision 재고 연동 계약(TBL-VISION-HANDOFF-001)과의 대응
 | 계약 | 이 구현 |
@@ -471,7 +479,7 @@ python -m pytest tests/test_db_repository.py tests/test_supabase_sync.py -q
 | `CLIP_VERIFY` / `CLIP_VERIFY_MODEL` | True / `"ViT-B/16"` | CLIP 재확인 (`"ViT-B/32"` 면 약 2배 빠름) |
 | `CLIP_VERIFY_RUNTIME` | `"openvino"` | 내장 그래픽 → CPU 순으로 OpenVINO, 안 되면 `"torch"` |
 | `TEXT_FIRST` | True | 글씨 우선 + Unknown 입력 방식 (4-0a) |
-| `LABEL_MIN_CONF` / `OBJECT_MIN_CONF` | 0.75 / 0.25 | 라벨을 붙이는 최소 신뢰도 / 물체로 잡는 최소 점수 (그 사이는 Unknown) |
+| `LABEL_MIN_CONF` / `OBJECT_MIN_CONF` | 0.75 / 0.2 | 라벨을 붙이는 최소 신뢰도 / 물체로 잡는 최소 점수 (그 사이는 Unknown). `OBJECT_MIN_CONF` 는 `.env` 로 바꿀 수 있음 (12/14 시연 노트북 액션캠: 귤 0.153 → 0.12 사용) |
 | `FOOD_WORDS` / `BRAND_WORDS` | 식품 약 140 / 브랜드 약 35 | OCR 오인식 보정·이름 짓기 사전. 새 식품은 여기에 추가 |
 | `OCR_FUZZY_MIN` / `OCR_FALLBACK_MIN_CONF` | 0.75 / 0.85 | 사전 단어 유사도 / 사전에 없는 글씨의 최소 OCR 신뢰도 |
 | `CLIP_TEXT_REQUIRED_LABELS` | 김치·주스·생수·캔·햄 | 생김새만으로 라벨하지 않는 용기 품목 |
