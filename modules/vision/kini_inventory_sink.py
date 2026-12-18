@@ -168,7 +168,7 @@ class KiniInventorySink:
             done.append(r)
         return done
 
-    def record(self, result: dict) -> list[dict]:
+    def record(self, result: dict, decision: str | None = None) -> list[dict]:
         with self.lock:
             jobs = self._load_queue() + [{"capture_id": result["capture_id"], "events": events_from_result(result)}]
             sent, left = [], []

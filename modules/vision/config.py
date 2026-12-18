@@ -203,6 +203,11 @@ NEAR_DIST = 0.5                #    또는 중심 거리가 박스 대각선의 
 NEAR_SIM = 0.80                #    + 그 트랙과의 생김새 유사도 이 이상 (임시값 — 실제 용기 사진으로 tools/eval_reid.py 재평가 필요)
 #   지시서 초깃값 0.65 → 0.80: 실제 냉장고 샘플(samples/real_*.jpg)에서 같은 물체 0.93~0.98, 옆의 다른 물체 0.78~0.84.
 #   0.65 면 같은 자리에 다른 용기를 넣었을 때 이전 이름을 물려받아 입출고가 틀어짐
+# ③ 멀리 옮긴 Unknown: 갤러리(등록 이름표)가 없는 Unknown 도, 이번 사진에서 자리를 못 찾은 Unknown 트랙과 생김새가 이 값 이상이면
+#   같은 물체가 옮겨진 것으로 봄 (트랙 번호 유지 → 디스플레이가 이름 입력 팝업을 다시 띄우지 않음)
+#   12/16 실측 (DINOv2, 시연 노트북): 같은 Unknown 상자를 다른 칸으로 옮김 0.86~0.97, 그 Unknown ↔ 귤·베이컨 ≤ 0.17,
+#   서로 다른 Unknown 끼리 0.09~0.22
+UNKNOWN_MOVED_SIM = 0.75
 
 # 2단계: 갤러리 비교 (임시값 — tools/eval_reid.py 결과로 결정)
 MATCH_SIM = 0.85               # 1등 점수가 이 이상이고 (지시서 임시값 0.75 → 0.85: 위 실측에서 0.75 면 오렌지·배경을 등록 용기로 붙임.
@@ -308,7 +313,8 @@ CLIP_VERIFY_MIN_PX = 24              # 이보다 작은 상자(짧은 변 px)는
 #   log: 인식 기록(logs/detections.jsonl·reid.jsonl)에 남길지 (실시간 화면은 매번 검출하므로 False)
 DETECT_PROFILES = {
     "default": {},
-    "live": {"ocr": False, "clip_max_boxes": 10, "reid_detector_boxes": False, "log": False},
+    # ocr: 기본 끔. .env LIVE_OCR=1 이면 실시간 화면에서도 포장 글씨를 읽어 이름 표시 (OCR_CACHE_SECONDS 동안 결과 재사용)
+    "live": {"ocr": os.getenv("LIVE_OCR", "0").strip() == "1", "clip_max_boxes": 10, "reid_detector_boxes": False, "log": False},
     "full": {"fresh": True, "clip_max_boxes": 60, "ocr_max_per_frame": 30},
 }
 # 포장 식품 검색어: 이 검색어로 잡힌 상자는 OCR 로 포장 글자를 읽어 이름을 만듦
@@ -378,7 +384,8 @@ OCR_MAX_PER_FRAME = 6                # 한 장에서 OCR 할 포장 최대 개�
 # ---------------------------------------------------------------------------
 TEXT_FIRST = True
 LABEL_MIN_CONF = 0.75                # 라벨을 붙이는 최소 신뢰도 (글씨: 사전 일치도·OCR 신뢰도, 그 외: CLIP·YOLOE)
-OBJECT_MIN_CONF = 0.2                # 이 이상이면 '물체'로 보고 잡음 (라벨 못 붙이면 Unknown). 12/10: 0.25 → 0.2
+OBJECT_MIN_CONF = float(os.getenv("OBJECT_MIN_CONF", "0.2") or 0.2)  # 이 이상이면 '물체'로 보고 잡음 (라벨 못 붙이면 Unknown). 12/10: 0.25 → 0.2
+#   12/14 시연 노트북 액션캠(푸른 색감): 귤 YOLOE 0.153 → 0.2 에서 놓침. 0.12 면 '귤 0.91'(등록 이름표), 빈 냉장고는 상자 0개
 TEXT_OWNER_MIN_CONF = 0.25           # 글씨를 어느 상자에 줄지 고를 때 '약한 상자'로 보는 기준 (OBJECT_MIN_CONF 를 낮춰도 글씨 배정은 그대로)
 # 선반·묶음 영역 상자 (물체 아님): YOLOE 가 '선반 전체'·'냉장고 위 칸 전체'를 'box' 같은 약한 상자로 잡는 경우.
 #   이런 상자가 글씨를 가져가거나(연세두유 상자가 위 칸 전체로 커짐) 안쪽 물체를 '포장 안 그림'으로 지우면 안 됨
@@ -389,7 +396,8 @@ SCENE_BOX_AREA_RATIO = 0.3
 SCENE_BOX_KEEP_CONF = 0.5
 SCENE_BOX_MIN_CHILDREN = 2
 SCENE_BOX_CHILD_MARGIN = 0.2
-OCR_FULL_MAX_SIDE = 1600             # 사진 전체 OCR 때 긴 변 (1280 폭 핸드폰 사진은 그대로)
+OCR_FULL_MAX_SIDE = int(os.getenv("OCR_FULL_MAX_SIDE", "1600") or 1600)  # 사진 전체 OCR 때 긴 변 (1280 폭 핸드폰 사진은 그대로)
+#   GPU 없는 노트북(CPU): 1080x1920 한 장 1600 → 10.7초, 960 → 3.7초 (12/14 실측, '베이컨' 손글씨 0.99 → 1.00 동일)
 OCR_FUZZY_MIN = 0.75                 # 사전 단어와 이 이상 비슷하면 같은 단어로 봄 (자모 단위, 3글자 이상만)
 OCR_FALLBACK_MIN_CONF = 0.85         # 사전에 없는 글씨로 이름을 지을 때 필요한 OCR 신뢰도 (실측: '이모기도'(아보카도 오인식) 0.81)
 OCR_SPLIT_REPEATS = True             # 한 상자 안에 같은 식품 이름이 여러 번 보이면 그 수만큼 셈 (쌓인 캔)
@@ -551,6 +559,15 @@ SUPABASE_PHOTO_BUCKET = os.getenv("SUPABASE_PHOTO_BUCKET", "captures").strip()
 FRIDGE_PHOTO_ENABLED = os.getenv("FRIDGE_PHOTO_ENABLED", "true").strip().lower() in ("1", "true", "yes")
 FRIDGE_PHOTO_BUCKET = os.getenv("FRIDGE_PHOTO_BUCKET", "fridge-photos").strip()
 FRIDGE_PHOTO_FILE = "after.jpg"                # 촬영 폴더 안의 원본 사진 (상자 그림 없는 것)
+# 냉장고 디스플레이용 객체 crop 목록 (2026-12-15, kini_private.fridges.latest_objects)
+#   문 닫힘 촬영(after)에서 인식한 상자(Unknown 포함)를 잘라 latest_photo 와 같은 비공개 버킷
+#   <냉장고 id>/<촬영 id>/obj_<번호>.jpg 로 올리고 객체마다 {bucket, path}·라벨·Unknown 여부를 JSON 으로 저장.
+#   Unknown 이름은 디스플레이(프론트)가 사용자에게 받음. Vision 은 Unknown 을 재고에 쓰지 않음
+FRIDGE_OBJECTS_ENABLED = os.getenv("FRIDGE_OBJECTS_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+FRIDGE_OBJECTS_PAD = 0.08                       # 상자 둘레 여백 (상자 크기 비율)
+FRIDGE_OBJECTS_MAX_SIDE = 512                   # crop 긴 변 최대 px (더 크면 줄임)
+FRIDGE_OBJECTS_JPEG_QUALITY = 90
+FRIDGE_OBJECTS_MAX_COUNT = 40                   # 한 촬영에서 올릴 객체 수 상한 (Unknown 먼저)
 # 어떤 경우에도 DB 에 넣지 않는 라벨 (사용자가 이름을 붙이기 전의 모르는 물체)
 SUPABASE_EXCLUDE_LABELS = {"unknown", "unknown_package", "packaged_food"}
 # 재고 확인을 어디서 하나

@@ -53,7 +53,8 @@ def identity_problems(account_id=None, fridge_id=None) -> list[str]:
         out.append("SUPABASE_ACCOUNT_ID(ID 형식 아님)")
     if not fridge_id:
         out.append("SUPABASE_FRIDGE_ID(비어 있음)")
-    elif not is_uuid(fridge_id):
+    elif not (is_uuid(fridge_id) or re.fullmatch(r"F[0-9]{6}", str(fridge_id))):
+        # 12/15 LG_KINI: 냉장고 ID 가 'F000001' 문자열로 바뀜 (main 8fe9264 와 같은 처리). 예전 uuid 도 허용
         out.append("SUPABASE_FRIDGE_ID(uuid 형식 아님)")
     return out
 

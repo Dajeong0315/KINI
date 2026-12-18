@@ -105,6 +105,118 @@ class Worker:
         if prev and prev.get("bucket") == bucket and prev.get("path") and prev["path"] != photo["path"]:
             self._remove(storage, prev["path"])
 
+    @staticmethod
+    def _loc(box, shape) -> str:
+        """상자 중심 → 냉장고 칸 'X,Y' (vision.location_of 와 같은 나눔. 무거운 vision 모듈을 불러오지 않으려고 따로 둠)."""
+        h, w = shape[:2]
+        cx, cy = (box[0] + box[2]) / 2 / w, (box[1] + box[3]) / 2 / h
+        xs = config.FRIDGE_X_LABELS
+        x = xs[min(len(xs) - 1, int(cx * len(xs)))]
+        row = sum(cy >= s for s in config.FRIDGE_FLOOR_SPLITS)
+        floors = len(config.FRIDGE_FLOOR_SPLITS) + 1
+        y = row + 1 if config.FRIDGE_FLOOR_NUMBER_FROM_TOP else floors - row
+        return f"{x},{y}"
+
+    def _update_fridge_objects(self, cid: str, result: dict) -> None:
+        """냉장고 디스플레이용: 문 닫힘 촬영(after)에서 인식한 상자(Unknown 포함)를 잘라 latest_photo 와 같은 방식으로
+        Storage 비공개 버킷(<냉장고 id>/<촬영 id>/obj_<번호>.jpg)에 올리고 kini_private.fridges.latest_objects 에
+        객체마다 {bucket, path} 와 라벨을 씀 (앱 서버가 latest_photo 처럼 서명 URL 을 만들어 보여 줌).
+        Unknown 은 unknown=true·item_id/name/ingredient_id=null 로 표시하고 목록 앞쪽에 둠 → 프론트가 사용자에게 이름을 받음.
+        꺼낸 물체(before 에만 있는 상자)는 냉장고 안에 없으므로 넣지 않음. 실패해도 재고 반영은 계속함 (로그만).
+        키·컬럼이 없으면 이 기능만 끔."""
+        if not config.FRIDGE_OBJECTS_ENABLED or getattr(self, "_objects_off", None):
+            return
+        f = config.CAPTURE_DIR / cid / config.FRIDGE_PHOTO_FILE
+        if not f.exists():
+            return
+        import cv2
+        img = cv2.imread(str(f))
+        if img is None:
+            return
+        from db.supabase_client import SupabaseConfigError
+        bucket = config.FRIDGE_PHOTO_BUCKET
+        try:
+            storage = self._storage_client().from_(bucket)
+        except SupabaseConfigError as e:
+            self._objects_off = str(e)
+            self.log(f"DB: 객체 사진 목록 꺼짐 — {e}")
+            return
+        except Exception as e:  # noqa: BLE001
+            self.log(f"DB: 객체 사진 목록 갱신 실패 ({cid}) — Storage 연결 {type(e).__name__}")
+            return
+        h, w = img.shape[:2]
+        crops = []                                       # (상자 항목, 번호, 여백 포함 crop)
+        for i, b in enumerate(b for b in (result.get("boxes") or []) if b.get("side") == "after"):
+            x1, y1, x2, y2 = (float(v) for v in b["box"])
+            px, py = (x2 - x1) * config.FRIDGE_OBJECTS_PAD, (y2 - y1) * config.FRIDGE_OBJECTS_PAD
+            cx1, cy1 = max(0, int(x1 - px)), max(0, int(y1 - py))
+            cx2, cy2 = min(w, int(x2 + px)), min(h, int(y2 + py))
+            if cx2 - cx1 >= 2 and cy2 - cy1 >= 2:
+                crops.append((b, i, img[cy1:cy2, cx1:cx2]))
+        crops.sort(key=lambda c: (c[0].get("item_id") is not None, c[1]))      # Unknown 먼저
+        objs, uploaded = [], []
+        for b, i, crop in crops[:config.FRIDGE_OBJECTS_MAX_COUNT]:
+            s = min(1.0, config.FRIDGE_OBJECTS_MAX_SIDE / max(crop.shape[:2]))
+            if s < 1.0:
+                crop = cv2.resize(crop, (max(1, int(crop.shape[1] * s)), max(1, int(crop.shape[0] * s))),
+                                  interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, config.FRIDGE_OBJECTS_JPEG_QUALITY])
+            if not ok:
+                continue
+            path = f"{self.repo.fridge_id}/{cid}/obj_{i}.jpg"
+            try:
+                storage.upload(path, buf.tobytes(), {"content-type": "image/jpeg", "upsert": "true"})
+            except Exception as e:  # noqa: BLE001
+                self.log(f"DB: 객체 사진 업로드 실패 ({cid} #{i}) — {type(e).__name__} (재고 반영은 계속)")
+                for p in uploaded:
+                    self._remove(storage, p)
+                return
+            uploaded.append(path)
+            unknown = b.get("item_id") is None
+            # 처음 들어옴: 재인식 트랙 기준 (vision 결과의 is_new). 예전 결과에는 없으므로 상자 비교 '넣음' 으로 대신
+            is_new = bool(b.get("is_new", b.get("change") == "added"))
+            ingredient_id = None
+            if not unknown:
+                try:
+                    m = self.repo.resolve(b["item_id"], b.get("name"))
+                    ingredient_id = m.ingredient_id if m.ok else None
+                except Exception:  # noqa: BLE001 — 매핑 실패는 null 로 둠
+                    ingredient_id = None
+            objs.append({"object_id": f"{cid}#{i}", "index": i, "unknown": unknown,
+                         "item_id": None if unknown else b["item_id"], "name": None if unknown else b.get("name"),
+                         "ingredient_id": ingredient_id, "loc": self._loc(b["box"], img.shape),
+                         "change": b.get("change"), "score": round(float(b.get("conf") or 0), 3),
+                         "track_id": b.get("track_id"), "is_new": is_new, "needs_name": unknown and is_new,
+                         "bucket": bucket, "path": path})
+        captured = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(timespec="seconds")
+        payload = {"bucket": bucket, "capture_id": cid, "captured_at": captured, "count": len(objs),
+                   "unknown_count": sum(o["unknown"] for o in objs),
+                   "new_unknown_count": sum(o["needs_name"] for o in objs), "objects": objs}
+        try:
+            changed, prev = self.repo.set_latest_objects(payload)
+        except DbError as e:
+            if e.kind == "missing_schema":
+                self._objects_off = e.message
+                self.log("DB: 객체 사진 목록 꺼짐 — kini_private.fridges.latest_objects 컬럼 없음 "
+                         "(마이그레이션 20261215180000_kini_fridge_latest_objects 적용 필요)")
+            else:
+                self.log(f"DB: 객체 사진 목록 저장 실패 ({cid}) — {e.kind} (재고 반영은 계속)")
+            for p in uploaded:
+                self._remove(storage, p)
+            return
+        if not changed:
+            self.log(f"DB: 객체 사진 목록 그대로 — 이미 더 최근 촬영이 있음 ({cid})")
+            for p in uploaded:
+                self._remove(storage, p)
+            return
+        self.log(f"DB: 객체 사진 목록 갱신 → {len(objs)}개 (Unknown {payload['unknown_count']}개), "
+                 f"{bucket}/{self.repo.fridge_id}/{cid}/")
+        keep = set(uploaded)                             # 이전 촬영의 crop 파일은 지움
+        for o in (prev or {}).get("objects") or []:
+            p = o.get("path") if isinstance(o, dict) else None
+            if p and p not in keep and (o.get("bucket") or (prev or {}).get("bucket")) == bucket:
+                self._remove(storage, p)
+
     def _remove(self, storage, path: str) -> None:
         try:
             storage.remove([path])
@@ -156,6 +268,8 @@ class Worker:
         if decision is None:                                   # 인식 직후: 후보만 (재고 원장에는 쓰지 않음)
             self._upload_photos(cid)
             self._update_fridge_photo(cid)                     # 원격 보기용 최근 내부 사진 (확인 y/n 과 무관)
+            if job.get("decided") != "reject":                 # 디스플레이용 객체 crop 목록, Unknown 포함
+                self._update_fridge_objects(cid, result)       #   n(거절)은 재인식 트랙도 되돌리므로 목록도 그대로 둠
             changes, unmapped = self.repo.plan(cid, result.get("added"), result.get("removed"))
             if unmapped:
                 self.alert({"type": "unmapped", "capture_id": cid, "items": unmapped, "reason": "재료 목록에 없음"})
@@ -309,8 +423,9 @@ class InventorySync:
         return {"v": JOB_VERSION, "fridge_id": str(self.repo.fridge_id), **kw}
 
     # -- main.py 가 부르는 함수 ------------------------------------------
-    def record(self, result: dict):
-        """인식 결과가 나왔을 때: 후보 확인(재료 매핑, 재료 목록에 없음 알림). DB 에 쓰지 않음."""
+    def record(self, result: dict, decision: str | None = None):
+        """인식 결과가 나왔을 때: 후보 확인(재료 매핑, 재료 목록에 없음 알림). DB 재고에는 쓰지 않음.
+        decision(confirm/reject): 이 촬영의 사람 결정. reject 면 냉장고 디스플레이 객체 목록(latest_objects)을 바꾸지 않음."""
         if not self.enabled:
             return None
         jobs = []
@@ -321,7 +436,8 @@ class InventorySync:
                                   before=before,
                                   names={k: config.ITEMS[k]["name"] for k, n in before.items()
                                          if n and k in config.ITEMS}))
-        jobs.append(self._job(type="capture", result=result, decision=None))
+        jobs.append(self._job(type="capture", result=result, decision=None,
+                              **({"decided": decision} if decision else {})))
         return self._submit(jobs)
 
     def decide(self, result: dict, decision: str):

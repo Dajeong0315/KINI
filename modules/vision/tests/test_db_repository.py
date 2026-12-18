@@ -171,7 +171,7 @@ def test_stock_in_creates_zero_lot_then_applies_event_once():
     assert lot["date_out"] is None and lot["out_reason"] is None
     ev = db.events[0]
     assert (ev["event_type"], ev["source"], ev["status"]) == ("stock_in", "vision", "applied")
-    assert ev["request_key"] == res[0]["request_key"]
+    assert ev["request_key"] == R.stored_request_key(res[0]["request_key"])     # DB 는 N+base64url 형식으로 저장
     (item,) = ev["items"]
     assert (item["inventory_item_id"], item["before"], item["delta"], item["after"], item["unit"]) == \
         (lot["id"], 0, 2, 2, "개")
@@ -392,7 +392,10 @@ def test_only_four_kinds_of_writes_exist():
     writes = {s for s in R.WRITER_SQL | R.READER_SQL
               if re.match(r"\s*(insert|update|delete|truncate|merge|create|alter|drop|grant)", s, re.I)
               or re.search(r"kini_private\.\w+\(", s)}
-    assert writes == set(R.WRITE_SQL) == {R.SQL_INSERT_LOT, R.SQL_APPLY, R.SQL_SET_NOTE, R.SQL_SET_PHOTO}
+    assert writes == set(R.WRITE_SQL) == {R.SQL_INSERT_LOT, R.SQL_APPLY, R.SQL_SET_NOTE, R.SQL_SET_PHOTO, R.SQL_SET_OBJECTS}
+    # 2026-12-15: 냉장고 디스플레이용 객체 crop 목록 — fridges 의 latest_objects 한 컬럼만, 이 가구·이 냉장고 행만
+    assert R.SQL_SET_OBJECTS == ("update kini_private.fridges set latest_objects = %s::jsonb "
+                                 "where account_id = %s and id = %s returning id")
     # 2026-12-10: 원격 보기 사진 위치 — fridges 의 latest_photo 한 컬럼만, 이 가구·이 냉장고 행만
     assert R.SQL_SET_PHOTO == ("update kini_private.fridges set latest_photo = %s::jsonb "
                                "where account_id = %s and id = %s returning id")
@@ -544,3 +547,13 @@ def test_network_error_discards_connection_and_reconnects_next_time():
 def test_is_uuid():
     assert pg_client.is_uuid(str(uuid.uuid4())) and not pg_client.is_uuid("x") and not pg_client.is_uuid(None)
     assert not pg_client.is_uuid(uuid.uuid4().hex)
+
+
+def test_lot_id_accepts_short_and_uuid_ids():
+    """2026-12-14 LG_KINI(compact_v2): 재고 lot ID 는 'I000123'. 예전 uuid lot 도 그대로 받음."""
+    assert R.parse_lot_id("I000123") == "I000123" and R.parse_lot_id(" I000123 ") == "I000123"
+    u = uuid.uuid4()
+    assert R.parse_lot_id(u) == str(u) and R.parse_lot_id(str(u)) == str(u)
+    for bad in (None, 123, "", "I12", "E000123", "I0001234", "x"):
+        assert R.parse_lot_id(bad) is None
+    assert "%s::text" in R.SQL_APPLY and "count_qty as qty" in R.SQL_CURRENT_STOCK

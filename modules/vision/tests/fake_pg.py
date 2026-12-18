@@ -38,11 +38,19 @@ import check_supabase as cs  # noqa: E402
 from db import ingredient_map as im  # noqa: E402
 from db import repository as R  # noqa: E402
 
-ACC = "33440d7e-0000-4000-8000-000000000001"       # 시험용 가짜 uuid (실제 LG_KINI 값 아님)
+ACC = "H900001"                                   # 시험용 가짜 가구 ID (2026-12-14 LG_KINI 형식 H+6자리, 실제 값 아님)
 FRIDGE = "f5dc893a-0000-4000-8000-000000000002"
 OTHER_FRIDGE = "f5dc893a-0000-4000-8000-000000000099"   # 같은 가구의 다른 냉장고
-OTHER_ACC = "880ad7d6-0000-4000-8000-000000000003"      # 다른 가구
+OTHER_ACC = "H900003"                                    # 다른 가구
 FOREIGN_FRIDGE = "ed825bff-0000-4000-8000-000000000004"  # 다른 가구의 냉장고
+
+_ID_SEQ = itertools.count(900001)
+
+
+def _short_id(prefix: str) -> str:
+    """LG_KINI(2026-12-14 compact_v2)의 짧은 ID: 재고 lot 'I000123', 원장 이벤트 'E000123'."""
+    return f"{prefix}{next(_ID_SEQ):06d}"
+
 
 DEFAULT_INGREDIENTS = [
     # (id, name, 대표코드)
@@ -82,6 +90,8 @@ class FakeDB:
         self.events: list[dict] = []         # kini_private.inventory_events
         self.photos: dict = {}               # kini_private.fridges.latest_photo ((account_id, fridge_id) → dict)
         self.photo_column = True             # False = 마이그레이션 전 (컬럼 없음)
+        self.objects: dict = {}              # kini_private.fridges.latest_objects ((account_id, fridge_id) → dict)
+        self.objects_column = True           # False = 20261215180000 마이그레이션 전
         self.clock = itertools.count()
         self.down = False
         self.calls: list[tuple] = []          # (role, txn, sql, params)
@@ -101,7 +111,7 @@ class FakeDB:
         return datetime(2026, 12, 8, 12, 0) + timedelta(seconds=next(self.clock))
 
     def add_lot(self, ing, q, unit="개", loc=None, acc=ACC, fridge=FRIDGE, exp=None, received=None):
-        lot = {"id": str(uuid.uuid4()), "account_id": acc, "fridge_id": fridge, "ingredient_id": ing,
+        lot = {"id": _short_id("I"), "account_id": acc, "fridge_id": fridge, "ingredient_id": ing,
                "name": (self.ingredient(ing) or {}).get("name", ing), "quantity": Decimal(str(q)), "unit": unit,
                "weight_info": {"status": "unknown", "grams": None}, "expires_on": exp,
                "received_at": received or self.now(), "loc_x": (loc or (None, None))[0],
@@ -204,6 +214,20 @@ class FakeDB:
             _check(isinstance(photo, dict) and all(k in photo for k in R.PHOTO_KEYS), "fridges_latest_photo_shape")
             self.photos[(acc, fr)] = photo
             return [{"id": fr}], 1
+        if sql in (R.SQL_OBJECTS_FOR_UPDATE, R.SQL_SET_OBJECTS) and not self.objects_column:
+            raise pe.UndefinedColumn('column "latest_objects" does not exist')
+        if sql == R.SQL_OBJECTS_FOR_UPDATE:
+            key = (p[0], p[1])
+            return ([{"latest_objects": copy.deepcopy(self.objects.get(key))}] if key in self.fridges else []), 0
+        if sql == R.SQL_SET_OBJECTS:
+            data, acc, fr = p
+            if (acc, fr) not in self.fridges:
+                return [], 0
+            objs = json.loads(data)
+            _check(isinstance(objs, dict) and all(k in objs for k in R.OBJECTS_KEYS)
+                   and isinstance(objs["objects"], list), "fridges_latest_objects_shape")
+            self.objects[(acc, fr)] = objs
+            return [{"id": fr}], 1
         if sql == R.SQL_EVENTS_FOR_CAPTURE:
             acc, want = p
             cid = json.loads(want)[0]["capture_id"]
@@ -232,8 +256,8 @@ class FakeDB:
             accs = [a for a, f in self.fridges if f == p[0]]
             return [{"n": sum(len(self._current(a, p[0])) for a in accs)}], 0
         if sql == cs.SQL_FUNCTIONS:
-            have = {"apply_inventory_event": ("p_account uuid, p_request uuid, p_hash text, p_type text, "
-                                              "p_source text, p_cooking uuid, p_items jsonb", "uuid")}
+            have = {"apply_inventory_event": ("p_account text, p_request uuid, p_hash text, p_type text, "
+                                              "p_source text, p_cooking uuid, p_items jsonb", "text")}
             return [{"name": k, "args": a, "result": r} for k, (a, r) in have.items() if k in p[0]], 0
         if sql == cs.SQL_SOURCE_CHECK:
             return [{"def": "CHECK ((source = ANY (ARRAY['manual'::text, 'vision'::text, 'cooking'::text, "
@@ -253,7 +277,7 @@ class FakeDB:
         _check((x is None) == (y is None), "inventory_merge_loc_pair")
         _check(x is None or x in ("L", "R"), "inventory_merge_loc_x")
         _check(y is None or y in (1, 2), "inventory_merge_loc_y")
-        lot = {"id": str(uuid.uuid4()), "account_id": acc, "fridge_id": fr, "ingredient_id": ing, "name": name,
+        lot = {"id": _short_id("I"), "account_id": acc, "fridge_id": fr, "ingredient_id": ing, "name": name,
                "quantity": Decimal(0), "unit": unit, "weight_info": {"status": "unknown", "grams": None},
                "expires_on": date.fromisoformat(exp) if exp else None, "received_at": self.now(),
                "loc_x": x, "loc_y": y, "date_out": None, "out_reason": None, "user_note": None}
@@ -262,6 +286,7 @@ class FakeDB:
 
     def _apply(self, acc, key, digest, etype, items):
         items = json.loads(json.dumps(getattr(items, "obj", items)))      # Jsonb → JSON (Decimal 이면 여기서 실패)
+        key = R.stored_request_key(key)     # 실제 DB 트리거(inventory_nonce_key)처럼 'N'+base64url 로 바꿔 저장
         prior = next((e for e in self.events if e["account_id"] == acc and e["request_key"] == key), None)
         if prior is not None:
             if prior["payload_hash"] != digest:
@@ -293,7 +318,7 @@ class FakeDB:
             b, a = Decimal(str(v["before"])), Decimal(str(v["after"]))
             _check(b >= 0 and a >= 0 and a == b + d and stock["quantity"] == b, "event_balance_mismatch")
             stock["quantity"] = a
-        ev = {"id": str(uuid.uuid4()), "account_id": acc, "request_key": key, "payload_hash": digest,
+        ev = {"id": _short_id("E"), "account_id": acc, "request_key": key, "payload_hash": digest,
               "event_type": etype, "source": "vision", "status": "applied", "cooking_session_id": None,
               "items": items, "created_at": self.now(), "applied_at": self.now()}
         _check(ev["source"] in SOURCES, "inventory_events_source_check")

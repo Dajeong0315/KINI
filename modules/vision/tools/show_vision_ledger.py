@@ -33,7 +33,8 @@ def main() -> int:
     if problems:
         print("[확인 불가] .env 설정이 비었거나 잘못됨: " + ", ".join(problems))
         return 1
-    acc, fr = uuid.UUID(config.SUPABASE_ACCOUNT_ID), uuid.UUID(config.SUPABASE_FRIDGE_ID)
+    # 가구 ID 는 문자열('H000001'), 냉장고 ID 만 uuid (identity_problems 로 형식 확인됨)
+    acc, fr = str(config.SUPABASE_ACCOUNT_ID), str(config.SUPABASE_FRIDGE_ID)
     try:
         conn = pg_client.connect(read_only=True)
     except Exception as e:  # noqa: BLE001
