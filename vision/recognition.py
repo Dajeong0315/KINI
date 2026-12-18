@@ -882,13 +882,23 @@ class YoloComparer:
             tracker.seed([to_det(b) for b in b_boxes], capture_id, size, embedder(before_frame, b_boxes))
             seeded = True
         # before 상자에 트랙 이름 (before ≈ 지난번 after)
-        for b, (tid, label, source, gid) in zip(b_boxes, tracker.relabel([to_det(b) for b in b_boxes])):
+        b_dets = [to_det(b) for b in b_boxes]
+        rel = tracker.relabel(b_dets)
+        for b, (tid, label, source, gid) in zip(b_boxes, rel):
             self._apply_track(b, tid, label, source)
+        # 기억에 없는 before 물체 (꺼져 있는 동안 옮겨졌거나 처음부터 있던 것) → 기억에 넣음. 같은 Unknown 이면 번호 이어 감
+        missing = [i for i, r in enumerate(rel) if r[0] is None]
+        if missing:
+            adopted = tracker.adopt([b_dets[i] for i in missing], [r[0] for r in rel if r[0] is not None], capture_id,
+                                    size, embedder(before_frame, [b_boxes[i] for i in missing]))
+            for i, tid in zip(missing, adopted):
+                b_boxes[i].append(f"track {tid}")
         mask = change_mask(before_frame, after_frame, config.REID_CHANGE_DIFF, config.REID_CHANGE_KERNEL)
         out = tracker.update([to_det(a) for a in a_boxes], mask, capture_id, embedder(after_frame, a_boxes),
                              allowed=set(ITEM_IDS))
         for a, r in zip(a_boxes, out["dets"]):
             self._apply_track(a, r["track_id"], r["label"], r["source"])
+            a.append(f"rule {r['rule']}")        # new / unchanged / near / moved → 결과 상자의 is_new
             if r.get("hint") and not any(str(t).startswith("hint ") for t in a[3:]) and r["hint"] in config.ITEMS:
                 a.append(f"hint {config.ITEMS[r['hint']]['name']}")
         # 탐지가 잠깐 놓친 물체(자리 변화 없음) → after 에 다시 넣음 / 변화 있는 자리에서 사라진 물체 → before 에 있게
@@ -1639,10 +1649,30 @@ class YoloComparer:
         result["unknown_regions"] = regions
         # 결과 화면에 그릴 상자 전부 (클릭 → 이름 입력 / 물체 아님 취소): after 상자(그대로·넣음) + before 에만 있던 상자(꺼냄)
         def entry(x, side, change):
+            tags = [str(t) for t in x[3:]]
+            tid = next((int(t.split()[1]) for t in tags if t.startswith("track ") and t.split()[1].isdigit()), None)
+            rule = next((t[5:] for t in tags if t.startswith("rule ")), None)
+            # is_new: 이번 촬영에 냉장고에 처음 들어온 물체인지 (재인식 트랙 기준. 그대로·옮김·놓친 인식 유지는 False)
+            #   재인식이 꺼져 있으면(트랙 없음) 상자 비교의 '넣음' 으로 판단
+            is_new = side == "after" and (rule == "new" if tid is not None else change == "added")
             return {"side": side, "box": [round(float(v), 1) for v in x[2]], "conf": round(float(x[1]), 3),
-                    "item_id": None if x[0] == UNKNOWN else ITEM_IDS[x[0]], "name": box_name(x), "change": change}
-        result["boxes"] = ([entry(a, "after", "kept" if self._match(a, b_boxes) is not None else "added") for a in a_boxes]
-                           + [entry(b, "before", "removed") for b in b_boxes if self._match(b, a_boxes) is None])
+                    "item_id": None if x[0] == UNKNOWN else ITEM_IDS[x[0]], "name": box_name(x), "change": change,
+                    "track_id": tid, "is_new": is_new}
+        # 기억(트랙)으로 같은 물체가 옮겨진 것을 알면 '꺼냄 + 넣음' 대신 after 쪽 '옮김' 하나로 (12/16)
+        def track_of(x):
+            return next((int(str(t).split()[1]) for t in x[3:] if str(t).startswith("track ")
+                         and str(t).split()[1].isdigit()), None)
+
+        after_tracks = {track_of(a) for a in a_boxes} - {None}
+        before_tracks = {track_of(b) for b in b_boxes} - {None}
+
+        def after_change(a):
+            if self._match(a, b_boxes) is not None:
+                return "kept"
+            return "moved" if track_of(a) in before_tracks else "added"     # before 에 같은 물체가 다른 자리에 있었음
+        result["boxes"] = ([entry(a, "after", after_change(a)) for a in a_boxes]
+                           + [entry(b, "before", "removed") for b in b_boxes
+                              if self._match(b, a_boxes) is None and track_of(b) not in after_tracks])
         result["dismissed_boxes"] = [[round(v, 1) for v in x] for x in self._dismissed.get(capture_id, [])]
         return result
 

@@ -48,9 +48,10 @@ SQL_FUNCTIONS = ("select p.proname as name, pg_get_function_identity_arguments(p
                  "where n.nspname = 'kini_private' and p.proname = any(%s) order by 1")
 SQL_FRIDGE = "select name from kini_private.fridges where account_id = %s and id = %s"
 SQL_FRIDGE_ANY = "select count(*) as n from kini_private.fridges where id = %s"
+# 반환형: 예전 uuid, 2026-12-14 LG_KINI(compact_v2)부터 이벤트 짧은 ID(text). Vision 은 가구 text 판을 명시해 호출
 FUNCTIONS = {"apply_inventory_event": {
-    (f"p_account {account_type}, p_request uuid, p_hash text, p_type text, p_source text, p_cooking uuid, p_items jsonb", "uuid")
-    for account_type in ("text", "uuid")
+    (f"p_account {account_type}, p_request uuid, p_hash text, p_type text, p_source text, p_cooking uuid, p_items jsonb", result)
+    for account_type in ("text", "uuid") for result in ("text", "uuid")
 }}
 NIL = uuid.UUID(int=0)              # 냉장고 ID 가 잘못됐을 때 조회 가능 여부만 확인하는 값
 

@@ -82,6 +82,8 @@ class FakeDB:
         self.events: list[dict] = []         # kini_private.inventory_events
         self.photos: dict = {}               # kini_private.fridges.latest_photo ((account_id, fridge_id) → dict)
         self.photo_column = True             # False = 마이그레이션 전 (컬럼 없음)
+        self.objects: dict = {}              # kini_private.fridges.latest_objects ((account_id, fridge_id) → dict)
+        self.objects_column = True           # False = 20261215180000 마이그레이션 전
         self.clock = itertools.count()
         self.down = False
         self.calls: list[tuple] = []          # (role, txn, sql, params)
@@ -203,6 +205,20 @@ class FakeDB:
             photo = json.loads(data)
             _check(isinstance(photo, dict) and all(k in photo for k in R.PHOTO_KEYS), "fridges_latest_photo_shape")
             self.photos[(acc, fr)] = photo
+            return [{"id": fr}], 1
+        if sql in (R.SQL_OBJECTS_FOR_UPDATE, R.SQL_SET_OBJECTS) and not self.objects_column:
+            raise pe.UndefinedColumn('column "latest_objects" does not exist')
+        if sql == R.SQL_OBJECTS_FOR_UPDATE:
+            key = (p[0], p[1])
+            return ([{"latest_objects": copy.deepcopy(self.objects.get(key))}] if key in self.fridges else []), 0
+        if sql == R.SQL_SET_OBJECTS:
+            data, acc, fr = p
+            if (acc, fr) not in self.fridges:
+                return [], 0
+            objs = json.loads(data)
+            _check(isinstance(objs, dict) and all(k in objs for k in R.OBJECTS_KEYS)
+                   and isinstance(objs["objects"], list), "fridges_latest_objects_shape")
+            self.objects[(acc, fr)] = objs
             return [{"id": fr}], 1
         if sql == R.SQL_EVENTS_FOR_CAPTURE:
             acc, first, second = p

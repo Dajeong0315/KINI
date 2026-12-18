@@ -144,7 +144,7 @@ def draw_overlay(frame, det: DoorEventDetector, status: str):
 
 WINDOW = "fridge vision (door close = capture, y/n, q: quit)"
 # 시험 화면 맨 위에 항상 보이는 단축키 안내
-KEYS_LINE = "단축키  y: 맞음·DB 반영   n: 불확실·DB 미반영   r: 다시 찍기   q: 종료"
+KEYS_LINE = "단축키  y: 맞음·DB 반영   n: 불확실·DB 미반영   r: 다시 찍기   e: 기준=빈 냉장고   q: 종료"
 UNKNOWN_ASK = "어떤 식재료인가요?"
 
 
@@ -188,7 +188,7 @@ def fresh_frame(cap, fallback):
     return f if ok and f is not None else fallback
 
 
-CHANGE_NAME = {"added": "넣음", "removed": "꺼냄", "kept": "그대로"}
+CHANGE_NAME = {"added": "넣음", "removed": "꺼냄", "kept": "그대로", "moved": "옮김"}
 
 
 def live_ui_boxes(boxes) -> list:
@@ -202,8 +202,8 @@ def live_ui_boxes(boxes) -> list:
 
 
 def result_ui_boxes(boxes) -> list:
-    """결과의 상자 목록(result["boxes"]) → 화면 상자. Unknown 빨강, 넣음 초록, 꺼냄 주황, 그대로 회색."""
-    colors = {"added": (60, 220, 60), "removed": (0, 140, 255), "kept": (190, 190, 190)}
+    """결과의 상자 목록(result["boxes"]) → 화면 상자. Unknown 빨강, 넣음 초록, 꺼냄 주황, 그대로 회색, 옮김 하늘색."""
+    colors = {"added": (60, 220, 60), "removed": (0, 140, 255), "kept": (190, 190, 190), "moved": (255, 200, 0)}
     out = []
     for b in boxes:
         unknown = b["item_id"] is None
@@ -418,7 +418,7 @@ def run_stream(args) -> None:
         save_json(out / "result.json", {**result, "decision": decision})
         log_capture(alog, comparer, result, cv2.imread(str(out / "before.jpg")), after_frame)
         if sync is not None:
-            sync.record(result)      # DB: 후보 확인(재료 매핑)만. 원장에는 반영(apply) 때 씀
+            sync.record(result, decision)   # DB: 후보 확인(재료 매핑)만. 원장에는 반영(apply) 때 씀. 거절이면 객체 목록 그대로
             n_wait = sync.outbox_count() if hasattr(sync, "outbox_count") else 0
             if n_wait:
                 log(f"DB 저장 대기 중 {n_wait}건 (연결되면 다음 촬영 때 다시 보냄, 또는 python tools/flush_outbox.py)")
@@ -464,12 +464,38 @@ def run_stream(args) -> None:
         live_boxes = None
         start_vision(frame.copy())
 
+    def empty_baseline():
+        """e: 기준(before) 화면을 학습한 빈 냉장고 사진(state/closed_scene.jpg)으로 바꿈.
+        냉장고를 비우지 않고도 지금 들어 있는 식재료 전부를 '넣음'으로 셀 수 있음 (다음 문 닫힘 또는 r 로 촬영).
+        화면 안 재고는 비우지만 재인식 트랙(냉장고 안 물체 기억)은 그대로 둠 → 이미 있던 Unknown 을 '처음 들어옴'으로
+        다시 묻지 않음 (12/16). 등록 이름표·갤러리도 그대로."""
+        nonlocal inventory, status, live_boxes
+        if pending is not None or awaiting is not None:
+            status = "기준 바꾸기 안 함 — 분석 중이거나 결과(y / n)를 아직 정하지 않음"
+            log("e(기준=빈 냉장고) 안 함: 분석 중이거나 결과를 아직 정하지 않음 (먼저 y / n)")
+            return
+        if door is None:
+            status = "기준 바꾸기 안 함 — 빈 냉장고 학습(closed_scene)이 없음"
+            log("e(기준=빈 냉장고) 안 함: 문 닫힘 배경 학습이 없음 (python tools/learn_closed_scene.py)")
+            return
+        empty = door.ref.image.copy()
+        det.set_baseline(empty)
+        cv2.imwrite(str(config.CAPTURE_DIR / "baseline.jpg"), empty)
+        inventory = {}
+        save_json(config.CAPTURE_DIR / "inventory.json", inventory)
+        live_boxes = None
+        status = "기준 = 빈 냉장고 — 문을 닫거나 r 을 누르면 지금 들어 있는 식재료를 모두 '넣음'으로 촬영"
+        log("e → 기준(before) 화면을 빈 냉장고(학습 사진)로 바꿈, 화면 재고 비움 (냉장고 안 물체 기억은 유지). "
+            "문을 열었다 닫거나 r 을 누르면 지금 식재료 전부를 넣음으로 분석 (DB 재고는 y 로만 바뀜)")
+        if alog is not None:
+            alog.note("e: 기준 화면 = 빈 냉장고 (학습 사진) — 다음 촬영은 들어 있는 식재료 전부를 넣음으로 셈")
+
     def click_box(i):
         """결과 화면에서 누른 상자 → 입력 창: 이름 저장(기억 후 같은 사진 다시 분석) / 물체 아님(이 상자만 결과에서 뺌)."""
         nonlocal awaiting, status
         result, after_frame, out = awaiting
         reg = (result.get("boxes") or [])[i]
-        where = {"added": "넣은", "removed": "꺼낸", "kept": "그대로 있는"}[reg["change"]]
+        where = {"added": "넣은", "removed": "꺼낸", "kept": "그대로 있는", "moved": "옮긴"}[reg["change"]]
         unknown = reg["item_id"] is None
         kind, text = keyboard_ui.ask_box(
             UNKNOWN_ASK if unknown else f"{reg['name']} 상자",
@@ -710,6 +736,8 @@ def run_stream(args) -> None:
                 decide(key)
             elif manual and key == ord("r"):
                 retake(frame)
+            elif manual and key == ord("e"):
+                empty_baseline()
 
     # 영상 파일이 끝날 때까지 문 닫힘이 한 번도 감지되지 않았으면 마지막 화면으로 촬영
     if not captured_any:

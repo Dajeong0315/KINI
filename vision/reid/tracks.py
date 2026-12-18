@@ -177,6 +177,38 @@ class Tracker:
                 out.append((best.track_id, best.label, best.label_source, best.gallery_id))
         return out
 
+    def adopt(self, dets, taken, capture_id, frame_size=None, embed=None):
+        """before 사진에 있는데 기억(트랙)에 없는 물체를 기억에 넣음 (12/16).
+        예: 프로그램이 꺼져 있을 때 옮겨진 물체, 처음 켤 때 이미 들어 있던 물체 → 이번 촬영에서 '처음 들어옴'이 아님.
+        같은 갤러리 번호 또는 (Unknown 이면) 생김새가 UNKNOWN_MOVED_SIM 이상인, 아직 짝 없는 트랙이 있으면
+        그 트랙을 before 자리로 옮겨 기억 번호를 이어 감. taken: relabel 에서 이미 짝지어진 track_id.
+        돌려주는 값: det 별 track_id."""
+        thr = getattr(self.cfg, "UNKNOWN_MOVED_SIM", 0.75)
+        if self.store.frame_size is None and frame_size is not None:
+            self.store.frame_size = list(frame_size)
+        free = [t for t in self.store.tracks if t.track_id not in set(taken)]
+        out = []
+        for i, d in enumerate(dets):
+            v = embed(i) if embed else None
+            t = None
+            if d.get("gallery_id"):
+                t = next((x for x in free if x.gallery_id == d["gallery_id"]), None)
+            if t is None and d["label"] == UNKNOWN_LABEL and v is not None:
+                cands = [(self._sim(x, v), x) for x in free if x.label == UNKNOWN_LABEL and x.emb is not None]
+                best = max((c for c in cands if c[0] >= thr), key=lambda c: c[0], default=None)
+                t = best[1] if best else None
+            if t is not None:
+                free.remove(t)
+                t.bbox, t.zone, t.last_capture_id = list(d["bbox"]), d.get("zone", ""), capture_id
+            else:
+                t = self.store.new(label=d["label"], label_source=d["source"], bbox=list(d["bbox"]), zone=d.get("zone", ""),
+                                   gallery_id=d.get("gallery_id"), last_capture_id=capture_id,
+                                   score=float(d.get("score", 0)))
+            if v is not None:
+                t.emb = [round(float(x), 5) for x in v]
+            out.append(t.track_id)
+        return out
+
     def update(self, dets, mask, capture_id, embed=None, zone_of=None, allowed=None):
         """after 사진의 탐지 결과로 트랙 갱신. mask: change_mask 결과.
         돌려주는 값: {"dets": [det 별 결과], "removed": [...], "moved": [...], "kept": [Track...]}
@@ -259,6 +291,15 @@ class Tracker:
             if gid:
                 t = next((x for x in free.values() if x.gallery_id == gid
                           and box_change_ratio(mask, x.bbox) >= cfg.UNCHANGED_RATIO), None)
+            if t is None and label == UNKNOWN_LABEL and v is not None:
+                # 갤러리가 없는 Unknown: 이번에 자리를 못 찾은 Unknown 트랙의 마지막 생김새(emb)와 비교 → 옮긴 같은 물체
+                #   (원래 자리가 바뀐 트랙 먼저, 그다음 유사도 높은 순)
+                thr = getattr(cfg, "UNKNOWN_MOVED_SIM", 0.75)
+                cands = [(box_change_ratio(mask, x.bbox) >= cfg.UNCHANGED_RATIO, self._sim(x, v), x)
+                         for x in free.values() if x.label == UNKNOWN_LABEL and x.emb is not None]
+                best = max((c for c in cands if c[1] >= thr), key=lambda c: (c[0], c[1]), default=None)
+                if best is not None:
+                    t = best[2]
             if t is not None:
                 old_zone, old_box = t.zone, list(t.bbox)
                 t.label, t.label_source = label, source

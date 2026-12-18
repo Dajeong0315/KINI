@@ -93,9 +93,11 @@ SQL_LOT_UNITS = (
     "select unit, sum(quantity) as quantity from kini_private.inventory_items "
     "where account_id = %s and fridge_id = %s and ingredient_id = %s and date_out is null and quantity > 0 "
     "group by unit order by unit")
+# 2026-12-14 LG_KINI(compact_v2): 같은 이름 함수가 (text 가구, …)·(uuid 가구, …) 두 개 → 가구 문자열 ID 판을 명시.
+#   반환값은 원장 이벤트 짧은 ID(text, 'E000123')
 SQL_APPLY = (
     "select kini_private.apply_inventory_event("
-    "%s, %s::uuid, %s::text, %s::text, 'vision'::text, null::uuid, %s::jsonb) as event_id")
+    "%s::text, %s::uuid, %s::text, %s::text, 'vision'::text, null::uuid, %s::jsonb) as event_id")
 SQL_SET_NOTE = ("update kini_private.inventory_items set user_note = %s "
                 "where id = %s and account_id = %s and fridge_id = %s and date_out is null")
 # 원격 보기용 '최근 문 닫힘 이후 내부 사진' (kini_private.fridges.latest_photo, 2026-12-10 마이그레이션)
@@ -104,13 +106,19 @@ SQL_PHOTO_FOR_UPDATE = ("select latest_photo, pg_typeof((select request_key from
                         "where account_id = %s and id = %s for update")
 SQL_SET_PHOTO = ("update kini_private.fridges set latest_photo = %s::jsonb "
                  "where account_id = %s and id = %s returning id")
+# 냉장고 디스플레이용 '최근 문 닫힘 촬영의 객체 crop 목록' (kini_private.fridges.latest_objects, 2026-12-15 마이그레이션)
+SQL_OBJECTS_FOR_UPDATE = ("select latest_objects from kini_private.fridges "
+                          "where account_id = %s and id = %s for update")
+SQL_SET_OBJECTS = ("update kini_private.fridges set latest_objects = %s::jsonb "
+                   "where account_id = %s and id = %s returning id")
 SQL_EVENTS_FOR_CAPTURE = (
     "select id, event_type, source, status, items, created_at, applied_at from kini_private.inventory_events "
     "where account_id = %s and source = 'vision' and (items @> %s::jsonb or items @> %s::jsonb) "
     "order by created_at, id")
+# 2026-12-14 LG_KINI: 뷰의 qty 는 모든 단위의 합계(numeric)로 바뀌고 '개' 정수는 count_qty 로 옮겨짐 → 예전 의미대로 qty 로 읽음
 SQL_CURRENT_STOCK = (
     "select fridge_name, ingredient_id, ingredient_name, ingredient_category, unit, loc_x, loc_y, slot, "
-    "qty, total_quantity, lot_count, nearest_expire, first_in, user_notes "
+    "count_qty as qty, total_quantity, lot_count, nearest_expire, first_in, user_notes "
     "from kini_private.current_stock "
     "where account_id = %s and fridge_id = %s "
     "order by ingredient_id, unit, slot")
@@ -123,10 +131,12 @@ SQL_STOCK_ITEMS = (
 # 연결별로 실행할 수 있는 SQL (이 밖의 SQL 은 실행 전에 거부)
 WRITER_SQL = frozenset({SQL_FRIDGE_OWNED, SQL_LOCK_ACCOUNT, SQL_LOCK_LEDGER, SQL_PRIOR_EVENT, SQL_INGREDIENT_NAME,
                         SQL_INSERT_LOT, SQL_LOTS_FOR_UPDATE, SQL_LOT_UNITS, SQL_NAMED_LOTS_FOR_UPDATE,
-                        SQL_NAMED_LOT_UNITS, SQL_APPLY, SQL_SET_NOTE, SQL_PHOTO_FOR_UPDATE, SQL_SET_PHOTO})
+                        SQL_NAMED_LOT_UNITS, SQL_APPLY, SQL_SET_NOTE, SQL_PHOTO_FOR_UPDATE, SQL_SET_PHOTO,
+                        SQL_OBJECTS_FOR_UPDATE, SQL_SET_OBJECTS})
 READER_SQL = frozenset({SQL_EVENTS_FOR_CAPTURE, SQL_CURRENT_STOCK, SQL_STOCK_ITEMS, SQL_RESOLVE_FRIDGE}) | MAP_READER_SQL
-WRITE_SQL = frozenset({SQL_INSERT_LOT, SQL_APPLY, SQL_SET_NOTE, SQL_SET_PHOTO})      # 실제로 DB 를 바꾸는 SQL
+WRITE_SQL = frozenset({SQL_INSERT_LOT, SQL_APPLY, SQL_SET_NOTE, SQL_SET_PHOTO, SQL_SET_OBJECTS})  # 실제로 DB 를 바꾸는 SQL
 PHOTO_KEYS = ("bucket", "path", "capture_id", "captured_at")       # latest_photo jsonb 의 키 (마이그레이션 CHECK 와 같음)
+OBJECTS_KEYS = ("bucket", "capture_id", "captured_at", "objects")  # latest_objects jsonb 의 필수 키 (마이그레이션 CHECK 와 같음)
 
 
 # ---------------------------------------------------------------------------
@@ -661,6 +671,31 @@ class Repository:
         if previous:
             previous = {**previous, 'capture_id':capture_wire(previous['capture_id'])}
         return changed, previous
+
+    def set_latest_objects(self, objects: dict) -> tuple[bool, dict | None]:
+        """이 냉장고의 '최근 문 닫힘 촬영의 객체 crop 목록'(kini_private.fridges.latest_objects)을 바꿈.
+        objects: {bucket, capture_id, captured_at(UTC ISO), count, unknown_count, objects: [{..., bucket, path}]}
+        (형식: 마이그레이션 20261215180000 CHECK). 사진은 latest_photo 와 같이 Storage 경로.
+        이미 저장된 목록이 더 최근 촬영이면 바꾸지 않음. 돌려주는 값: (바꿨는지, 이전 값)."""
+        if (not isinstance(objects, dict) or any(not isinstance(objects.get(k), str) or not objects[k]
+                                                 for k in ("bucket", "capture_id", "captured_at"))
+                or not isinstance(objects.get("objects"), list)):
+            raise DbError("invalid", "객체 목록에 bucket·capture_id·captured_at·objects(목록) 가 모두 있어야 함")
+        acc, fr = self._ids()
+
+        def tx(cur):
+            cur.execute(SQL_OBJECTS_FOR_UPDATE, (acc, fr))
+            row = cur.fetchone()
+            if row is None:
+                raise DbError("missing_item", "이 가구의 냉장고가 DB 에 없음 (.env 의 SUPABASE_ACCOUNT_ID·SUPABASE_FRIDGE_ID)")
+            prev = row["latest_objects"] if isinstance(row, dict) else row[0]
+            if isinstance(prev, str):
+                prev = json.loads(prev)
+            if prev and str(prev.get("captured_at") or "") > objects["captured_at"]:
+                return False, prev
+            cur.execute(SQL_SET_OBJECTS, (json.dumps(objects, ensure_ascii=False), acc, fr))
+            return cur.fetchone() is not None, prev
+        return self._write(tx)
 
     # -- 읽기 (읽기 전용 연결) ------------------------------------------------
     def _select(self, sql: str, params) -> list[dict]:

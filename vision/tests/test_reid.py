@@ -129,6 +129,32 @@ def test_moved_to_other_zone_is_a_move_not_in_out(store):
     assert out["removed"] == [] and len(store.tracks) == 1
 
 
+def test_unknown_moved_far_keeps_track_by_look(store):
+    """12/16: 갤러리(이름표)가 없는 Unknown 도 다른 칸으로 옮기면 생김새로 같은 트랙 (디스플레이 팝업 다시 안 뜸)."""
+    t = store.new(label="unknown", label_source="unknown", bbox=[100, 100, 300, 250], zone="L,1", emb=list(unit(1, 0, 0)))
+    new_box = (700, 350, 900, 500)
+    out = Tracker(store, config).update([det("unknown", new_box, source="unknown", zone="R,2")],
+                                        changed((100, 100, 300, 250), new_box), "c2", embed=lambda i: unit(0.95, 0.31, 0))
+    assert out["dets"][0]["rule"] == "moved" and out["dets"][0]["track_id"] == t.track_id
+    assert out["removed"] == [] and len(store.tracks) == 1
+
+
+def test_different_unknown_elsewhere_is_new(store):
+    store.new(label="unknown", label_source="unknown", bbox=[100, 100, 300, 250], zone="L,1", emb=list(unit(1, 0, 0)))
+    new_box = (700, 350, 900, 500)
+    out = Tracker(store, config).update([det("unknown", new_box, source="unknown", zone="R,2")],
+                                        changed((100, 100, 300, 250), new_box), "c2", embed=lambda i: unit(0.2, 0.98, 0))
+    assert out["dets"][0]["rule"] == "new" and [r["label"] for r in out["removed"]] == ["unknown"]
+
+
+def test_unknown_look_match_never_takes_a_named_track(store):
+    store.new(label="user_4", label_source="user", bbox=[100, 100, 300, 250], zone="L,1", emb=list(unit(1, 0, 0)))
+    new_box = (700, 350, 900, 500)
+    out = Tracker(store, config).update([det("unknown", new_box, source="unknown", zone="R,2")],
+                                        changed((100, 100, 300, 250), new_box), "c2", embed=lambda i: unit(1, 0, 0))
+    assert out["dets"][0]["rule"] == "new"
+
+
 def test_confirm_needed_becomes_unknown_with_candidate(store):
     gal = FakeGallery(decision={"decision": "confirm", "gallery_id": "g1", "item_id": "user_4", "score": 0.8,
                                 "second": ["user_6", 0.78]})
@@ -368,6 +394,47 @@ def test_compare_registered_container_moved_to_other_shelf(tmp_path, monkeypatch
     assert r["after"][k] == 1 and r["added"] == [] and r["removed"] == []
     log = [json.loads(x) for x in (tmp_path / "logs" / "reid.jsonl").read_text(encoding="utf-8").splitlines()]
     assert any(e["kind"] == "track" and e["moved"] for e in log)
+
+
+def _after_unknowns(r):
+    return [b for b in r["boxes"] if b["side"] == "after" and b["item_id"] is None]
+
+
+def test_result_boxes_mark_first_entry_of_unknown(tmp_path, monkeypatch):
+    """12/16: 결과 상자 is_new — 처음 들어온 Unknown 만 True. 그대로·다른 칸으로 옮김은 False (같은 track_id)."""
+    other = (600, 300, 800, 450)
+    empty = np.full((H, W, 3), 90, np.uint8)
+    f1, f2, f3 = scene((BOX, RED)), scene((BOX, RED)), scene((other, RED))
+    boxes = {id(empty): [], id(f1): [[-1, 0.37, list(BOX)]], id(f2): [[-1, 0.37, list(BOX)]],
+             id(f3): [[-1, 0.37, list(other)]]}
+    comp, _ = make_comparer(tmp_path, monkeypatch, boxes)
+    r1 = comp.compare(empty, f1, "c1")                                     # 처음 넣음
+    (u1,) = _after_unknowns(r1)
+    assert u1["is_new"] is True and u1["track_id"] is not None
+    r2 = comp.compare(f1, f2, "c2")                                        # 그대로
+    (u2,) = _after_unknowns(r2)
+    assert u2["is_new"] is False and u2["track_id"] == u1["track_id"]
+    r3 = comp.compare(f2, f3, "c3")                                        # 다른 칸으로 옮김
+    (u3,) = _after_unknowns(r3)
+    assert u3["is_new"] is False and u3["track_id"] == u1["track_id"]
+    r4 = comp.compare(empty, f3, "c4")                                     # e(기준=빈 냉장고) 뒤에도 기억 유지
+    (u4,) = _after_unknowns(r4)
+    assert u4["is_new"] is False and u4["track_id"] == u1["track_id"] and u4["change"] == "added"
+
+
+def test_unknown_moved_while_program_off_then_moved_again(tmp_path, monkeypatch):
+    """12/16 실제 상황: 기억에는 A 자리 머그컵, 프로그램을 다시 켰을 때 before 에는 B 자리, 이번에 C 로 옮김.
+    → before 의 B 머그컵을 기억(같은 번호)에 이어 붙이고, C 는 '옮김'·처음 아님. 꺼냄 상자는 따로 나오지 않음."""
+    A, B, C = (100, 100, 300, 250), (100, 300, 300, 450), (600, 300, 800, 450)
+    empty = np.full((H, W, 3), 90, np.uint8)
+    fa, fb, fc = scene((A, RED)), scene((B, RED)), scene((C, RED))
+    boxes = {id(empty): [], id(fa): [[-1, 0.37, list(A)]], id(fb): [[-1, 0.37, list(B)]], id(fc): [[-1, 0.37, list(C)]]}
+    comp, _ = make_comparer(tmp_path, monkeypatch, boxes)
+    (u0,) = _after_unknowns(comp.compare(empty, fa, "c0"))
+    r = comp.compare(fb, fc, "c1")                                         # 다시 켬: 기준 = B, 촬영 = C
+    (u1,) = _after_unknowns(r)
+    assert u1["track_id"] == u0["track_id"] and u1["is_new"] is False and u1["change"] == "moved"
+    assert [b for b in r["boxes"] if b["side"] == "before"] == []           # 꺼냄 + 넣음 이 아님
 
 
 def test_legacy_mode_never_touches_gallery(tmp_path, monkeypatch):
