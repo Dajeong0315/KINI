@@ -153,7 +153,7 @@ class LangChainRanker:
         output_model = create_model('RankedMenuSelection', __base__=RankedSelection,
             recommendations=(list[RankedItem], Field(min_length=count, max_length=count)))
         instructions = (Path(__file__).resolve().parents[2] / 'prompts/private_ranking.md').read_text(encoding='utf-8')
-        return self._invoke(payload, output_model, instructions)
+        return self._invoke(payload, output_model, instructions, menu_ranking=True)
 
     def rank_substitutions(self, payload):
         from .substitution_ranking import SubstitutionPayload, SubstitutionSelection
@@ -166,7 +166,7 @@ class LangChainRanker:
         return self._invoke(payload, SubstitutionSelection, instructions)
 
     def _invoke(self, payload, output_model, instructions, *, max_output_tokens=768,timeout_seconds=15,
-                model=None, service_tier='default'):
+                model=None, service_tier='default', menu_ranking=False):
         assert_no_external_tracing()
         from langchain_openai import ChatOpenAI
         from langchain_core.prompts import ChatPromptTemplate
@@ -192,7 +192,12 @@ class LangChainRanker:
         started = time.monotonic()
         try:
             with ranking_transport(timeout_seconds) as http:
-                options = {'reasoning': {'effort': 'low'}} if model == 'gpt-6.2-sol' else {}
+                options = {}
+                if model == 'gpt-6.2-sol':
+                    options['reasoning'] = {'effort': 'low'}
+                elif model == 'gpt-6-luna' and menu_ranking:
+                    # Other Luna requests, including substitution discovery, omit this option.
+                    options['reasoning'] = {'effort': 'none'}
                 llm = ChatOpenAI(model=model, api_key=os.environ['OPENAI_API_KEY'],
                     base_url='https://api.openai.com/v1', use_responses_api=True,
                     timeout=timeout_seconds, max_retries=0, max_tokens=max_output_tokens,
