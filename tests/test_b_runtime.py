@@ -174,6 +174,20 @@ def test_lg_conversation_status_and_end_remain_available_during_inference(monkey
     assert client.post(path,json={'action':'refine'}).status_code==200
 
 
+def test_lg_conversation_confirmation_uses_recommendation_deadline(monkeypatch):
+    import app.b_runtime as runtime
+    monkeypatch.setenv('KINI_DB_CONTRACT','lg_kini_v2')
+    monkeypatch.setattr(runtime,'settings',lambda:('synthetic-fake','synthetic-sqlite',60))
+    deadlines=[]
+    monkeypatch.setattr(runtime,'bounded',lambda operation,args,budget:(deadlines.append(budget) or ({'status':'synthetic'},200)))
+    client=runtime.create_app().test_client()
+    path='/api/recommendation-conversations/10000000-0000-4000-8000-000000000099/turns'
+    assert client.post(path,json={'action':'refine'}).status_code==200
+    assert client.post(path,json={'action':'confirm'}).status_code==200
+    assert client.post('/api/recommendations',json={}).status_code==200
+    assert deadlines==[35,60,60]
+
+
 def test_voice_body_has_a_separate_limit_and_authenticated_scope(store):
     app=internal_app('synthetic-fake')
     calls=[]
@@ -408,7 +422,9 @@ def test_deadline_has_bounded_headroom_below_client_wait(store, monkeypatch):
     from app.b_runtime import failure
     monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', '60')
     assert settings()[2] == 60
-    for invalid in ('61', 'nan', '0'):
+    monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', '90')
+    assert settings()[2] == 90
+    for invalid in ('91', 'nan', '0'):
         monkeypatch.setenv('KINI_B_DEADLINE_SECONDS', invalid)
         with pytest.raises(RuntimeError): settings()
     result = failure('deadline_exceeded')

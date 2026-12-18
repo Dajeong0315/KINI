@@ -753,6 +753,10 @@ class Repository:
     def recommendation(self, request_id):
         return self._restore_recommendation(self._stored_recommendation(request_id))
 
+    def recommendation_conditions(self, request_id):
+        """Read saved conditions without hydrating recipes, inventory or outcomes."""
+        return self.cooking_scope(request_id)['conditions']
+
     def cooking_scope(self, request_id):
         """Read current ownership, eaters and rules without rebuilding every suggested dish."""
         from .recommendation_storage import conditions_for_runtime

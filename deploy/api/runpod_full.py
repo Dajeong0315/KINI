@@ -12,6 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 5111
 BASE = f"http://127.0.0.1:{PORT}"
+GPU_PREWARM_SECONDS = 180
 
 
 def require(ok, reason):
@@ -34,7 +35,9 @@ def configure(path):
     require(not (values.keys() - example.keys()), "unexpected environment options")
     for name, default in example.items():
         require(bool(values.get(name)), "missing " + name)
-        if default and name not in {"LOCAL_STT_MODEL_DIR", "LOCAL_TTS_MODEL_DIR"}:
+        if name == "KINI_B_DEADLINE_SECONDS":
+            require(values[name] in {"60", "90"}, "recommendation deadline")
+        elif default and name not in {"LOCAL_STT_MODEL_DIR", "LOCAL_TTS_MODEL_DIR"}:
             require(values[name] == default, "profile mismatch " + name)
     require(len(values["KINI_SESSION_SECRET"]) >= 32, "session secret")
     require(values["KINI_B_EXTERNAL_APPROVED"] == "1", "external service approval")
@@ -83,13 +86,17 @@ def voice_check():
 
 
 def ollama_check(client):
-    from app.b_runtime import prime_inspector_at_startup
+    from app.b_runtime import inspect_readiness, prime_inspector_at_startup
 
+    # CUDA kernel preparation can exceed the regular readiness window after
+    # a cold container start. Warm the real synthetic privacy frame before
+    # checking the ordinary readiness contract and accepting user traffic.
+    inspect_readiness(timeout=GPU_PREWARM_SECONDS)
     prime_inspector_at_startup()
     model = os.environ["OLLAMA_MODEL"]
     warm = client.post("http://127.0.0.1:11434/api/generate",
                        json={"model": model, "stream": False, "keep_alive": -1},
-                       timeout=(2, 30), allow_redirects=False)
+                       timeout=(2, GPU_PREWARM_SECONDS), allow_redirects=False)
     require(warm.status_code == 200 and warm.json().get("done") is True, "cooking model")
     for port in (11434, 11435):
         response = client.get(f"http://127.0.0.1:{port}/api/ps", timeout=4, allow_redirects=False)

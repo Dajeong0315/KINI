@@ -133,8 +133,8 @@ class Conversations:
     def source_conditions(self, session):
         if not session['source_recommendation_id']:
             raise ConversationError('source_recommendation_removed', 410)
-        row = self.repo.recommendation(session['source_recommendation_id'])
-        return self.model.model_validate({k:v for k,v in row['conditions'].items()
+        conditions = self.repo.recommendation_conditions(session['source_recommendation_id'])
+        return self.model.model_validate({k:v for k,v in conditions.items()
             if k in self.model.model_fields}).model_dump(mode='json')
 
     def start(self, data):
@@ -142,7 +142,7 @@ class Conversations:
             raise ValueError('저장 안내를 확인해 주세요.')
         sid, rid = uid(data['session_id']), recommendation_id(data['request_id'])
         with self.db:
-            self.repo.recommendation(rid)
+            self.repo.recommendation_identity(rid)
             column = 'request_key' if short_ids() else 'id'
             self.db.execute('INSERT INTO kini_private.conversation_sessions '
                 '('+column+',account_id,source_recommendation_id,storage_notice_version) VALUES (?,?,?,?) '

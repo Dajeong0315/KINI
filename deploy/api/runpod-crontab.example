@@ -1,0 +1,9 @@
+# REVIEW ONLY. Install on the selected GPU host after the AWS jobs are stopped
+# and both job state directories have been explicitly activated.
+# Host cron daemon must run in UTC (03:00/03:30 KST = 18:00/18:30 UTC).
+# Use separate restricted OS users and 0600 environment files.
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+* * * * * kini-reminders /opt/kini-runpod/venv/bin/python /opt/kini-runpod/current/deploy/api/runpod_jobs.py reminders --env /opt/kini-runpod/private/reminders.env --accounts-file /opt/kini-runpod/private/reminders.accounts --state-dir /opt/kini-runpod/state/reminders --apply
+0 18 * * * kini-retention /opt/kini-runpod/venv/bin/python /opt/kini-runpod/current/deploy/api/runpod_jobs.py retention --env /opt/kini-runpod/private/retention.env --state-dir /opt/kini-runpod/state/retention --apply
+30 18 * * * kini-retention /opt/kini-runpod/venv/bin/python /opt/kini-runpod/current/deploy/api/runpod_jobs.py monitor --state-dir /opt/kini-runpod/state/retention

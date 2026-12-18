@@ -120,6 +120,19 @@ def test_pool_queue_time_counts_toward_deadline():
         pool.close()
 
 
+def test_preparation_only_can_use_extended_gpu_read_deadline(monkeypatch):
+    pool = ReadPool(size=1)
+    windows = []
+    monkeypatch.setattr(pool.workers[0], 'call', lambda data, timeout: windows.append(timeout))
+    prepare = ('POST', '/api/recommendations/RC000052/preparation', '',
+               b'{"action":"inspect","recipe_id":"10000recipe:1003235"}', '', '', False, 'application/json')
+    pool.call(prepare, timeout=90)
+    pool.call(prepare, timeout=60)
+    pool.call(read_args(), timeout=90)
+    assert 59 < windows[0] <= 60
+    assert all(29 < window <= 30 for window in windows[1:])
+
+
 def test_timed_out_read_process_is_discarded(monkeypatch):
     worker = ReadWorker()
     class Process:

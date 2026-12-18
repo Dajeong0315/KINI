@@ -157,8 +157,8 @@ def settings():
     if mode == 'real' and not all(os.getenv(key) for key in ('KINI_OPENAI_BUDGET_FILE', 'KINI_OPENAI_TEST_MAX_CALLS', 'KINI_OPENAI_TEST_MAX_USD')):
         raise RuntimeError('Explicit persistent OpenAI verification budget is required')
     budget = float(os.getenv('KINI_B_DEADLINE_SECONDS', '15'))
-    if not 1 <= budget <= 60:
-        raise RuntimeError('Deadline must be between 1 and 60 seconds; recommendation UI waits 70 seconds')
+    if not 1 <= budget <= 90:
+        raise RuntimeError('Deadline must be between 1 and 90 seconds')
     if any(os.getenv(key, '').lower() in {'1', 'true'} for key in
            ('LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_TRACING')):
         raise RuntimeError('External tracing must be disabled')
@@ -188,7 +188,7 @@ def warm_speech_at_startup():
         return False
 
 
-def inspect_readiness():
+def inspect_readiness(*, timeout=INSPECTOR_SETUP_SECONDS):
     from app.services.ai.runtime_inspector import OllamaPrivacyInspector
     if os.getenv('KINI_RECOMMENDATION_PIPELINE', 'legacy') == 'langchain':
         # Inspect one synthetic frame using the production encoder. Its public
@@ -202,7 +202,7 @@ def inspect_readiness():
                                           'carbohydrate_g': 60, 'fat_g': 20, 'sodium_mg': 300},
                 'ranking_facts': {'disliked_matches': 0, 'recent_meals_7d': 0},
             }]},
-            OllamaPrivacyInspector(timeout=INSPECTOR_SETUP_SECONDS),
+            OllamaPrivacyInspector(timeout=timeout),
         )
         return
     # Probe the real wire contract. An arbitrary health-labelled
@@ -591,6 +591,8 @@ def create_app():
     @app.get('/fridge')
     def screen():
         page = render_template('index.html', device_mode=request.path[1:] or 'auto')
+        if budget > 60:
+            page=page.replace('<head>',f'<head><script>window.KINI_RECOMMENDATION_WAIT_MS={int((budget+10)*1000)};</script>',1)
         from app.services.lg_kini_repository import enabled
         if enabled():
             page=page.replace('<head>','<head><script>window.KINI_DB_CONTRACT="lg_kini_v2";</script>',1)
@@ -652,9 +654,12 @@ def create_app():
             '/api/external-meals/analyze','/api/external-meals/identify',
             '/api/external-meals/catalog/identify','/api/external-meals/catalog/nutrition'} or
             bool(re.fullmatch(r'/api/cooking-sessions/[1-9][0-9]*/substitutions(?:/evidence)?',request.path)))
+        recommendation_execution = request.path == '/api/recommendations'
+        preparation_execution = revised and request.method == 'POST' and bool(re.fullmatch(r'/api/recommendations/[^/]+/preparation',request.path))
         if revised and request.method=='POST' and re.fullmatch(r'/api/recommendation-conversations/[^/]+/turns',request.path):
             data=request.get_json(silent=True)
             needs_gate=not isinstance(data,dict) or data.get('action') not in {'cancel','end'}
+            recommendation_execution = isinstance(data,dict) and data.get('action') == 'confirm'
         if revised and request.method=='POST' and re.fullmatch(r'/api/recommendations/[^/]+/pre-cooking-substitutions',request.path):
             data=request.get_json(silent=True)
             needs_gate=not isinstance(data,dict) or data.get('stage','cache') in {'suggest','verify','inspect','assess','adapt'}
@@ -741,7 +746,7 @@ def create_app():
             else:
                 result = bounded('http', args,
                     min(budget,15) if request.path in {VOICE_TRANSCRIBE_PATH,'/api/meal-reminders/voice/claim','/api/meal-reminders/voice/transcribe'} else
-                    budget if request.path == '/api/recommendations' else min(budget,35))
+                budget if recommendation_execution else min(budget,60) if preparation_execution and budget > 60 else min(budget,35))
             response = jsonify(result[0])
             if len(result) > 3:
                 response.headers['Server-Timing'] = result[3]
