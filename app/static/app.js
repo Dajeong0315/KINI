@@ -479,6 +479,8 @@
     const changed = current !== next;
     if (changed) {
       if (current === "home") { cookingNotice = ""; reminderVoice?.interrupt(); }
+      if (menuVoice.kind === 'inventory') stopMenuVoice({preserveDialogue:true});
+      inventoryVoiceVisible = false;
       navChat.clear();
       if (current === "recommend")
         Object.assign(recommendationConversation, { requestId: null, turns: [], answers: [], question: "", draft: null, changeSummary: "" });
@@ -1728,6 +1730,7 @@
   }
 
   let bottomVoiceText = "";
+  let inventoryVoiceVisible = false;
   const navChat = window.KiniCookingReviewUI.createChat();
   $("#voice-nav-reply").prepend(navChat.list);
   function addVoiceMessage(role, text) {
@@ -1760,7 +1763,8 @@
       : processing ? menuVoice.label || label
       : engaged ? `${menuVoice.label || label} · 중지` : "눌러서 한 번 말하기";
     const bubble = $("#voice-nav-reply");
-    if (!s.session) navChat.clear();
+    if (!s.session) { navChat.clear(); inventoryVoiceVisible = false; }
+    bubble.classList.toggle('inventory-answer', inventoryVoiceVisible);
     const hasChat = engaged && navChat.list.childElementCount > 0;
     navChat.list.hidden = !hasChat;
     bubble.classList.toggle("has-chat", hasChat);
@@ -1774,8 +1778,9 @@
     if (reminderVoice?.handleMic()) return;
     if (menuVoice.capture) {
       const speaking = menuVoice.capture.display?.phase === "speaking";
+      const inventory = menuVoice.kind === 'inventory';
       stopMenuVoice({preserveDialogue:true,preserveTranscript:true});
-      if (speaking) toggleMenuVoice();
+      if (speaking) inventory ? startInventoryVoice() : toggleMenuVoice();
       else updateBottomVoice("음성 입력을 중지했어요.");
       return;
     }
@@ -1794,6 +1799,12 @@
       if (usesCookingReview()) window.KiniCookingReviewUI.toggleVoice();
       else if (cookingGuide) startCookingVoice(cookingGuide);
       else updateBottomVoice("진행 중인 조리 화면에서 음성 안내를 확인해 주세요.");
+      return;
+    }
+    if (window.KINI_DB_CONTRACT === 'lg_kini_v2' && (current !== 'recommend' ||
+        !s.result?.request_id || !['recommendations_available','no_safe_recommendation'].includes(s.result?.status) ||
+        (window.KINI_EXTERNAL_DIALOGUE && !s.externalDialogueConsent))) {
+      startInventoryVoice();
       return;
     }
     if (current !== "recommend") go("recommend");
@@ -1837,7 +1848,7 @@
     if (!preserveDialogue) { recommendationConversation.turns=[]; recommendationConversation.answers=[]; navChat.clear(); }
     if (!menuVoice.capture && !menuVoice.message && !menuVoice.transcript) return;
     menuVoice.capture?.stop();
-    Object.assign(menuVoice, { capture: null, label: "", message: "" });
+    Object.assign(menuVoice, { capture: null, label: "", message: "", kind: null });
     if (!preserveTranscript) menuVoice.transcript = "";
     updateMenuVoice();
   }
@@ -1858,11 +1869,46 @@
     return error instanceof KINIAPI.APIError ? error.message : "음성으로 메뉴를 변경하지 못했어요. 다시 시도해 주세요.";
   }
 
+  function startInventoryVoice() {
+    inventoryVoiceVisible = false;
+    navChat.clear();
+    Object.assign(menuVoice, {kind:'inventory', label:'', message:'', transcript:''});
+    menuVoice.capture = window.createCookingVoice({
+      transport: turn => api.inventoryByVoice(turn),
+      onTranscript: text => addVoiceMessage('user', text),
+      onReply: text => { inventoryVoiceVisible = true; addVoiceMessage('assistant', text); },
+      onStatus(message, answer, finished, {warning = false} = {}) {
+        if (finished) {
+          stopMenuVoice({preserveDialogue:true});
+          updateBottomVoice([answer, warning || !answer ? message : ''].filter(Boolean).join(' '));
+          return;
+        }
+        menuVoice.label = message;
+        updateBottomVoice(answer || message);
+      },
+      onError(error, stage) {
+        stopMenuVoice({preserveDialogue:true});
+        updateBottomVoice(stage === 'transcribing' ? menuVoiceError(error, stage) :
+          error instanceof KINIAPI.APIError ? error.message : '재고를 확인하지 못했어요. 다시 말씀해 주세요.');
+      },
+      onUnauthorized() {
+        stopMenuVoice();
+        api.clearSession();
+        errorMessage = '세션이 만료되었어요. 다시 로그인해 주세요.';
+        errorStatus = 401;
+        render();
+      },
+    });
+    menuVoice.capture.start();
+  }
+
   function toggleMenuVoice() {
     if (window.KINI_EXTERNAL_DIALOGUE && !s.externalDialogueConsent) {
       menuVoice.message='가족 관리의 AI 문맥 해석 동의를 먼저 설정해 주세요.';updateBottomVoice(menuVoice.message);updateMenuVoice();return;
     }
     const transport = window.KiniMenuVoiceApi;
+    inventoryVoiceVisible = false;
+    let inventoryReply = false;
     menuVoice.message = "";
     menuVoice.transcript = "";
     menuVoice.capture = window.createCookingVoice({
@@ -1873,6 +1919,10 @@
           awaiting_clarification:recommendationConversation.awaitingClarification,
           confirmation_offered:recommendationConversation.confirmationOffered};
         const reply = await api.recommendByVoice(transport, conditions, {...turn,state});
+        if (reply.inventoryQuery && !turn.signal.aborted) {
+          inventoryReply = true;
+          inventoryVoiceVisible = true;
+        }
         if (reply.recommendation && !turn.signal.aborted) {
           const next = reply.conditions;
           if (next && ["breakfast", "lunch", "dinner"].includes(next.meal_type)) conditions.meal_type = next.meal_type;
@@ -1919,7 +1969,7 @@
         if (finished) {
           stopMenuVoice({ preserveDialogue: true, preserveTranscript: true });
           menuVoice.message = message;
-          updateBottomVoice(message);
+          updateBottomVoice(inventoryReply ? [answer,warning ? message : ''].filter(Boolean).join(' ') : message);
           updateMenuVoice();
           return;
         }

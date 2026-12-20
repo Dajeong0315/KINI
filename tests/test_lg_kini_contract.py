@@ -1254,6 +1254,48 @@ def test_inventory_join_matches_supplied_catalog_including_unmatched_lots(db):
     assert all(not any(key.startswith('catalog_') for key in row) for row in repo.inventory())
 
 
+def test_inventory_questions_read_current_household_lots(http, db, monkeypatch):
+    from datetime import date
+    from app.services import inventory_questions
+
+    client, headers = http
+    monkeypatch.setattr(inventory_questions, 'kst_today', lambda: date(2026, 12, 21))
+    own = purchase_lot(db, quantity=2, unit='개')
+    other = purchase_lot(db, quantity=99, account=OTHER)
+    empty = purchase_lot(db, quantity=0)
+    db.execute("UPDATE kini_private.inventory_items SET name='달걀', received_at='2026-12-18T20:00:00+09:00', expires_on='2026-12-23' WHERE id=?", (own,))
+    db.execute("UPDATE kini_private.inventory_items SET name='달걀' WHERE id IN (?,?)", (other, empty))
+    endpoint = '/api/inventory/questions'
+    assert client.post(endpoint, json={'question':'계란 남아 있어?'}, headers={'Authorization':'Bearer invalid'}).status_code == 401
+    result = client.post(endpoint, json={'question':'계란 남아 있어?'}, headers=headers)
+    assert result.status_code == 200 and result.headers['Cache-Control'] == 'no-store'
+    assert result.json['household_id'] == ACCOUNT
+    assert [i['id'] for i in result.json['selected_items']] == [own]
+    assert result.json['selected_items'][0]['storage_days'] == 3
+    assert result.json['selected_items'][0]['expiry_days'] == 2
+    assert '2개' in result.json['answer'] and '99' not in result.json['answer']
+    for question in ('달걀말이 남아 있어?', '두부 남아 있어?', '두부 재고 목록'):
+        missing = client.post(endpoint, json={'question':question}, headers=headers).json
+        assert not missing['selected_items'] and '확인되지' in missing['answer']
+    listed = client.post(endpoint, json={'question':'냉장고에 뭐 있어?'}, headers=headers).json
+    assert len(listed['selected_items']) == 1
+    assert '섭취 안전을 판단할 수 없' in client.post(endpoint, json={'question':'달걀 먹어도 될까?'}, headers=headers).json['answer']
+    assert client.post(endpoint, json={'question':' '}, headers=headers).status_code == 400
+
+
+def test_inventory_voice_scope_does_not_require_a_recommendation(http):
+    client, headers = http
+    client.application.config.update(B_STT_TRANSCRIBER=lambda _: '두부 남아 있어?',
+                                     B_TTS_SYNTHESIZER=lambda _: b'wave')
+    path = '/api/recommendations/transcribe?scope=inventory'
+    result = client.post(path, data=b'audio', content_type='audio/wav', headers=headers)
+    assert result.status_code == 200 and result.json == {'scope':'inventory', 'transcript':'두부 남아 있어?'}
+    result = client.post('/api/recommendations/speech', json={'scope':'inventory', 'text':'두부가 있어요.'}, headers=headers)
+    assert result.status_code == 200 and result.json['scope'] == 'inventory'
+    assert client.post(path + '&request_id=invalid', data=b'audio', content_type='audio/wav', headers=headers).status_code == 400
+    assert client.post(path, data=b'audio', content_type='audio/wav', headers={'Authorization':'Bearer invalid'}).status_code == 401
+
+
 @pytest.mark.parametrize(('nutrition', 'shown'), [({},False), ({'energy_kcal':None},False), ({'energy_kcal':0},True)])
 def test_inventory_nutrition_status_distinguishes_zero_from_missing(http, db, nutrition, shown):
     client, headers = http

@@ -869,11 +869,13 @@
         throw new APIError("2MB 이하의 음성을 다시 입력해 주세요.", 413);
       ensureCurrent();
       onStage?.('transcribing');
-      const result = await request('/api/recommendations/transcribe?request_id=' + encodeURIComponent(source),
+      const query = source === null ? 'scope=inventory' : 'request_id=' + encodeURIComponent(source);
+      const result = await request('/api/recommendations/transcribe?' + query,
         recording, true, undefined, {signal});
       ensureCurrent();
       const text = result?.transcript;
-      if (result?.source_request_id !== source || typeof text !== 'string' || !text.trim() || text.length > limit)
+      if ((source === null ? result?.scope !== 'inventory' : result?.source_request_id !== source) ||
+          typeof text !== 'string' || !text.trim() || text.length > limit)
         throw new APIError("인식한 음성 요청을 확인해 주세요.");
       const transcript = text.trim();
       onTranscript?.(transcript);
@@ -888,14 +890,37 @@
       const epoch = sessionEpoch;
       return {...result, speechTexts: text.match(/[\s\S]{1,450}/g), async synthesize(chunk) {
         if (signal.aborted || sessionEpoch !== epoch) throw new DOMException('Cancelled', 'AbortError');
-        const voice = await request('/api/recommendations/speech', {request_id:source,text:chunk}, true, undefined, {signal});
+        const body = source === null ? {scope:'inventory',text:chunk} : {request_id:source,text:chunk};
+        const voice = await request('/api/recommendations/speech', body, true, undefined, {signal});
         if (signal.aborted || sessionEpoch !== epoch) throw new DOMException('Cancelled', 'AbortError');
         const audio = voice?.audio_base64;
-        if (voice?.source_request_id !== source || voice.mime_type !== 'audio/wav' ||
+        if ((source === null ? voice?.scope !== 'inventory' : voice?.source_request_id !== source) || voice.mime_type !== 'audio/wav' ||
             typeof audio !== 'string' || !audio.length || audio.length > maxLength)
           throw new APIError('음성 안내 형식을 확인해 주세요.');
         return Uint8Array.from(atob(audio), c=>c.charCodeAt(0)).buffer;
       }};
+    }
+
+    async function inventoryVoiceAnswer(text, signal, voiceState = null) {
+      const epoch = sessionEpoch, household = state.household?.id;
+      const result = await request('/api/inventory/questions', {question:text}, true, undefined, {signal});
+      if (signal.aborted || epoch !== sessionEpoch || household !== state.household?.id)
+        throw new APIError('재고 조회 중 가구가 변경됐어요.', 409);
+      if (result?.household_id !== household || typeof result.answer !== 'string' || !result.answer.trim())
+        throw new APIError('재고 조회 응답을 확인해 주세요.');
+      return withSpeech({answer:result.answer,state:voiceState,inventoryQuery:true,audio:{local_text:true,listen:false}},
+        null, signal);
+    }
+
+    async function inventoryByVoice(packet) {
+      unlocked();
+      const epoch = sessionEpoch;
+      const text = await transcribeVoice(null, packet, 500, () => {
+        if (packet.signal.aborted || epoch !== sessionEpoch || !state.session)
+          throw new APIError('재고 조회 중 가구가 변경됐어요.', 409);
+      });
+      packet.onStage?.('thinking');
+      return inventoryVoiceAnswer(text, packet.signal);
     }
 
     async function menuVoiceTransport(packet) {
@@ -910,6 +935,12 @@
       const command = text.replace(/[\s.!?。,，]/g, '');
       const context = voiceState?.source_request_id === requestId ? voiceState :
         { source_request_id: requestId, mode: 'active', prior_turns: [], pending_conditions: null };
+      if (globalThis.KINI_DB_CONTRACT === 'lg_kini_v2' &&
+          /남아(?:있|요|있나)|남았|몇개|얼마나남|보관일|보관기간|소비기한|유통기한|재고목록|재고현황|냉장고에.*(?:있|없)|(?:재료|식재료).*(?:뭐있|뭐가있)|있어[요]?$|있나요$/.test(command) &&
+          !/추천|바꿔|변경|만들|빼줘|추가|넣어|사용해|들어있|포함/.test(command)) {
+        onStage?.('thinking');
+        return inventoryVoiceAnswer(text, signal, context);
+      }
       const reply = (answer, next = context, refinement, extra = {}) => {
         const {speechText=answer,...payload}=extra;
         const result = {answer,state:next,refinement,...payload,audio:{listen:next.mode!=='ended',local_text:true}};
@@ -1862,6 +1893,7 @@
       },
       recommend,
       recommendByVoice,
+      inventoryByVoice,
       refineRecommendation,
       setDialogueConsent,
       startRecommendationConversation,

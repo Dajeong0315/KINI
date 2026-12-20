@@ -244,7 +244,8 @@ def test_persistent_read_dispatch_is_explicit_and_retains_no_store(monkeypatch):
     assert calls[1][0] == 'POST'
 
 
-def test_persistent_speech_reuses_authorization_without_forwarding_audio(monkeypatch):
+@pytest.mark.parametrize('inventory_scope', [False, True])
+def test_persistent_speech_reuses_authorization_without_forwarding_audio(monkeypatch, inventory_scope):
     from app import b_runtime as runtime
     from app.services import local_speech_worker, read_request_worker
 
@@ -254,14 +255,16 @@ def test_persistent_speech_reuses_authorization_without_forwarding_audio(monkeyp
     monkeypatch.setattr(runtime, 'settings', lambda: ('rules-only', 'synthetic-sqlite', 20))
     monkeypatch.setattr(runtime, 'bounded', lambda *args: pytest.fail('unexpected spawn'))
     request_id = str(uuid4())
+    query = 'scope=inventory' if inventory_scope else f'request_id={request_id}'
+    source = {'scope': 'inventory'} if inventory_scope else {'source_request_id': request_id}
     speech = []
 
     def authorize(args, *, timeout):
         assert read_request_worker.accepts(args)
-        assert args[:4] == ('speech_authorize', '/api/recommendations/transcribe', f'request_id={request_id}', b'authorize')
+        assert args[:4] == ('speech_authorize', '/api/recommendations/transcribe', query, b'authorize')
         if args[4] != 'Bearer synthetic':
             return {'error': '다시 로그인해 주세요.'}, 401, []
-        return {'source_request_id': request_id, 'transcript': '__authorized__'}, 200, []
+        return {**source, 'transcript': '__authorized__'}, 200, []
 
     def transcribe(operation, audio, *, timeout):
         speech.append((operation, audio))
@@ -270,10 +273,10 @@ def test_persistent_speech_reuses_authorization_without_forwarding_audio(monkeyp
     monkeypatch.setattr(read_request_worker.pool, 'call', authorize)
     monkeypatch.setattr(local_speech_worker.worker, 'call', transcribe)
     client = runtime.create_app().test_client()
-    path = f'/api/recommendations/transcribe?request_id={request_id}'
+    path = f'/api/recommendations/transcribe?{query}'
     denied = client.post(path, data=b'test-audio', content_type='audio/wav')
     assert denied.status_code == 401 and not speech
     response = client.post(path, data=b'test-audio', content_type='audio/wav', headers={'Authorization': 'Bearer synthetic'})
     assert response.status_code == 200
-    assert response.json == {'source_request_id': request_id, 'transcript': '합성 테스트 전사'}
+    assert response.json == {**source, 'transcript': '합성 테스트 전사'}
     assert speech == [('transcribe', b'test-audio')]
