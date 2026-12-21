@@ -42,6 +42,59 @@ def test_fridge_home_microphone_answers_inventory_without_opening_recommendation
         assert not errors
         browser.close()
 
+@pytest.mark.parametrize('device,width', [('mobile', 390), ('fridge', 1280)])
+def test_allergy_notices_follow_selected_diners(ui_server, device, width):
+    pw = pytest.importorskip('playwright.sync_api')
+    script = '''globalThis.KINI_DB_CONTRACT='lg_kini_v2';
+    document.querySelector('#app-shell').dataset.dbLayout='lg_kini';
+    globalThis.KINIAPI={createClient(){
+      const state={household:{id:1,members:[
+        {id:1,name:'가족 가',allergy_status:'none',allergies:[]},
+        {id:2,name:'가족 나',allergy_status:'declared',allergies:['새우']}]},
+        selected:[1],session:{role:'owner',expiresAt:Date.now()+100000},result:null,
+        dataErrors:[],receipts:[],recentMeals:{status:'idle',records:[]},cooking:null,
+        inventoryRecipes:{status:'ready',data:{catalog_available:true,ready:[],needs_review:[]}}};
+      const menu={recipe_id:'rice',name:'간장밥',can_start_cooking:true,servings:1,
+        ingredients:[{name:'간장',quantity_g:10}],steps:['섞는다.'],nutrition_per_serving:{},
+        source_preview:{names:['진간장'],snapshot:'a'.repeat(64),label_checks:['진간장']}};
+      return {state,restoreSession:async()=>false,loadInventoryRecipes:async()=>state.inventoryRecipes,
+        selectMembers(ids){state.selected=ids;state.result=null;},
+        recommend:async()=>state.result={status:'recommendations_available',participant_ids:state.selected,
+          recommendations:[menu,{...menu,recipe_id:'other',name:'간장볶음밥',source_preview:null}]},
+        recipePreparation:async()=>({preparation:{planned_servings:state.selected.length,recipe_servings:1,
+          steps:menu.steps,label_checks:['진간장'],lines:[{name:'간장',ingredient_id:'soy',quantity_g:10,
+            ingredient_options:[{ingredient_id:'soy',name:'진간장'}]}]}})};
+    }};'''
+    executable = Path('C:/Program Files/Google/Chrome/Application/chrome.exe')
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=str(executable) if executable.exists() else None, headless=True)
+        page = browser.new_page(viewport={'width': width, 'height': 900})
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.route('**/static/api_client.js', lambda route: route.fulfill(body=script, content_type='text/javascript'))
+        page.goto(ui_server + '/' + device + '#recommend')
+        page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).click()
+        inventory = page.locator('[data-inventory-recipe-results="ready"]')
+        for index, allergic in enumerate((False, True, False)):
+            if index:
+                page.get_by_role('button', name='가족 나', exact=True).click()
+            assert ('알레르기' in inventory.inner_text()) == allergic
+            page.get_by_role('button', name='맞춤 메뉴 추천받기', exact=True).click()
+            for name in ('간장밥', '간장볶음밥'):
+                page.get_by_role('button', name=name + ' 조리법 확인', exact=True).click()
+                dialog = page.get_by_role('dialog')
+                pw.expect(dialog.get_by_role('button', name='이 재료로 조리 시작')).to_be_enabled()
+                if allergic:
+                    pw.expect(dialog.get_by_text('진간장에 들어가는 성분')).to_be_visible()
+                    pw.expect(dialog).to_contain_text('알레르기·혼입 표시')
+                else:
+                    pw.expect(dialog).to_contain_text('재료와 분량을 확인한 뒤 시작해 주세요.')
+                    pw.expect(dialog).not_to_contain_text('알레르기')
+                dialog.get_by_role('button', name='닫기', exact=True).click()
+        assert errors == []
+        browser.close()
+
+
 @pytest.mark.parametrize('device,width',[('mobile',390),('fridge',1280)])
 @pytest.mark.parametrize('preview_mode',[False,True])
 @pytest.mark.parametrize('review_only',[False,True])

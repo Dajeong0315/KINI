@@ -551,7 +551,8 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
     quick_start = quick.get_by_role('button', name='이 재료로 조리 시작')
     expect(quick_start).to_be_enabled()
     expect(quick_start).to_be_in_viewport()
-    expect(quick.get_by_text('진간장에 들어가는 성분', exact=False)).to_be_visible()
+    expect(quick.get_by_text('재료와 분량을 확인한 뒤 시작해 주세요.', exact=True)).to_be_visible()
+    expect(quick).not_to_contain_text('알레르기')
     quick.locator('summary').filter(has_text='재료와 조리 순서').click()
     expect(quick.locator('.recipe-ingredient-text')).to_have_text('간장 (진간장) 10g')
     assert inspection_count == 0
@@ -566,6 +567,7 @@ def test_recommendation_cards_show_three_recipes_with_photos_and_lightweight_cop
         pending.fulfill(json=updated)
         expect(quick.get_by_text('추천 이후 정보가 바뀌었어요.', exact=False)).to_be_visible()
         expect(quick_start).to_be_enabled()
+        expect(quick).not_to_contain_text('알레르기')
         assert not cooking_requests
         inspection_count = 0
     quick.get_by_role('button', name='닫기', exact=True).click()
@@ -2087,7 +2089,7 @@ def test_inventory_recipe_shows_all_steps_and_connects_to_voice_api(live, browse
     toggle = dialog.locator('.recipe-steps > summary').filter(has_text='조리 순서 확인')
     instructions = dialog.locator('.cooking-instructions')
     start = dialog.get_by_role('button', name='조리 시작', exact=True)
-    confirm = dialog.get_by_role('checkbox', name='사용할 재료·분량과 알레르기 조건을 확인했습니다')
+    confirm = dialog.get_by_role('checkbox', name='사용할 재료와 분량을 확인했습니다')
     assert not instructions.is_visible()
     toggle.click()
     assert instructions.get_by_role('listitem').all_text_contents() == steps
@@ -2256,7 +2258,7 @@ def test_v2_fridge_opens_the_review_without_requiring_microphone(live, browser_p
     page.get_by_text('냉장고 속 재료로 만들 수 있는 메뉴', exact=True).click()
     page.get_by_role('button', name=f'{recipe_name} 조리법 보기').click()
     dialog = page.get_by_role('dialog')
-    dialog.get_by_role('checkbox', name='사용할 재료·분량과 알레르기 조건을 확인했습니다').check()
+    dialog.get_by_role('checkbox', name='사용할 재료와 분량을 확인했습니다').check()
     start = dialog.get_by_role('button', name='조리 시작')
     if optional:
         expect(dialog.get_by_role('spinbutton', name='소금 사용량 (g)')).to_be_hidden()

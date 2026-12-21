@@ -72,6 +72,8 @@
 - **API-REC-START-1218-02** 사용자가 조리 시작을 누르면 `POST /api/cooking-sessions`의 기존 원본 요청에 `preparation={"confirmed":true,"source_preview":"<64자리 해시>"}`를 사용한다. 서버는 가구 잠금 후 최신 정보로 해시를 대조하고 DB 재료와 분량으로 조리안을 구성해 알레르기·제외·섭취 제한·재고·영양을 검사한다. 정보가 달라져 `400 preparation_refresh_required`가 오면 화면은 기존 `inspect`로 최신 정보를 다시 보여준다. 조리를 자동으로 재시도하지 않는다. 저장 이력 조회, 입력이 필요한 레시피와 대체안은 기존 확인 절차를 유지한다.
 - **API-REC-START-1218-03** 사용자가 고른 원본의 조리 시작 및 완료 시 진간장·파마산치즈 등 일반 복합 재료의 성분 자료가 비었다면 제품 표시 확인을 안내하고 진행한다. 성분이 없는 것으로 간주하지 않는다. 실제로 연결된 하위 재료, 알레르기·혼입 표시, 제외·가족 제한과의 충돌은 계속 차단한다. 성분 연결 오류, 검토한 특정 제품의 미해결 성분, AI 대체 조리안의 검증 요건은 유지한다. 이 범위는 아래 12월 15일 시연 설정과 구분한다.
 
+- **API-REC-START-1221-01** 상위 API-REC-START-1218-01~03, SCR-RECOMMEND-ALLERGY-1221. 2026-12-21 이원준/Codex. `source_preview.label_checks`와 재료 재조회 응답의 `preparation.label_checks`는 제품 표시를 확인할 재료명이다. 화면은 식사 참여자의 `allergy_status`가 `declared`이거나 `allergies`에 유효한 이름이 있을 때만 알레르기·혼입 안내를 표시한다. 서버의 충돌 판정과 `can_start_cooking=false`일 때의 원본 조리 차단은 이 표시 조건에 관계없이 적용한다.
+
 ### API-REC-TURN-1218 · 조건 변경과 재추천 대기 시간
 
 상위 API-REC-PREP-01~05, NFR-001·003·005·007. 2026-12-18 이원준/Codex. LG_KINI 기준.
