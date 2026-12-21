@@ -337,6 +337,8 @@ details[open] > summary { margin-bottom: 8px; }
 .voice-nav-reply.has-chat::after { display: none; }
 .voice-nav-reply .kini-chat li { box-shadow: 0 4px 16px #24346420; max-width: 94%; padding: 8px 12px; }
 .voice-nav-reply .kini-chat p { -webkit-line-clamp: 3; }
+.voice-nav-reply.inventory-answer { max-height: min(45vh, 320px); overflow-y: auto; pointer-events: auto; }
+.voice-nav-reply.inventory-answer p { display: block; overflow: visible; white-space: pre-line; }
 .voice-nav-reply::after {
   content: "";
   position: absolute;

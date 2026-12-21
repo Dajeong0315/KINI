@@ -44,7 +44,8 @@ def meal_service_no_cache(response):
                             'lg_kini_v2.profile_save', 'lg_kini_v2.deletion_preview',
                             'lg_kini_v2.deletion_confirm','lg_kini_v2.restoration_offers',
                             'lg_kini_v2.restoration_respond', 'lg_kini_v2.fridge_latest_photos',
-                            'lg_kini_v2.fridge_unknown_objects', 'lg_kini_v2.fridge_inventory_photos'}:
+                            'lg_kini_v2.fridge_unknown_objects', 'lg_kini_v2.fridge_inventory_photos',
+                            'lg_kini_v2.inventory_question', 'lg_kini_v2.transcribe', 'lg_kini_v2.speech'}:
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Pragma'] = 'no-cache'
     return response
@@ -765,8 +766,11 @@ def conversation_turn_status(repo,account,session_id,turn_id):
 @api.post('/api/recommendations/transcribe')
 @scoped
 def transcribe(repo,account):
-    source=repo.recommendation_identity(request.args['request_id'])
-    if set(request.args)!={'request_id'} or len(request.args.getlist('request_id'))!=1: raise ValueError()
+    if set(request.args)=={'scope'} and request.args.getlist('scope')==['inventory']:
+        source={'scope':'inventory'}
+    elif set(request.args)=={'request_id'} and len(request.args.getlist('request_id'))==1:
+        source={'source_request_id':repo.recommendation_identity(request.args['request_id'])['id']}
+    else: raise ValueError()
     if request.mimetype not in {'audio/webm','audio/mp4','audio/ogg','audio/wav','audio/x-wav','audio/mpeg'}: raise ValueError()
     data=request.stream.read(2*1024*1024+1)
     if not 0<len(data)<=2*1024*1024: return jsonify(error='음성은 2MB 이하로 보내 주세요.'),413
@@ -774,7 +778,7 @@ def transcribe(repo,account):
         from .local_stt import transcribe_bytes_bounded
         text=(current_app.config.get('B_STT_TRANSCRIBER') or transcribe_bytes_bounded)(data)
         if not isinstance(text,str) or not 0<len(text.strip())<=1000: raise ValueError()
-        return jsonify(source_request_id=source['id'],transcript=text.strip())
+        return jsonify(**source,transcript=text.strip())
     except TimeoutError: return jsonify(error='음성 인식 시간이 초과됐습니다. 다시 말씀해 주세요.'),504
     except Exception: return jsonify(error='음성을 인식하지 못했습니다. 다시 말씀해 주세요.'),503
 
@@ -785,10 +789,14 @@ def speech(repo,account):
     import base64
     from .local_tts import synthesize_speech_bytes
     data=payload()
-    if set(data)!={'request_id','text'} or not isinstance(data['text'],str) or not 0<len(data['text'])<=500: raise ValueError()
-    source=repo.recommendation_identity(data['request_id'])
+    if not isinstance(data.get('text'),str) or not 0<len(data['text'])<=500: raise ValueError()
+    if set(data)=={'scope','text'} and data['scope']=='inventory':
+        source={'scope':'inventory'}
+    elif set(data)=={'request_id','text'}:
+        source={'source_request_id':repo.recommendation_identity(data['request_id'])['id']}
+    else: raise ValueError()
     audio=(current_app.config.get('B_TTS_SYNTHESIZER') or synthesize_speech_bytes)(data['text'])
-    return jsonify(source_request_id=source['id'],audio_base64=base64.b64encode(audio).decode('ascii'),mime_type='audio/wav')
+    return jsonify(**source,audio_base64=base64.b64encode(audio).decode('ascii'),mime_type='audio/wav')
 
 
 @api.get('/api/data/inventory')
@@ -797,6 +805,18 @@ def inventory(repo,account):
     from .recommendation_context import storage_priority
     items = repo.inventory(include_nutrition_status=True)
     return jsonify(household_id=repo.account_id,items=[{**i,'storage_priority':storage_priority(i)} for i in items])
+
+
+@api.post('/api/inventory/questions')
+@scoped
+def inventory_question(repo, account):
+    from .inventory_questions import answer_inventory_question
+    data = payload()
+    question = data.get('question')
+    if set(data) != {'question'} or not isinstance(question, str) or not 1 <= len(question.strip()) <= 500:
+        return jsonify(error='질문은 1~500자로 입력해 주세요.'), 400
+    repo.account_settings = obj(account.get('settings'))
+    return jsonify(household_id=repo.account_id, **answer_inventory_question(question.strip(), repo.inventory()))
 
 
 INVENTORY_UNITS = {'g', 'kg', 'ml', 'mL', 'L', 'l', '개', '알', '팩', '봉', '통', '병', '모', '장', '줄기', '송이', '쪽'}

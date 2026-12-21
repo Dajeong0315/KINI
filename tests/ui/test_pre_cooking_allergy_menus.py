@@ -4,6 +4,44 @@ import json
 import pytest
 from test_substitution_controls import ui_server
 
+
+def test_fridge_home_microphone_answers_inventory_without_opening_recommendations(ui_server):
+    pw = pytest.importorskip('playwright.sync_api')
+    script = '''globalThis.KINI_DB_CONTRACT='lg_kini_v2';
+    globalThis.KINIAPI={createClient(){
+      const state={household:{id:1,members:[{id:1,name:'합성 가족'}]},selected:[],
+        session:{role:'owner',expiresAt:Date.now()+100000},result:null,cooking:null,
+        dataErrors:[],receipts:[],recentMeals:{status:'idle',records:[]},inventoryRecipes:{status:'idle'},
+        inventory:{items:[]},inventoryStatus:'ready',purchasesStatus:'ready'};
+      return {state,restoreSession:async()=>false,
+        inventoryByVoice:async()=>({answer:'두부는 2팩 남아 있어요. 보관 3일째예요.'})};
+    }};'''
+    executable = Path('C:/Program Files/Google/Chrome/Application/chrome.exe')
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=str(executable) if executable.exists() else None, headless=True)
+        page = browser.new_page(viewport={'width':1280,'height':900})
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.route('**/static/api_client.js', lambda route: route.fulfill(body=script, content_type='text/javascript'))
+        page.goto(ui_server + '/fridge#home')
+        page.locator('body[aria-busy=false]').wait_for()
+        page.evaluate('''window.createCookingVoice = config => ({
+          display:{phase:'listening'},start(){window.inventoryVoiceConfig=config;},stop(){}
+        });''')
+        page.get_by_role('button', name='음성 서비스').click()
+        page.evaluate('''async () => {
+          const config=window.inventoryVoiceConfig;
+          config.onTranscript('두부 남아 있어?');
+          const result=await config.transport({recording:new Blob(['audio']),signal:new AbortController().signal});
+          config.onReply(result.answer);
+          config.onStatus('',result.answer,true);
+        }''')
+        assert page.url.endswith('#home')
+        assert page.locator('#voice-nav-reply').is_visible()
+        assert '두부는 2팩 남아 있어요. 보관 3일째예요.' in page.locator('#voice-nav-reply').inner_text()
+        assert not errors
+        browser.close()
+
 @pytest.mark.parametrize('device,width',[('mobile',390),('fridge',1280)])
 @pytest.mark.parametrize('preview_mode',[False,True])
 @pytest.mark.parametrize('review_only',[False,True])

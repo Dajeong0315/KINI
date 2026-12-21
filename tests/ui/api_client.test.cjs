@@ -423,6 +423,27 @@ test('purchase, daily needs and inventory questions use the household token and 
   assert.equal(api.state.dailyNeeds,null);
 });
 
+test('inventory voice transcribes, reads current household stock and speaks without a recommendation', async () => {
+  const {api,calls}=client(path => {
+    if (identity(path)) return identity(path);
+    if (path==='/api/recommendations/transcribe?scope=inventory') return response({scope:'inventory',transcript:'두부 남아 있어?'});
+    if (path==='/api/inventory/questions') return response({household_id:1,answer:'두부 2개 남아 있어요.'});
+    if (path==='/api/recommendations/speech') return response({scope:'inventory',mime_type:'audio/wav',audio_base64:'d2F2ZQ=='});
+    return response({});
+  }, {KINI_DB_CONTRACT:'lg_kini_v2'});
+  await api.login('synthetic','synthetic-password',1);
+  const signal = new AbortController().signal;
+  const transcripts = [];
+  const reply = await api.inventoryByVoice({recording:new Blob(['audio']),signal,onTranscript:text=>transcripts.push(text)});
+  assert.deepEqual(transcripts,['두부 남아 있어?']);
+  assert.equal(reply.answer,'두부 2개 남아 있어요.');
+  await reply.synthesize(reply.speechTexts[0]);
+  assert.deepEqual(calls.find(call=>call.path==='/api/inventory/questions').body,{question:'두부 남아 있어?'});
+  assert.deepEqual(calls.at(-1).body,{scope:'inventory',text:'두부 2개 남아 있어요.'});
+  assert.equal(calls.at(-1).headers.Authorization,'Bearer synthetic-token');
+  assert(!calls.some(call=>call.path==='/api/recommendations'));
+});
+
 test('purchase refresh clears stale results on failure and rejects replies after logout', async () => {
   let fail=false, release;
   const {api}=client(path => identity(path) || (fail

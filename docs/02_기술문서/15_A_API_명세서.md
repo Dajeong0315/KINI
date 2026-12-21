@@ -28,6 +28,18 @@
 
 **API-LGK-FRIDGE-CROP-1216 · 식재료 대표 사진** — 상위 SCR-INVENTORY-STORAGE-01-09~10, API-LGK-ID-1211. `GET /api/fridges/inventory-photos?items=I000001,I000002`는 재고 ID를 1~10개 받는다. 로그인 가구의 잔량이 있는 재고에 대해 같은 냉장고의 `registered` 사진 사본을 입고 ID로 찾는다. 사본이 없는 과거 수동 입고에는 사진을 소급 연결하지 않는다. 자동 인식은 가구 내 해당 재고의 적용 완료된 Vision 입고 이력과 최신 촬영 ID가 같아야 한다. 같은 냉장고·칸·식재료 ID의 `unknown=false`인 `added`·`kept` 사진이 한 장으로 좁혀질 때만 사용하며 양쪽 모두 식재료 ID가 없으면 이름까지 같아야 한다. 응답의 `photos`는 재고 ID별 120초 서명 URL이며 `Cache-Control: no-store`를 적용한다. 누락·불일치·서명 실패 항목은 생략한다. 잘못된 요청은 400, 미인증은 401이다. [화면 동작](58_화면_구현상세.md)과 [Vision 객체 형식](../team-logs/2026-12-15/조민준.md)을 참고한다.
 
+**API-INVENTORY-VOICE-1221 · 현재 가구 재고 음성 질의** — 상위 SCR-INVENTORY-STORAGE-01-03, API-INVENTORY-STORAGE-01-01. LG_KINI v2의 로그인 세션에 적용한다.
+
+| 요청 | 계약 |
+| --- | --- |
+| `POST /api/recommendations/transcribe?scope=inventory` | 기존 음성 MIME 및 2MB 제한을 적용하고 `scope`, `transcript`를 반환한다. 별도 추천 ID가 필요 없다. |
+| `POST /api/inventory/questions` | `{"question":"두부 남아 있어?"}` (1~500자). 현재 가구의 양수 잔량을 조회하고 `household_id`, `answer`, `answer_source`, `selected_items`, `model:null`을 반환한다. |
+| `POST /api/recommendations/speech` | `{"scope":"inventory","text":"두부가 남아 있어요."}` (1~500자). 기존 WAV 합성 경로에서 `scope`, `audio_base64`, `mime_type`을 반환한다. |
+
+`selected_items`에는 입고별 `id`, `name`, `quantity`, `unit`, `quantity_g`, `mass_basis_source`, `received_at`, `storage_days`, `expiry_date`, `expiry_days`, `location`이 포함된다. 경과일과 잔여일은 한국 시간의 날짜 차이이며 미확인 날짜·중량은 null이다. 기록된 소비기한이 지나면 경과일을 안내한다. 카탈로그 중량 환산은 추정임을 표시하고, 냉장고 또는 실제 보관 위치 정보가 기록된 경우에만 위치를 안내한다. 질문, 응답 및 오디오는 기존 음성 모델의 일시 처리 경로를 사용하며 질문별 재고 변경·외부 LLM 호출·추천 대화 저장을 수행하지 않는다. 인증 실패 401, 형식 오류 400, 초과 음성 413과 기존 음성 처리 시간 제한을 적용한다. 이 응답의 재고는 확인된 DB 기록이며 실제 제품 상태와 섭취 안전은 사용자 확인이 필요하다.
+
+**API-INVENTORY-VOICE-1221-01 · 잔량 표시 정밀도** (상위 API-INVENTORY-VOICE-1221). `answer`의 수량은 합산 후 소수점 둘째 자리까지 반올림하고 값이 달라지면 '약'을 붙인다. 0보다 크고 0.01단위보다 적은 양은 '0.01단위 미만'으로 안내한다. 예를 들어 0.416666666667팩은 '약 0.42팩'으로 표시하며 125g의 환산 중량과 `selected_items`의 원래 수량·중량은 유지한다.
+
 ## API-DELETE-1210 · LG_KINI 개인 데이터 삭제 후보
 
 **DOC-DELETE-1210** — 상위 REQ-22~REQ-26, REQ-20·REQ-CHANGE-04. 2026-12-10 전다정 작업을 지원하는 Codex 작성. `feat/dajeong/deletion-dialogue-completion` 코드 계약이며 운영 활성화 기록이 아니다. 기존 `kini_private` 테이블·settings·재고 journal만 사용하며 컬럼·권한·정책·운영 설정을 변경하지 않는다. 현재 운영 앱 신원은 accounts/members/meals DELETE 권한이 없어 삭제 요청이 503으로 거부된다. 새 관리자 접속이나 권한 우회는 없다.

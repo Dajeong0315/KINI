@@ -750,6 +750,7 @@ def create_app():
                         checked = bounded('speech_authorize', args, min(8, budget))
                     if checked[1] != 200:
                         return jsonify(checked[0]), checked[1]
+                    source = {key: checked[0][key] for key in ('source_request_id', 'scope') if key in checked[0]}
                     remaining=max(0,min(15,budget)-(time.monotonic()-started))
                     if request.path==VOICE_TRANSCRIBE_PATH:
                         if not 0<len(body)<=VOICE_MAX_BYTES: return jsonify(error='음성은 2MB 이하로 보내 주세요.'),413
@@ -758,10 +759,10 @@ def create_app():
                         else:
                             text=worker.call('transcribe',body,timeout=remaining)
                         if not isinstance(text,str) or not 0<len(text.strip())<=1000: raise ValueError()
-                        return jsonify(source_request_id=checked[0]['source_request_id'],transcript=text.strip())
+                        return jsonify(**source,transcript=text.strip())
                     data=request.get_json()
                     wav=worker.call('speak',data['text'],timeout=remaining)
-                    return jsonify(source_request_id=checked[0]['source_request_id'],audio_base64=base64.b64encode(wav).decode('ascii'),mime_type='audio/wav')
+                    return jsonify(**source,audio_base64=base64.b64encode(wav).decode('ascii'),mime_type='audio/wav')
                 except TimeoutError: return jsonify(error='음성 처리 시간이 초과됐습니다. 기존 조건은 유지됩니다.'),504
                 except Exception: return jsonify(error='음성 처리를 완료하지 못했습니다. 다시 말씀해 주세요.'),503
             args = (request.method, request.path,
