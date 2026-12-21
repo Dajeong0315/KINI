@@ -12,7 +12,7 @@ from .errors import ServiceError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _model = None
-_model_key: tuple[str, str, str, int] | None = None
+_model_key: tuple[str, str, str, int, int] | None = None
 _model_lock = Lock()
 
 # Vocabulary only, not a suggested answer or an expected test sentence.
@@ -41,11 +41,28 @@ def _settings() -> tuple[str, str, str, Path]:
     return model_name, device, compute_type, model_dir
 
 
+def _cpu_threads(device: str) -> int:
+    default = max(1, min(2, os.cpu_count() or 1))
+    if device != 'cpu':
+        return default
+    value = os.getenv('LOCAL_STT_CPU_THREADS', '').strip()
+    if not value:
+        return default
+    try:
+        threads = int(value)
+    except ValueError:
+        raise ServiceError('로컬 Whisper CPU 스레드 수를 확인해 주세요.') from None
+    if not 1 <= threads <= (os.cpu_count() or 1):
+        raise ServiceError('로컬 Whisper CPU 스레드 수를 확인해 주세요.')
+    return threads
+
+
 def _load_model(*, workers=1):
     """모델은 프로세스당 한 번만 로드하며 절대로 런타임 다운로드하지 않는다."""
     global _model, _model_key
     model_name, device, compute_type, model_dir = _settings()
-    key = (str(model_dir), device, compute_type, workers)
+    threads = _cpu_threads(device)
+    key = (str(model_dir), device, compute_type, workers, threads)
     if _model is not None and _model_key == key:
         return _model
 
@@ -71,7 +88,7 @@ def _load_model(*, workers=1):
                 compute_type=compute_type,
                 local_files_only=True,
                 num_workers=workers,
-                cpu_threads=max(1,min(2,os.cpu_count() or 1)),
+                cpu_threads=threads,
             )
             if device == "cuda":
                 if model.model.device != "cuda":

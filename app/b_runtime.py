@@ -227,6 +227,13 @@ def warm_recommendation_dialogue_at_startup():
         worker.call(timeout=25)
 
 
+def warm_cooking_explanation_at_startup():
+    if os.getenv('KINI_COOKING_EXPLANATION_WARMUP') != '1':
+        return False
+    from app.services.cooking_dialogue_ai import warm_explanation_model
+    return warm_explanation_model()
+
+
 def warm_reads_at_startup():
     if os.getenv('KINI_PERSISTENT_READS') != '1': return False
     from app.services.read_request_worker import pool

@@ -173,8 +173,13 @@ def test_recipe_question_does_not_select_unrelated_step_or_family_plan(context):
 def test_qualitative_recipe_question_explains_observation_without_moving_step(context):
     context['steps'] = ['채소를 손질해 줘.', '채소에서 물이 자작하게 나올 때까지 볶아 줘.']
     started = turn(context)
+    direct = DialogueRequest(request_id='direct-observation', purpose='change_tracking', action='utterance',
+                             state=started['state'], text='자작하게 나오는 기준이 뭐야')
+    quick = advance(context, direct, explain_step=lambda *_: pytest.fail('Reviewed criterion needs no generated paraphrase'))
+    assert '팬을 살짝 기울였을 때' in quick['answer'] and '2단계' in quick['answer']
+    assert quick['state']['capture'] == started['state']['capture']
     question = DialogueRequest(request_id='observation', purpose='change_tracking', action='utterance',
-                               state=started['state'], text='자작하게 나오는 기준이 뭐야')
+                               state=started['state'], text='자작하게 나오는 기준을 어떻게 확인하면 돼?')
     calls = []
     def explain(text, step, guide, style, previous):
         calls.append((text, step, guide, style, previous))
@@ -189,9 +194,9 @@ def test_qualitative_recipe_question_explains_observation_without_moving_step(co
     assert fallback['state']['capture'] == started['state']['capture']
 
     followup = DialogueRequest(request_id='simplify', purpose='change_tracking', action='utterance',
-                               state=result['state'], text='더 쉽게 설명해 줘')
+                               state=result['state'], text='더 쉽게 주걱으로 확인하는 예를 들어 줘')
     def simplify(text, step, guide, style, previous):
-        assert step == context['steps'][1] and style == 'simple'
+        assert step == context['steps'][1] and style == 'example'
         assert previous['question'] == question.text and '팬을 기울였을 때' in previous['answer']
         return '국처럼 채소가 잠기는 게 아니라 팬 바닥에 물이 살짝 보이는 정도야.'
     simplified = advance(context, followup, explain_step=simplify)
@@ -203,7 +208,7 @@ def test_qualitative_recipe_question_explains_observation_without_moving_step(co
     assert repaired['state']['capture'] == started['state']['capture']
     assert '국처럼' in repaired['answer'] and repaired['effect'] == 'none'
     reason_request = DialogueRequest(request_id='reason', purpose='change_tracking', action='utterance',
-                                     state=simplified['state'], text='왜 그래야 돼?')
+                                     state=simplified['state'], text='왜 그렇게 해야 돼? 수분은 무슨 역할이야?')
     def reason(text, step, guide, style, previous):
         assert step == context['steps'][1] and style == 'reason' and '국처럼' in previous['answer']
         return '채소에서 나오는 수분으로 부드럽게 볶을 수 있는 상태를 확인하려는 거야.'
@@ -211,6 +216,10 @@ def test_qualitative_recipe_question_explains_observation_without_moving_step(co
     assert '부드럽게 볶을 수' in why['answer'] and why['effect'] == 'none'
     reason_fallback = advance(context, reason_request, explain_step=lambda *_: None)
     assert '일반적인 조리 목적' in reason_fallback['answer'] and '바닥에 수분이 얕게 모인 상태' in reason_fallback['answer']
+    direct_reason = DialogueRequest(request_id='direct-reason', purpose='change_tracking', action='utterance',
+                                    state=simplified['state'], text='왜 그래야 돼?')
+    quick_reason = advance(context, direct_reason, explain_step=lambda *_: pytest.fail('Reviewed reason needs no generation'))
+    assert '수분이 얕게 모인 상태' in quick_reason['answer']
 
     for text in ['노릇하게의 기준이 뭐야?', '오늘 날씨 어때?', '채소가 상했어 먹어도 돼?']:
         request = DialogueRequest(request_id='out-of-scope', purpose='change_tracking', action='utterance',

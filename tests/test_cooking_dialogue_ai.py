@@ -13,6 +13,26 @@ def test_disabled_selector_makes_no_request(monkeypatch):
     assert ai.select_step('어떻게 해?', ['synthetic step']) is None
 
 
+def test_explanation_warmup_loads_only_local_runner_without_user_data(monkeypatch):
+    monkeypatch.setenv('KINI_COOKING_LOCAL_AI', '1')
+    monkeypatch.setenv('OLLAMA_BASE_URL', 'http://127.0.0.1:11434')
+    def post(url, **kwargs):
+        assert url == 'http://127.0.0.1:11434/api/chat'
+        assert kwargs['json']['messages'] == [] and kwargs['json']['keep_alive'] == '15m'
+        assert kwargs['json']['options']['num_ctx'] == 2048 and kwargs['allow_redirects'] is False
+        return SimpleNamespace(status_code=200, json=lambda: {'done': True})
+    monkeypatch.setattr(ai.requests, 'post', post)
+    assert ai.warm_explanation_model() is True
+    def timeout(*_args, **_kwargs):
+        raise requests.Timeout()
+    monkeypatch.setattr(ai.requests, 'post', timeout)
+    assert ai.warm_explanation_model() is False
+    monkeypatch.setenv('OLLAMA_BASE_URL', 'https://example.com')
+    assert ai.warm_explanation_model() is False
+    monkeypatch.setenv('KINI_COOKING_LOCAL_AI', '0')
+    assert ai.warm_explanation_model() is False
+
+
 @pytest.mark.parametrize('url', ['https://example.com', 'http://example.com',
     'http://127.0.0.1:11434/path', 'http://user:password@127.0.0.1:11434',
     'http://localhost:11434?redirect=elsewhere'])
@@ -91,8 +111,10 @@ def test_followup_explanation_rejects_repetition_and_missing_example(monkeypatch
         ('국처럼 재료가 잠기지 않고 바닥에 물만 살짝 보이는 정도야.', True),
     ]:
         def post(url, **kwargs):
-            assert '비교 예시' in kwargs['json']['messages'][0]['content']
-            assert json.loads(kwargs['json']['messages'][1]['content'])['previous_recipe_dialogue'] == previous
+            content = json.loads(kwargs['json']['messages'][1]['content'])
+            assert '비교 예시' in content['requested_style']
+            assert content['previous_recipe_dialogue'] == previous
+            assert list(content)[0] == 'recipe_step' and list(content)[-1] == 'question'
             return SimpleNamespace(status_code=200, json=lambda: {'message': {'content': json.dumps({'answer': answer})}})
         monkeypatch.setattr(ai.requests, 'post', post)
         assert (ai.explain_step('예를 들어 줘', step, style='example', previous=previous) is not None) is expected

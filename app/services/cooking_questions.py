@@ -69,7 +69,8 @@ def explanation_followup(text):
         return True
     # Korean speech recognition may distort the trailing "예를 들어 줘".
     # A clear request to simplify or elaborate still remains a question.
-    return bool(re.match(r'^(?:더|좀|조금|다시|한번더)?(?:쉽게|간단하게|자세히|자세하게|구체적으로)', query)
+    return bool(re.match(r'^(?:(?:더|좀|조금|다시|한번더)?(?:쉽게|간단하게|자세히|자세하게|구체적으로)|'
+                         r'(?:그럼|그러면)?(?:왜그렇게|왜그래야)|예를들어)', query)
                 and not re.search(r'넣었어|추가했어|뺐어|썼어|사용했어', query))
 
 
@@ -80,7 +81,10 @@ def recipe_help_context(state, steps):
         return None, None
     turns = memory.recent_turns
     last = turns[-1]
-    match = re.match(r'(?:변경 전 )?레시피 (\d{1,3})단계(?:야\.|의 조리 기준)', last.text) if last.role == 'assistant' else None
+    if last.role != 'assistant':
+        return None, None
+    match = (re.match(r'(?:변경 전 )?레시피 (\d{1,3})단계(?:야\.|의 조리 기준)', last.text)
+             or re.search(r'(?:변경 전 )?레시피 (\d{1,3})단계 기준이야\.$', last.text))
     if not match or not 0 <= int(match[1]) - 1 < len(steps):
         return None, None
     previous = {'answer': last.text[:220]}
@@ -103,6 +107,33 @@ def _explanation_style(query):
     if re.search(r'어떻게|어떤방법|방법', query):
         return 'method'
     return 'meaning'
+
+
+def _direct_guide_question(query, cue):
+    """A plain question about a known recipe expression, with no extra condition."""
+    return bool(re.fullmatch(
+        re.escape(cue) + r'(?:하게|한|해지는|해질|할|해진|었다는게|었다는|이|가)?'
+        r'(?:나오는|나올때|되는|때의|때)?(?:이|가|은|는|의)?'
+        r'(?:기준|무슨뜻|뜻|의미|어느정도|어떤상태)?(?:이|가|은|는)?'
+        r'(?:뭐야|뭐지|뭔지|야|지|인지|알려줘|설명해줘|알려주세요|설명해주세요)?', query))
+
+
+def _guide_covers_question(query, cue, style, guide, items, use_previous, previous):
+    """Reuse the reviewed answer only when it fully covers an explicit intent."""
+    if not cue or not guide or items:
+        return False
+    if not use_previous:
+        return style in {'observation', 'meaning'} and _direct_guide_question(query, cue)
+    if style in {'simple', 'example'}:
+        covers_style = cue in PLAIN_GUIDES
+    else:
+        covers_style = style == 'reason' and cue in REASON_GUIDES
+    direct_followup = FOLLOWUP.fullmatch(query) or re.fullmatch(
+        r'(?:더|좀|조금)?쉽게(?:예를|일을|이를)들어(?:줘|져|주세요)?', query)
+    return bool(covers_style and direct_followup
+                and not AMOUNT.search(query) and not TIME_QUESTION.search(query)
+                and not re.search(r'\d|새재료|넣|추가|교체|대신|불세기', query)
+                and (not previous or guide not in previous.get('answer', '')))
 
 
 def _observation_terms(text):
@@ -290,6 +321,9 @@ def question_reply(text, context, capture, state, hits, select_step, explain_ste
         if previous_index is None and explanation_followup(text):
             return '어떤 조리 표현이나 단계가 궁금한지 알려 줘. 쉽게 설명할게.', 'question_not_grounded'
         use_previous = previous_index is not None and (explanation_followup(text) or (missing_time and not items))
+        if use_previous and items and any(not any(alias in steps[previous_index] for alias in item['aliases'])
+                                          for item in items.values()):
+            use_previous = False
         if use_previous:
             index = previous_index
             cue = next((key for key in OBSERVATION_GUIDES if key in re.sub(r'\s', '', steps[index])), None)
@@ -301,14 +335,16 @@ def question_reply(text, context, capture, state, hits, select_step, explain_ste
             if all(iid in base_ids or any(alias in steps[index] for alias in item['aliases'])
                    for iid, item in items.items()):
                 reason_guide = None
+                cue = next((key for key, value in OBSERVATION_GUIDES.items() if guide == value), None)
                 if style in {'simple', 'example'}:
-                    guide = next((PLAIN_GUIDES[key] for key, value in OBSERVATION_GUIDES.items()
-                                  if guide == value and key in PLAIN_GUIDES), guide)
+                    guide = PLAIN_GUIDES.get(cue, guide)
                 elif style == 'reason':
-                    reason_guide = next((REASON_GUIDES[key] for key, value in OBSERVATION_GUIDES.items()
-                                         if guide == value and key in REASON_GUIDES), None)
+                    reason_guide = REASON_GUIDES.get(cue)
                     guide = reason_guide or guide
-                answer = explain_step(text, steps[index], guide, style, previous if use_previous else None) if explain_step else None
+                covered = _guide_covers_question(query, cue, style, guide, items, use_previous, previous)
+                answer = None
+                if explain_step and not covered:
+                    answer = explain_step(text, steps[index], guide, style, previous if use_previous else None)
                 if answer or guide:
                     prefix = '변경 전 레시피' if capture.changes or context.get('recipe_changed') else '레시피'
                     time_note = '정확한 시간은 레시피에서 확인되지 않아. ' if missing_time else ''
@@ -316,7 +352,10 @@ def question_reply(text, context, capture, state, hits, select_step, explain_ste
                     if not answer and style == 'reason':
                         reason_note = ('일반적인 조리 목적은 이래. ' if reason_guide else
                                        '레시피에 이유가 명시되어 있지 않아. 확인 기준을 설명할게. ')
-                    return f'{prefix} {index + 1}단계의 조리 기준으로 설명할게. {time_note}{reason_note}{answer or guide}', None
+                    response = f'{time_note}{reason_note}{answer or guide}'.strip()
+                    if not response.endswith(('.', '!', '?', '。', '！', '？')):
+                        response += '.'
+                    return f'{response} {prefix} {index + 1}단계 기준이야.', None
     if any(iid not in {line['ingredient_id'] for line in base} for iid in items):
         return LIMIT + ' 현재 레시피의 재료나 단계 번호를 알려 줘.', 'question_not_grounded'
     candidates = [] if re.search(r'왜|추천|너무짜|너무짠|싱겁|묽은데|되직한데', query) else _step_candidates(query, steps, list(items.values()))
