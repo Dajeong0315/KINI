@@ -74,6 +74,21 @@ def test_local_stt_missing_model_is_friendly(monkeypatch, tmp_path):
         local_stt._load_model()
 
 
+def test_whisper_cpu_threads_are_explicitly_tunable_without_changing_cuda(monkeypatch):
+    monkeypatch.setattr(local_stt.os, 'cpu_count', lambda: 20)
+    monkeypatch.delenv('LOCAL_STT_CPU_THREADS', raising=False)
+    assert local_stt._cpu_threads('cpu') == 2
+    monkeypatch.setenv('LOCAL_STT_CPU_THREADS', '')
+    assert local_stt._cpu_threads('cpu') == 2
+    monkeypatch.setenv('LOCAL_STT_CPU_THREADS', '8')
+    assert local_stt._cpu_threads('cpu') == 8
+    assert local_stt._cpu_threads('cuda') == 2
+    for invalid in ('0', '21', 'many'):
+        monkeypatch.setenv('LOCAL_STT_CPU_THREADS', invalid)
+        with pytest.raises(ServiceError, match='CPU 스레드'):
+            local_stt._cpu_threads('cpu')
+
+
 def test_local_tts_missing_voice_is_friendly(monkeypatch, tmp_path):
     monkeypatch.setattr(local_tts, "_voice_model_path", lambda: tmp_path / "ko_KR-kss-medium.onnx")
     local_tts._voice = None

@@ -771,3 +771,17 @@ def test_speech_startup_loads_only_when_enabled_and_failure_leaves_api_available
     assert calls==[(('warm',None),{'timeout':15})]
     monkeypatch.setattr(worker,'call',lambda *args,**kwargs:(_ for _ in ()).throw(TimeoutError()))
     assert runtime.warm_speech_at_startup() is False
+
+
+def test_cooking_explanation_startup_is_opt_in(monkeypatch):
+    from app import b_runtime as runtime
+    from app.services import cooking_dialogue_ai
+
+    calls = []
+    monkeypatch.setattr(cooking_dialogue_ai, 'warm_explanation_model', lambda: calls.append(True) or True)
+    monkeypatch.delenv('KINI_COOKING_EXPLANATION_WARMUP', raising=False)
+    assert runtime.warm_cooking_explanation_at_startup() is False
+    assert calls == []
+    monkeypatch.setenv('KINI_COOKING_EXPLANATION_WARMUP', '1')
+    assert runtime.warm_cooking_explanation_at_startup() is True
+    assert calls == [True]
