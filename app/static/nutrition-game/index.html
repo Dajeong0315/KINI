@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#edf3f8">
+  <title>KINI | 칼로리 스무고개</title>
+  <link rel="icon" href="kini-logo.webp">
+  <link rel="stylesheet" href="game.css?v=3">
+  <script src="questions.js?v=4" defer></script>
+  <script src="game.js?v=4" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="kini-logo.webp" alt="KINI" width="112">
+        <span>영양 체험존</span>
+      </div>
+      <div class="top-actions">
+        <button type="button" id="help-button" class="quiet-button"><span class="help-icon" aria-hidden="true">?</span> 게임 방법</button>
+        <button type="button" id="reset-button" class="quiet-button"><span aria-hidden="true">↻</span> 처음부터</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="game-title">
+      <div>
+        <h1 id="game-title">칼로리 <span>스무고개</span></h1>
+        <p><span id="pool-count">15</span>가지 요리 중 랜덤 5문제 · 영양 힌트를 보고 5번 안에 칼로리를 맞혀 보세요.</p>
+      </div>
+      <div class="session" aria-label="게임 진행 상황">
+        <div><span>문제</span><strong id="round-number">01 <small>/ 05</small></strong></div>
+        <div class="session-divider"></div>
+        <div><span>맞힌 메뉴</span><strong class="score"><span id="score">0</span><small>개</small></strong></div>
+      </div>
+    </section>
+
+    <div class="play-grid">
+      <section class="question-card card" aria-labelledby="food-name">
+        <div class="food-visual">
+          <img id="dish-photo" alt="" width="640" height="360">
+          <span class="dish-photo-label">조리 예시</span>
+        </div>
+        <div class="dish-content">
+          <div class="dish-heading"><h2 id="food-name"></h2><span id="portion" class="portion"></span></div>
+          <div class="ingredients-block"><h3>대표 재료</h3><ul id="ingredients" class="ingredients" aria-label="대표 식재료"></ul></div>
+        </div>
+        <div class="clues">
+          <div class="section-heading"><h3>영양 힌트</h3><span id="hint-count" class="hint-count" aria-live="polite"></span></div>
+          <ol id="nutrients" class="nutrient-grid" aria-label="영양 힌트 목록"></ol>
+          <p class="clue-explanation" id="hint-explanation">틀릴 때마다 다음 영양 힌트가 열려요.</p>
+        </div>
+      </section>
+
+      <section class="answer-card card" aria-labelledby="answer-heading">
+        <div class="answer-header">
+          <div><h2 id="answer-heading">1번째 추측</h2><p id="chance-text">남은 기회 <strong>5</strong> / 5</p></div>
+          <div id="chances" class="chances" aria-hidden="true"></div>
+        </div>
+
+        <div id="feedback" class="feedback" data-tone="ready" role="status" aria-live="polite">
+          <div id="feedback-symbol" class="feedback-symbol" aria-hidden="true">?</div>
+          <div><strong id="feedback-title">이 요리는 몇 kcal일까요?</strong><p id="feedback-detail">첫 번째 영양 힌트를 보고 추측해 보세요.</p></div>
+        </div>
+
+        <div id="play-controls">
+          <div class="range-area">
+            <div class="range-label"><span>가능한 칼로리 범위</span><strong id="range-text"></strong></div>
+          </div>
+          <form id="guess-form" novalidate>
+            <label class="input-label" for="guess">예상 칼로리 <span>10 kcal 단위</span></label>
+            <div class="guess-field">
+              <input id="guess" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="0" autocomplete="off" aria-describedby="input-error">
+              <span>kcal</span>
+            </div>
+            <p id="input-error" class="input-error" role="alert"></p>
+            <div class="keypad" id="keypad" aria-label="숫자 키패드">
+              <button type="button" data-key="1">1</button><button type="button" data-key="2">2</button><button type="button" data-key="3">3</button>
+              <button type="button" data-key="4">4</button><button type="button" data-key="5">5</button><button type="button" data-key="6">6</button>
+              <button type="button" data-key="7">7</button><button type="button" data-key="8">8</button><button type="button" data-key="9">9</button>
+              <button type="button" data-key="clear" class="key-action">지우기</button><button type="button" data-key="0">0</button><button type="button" data-key="backspace" class="key-action" aria-label="마지막 숫자 지우기">⌫</button>
+            </div>
+            <button type="submit" id="submit-button" class="primary-button">추측하기 <span aria-hidden="true">→</span></button>
+          </form>
+        </div>
+
+        <div id="round-result" class="round-result" hidden>
+          <p class="result-label">게임 정답</p>
+          <p class="result-calories"><strong id="answer-value"></strong> <span>kcal</span></p>
+          <p id="actual-calories"></p>
+          <p class="nutrition-note" id="food-note"></p>
+          <a id="source-link" href="#" target="_blank" rel="noopener noreferrer">식약처 영양성분 원자료 ↗</a>
+          <button type="button" id="next-button" class="primary-button">다음 랜덤 요리 <span aria-hidden="true">→</span></button>
+        </div>
+
+        <div class="history">
+          <h3>나의 추측 기록</h3>
+          <ol id="history" class="history-list" aria-label="도전 기록"></ol>
+        </div>
+      </section>
+    </div>
+    <footer>식품의약품안전처 K-FIND 음식 데이터 기준 · 칼로리는 10 kcal 단위로 반올림했어요. 실제 조리법과 양에 따라 달라질 수 있어요.</footer>
+  </main>
+
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <div class="dialog-header"><h2 id="help-title">게임 방법</h2><button type="button" id="close-help" class="close-button" aria-label="닫기">×</button></div>
+    <ol class="help-steps">
+      <li><b>랜덤 요리 5개 만나기</b><p>전체 요리를 섞어 한 게임에 5개씩 출제해요. 계속 도전하면 준비된 요리를 모두 만나 볼 수 있어요.</p></li>
+      <li><b>칼로리 예상하기</b><p>정답 범위에서 10 kcal 단위로 숫자를 입력하세요.</p></li>
+      <li><b>UP &amp; DOWN으로 범위 좁히기</b><p>UP은 더 높은 값, DOWN은 더 낮은 값이에요. 틀릴 때마다 다음 영양 힌트가 하나씩 열리며, 최대 5번 추측할 수 있어요.</p></li>
+    </ol>
+    <button type="button" id="start-button" class="primary-button">도전하기</button>
+  </dialog>
+  <noscript>게임을 실행하려면 브라우저의 JavaScript를 켜 주세요.</noscript>
+</body>
+</html>
