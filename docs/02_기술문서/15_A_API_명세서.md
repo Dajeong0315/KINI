@@ -28,6 +28,8 @@
 
 **API-LGK-FRIDGE-CROP-1216 · 식재료 대표 사진** — 상위 SCR-INVENTORY-STORAGE-01-09~10, API-LGK-ID-1211. `GET /api/fridges/inventory-photos?items=I000001,I000002`는 재고 ID를 1~10개 받는다. 로그인 가구의 잔량이 있는 재고에 대해 같은 냉장고의 `registered` 사진 사본을 입고 ID로 찾는다. 사본이 없는 과거 수동 입고에는 사진을 소급 연결하지 않는다. 자동 인식은 가구 내 해당 재고의 적용 완료된 Vision 입고 이력과 최신 촬영 ID가 같아야 한다. 같은 냉장고·칸·식재료 ID의 `unknown=false`인 `added`·`kept` 사진이 한 장으로 좁혀질 때만 사용하며 양쪽 모두 식재료 ID가 없으면 이름까지 같아야 한다. 응답의 `photos`는 재고 ID별 120초 서명 URL이며 `Cache-Control: no-store`를 적용한다. 누락·불일치·서명 실패 항목은 생략한다. 잘못된 요청은 400, 미인증은 401이다. [화면 동작](58_화면_구현상세.md)과 [Vision 객체 형식](../team-logs/2026-12-15/조민준.md)을 참고한다.
 
+**API-LGK-FRIDGE-NAME-1221 · 새 미확인 물건의 이름 입력** — 상위 SCR-INVENTORY-STORAGE-01-10, API-INVENTORY-STORAGE-01-03. 2026-12-21 이원준/Codex. `GET /api/fridges/unknown-objects`는 로그인 가구의 확인 대기 키 목록 `objects`와 함께 객체 키별 불리언 맵 `needs_name`을 반환한다. [Vision 촬영 정보](90_Vision_모듈_참조.md)의 `needs_name`이 불리언 `true`인 미확인 물건만 자동 표시한다. 키가 없거나 ‘나중에’로 보관한 물건은 `false`다. `is_new`나 `track_id`로 자동 표시 여부를 추정하지 않는다. `new_unknown_count`는 등록·삭제·보관한 물건을 제외하고 응답에서 `true`인 건수를 합산한다. 사진 조회와 직접 등록에는 기존 객체 키를 사용한다.
+
 **API-INVENTORY-VOICE-1221 · 현재 가구 재고 음성 질의** — 상위 SCR-INVENTORY-STORAGE-01-03, API-INVENTORY-STORAGE-01-01. LG_KINI v2의 로그인 세션에 적용한다.
 
 | 요청 | 계약 |

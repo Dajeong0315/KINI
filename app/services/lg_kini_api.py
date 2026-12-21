@@ -311,7 +311,9 @@ def fridge_unknown_objects(repo, account):
     if request.method == 'GET':
         if not request.args:
             items = unknown_objects(repo)
+            needs_name = {k: v.get('needs_name') is True and not v.get('deferred') for k, v in items.items()}
             return jsonify(objects=list(items), shared=shared_queue(repo),
+                           needs_name=needs_name, new_unknown_count=sum(needs_name.values()),
                            captured_at={k: v.get('captured_at') for k, v in items.items()},
                            deferred=[k for k, v in items.items() if v.get('deferred')])
         if set(request.args) != {'photo'} or len(request.args.getlist('photo')) != 1:
