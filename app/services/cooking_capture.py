@@ -8,7 +8,7 @@ import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from .cooking_questions import question_reply
+from .cooking_questions import next_step_prefix, question_reply, step_reply
 
 Identifier = Annotated[str, Field(min_length=1, max_length=160)] | int
 Unit = Literal['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술',
@@ -63,13 +63,17 @@ def normalized(text):
 def is_question(text):
     # Speech transcripts often omit the question mark. Check before parsing a
     # quantity, correcting a previous change or consuming a pending answer.
+    if next_step_prefix(text) is not None:
+        return True
+    if re.search(r'(?:분량|재료량|사용량|중량)(?:이|은|을)?\s*[.!?。！？]?$', text):
+        return True
     if re.search(r'언제|어떡|어느\s*단계|무슨\s*순서|괜찮을까|(?:몇|\d+)\s*단계|'
                  r'(?:해야|써야|씻어야|헹궈야|넣어야|빼야|익혀야|잘라야|볶아야)\s*(?:해|되|돼|할|하|될)|'
                  r'(?:너무\s*짜|짜요|짠데|싱거워요?|싱거운데|묽은데|되직한데|추가했지|썼지|넣었지)[.!。\s]*$', text):
         return True
     if re.search(r'(?:추가|사용)\s*(?:해도|하면|할까|할지|해\s*볼까|하는\s*게|해\s*볼래|하자)', text):
         return True
-    return bool(re.search(r'[?？]|(?:넣어도|써도|바꿔도|먹어도|해도)\s*(?:돼|되|괜찮)|될까|할까|넣을까|쓸까|바꿀까|얼마|몇|왜|어떻|알려\s*줘|뭐야|무엇|넣으면|넣는\s*게|넣자|넣어\s*봐|넣어[.!\s]*$', text))
+    return bool(re.search(r'[?？]|(?:넣어도|써도|바꿔도|먹어도|해도)\s*(?:돼|되|괜찮)|될까|할까|넣을까|쓸까|바꿀까|얼마|몇|왜|어떻|어때|알려\s*(?:줘|주세요)|뭐야|뭐였지|뭐지|뭘\s*해|무엇|넣으면|넣는\s*게|넣자|넣어\s*봐|넣어[.!\s]*$', text))
 
 
 NUMBER_PATTERN = r'(?:\d+(?:\.\d+)?|[일이삼사오육칠팔구십백천]+|반|한|두|세|네)'
@@ -321,14 +325,9 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
     elif state.mode == 'paused' or action in {'silence', 'interrupt'}:
         pass
     elif action == 'start':
-        answer = '조리 중 변경한 재료를 말해 줘. 끝나면 한 번에 확인할게.'
+        answer = '레시피 분량이나 다음 단계가 궁금하면 물어봐. 변경한 재료는 끝나면 한 번에 확인할게.'
     elif action in {'next', 'previous', 'repeat', 'details'}:
-        steps = context.get('steps', [])
-        if steps:
-            state.step_index = min(len(steps)-1, state.step_index+1) if action == 'next' else max(0,state.step_index-1) if action == 'previous' else state.step_index
-            answer = ('변경 전 원본 조리법 참고야. ' if capture.changes else '') + steps[state.step_index]
-        else:
-            answer = '확인된 조리 순서가 없어. 화면의 재료 정보를 확인해 줘.'
+        answer, reason = step_reply(context, capture, state, action)
     elif action == 'complete':
         capture.phase, state.mode = 'review', 'reviewing'
         effect = 'review_usage'
@@ -359,7 +358,7 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
         if unsafe:
             answer, reason = f"{unsafe['name']}은 등록된 알레르기나 제한과 충돌해. 사용하지 말고 재료를 확인해 줘.", 'safety_confirmation_required'
         elif question:
-            answer, reason = question_reply(text, context, capture, memory, hits, select_step)
+            answer, reason = question_reply(text, context, capture, state, hits, select_step)
         elif spelling_prompt:
             capture.unresolved_ingredient = True
             answer, reason = spelling_prompt, 'ingredient_required'
@@ -409,7 +408,7 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
                 memory.pending_question = None
                 answer, effect = ('알았어.' if semantic['intent'] == 'record' else '고쳤어.'), 'draft_updated'
             elif semantic and semantic['intent'] == 'question':
-                answer, reason = question_reply(text, context, capture, memory, hits, select_step)
+                answer, reason = question_reply(text, context, capture, state, hits, select_step)
             else:
                 capture.unresolved_ingredient = True
                 answer, reason = ('재료를 찾지 못했어요. 재료 이름과 양을 다시 알려 주세요.', 'ingredient_required') if not hits and not memory.last_target else (

@@ -546,7 +546,7 @@
     const form = el('form', null, 'cooking-review-composer');
     const input = el('input');
     input.maxLength = 500;
-    input.placeholder = '예: 양파 대신 당근 50g 넣었어';
+    input.placeholder = '예: 브로콜리 몇 g? / 다음 단계 알려 줘 / 당근 50g 추가';
     input.setAttribute('aria-label', '조리 변경 또는 질문');
     input.dataset.cookingFocus = 'command';
     input.value = commandText;
