@@ -8,7 +8,7 @@ from flask import Blueprint, jsonify, request
 from pydantic import ValidationError
 
 from .cooking_dialogue import DialogueRequest, StaleDialogue, advance
-from .cooking_dialogue_ai import select_step, understand
+from .cooking_dialogue_ai import select_step, understand, explain_step
 from .local_identity import authorize, AuthenticationError, AuthorizationError
 from .public_catalog import PublicRecordMissing
 from .recommendation_repository import open_db, members
@@ -109,7 +109,7 @@ def dialogue(session_id):
             if session['status'] != 'active':
                 return jsonify({'error': '이미 완료된 조리입니다.', 'code': 'cooking_not_active'}), 409
             context = context_for(db, session)
-        return jsonify(advance(context, obj, select_step=select_step, interpret=understand))
+        return jsonify(advance(context, obj, select_step=select_step, interpret=understand, explain_step=explain_step))
     except AuthenticationError:
         return jsonify({'error': '가구 로그인이 필요합니다.'}), 401
     except AuthorizationError:

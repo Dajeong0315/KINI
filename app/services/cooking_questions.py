@@ -24,6 +24,130 @@ STEP_ACTIONS = (
     (r'섞|버무', r'섞|버무'), (r'삶|데치|데쳐|데쳤', r'삶|데치|데쳐|데친'),
 )
 
+# Qualitative cues describe what to observe; they do not determine food safety
+# or supply a new measured amount, heat setting, or cooking time.
+OBSERVATION_GUIDES = {
+    '자작': '팬을 살짝 기울였을 때 바닥에 얕게 수분이 모이고 재료 전체가 물에 잠기지 않는 정도야. 재료의 종류와 양에 따라 수분량은 달라질 수 있어.',
+    '노릇': '표면에 옅은 황금빛이 생기고 가장자리부터 색이 변하는 정도를 봐 줘. 짙게 타는 색이 되기 전의 색 변화가 기준이야.',
+    '숨이죽': '채소의 부피가 줄고 한결 부드러워져 주걱으로 섞기 쉬워진 정도를 확인해 줘.',
+    '투명': '재료의 불투명한 흰 부분이 줄어들고 가장자리에서 반투명한 부분이 늘어나는지 확인해 줘.',
+    '걸쭉': '주걱으로 저었을 때 자국이 잠깐 남고 액체가 물처럼 빠르게 흩어지지 않는 정도를 확인해 줘.',
+    '촉촉': '표면에 수분감이 남아 있고 바짝 마른 상태가 되는지 살펴봐 줘. 재료의 종류에 따라 모습은 달라질 수 있어.',
+    '부드럽': '주걱으로 가볍게 눌렀을 때 쉽게 움직이거나 휘어지는지 확인해 줘. 재료 특성에 따라 기준은 달라질 수 있어.',
+}
+OBSERVATION_QUESTION = re.compile(r'기준|어느정도|어떤정도|어디까지|어떤상태|무슨뜻|무슨의미|무슨말|뜻이|의미|'
+                                  r'어떻게|어떤방법|방법|얼마나(?:나오|나와|볶|굽|끓|삶|데치)|물이얼마나|눈으로|색깔|색이|질감|농도|언제까지|왜|이유|쉽게|자세히|초보|비유|예를들')
+EXACT_CONDITION = re.compile(r'몇분|몇초|몇시간|몇도|온도|불세기|불은|무슨불|어떤불|화력|시간은|얼마나오래')
+TIME_QUESTION = re.compile(r'몇분|몇초|몇시간|시간은|얼마나오래|얼마나(?:볶|굽|끓|삶|데치)')
+FOLLOWUP = re.compile(r'(?:더|좀|조금|다시|한번더|그러면|그럼)?(?:쉽게|간단하게|쉽고간단하게|자세히|자세하게|구체적으로|'
+                      r'초보자도이해할수있게|초보자눈높이로|처음하는사람도알수있게|예를들어서?|예시로|비유해서)'
+                      r'(?:예를들어서?|예시로|비유해서)?(?:설명해(?:줘|주세요)|'
+                      r'알려(?:줘|주세요)|말해(?:줘|주세요)|설명|말해|얘기해(?:줘|주세요)|줘|주세요)?|'
+                      r'다시설명해(?:줘|주세요)|(?:그게|이게)?무슨말(?:이야|이지|이야요)|(?:잘)?이해가안(?:돼|돼요)|'
+                      r'(?:그럼|그러면)?(?:왜|왜그렇게|왜그래야)(?:해|돼|해야해|해야돼|하지|하는거야|하는거지|하는거예요)?|'
+                      r'이유(?:가|는)?뭐(?:야|지)|그(?:정도|게|말)(?:가)?어느정도(?:야|지)?|'
+                      r'(?:그럼|그러면)?어떻게(?:하면|해야)(?:돼|해|하지)?')
+PLAIN_GUIDES = {
+    '자작': '팬 바닥에 물이 살짝 고여 있고 재료는 물 밖으로 보이는 정도야. 국처럼 물에 잠긴 모습보다 물기가 적어.',
+    '노릇': '표면이 옅은 황금색으로 바뀌기 시작한 모습이야. 진한 갈색이나 탄 색이 되는 상태와 구분해 줘.',
+    '걸쭉': '주걱을 지나간 자리에 흔적이 잠깐 남는 정도야. 물처럼 곧바로 자리가 메워지는 모습보다 농도가 있어.',
+}
+REASON_GUIDES = {
+    '자작': '조리 중 바닥에 수분이 얕게 모인 상태를 확인하기 위한 기준이야. 바닥이 바짝 마르거나 재료가 물에 잠기는 상태와 구분할 수 있어.',
+    '노릇': '표면의 색 변화를 보고 굽거나 볶는 과정이 얼마나 진행됐는지 가늠하려는 기준이야.',
+    '숨이죽': '채소의 부피가 줄고 부드러워져 다른 재료와 섞기 쉬워졌는지 판단하려는 기준이야.',
+    '투명': '재료의 겉모습 변화를 보고 조리가 진행된 정도를 가늠하려는 기준이야.',
+    '걸쭉': '소스가 재료에 잘 묻을 수 있는 농도인지 확인하려는 기준이야.',
+    '촉촉': '재료 표면에 수분감이 남아 있는지 확인하려는 기준이야.',
+    '부드럽': '재료가 주걱으로 다루기 편한 질감으로 바뀌었는지 판단하려는 기준이야.',
+}
+
+
+def explanation_followup(text):
+    query = re.sub(r'[\s,.!?。！？]', '', text)
+    if FOLLOWUP.fullmatch(query):
+        return True
+    # Korean speech recognition may distort the trailing "예를 들어 줘".
+    # A clear request to simplify or elaborate still remains a question.
+    return bool(re.match(r'^(?:더|좀|조금|다시|한번더)?(?:쉽게|간단하게|자세히|자세하게|구체적으로)', query)
+                and not re.search(r'넣었어|추가했어|뺐어|썼어|사용했어', query))
+
+
+def recipe_help_context(state, steps):
+    """Recover the last recipe explanation's stage, using only current server steps as facts."""
+    memory = state.conversation_context
+    if not memory or not memory.recent_turns:
+        return None, None
+    turns = memory.recent_turns
+    last = turns[-1]
+    match = re.match(r'(?:변경 전 )?레시피 (\d{1,3})단계(?:야\.|의 조리 기준)', last.text) if last.role == 'assistant' else None
+    if not match or not 0 <= int(match[1]) - 1 < len(steps):
+        return None, None
+    previous = {'answer': last.text[:220]}
+    if len(turns) >= 2 and turns[-2].role == 'user':
+        previous['question'] = turns[-2].text[:150]
+    return int(match[1]) - 1, previous
+
+
+def _explanation_style(query):
+    if re.search(r'예를들|예시|비유|이[를을]들어|일을들어', query):
+        return 'example'
+    if re.search(r'쉽게|초보|이해가안|무슨말|처음하는|간단하게', query):
+        return 'simple'
+    if re.search(r'왜|이유', query):
+        return 'reason'
+    if re.search(r'자세히|구체적으로', query):
+        return 'detail'
+    if re.search(r'기준|어느정도|어떤상태|확인|얼마나|몇분|언제까지|눈으로', query):
+        return 'observation'
+    if re.search(r'어떻게|어떤방법|방법', query):
+        return 'method'
+    return 'meaning'
+
+
+def _observation_terms(text):
+    """Find a short literal phrase from a question about an unfamiliar term."""
+    ignored = ('어느', '어떤', '정도', '기준', '무슨', '뜻', '의미', '방법', '어떻', '알려', '설명', '말해',
+               '뭐', '지금', '현재', '이단계', '단계', '레시피', '조리', '요리', '얼마', '해야', '되면',
+               '되는', '그정도', '그게', '이게', '왜', '까지', '이때', '그때', '눈으로')
+    return {word[:2] for word in re.findall(r'[가-힣]{2,}', text)
+            if not word.startswith(ignored)}
+
+
+def _interpretive_step(text, query, steps, items, state):
+    """Locate a recipe step before interpreting a qualitative expression."""
+    keys = [key for key in OBSERVATION_GUIDES if key in query]
+    if not keys and not OBSERVATION_QUESTION.search(query) and not TIME_QUESTION.search(query):
+        return None, None
+    number = re.search(r'(\d{1,3})단계', query)
+    normalized_steps = [re.sub(r'\s', '', step) for step in steps]
+    if keys:
+        candidates = [index for index, step in enumerate(normalized_steps) if any(key in step for key in keys)]
+    else:
+        candidates = _step_candidates(query, steps, items)
+        if not candidates and number and not items and 0 <= int(number[1]) - 1 < len(steps):
+            candidates = [int(number[1]) - 1]
+        if not candidates and not items:
+            action = next((pattern for cue, pattern in STEP_ACTIONS if re.search(cue, query)), None)
+            if action:
+                candidates = [index for index, step in enumerate(steps) if re.search(action, step)]
+        if not candidates:
+            terms = _observation_terms(text)
+            candidates = [index for index, step in enumerate(normalized_steps)
+                          if any(term in step for term in terms)]
+        if not candidates and 0 <= state.step_index < len(steps):
+            current = normalized_steps[state.step_index]
+            refers_to_current = re.search(r'지금|현재|이단계|그정도|어느정도|어떤상태|기준', query)
+            if refers_to_current and (any(key in current for key in OBSERVATION_GUIDES) or re.search(r'지금|현재|이단계', query)):
+                candidates = [state.step_index]
+    if number:
+        candidates = [index for index in candidates if index == int(number[1]) - 1]
+    index = candidates[0] if len(candidates) == 1 else state.step_index if state.step_index in candidates else None
+    if index is None:
+        return None, None
+    cue = next((key for key in OBSERVATION_GUIDES if key in normalized_steps[index] and (not keys or key in keys)), None)
+    return index, OBSERVATION_GUIDES.get(cue)
+
 
 def next_step_prefix(text):
     """Return any preceding completion phrase for a natural next-step question."""
@@ -101,7 +225,7 @@ def _amount_reply(context, hits):
     return f"조리 시작 때 확정한 레시피 {basis} 기준으로 {lines[0]['name']} {grams}이야.", None
 
 
-def question_reply(text, context, capture, state, hits, select_step):
+def question_reply(text, context, capture, state, hits, select_step, explain_step=None):
     query = re.sub(r'[\s,.!?。！？]', '', text).casefold()
     if SAFETY.search(query):
         return '제품 성분과 실제 식품 상태를 확인해야 해. 음성만으로 안전하다고 판단하지 않을게.', 'safety_confirmation_required'
@@ -146,17 +270,55 @@ def question_reply(text, context, capture, state, hits, select_step):
     if re.search(r'재료(?:는|가|가또)?(?:뭐|무엇)|어떤재료(?:가|를)?(?:필요|들어|쓰|써)?', query):
         names = list(dict.fromkeys(i['name'] for i in base))
         return '레시피의 기본 재료는 ' + ', '.join(names) + '이야. 변경 내용은 끝나면 함께 확인할게.', None
-    if AMOUNT.search(query) and not re.search(r'왜|추천|얼마나오래', query):
+    if (AMOUNT.search(query) and not re.search(r'왜|추천|얼마나오래', query)
+            and not any(key in query for key in OBSERVATION_GUIDES)):
         return _amount_reply(context, hits)
     if any(change.operation == 'exclude' for change in changes):
         return '그 재료는 제외한 기록이 있어. 원래 조리 순서가 궁금하면 단계 번호를 알려 줘.', 'cooking_context_required'
     if context.get('family_steps_differ'):
         return step_reply(context, capture, state, 'repeat')
-    if any(iid not in {line['ingredient_id'] for line in base} for iid in items):
-        return LIMIT + ' 현재 레시피의 재료나 단계 번호를 알려 줘.', 'question_not_grounded'
     steps = context.get('steps') or []
     if not steps:
         return LIMIT + ' 이 메뉴에는 확인된 조리 단계가 없어.', 'question_not_grounded'
+    # Interpretation is read-only, and must refer to an identifiable recipe
+    # step. Exact quantities and step navigation have already been handled.
+    exact = EXACT_CONDITION.search(query)
+    missing_time = bool(TIME_QUESTION.search(query) and not _step_candidates(query, steps, list(items.values())))
+    if (not exact or missing_time) and not re.search(r'추천|너무짜|너무짠|싱겁|묽은데|되직한데', query):
+        previous_index, previous = recipe_help_context(state, steps)
+        style = _explanation_style(query)
+        if previous_index is None and explanation_followup(text):
+            return '어떤 조리 표현이나 단계가 궁금한지 알려 줘. 쉽게 설명할게.', 'question_not_grounded'
+        use_previous = previous_index is not None and (explanation_followup(text) or (missing_time and not items))
+        if use_previous:
+            index = previous_index
+            cue = next((key for key in OBSERVATION_GUIDES if key in re.sub(r'\s', '', steps[index])), None)
+            guide = OBSERVATION_GUIDES.get(cue)
+        else:
+            index, guide = _interpretive_step(text, query, steps, list(items.values()), state)
+        if index is not None:
+            base_ids = {line['ingredient_id'] for line in base}
+            if all(iid in base_ids or any(alias in steps[index] for alias in item['aliases'])
+                   for iid, item in items.items()):
+                reason_guide = None
+                if style in {'simple', 'example'}:
+                    guide = next((PLAIN_GUIDES[key] for key, value in OBSERVATION_GUIDES.items()
+                                  if guide == value and key in PLAIN_GUIDES), guide)
+                elif style == 'reason':
+                    reason_guide = next((REASON_GUIDES[key] for key, value in OBSERVATION_GUIDES.items()
+                                         if guide == value and key in REASON_GUIDES), None)
+                    guide = reason_guide or guide
+                answer = explain_step(text, steps[index], guide, style, previous if use_previous else None) if explain_step else None
+                if answer or guide:
+                    prefix = '변경 전 레시피' if capture.changes or context.get('recipe_changed') else '레시피'
+                    time_note = '정확한 시간은 레시피에서 확인되지 않아. ' if missing_time else ''
+                    reason_note = ''
+                    if not answer and style == 'reason':
+                        reason_note = ('일반적인 조리 목적은 이래. ' if reason_guide else
+                                       '레시피에 이유가 명시되어 있지 않아. 확인 기준을 설명할게. ')
+                    return f'{prefix} {index + 1}단계의 조리 기준으로 설명할게. {time_note}{reason_note}{answer or guide}', None
+    if any(iid not in {line['ingredient_id'] for line in base} for iid in items):
+        return LIMIT + ' 현재 레시피의 재료나 단계 번호를 알려 줘.', 'question_not_grounded'
     candidates = [] if re.search(r'왜|추천|너무짜|너무짠|싱겁|묽은데|되직한데', query) else _step_candidates(query, steps, list(items.values()))
     index = candidates[0] if len(candidates) == 1 else None
     if len(candidates) > 1 and select_step:

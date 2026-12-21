@@ -115,7 +115,7 @@ def _absolute_quantity(text, target, *, pending=False):
     return _quantity(body)
 
 
-def advance(context, request, *, select_step=None, interpret=None, interpret_capture=None, state_factory=DialogueState, quantity_factory=DraftQuantity):
+def advance(context, request, *, select_step=None, interpret=None, interpret_capture=None, explain_step=None, state_factory=DialogueState, quantity_factory=DraftQuantity):
     """Pure, replayable reducer. `context` is supplied by the authenticated API.
 
     State is an untrusted browser draft, not a confirmed server record. All
@@ -123,7 +123,8 @@ def advance(context, request, *, select_step=None, interpret=None, interpret_cap
     """
     if request.purpose == 'change_tracking':
         from .cooking_capture import advance_capture
-        return advance_capture(context, request, state_factory=state_factory, select_step=select_step, interpret=interpret_capture)
+        return advance_capture(context, request, state_factory=state_factory, select_step=select_step,
+                               interpret=interpret_capture, explain_step=explain_step)
     state = request.state.model_copy(deep=True) if request.state else state_factory(
         cooking_session_id=context['session_id'], context_version=context['version'])
     if (state.cooking_session_id != context['session_id'] or

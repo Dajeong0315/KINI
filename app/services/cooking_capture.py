@@ -8,7 +8,7 @@ import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from .cooking_questions import next_step_prefix, question_reply, step_reply
+from .cooking_questions import explanation_followup, next_step_prefix, question_reply, recipe_help_context, step_reply
 
 Identifier = Annotated[str, Field(min_length=1, max_length=160)] | int
 Unit = Literal['g', 'kg', 'ml', 'L', '개', '모', '통', '봉', '팩', '장', '알', '송이', '줄기', '쪽', '큰술', '작은술',
@@ -63,9 +63,11 @@ def normalized(text):
 def is_question(text):
     # Speech transcripts often omit the question mark. Check before parsing a
     # quantity, correcting a previous change or consuming a pending answer.
-    if next_step_prefix(text) is not None:
+    if next_step_prefix(text) is not None or explanation_followup(text):
         return True
     if re.search(r'(?:분량|재료량|사용량|중량)(?:이|은|을)?\s*[.!?。！？]?$', text):
+        return True
+    if re.search(r'기준(?:이|은|을)?\s*(?:뭐|무엇|어떻게|어느|궁금|알려|[.!?。！？\s]*$)|어느\s*정도|어떤\s*상태|무슨\s*뜻|어떻게\s*확인', text):
         return True
     if re.search(r'언제|어떡|어느\s*단계|무슨\s*순서|괜찮을까|(?:몇|\d+)\s*단계|'
                  r'(?:해야|써야|씻어야|헹궈야|넣어야|빼야|익혀야|잘라야|볶아야)\s*(?:해|되|돼|할|하|될)|'
@@ -276,7 +278,7 @@ def review_rows(capture, context):
     return rows
 
 
-def advance_capture(context, request, *, state_factory, select_step=None, interpret=None):
+def advance_capture(context, request, *, state_factory, select_step=None, interpret=None, explain_step=None):
     from .cooking_dialogue import COMMANDS, StaleDialogue, compact
     from .cooking_context_parse import simple_compound, explicit_restatement
     from .cooking_context import (CookingContext, Target, aliases, key, validate_memory, next_question,
@@ -304,7 +306,9 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
     question = action == 'utterance' and is_question(text)
     if action == 'utterance':
         command = next((key for key, values in COMMANDS.items() if body in values), 'utterance')
-        if not question or command in {'repeat', 'details', 'next', 'previous'}:
+        previous_help, _ = recipe_help_context(state, context.get('steps') or [])
+        followup = previous_help is not None and explanation_followup(text)
+        if not followup and (not question or command in {'repeat', 'details', 'next', 'previous'}):
             action = command
         if capture.phase == 'review' and not question and body in {'맞아저장해', '맞아저장해줘', '응저장해', '저장해줘', '저장해주세요', '저장해', '저장', '확인하고저장', '맞아저장'}:
             action = 'confirm_review'
@@ -358,7 +362,7 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
         if unsafe:
             answer, reason = f"{unsafe['name']}은 등록된 알레르기나 제한과 충돌해. 사용하지 말고 재료를 확인해 줘.", 'safety_confirmation_required'
         elif question:
-            answer, reason = question_reply(text, context, capture, state, hits, select_step)
+            answer, reason = question_reply(text, context, capture, state, hits, select_step, explain_step)
         elif spelling_prompt:
             capture.unresolved_ingredient = True
             answer, reason = spelling_prompt, 'ingredient_required'
@@ -408,7 +412,7 @@ def advance_capture(context, request, *, state_factory, select_step=None, interp
                 memory.pending_question = None
                 answer, effect = ('알았어.' if semantic['intent'] == 'record' else '고쳤어.'), 'draft_updated'
             elif semantic and semantic['intent'] == 'question':
-                answer, reason = question_reply(text, context, capture, state, hits, select_step)
+                answer, reason = question_reply(text, context, capture, state, hits, select_step, explain_step)
             else:
                 capture.unresolved_ingredient = True
                 answer, reason = ('재료를 찾지 못했어요. 재료 이름과 양을 다시 알려 주세요.', 'ingredient_required') if not hits and not memory.last_target else (

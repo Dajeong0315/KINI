@@ -1499,7 +1499,7 @@ def instructions(repo,account,recipe_id):
 def cooking_dialogue(repo,account,session_id):
     from .lg_kini_cooking import cooking_draft,dialogue_context
     from .cooking_dialogue import advance
-    from .cooking_dialogue_ai import understand,select_step,understand_capture
+    from .cooking_dialogue_ai import understand,select_step,understand_capture,explain_step
     draft, recipe = cooking_draft(repo, session_id)
     if draft['status'] == 'cancelled':
         return jsonify(error='이미 취소한 조리입니다. 메뉴를 다시 추천받아 주세요.', code='cooking_not_active'), 409
@@ -1533,6 +1533,7 @@ def cooking_dialogue(repo,account,session_id):
         context['blocked_ids'] = []
         context['safety_check'] = lambda ingredient: any(known_food_conflict(repo.db, p, [ingredient['name']], ingredient['ingredient_id']) for p in people)
     return jsonify(advance(context,value,interpret=understand,select_step=select_step,interpret_capture=understand_capture,
+        explain_step=explain_step,
         state_factory=CookingState,quantity_factory=CookingDraft))
 
 
