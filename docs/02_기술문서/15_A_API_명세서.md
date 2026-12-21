@@ -38,6 +38,8 @@
 
 `selected_items`에는 입고별 `id`, `name`, `quantity`, `unit`, `quantity_g`, `mass_basis_source`, `received_at`, `storage_days`, `expiry_date`, `expiry_days`, `location`이 포함된다. 경과일과 잔여일은 한국 시간의 날짜 차이이며 미확인 날짜·중량은 null이다. 기록된 소비기한이 지나면 경과일을 안내한다. 카탈로그 중량 환산은 추정임을 표시하고, 냉장고 또는 실제 보관 위치 정보가 기록된 경우에만 위치를 안내한다. 질문, 응답 및 오디오는 기존 음성 모델의 일시 처리 경로를 사용하며 질문별 재고 변경·외부 LLM 호출·추천 대화 저장을 수행하지 않는다. 인증 실패 401, 형식 오류 400, 초과 음성 413과 기존 음성 처리 시간 제한을 적용한다. 이 응답의 재고는 확인된 DB 기록이며 실제 제품 상태와 섭취 안전은 사용자 확인이 필요하다.
 
+**API-INVENTORY-VOICE-1221-01 · 잔량 표시 정밀도** (상위 API-INVENTORY-VOICE-1221). `answer`의 수량은 합산 후 소수점 둘째 자리까지 반올림하고 값이 달라지면 '약'을 붙인다. 0보다 크고 0.01단위보다 적은 양은 '0.01단위 미만'으로 안내한다. 예를 들어 0.416666666667팩은 '약 0.42팩'으로 표시하며 125g의 환산 중량과 `selected_items`의 원래 수량·중량은 유지한다.
+
 ## API-DELETE-1210 · LG_KINI 개인 데이터 삭제 후보
 
 **DOC-DELETE-1210** — 상위 REQ-22~REQ-26, REQ-20·REQ-CHANGE-04. 2026-12-10 전다정 작업을 지원하는 Codex 작성. `feat/dajeong/deletion-dialogue-completion` 코드 계약이며 운영 활성화 기록이 아니다. 기존 `kini_private` 테이블·settings·재고 journal만 사용하며 컬럼·권한·정책·운영 설정을 변경하지 않는다. 현재 운영 앱 신원은 accounts/members/meals DELETE 권한이 없어 삭제 요청이 503으로 거부된다. 새 관리자 접속이나 권한 우회는 없다.

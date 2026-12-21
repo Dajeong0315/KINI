@@ -1296,6 +1296,30 @@ def test_inventory_voice_scope_does_not_require_a_recommendation(http):
     assert client.post(path, data=b'audio', content_type='audio/wav', headers={'Authorization':'Bearer invalid'}).status_code == 401
 
 
+def test_inventory_voice_rounds_only_displayed_quantities():
+    from app.services.inventory_questions import answer_inventory_question
+
+    lots = [
+        {'id':'tofu-1', 'name':'두부', 'quantity':0.416666666667, 'unit':'팩',
+         'quantity_g':125.0, 'mass_basis_source':'tofu_pack_default'},
+        {'id':'tofu-2', 'name':'두부', 'quantity':0.0049, 'unit':'팩', 'quantity_g':1.47},
+        {'id':'egg-1', 'name':'달걀', 'quantity':2.0, 'unit':'개', 'quantity_g':100.0},
+    ]
+    result = answer_inventory_question('두부 남아 있어?', lots)
+    assert '두부 약 0.42팩 남아 있어요' in result['answer']
+    assert '약 0.42팩(약 125g)' in result['answer']
+    assert '0.01팩 미만(1.47g)' in result['answer']
+    assert '0.416666666667' not in result['answer']
+    assert [item['quantity'] for item in result['selected_items']] == [0.416666666667, 0.0049]
+    assert [item['quantity_g'] for item in result['selected_items']] == [125.0, 1.47]
+    listed = answer_inventory_question('냉장고에 뭐 있어?', lots)
+    assert '두부 약 0.42팩' in listed['answer'] and '달걀 2개' in listed['answer']
+    assert '0.416666666667' not in listed['answer']
+    # Two small lots are summed before display rounding; neither is treated as zero.
+    tiny = [dict(lots[1], id='tiny-1'), dict(lots[1], id='tiny-2')]
+    assert '두부 0.01팩 미만' in answer_inventory_question('냉장고에 뭐 있어?', tiny)['answer']
+
+
 @pytest.mark.parametrize(('nutrition', 'shown'), [({},False), ({'energy_kcal':None},False), ({'energy_kcal':0},True)])
 def test_inventory_nutrition_status_distinguishes_zero_from_missing(http, db, nutrition, shown):
     client, headers = http

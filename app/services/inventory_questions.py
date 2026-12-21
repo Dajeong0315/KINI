@@ -1,7 +1,7 @@
 """Answer read-only inventory questions from the current account's stock lots."""
 from collections import defaultdict
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import re
 
 from .meal_reporting import eaten_time, kst_today
@@ -30,8 +30,14 @@ def _mentions(question, name):
     return re.search(r'(?<![가-힣A-Za-z0-9])' + label + r'(?=' + suffix + ')', question, re.I) is not None
 
 
-def _quantity(value, unit):
-    return f'{Decimal(str(value)).normalize():f}{unit}'
+def _quantity(value, unit, *, approximate=False):
+    amount = Decimal(str(value))
+    increment = Decimal('0.01')
+    if 0 < amount < increment:
+        return f'0.01{unit} 미만'
+    displayed = amount.quantize(increment, rounding=ROUND_HALF_UP)
+    prefix = '약 ' if approximate or displayed != amount else ''
+    return f'{prefix}{displayed.normalize():f}{unit}'
 
 
 def _lot(item, today):
@@ -59,8 +65,8 @@ def _lot(item, today):
 def _lot_description(lot):
     quantity = _quantity(lot['quantity'], lot['unit'])
     if lot['quantity_g'] is not None and lot['unit'] != 'g':
-        approximate = '약 ' if lot['mass_basis_source'] in {'ingredient_reference', 'tofu_pack_default'} else ''
-        quantity += f'({approximate}{_quantity(lot["quantity_g"], "g")})'
+        approximate = lot['mass_basis_source'] in {'ingredient_reference', 'tofu_pack_default'}
+        quantity += f'({_quantity(lot["quantity_g"], "g", approximate=approximate)})'
     days = lot['storage_days']
     stored = '입고일 미확인' if days is None else '오늘 입고' if days == 0 else f'보관 {days}일째'
     expiry_days = lot['expiry_days']
@@ -98,7 +104,7 @@ def answer_inventory_question(question, items, *, today=None):
             else:
                 details = '. '.join(_lot_description(lot) for lot in entries[:10])
                 remainder = f'. 그 외 입고분 {len(entries)-10}건' if len(entries) > 10 else ''
-                lines.append(f'{name}은 현재 등록된 재고에 {total} 남아 있어요. {details}{remainder}.')
+                lines.append(f'현재 등록된 재고에 {name} {total} 남아 있어요. {details}{remainder}.')
         answer = ('현재 등록된 재고는 ' + ', '.join(lines) + '입니다.' if listing else ' '.join(lines))
         if len(groups) > 10:
             answer += ' 나머지는 식재료 화면에서 확인해 주세요.'
