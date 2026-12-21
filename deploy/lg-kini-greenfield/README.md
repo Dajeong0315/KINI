@@ -2,6 +2,34 @@
 
 **TBL-LGK-DEPLOY-1215 · 상위 TBL-LGK-014, API-DEPLOY-GUIDE-001.** 대상: LG_KINI DB 담당자. 관리: DB 변경 PR 작성자. 구조 확인: 2026-12-15 저장소와 당시 운영 기록 기준이며, 폴더 정리 자체는 DB 적용이나 운영 재검증이 아니다.
 
+## TBL-LGK-RECIPE-1000-1218 · 레시피 1000개 운영 적용
+
+상위 TBL-LGK-DEPLOY-1215, TBL-LGK-014. 2026-12-18 실제 LG_KINI 데이터 변경. 작성 김재웅 작업 지원 Codex. 사용자 승인 배분은 메인반찬 400, 밥/죽/떡 180, 국/탕 140, 면/만두 120, 양식 100, 샐러드 60이다. 활성 10000recipe 릴리스는 `RL000010`(published, rights approved, cache_version 7)이며 총 1,000건이다.
+
+### 읽기 전용 배포 검증
+
+운영 DB의 현재 세 카탈로그 관계를 확인한다. 기존 레시피의 재료별 원문·수량·역할을 보존하므로 같은 식재료가 다른 재료 줄에 존재할 수 있다.
+
+```sql
+SELECT category, count(*) FROM public.recipes GROUP BY category ORDER BY count(*) DESC;
+SELECT count(*) AS links, count(DISTINCT recipe_id) AS recipes,
+       count(DISTINCT ingredient_id) AS ingredient_types
+FROM public.recipe_ingredients;
+SELECT count(*) AS orphan_links
+FROM public.recipe_ingredients i LEFT JOIN public.recipes r ON r.id=i.recipe_id
+WHERE r.id IS NULL;
+```
+
+2026-12-18 실제 결과는 레시피 1,000개, 연결 9,875건, 연결된 레시피 1,000개, 식재료 406종, 고아 연결 0건이다. 레시피 내부 JSON 재료 ID 쌍과 연결 테이블의 ID 쌍을 전수 비교하여 차이 0건을 확인했다.
+
+### 백업 및 승인 후 복구
+
+동일 DB의 비공개 스키마 `kini_recipe_archive_20261218`에 `recipes` 14,256건, `recipe_ingredients` 123,924건, `retained_recipes` 1,000개 ID 및 `manifest`를 저장했다. 백업 생성과 삭제는 각 트랜잭션에서 전수 원본 비교를 통과한 뒤 커밋했다. 관리자 검증에서 삭제분 13,256개와 연결 114,049건, 복원에 필요한 출처·식재료 FK 누락 0건, 출처 UNIQUE 충돌 0건을 확인했다. 비공개 스키마와 테이블의 앱/익명 역할 접근은 차단되어 있다.
+
+복구가 승인되면 관리자는 `manifest`와 현재 테이블의 컬럼·PK·출처 및 식재료 FK를 다시 대조한다. `retained_recipes`에 없는 삭제분만 원본 ID와 명시적 전체 컬럼으로 `public.recipes`에 먼저 복원하고, 해당 `recipe_id`의 `recipe_ingredients` 행을 다음에 복원한다. 이후 새로 생성하거나 수정한 레시피와 기존 ID·출처·재료 줄 충돌이 있는 경우 자동 덮어쓰기를 중단하고 담당자 결정을 받는다. 트랜잭션에서 복원된 원본 행과 연결 관계를 비교하며, 실패 시 롤백한다. 복구를 실제 실행한 기록은 [확인 필요]다. 편집·수정이나 신규 적재가 없던 상태라면 복구 후 14,256개 및 123,924건이 되어야 한다.
+
+**DEC-LGK-RECIPE-1000-1218 · 상위 TBL-LGK-RECIPE-1000-1218.** 추후 레시피 재적재 또는 복구 범위는 사용자가 결정한다. 작업 당시 진행 중인 후식 조리 세션 2건은 사용자의 별도 승인을 받아 해당 레시피를 제외했다. 상세 검증과 배포 상태는 [2026-12-18 작업 기록](../../docs/team-logs/2026-12-18/김재웅.md)을 따른다.
+
 ## 식사 기록의 최초 조리 출처 보존 후보
 
 상위 TBL-LGK-008-ORIGIN. LG_KINI PostgreSQL의 업무 범위이며 통합 및 DB 담당은 전다정·김재웅이다. 2026-12-15 작성. [출처 보존 SQL](../../app/db/meal_cooking_origin.sql)은 준비된 후보이며 승인된 별도 트랜잭션에서 적용한다. 적용 전 격리 DB에서 가구별 권한 및 조리 확정·직접 입력·수정·삭제를 대조한다. 운영에서는 앱 전환 전에 적용하고, 식사 상세를 조회해 최초 ID와 현재 항목이 분리되는지 확인한다. 기존 기록을 일괄 업데이트하지 않고 처음 수정할 때 수정 전 항목의 출처를 보존한다. 앱 롤백 시 추가 컬럼과 출처를 유지한다. 트리거 설치에 실패하면 트랜잭션을 종료하고 원인을 확인한다.

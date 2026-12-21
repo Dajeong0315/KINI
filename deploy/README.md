@@ -125,6 +125,15 @@ gunicorn --bind 127.0.0.1:8100 --workers 1 --threads 4 --timeout 40 'app.service
 
 검토한 릴리스 루트에서 `sudo sh deploy/api/install.sh`를 실행한다. 이 스크립트는 전용 계정·venv·서비스·피드백 옵션을 준비한다. 환경 파일이 없을 때만 공통 예시를 복사하고 합성 DB 경로를 설정한다. 새 전용 서버의 합성 준비에만 `deploy/api/prepare-synthetic.sh`를 사용한다. 기존 운영 서버는 설치 스크립트를 재실행하기 전에 현재 unit override와 릴리스별 `.venv` 경로를 대조한다. 설치 완료만으로 실제 DB·모델·계정이 준비된 것은 아니다.
 
+## API-DEPLOY-RECIPE-1000-1218 · 선별 레시피 카탈로그 연결
+
+상위 API-DEPLOY-GUIDE-001, TBL-LGK-DEPLOY-1215. 2026-12-18 김재웅 작업 지원 Codex. 대상은 현재 RunPod GPU 및 LG_KINI를 연결할 후속 운영 서버다. 카탈로그 정리는 공유 Supabase에서 적용했으며, [DB 검증·복구 절차](lg-kini-greenfield/README.md#tbl-lgk-recipe-1000-1218--레시피-1000개-운영-적용)와 [실제 작업 기록](../docs/team-logs/2026-12-18/김재웅.md)을 기준으로 한다.
+
+1. 기존 보호 설정의 `KINI_DB_CONTRACT=lg_kini_v2`, `KINI_DB_BACKEND=postgres`, `KINI_DB_SCHEMA=kini_private`, `KINI_SEED_DEMO=0`, `KINI_RECIPE_SOURCE=10000recipe`(기본값)를 확인한다. `KINI_DATABASE_URL`은 LG_KINI 프로젝트 `rgmtyjsmojsfqzdzawvu`의 제한 역할 및 `sslmode=verify-full`·CA를 사용하고 실제 접속값은 보호 환경에 둔다.
+2. 해당 서버의 보호 환경을 사용하는 `python scripts/ops/check_server_db.py` 및 GPU 후보의 `deploy/api/runpod_full.py check`를 통과한 뒤 활성 공개 릴리스 `RL000010`의 1,000개 레시피와 재료 연결 9,875건을 확인한다. 현재 추천은 후보의 재료 ID를 추출하여 조회하며 선별 전체에서 재료 ID는 406종이다. 추가 적재나 시드를 실행하면 이 배분이 달라질 수 있으므로 데이터 변경 전 DB 담당자가 확인한다.
+3. 2026-12-18 GPU의 기존 사설 HTTPS Live·Ready, PC·모바일·냉장고 HTTP 200, 미인증 재고 HTTP 401을 확인했다. Ready는 real/postgres였다. 이는 현재 공유 DB 연결 상태의 확인이며 신규 소스 릴리스 전환은 별도 절차로 수행한다. 인증된 메뉴 목록과 추천 생성 실측 및 SSH 내부 gate 재실행은 [확인 필요]다.
+4. 조회가 실패하거나 원래 배분과 다르면 대상 DB·활성 릴리스·역할을 다시 확인한다. 복구는 승인 후 DB 담당자가 비공개 백업을 이용한다. 서버 재설치나 새 DB 시드로 카탈로그를 복구하지 않는다.
+
 ## 운영 전환과 성공 확인
 
 백업·후보 검사·현재 릴리스 재확인 후 승인된 릴리스로 `/opt/kini-b/current`를 전환하고 필요한 보호 설정만 반영한다. 설치된 실제 unit의 `ExecStart`와 `EnvironmentFile`을 기준으로 서비스 재시작을 진행한다. 소스의 기본 [kini-b.service](api/kini-b.service)는 초기 설치 템플릿이며, 운영 override는 [당시 적용 기록](../docs/04_작업기록/112_배포_운영_이력.md)과 서버의 현재 설정을 확인한다.
