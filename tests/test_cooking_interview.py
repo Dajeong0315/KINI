@@ -170,6 +170,69 @@ def test_recipe_question_does_not_select_unrelated_step_or_family_plan(context):
     assert reply['state']['step_index'] == 0 and '가족별 조리 순서가 달라' in reply['answer']
 
 
+def test_qualitative_recipe_question_explains_observation_without_moving_step(context):
+    context['steps'] = ['채소를 손질해 줘.', '채소에서 물이 자작하게 나올 때까지 볶아 줘.']
+    started = turn(context)
+    question = DialogueRequest(request_id='observation', purpose='change_tracking', action='utterance',
+                               state=started['state'], text='자작하게 나오는 기준이 뭐야')
+    calls = []
+    def explain(text, step, guide, style, previous):
+        calls.append((text, step, guide, style, previous))
+        return '팬을 기울였을 때 바닥에 수분이 얕게 모이는지 봐 줘. 채소 전체가 잠기지 않는 정도야.'
+    result = advance(context, question, explain_step=explain)
+    assert calls[0][1] == context['steps'][1] and '물에 잠기지 않는' in calls[0][2]
+    assert '2단계' in result['answer'] and '팬을 기울였을 때' in result['answer']
+    assert result['state']['step_index'] == 0 and result['state']['capture'] == started['state']['capture']
+    assert result['effect'] == 'none' and not result['persisted']
+    fallback = advance(context, question, explain_step=lambda *_: None)
+    assert '팬을 살짝 기울였을 때' in fallback['answer'] and '재료의 종류와 양' in fallback['answer']
+    assert fallback['state']['capture'] == started['state']['capture']
+
+    followup = DialogueRequest(request_id='simplify', purpose='change_tracking', action='utterance',
+                               state=result['state'], text='더 쉽게 설명해 줘')
+    def simplify(text, step, guide, style, previous):
+        assert step == context['steps'][1] and style == 'simple'
+        assert previous['question'] == question.text and '팬을 기울였을 때' in previous['answer']
+        return '국처럼 채소가 잠기는 게 아니라 팬 바닥에 물이 살짝 보이는 정도야.'
+    simplified = advance(context, followup, explain_step=simplify)
+    assert '국처럼' in simplified['answer'] and simplified['state']['step_index'] == 0
+    assert simplified['state']['capture'] == started['state']['capture']
+    misheard = DialogueRequest(request_id='misheard-example', purpose='change_tracking', action='utterance',
+                                state=result['state'], text='더 쉽게 일을 들어져')
+    repaired = advance(context, misheard, explain_step=lambda *_: None)
+    assert repaired['state']['capture'] == started['state']['capture']
+    assert '국처럼' in repaired['answer'] and repaired['effect'] == 'none'
+    reason_request = DialogueRequest(request_id='reason', purpose='change_tracking', action='utterance',
+                                     state=simplified['state'], text='왜 그래야 돼?')
+    def reason(text, step, guide, style, previous):
+        assert step == context['steps'][1] and style == 'reason' and '국처럼' in previous['answer']
+        return '채소에서 나오는 수분으로 부드럽게 볶을 수 있는 상태를 확인하려는 거야.'
+    why = advance(context, reason_request, explain_step=reason)
+    assert '부드럽게 볶을 수' in why['answer'] and why['effect'] == 'none'
+    reason_fallback = advance(context, reason_request, explain_step=lambda *_: None)
+    assert '일반적인 조리 목적' in reason_fallback['answer'] and '바닥에 수분이 얕게 모인 상태' in reason_fallback['answer']
+
+    for text in ['노릇하게의 기준이 뭐야?', '오늘 날씨 어때?', '채소가 상했어 먹어도 돼?']:
+        request = DialogueRequest(request_id='out-of-scope', purpose='change_tracking', action='utterance',
+                                  state=started['state'], text=text)
+        reply = advance(context, request, explain_step=lambda *_: pytest.fail('Unrelated or safety question'))
+        assert reply['reason_code'] in {'question_not_grounded', 'safety_confirmation_required'}
+        assert reply['state']['capture'] == started['state']['capture']
+
+
+def test_unlisted_recipe_expression_can_use_model_but_exact_heat_is_read(context):
+    context['steps'] = ['중불에서 채소가 통통해질 때까지 볶아 줘.']
+    started = turn(context)
+    request = DialogueRequest(request_id='unlisted', purpose='change_tracking', action='utterance',
+                              state=started['state'], text='통통해지는 기준이 뭐야?')
+    reply = advance(context, request, explain_step=lambda *_: '채소 표면이 팽팽해져 부피가 달라지는 모습을 확인해 줘.')
+    assert '표면이 팽팽해져' in reply['answer'] and reply['effect'] == 'none'
+    heat = DialogueRequest(request_id='exact-heat', purpose='change_tracking', action='utterance',
+                           state=started['state'], text='불 세기는 어느 정도야?')
+    reply = advance(context, heat, explain_step=lambda *_: pytest.fail('Exact heat uses recipe lookup'))
+    assert '중불' in reply['answer'] and reply['reason_code'] is None
+
+
 def test_safety_is_checked_before_preparation_and_recipe_help(context):
     context['ingredients'].append({'ingredient_id':4, 'name':'두부'})
     previous = next_turn(context, turn(context), '소금 2g 추가했어')
@@ -328,7 +391,7 @@ def test_recipe_questions_over_local_http_server(http, db, monkeypatch):
     monkeypatch.setenv('KINI_COOKING_LOCAL_AI', '0')
     monkeypatch.setenv('KINI_B_AI_MODE', 'rules-only')
     client, _ = http
-    steps = ['콩을 씻어 줘.', '콩을 중불에서 볶아 줘.', '접시에 담아 줘.']
+    steps = ['콩을 씻어 줘.', '콩을 중불에서 물기가 자작하게 될 때까지 볶아 줘.', '접시에 담아 줘.']
     db.execute('UPDATE public.recipes SET cooking=? WHERE id=?',
                (json.dumps({'조리단계': [{'설명': step} for step in steps]}), 'recipe:beans'))
     db.connection.commit()
@@ -368,6 +431,9 @@ def test_recipe_questions_over_local_http_server(http, db, monkeypatch):
         for number, (utterance, expected, index) in enumerate([
             ('콩 몇 그램이었지', f"{cooking['ingredients'][0]['quantity_g']:g}g", 0),
             ('콩 다 씻었어. 다음 단계 뭐야?', steps[1], 1),
+            ('자작하게 나오는 기준이 뭐야?', '재료 전체가 물에 잠기지 않는 정도', 1),
+            ('더 쉽게 일을 들어져', '국처럼 물에 잠긴 모습보다 물기가 적어', 1),
+            ('왜 그렇게 해야 돼?', '바닥에 수분이 얕게 모인 상태', 1),
             ('그 다음 스텝이 뭐지?', steps[2], 2),
             ('오늘 날씨 어때', '현재 레시피에서 확인할 수 있는 내용만', 2),
         ]):
