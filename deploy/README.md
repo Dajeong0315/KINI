@@ -13,6 +13,20 @@
 
 기존 A/단계별 배포 파일은 제거했다. 이전 시연 참조 SQL은 `tests/sql/step2_demo_references.sql`에 있다. 날짜별 배포·검수·결정과 당시 경로는 [작업 기록](../docs/04_작업기록/112_배포_운영_이력.md)에 보존한다. 환경 변수·보호 경로의 기준은 [66번](../docs/03_실행가이드/66_environment.md), 기능 검수는 [69번](../docs/03_실행가이드/69_시연_및_검수.md)이다.
 
+## API-DEPLOY-BOOTH-1221 · 칼로리 스무고개 Vercel 배포
+
+상위 DOC-RUN-BOOTH-1221, KPI-BOOTH-1221. 2026-12-21 김재웅/Codex. 체험 부스·앱 담당자 대상. 게임은 `app/static/nutrition-game/` 내부에 이미지와 정적 웹 파일을 포함한다. Vercel의 별도 정적 프로젝트로 배포하며 API 서버, DB, AI 모델, 비밀 환경값을 사용하지 않는다.
+
+1. 최신 main의 게임 변경분을 받고 [69번 검수](../docs/03_실행가이드/69_시연_및_검수.md#kpi-booth-1221--칼로리-업다운-체험-게임)를 통과시킨다. Vercel CLI가 로그인된 상태인지 확인한다.
+2. 게임 디렉터리를 별도 `kini-nutrition-game` 프로젝트에 연결한 뒤 프로덕션으로 배포한다. 기존 게임 및 API 프로젝트와 다른 프로젝트 이름을 사용한다.
+
+   ```powershell
+   npx --yes vercel link --cwd app/static/nutrition-game --project kini-nutrition-game --yes
+   npx --yes vercel deploy --cwd app/static/nutrition-game --prod --yes
+   ```
+
+3. 배포가 Ready 상태이면 프로덕션 도메인에서 게임 루트 페이지, KINI 로고, 15개 요리 사진과 힌트·UP/DOWN 판정·다음 문제·초기화 동작을 확인한다. 링크 또는 이미지 로딩 실패 시 전용 프로젝트의 Root Directory와 `vercel.json`, 배포 로그를 점검한 후 같은 버전을 재배포한다. 실제 부스 기기 검증은 [확인 필요]다.
+
 ## API-DEPLOY-A4000-1216 · RTX A4000에서 KINI 전체 서비스 실행
 
 상위 API-DEPLOY-GUIDE-001, API-ENV-A4000-1216. 2026-12-16 이원준/Codex. RunPod 담당자와 B 운영자용. 기존 AWS를 유지한 채 웹·API·Whisper·Piper·Ollama를 한 Pod에서 검증한다. 공용 Supabase와 외부 AI 서비스는 기존 연결을 사용한다. 실제 GPU·인증·전환은 [확인 필요].
