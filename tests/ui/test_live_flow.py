@@ -3403,6 +3403,40 @@ def test_operating_inventory_card_and_table_show_lot_details(live, browser_page,
     assert edits[0]['quantity'] == 3 and edits[0]['name'] == '우리집 콩' and 'unit' not in edits[0]
 
 
+@pytest.mark.parametrize('device,flags', [
+    ('mobile', {}),
+    ('fridge', {'needs_name': {'moved': False, 'string': 'true', 'number': 1}, 'new_unknown_count': 0}),
+])
+def test_unknown_fridge_manual_review_without_name_prompt(live, browser_page, device, flags):
+    from playwright.sync_api import expect
+    base, _ = live
+    page = browser_page
+    page.add_init_script("window.KINI_DB_CONTRACT='lg_kini_v2'")
+    account = '10000000-0000-4000-8000-000000000001'
+    crop = page.evaluate("document.createElement('canvas').toDataURL('image/jpeg')")
+    responses = {
+        'auth/login': {'access_token':'synthetic', 'household_id':account, 'role':'owner', 'expires_at':4102444800},
+        f'households/{account}': {'id':account, 'name':'합성 가구', 'members':[]},
+        'data/inventory': {'items':[]},
+        'fridges/unknown-objects': {'objects':['moved','string','number'], 'shared':True, **flags},
+    }
+    def synthetic_api(route):
+        path = route.request.url.split('/api/', 1)[1]
+        if path.startswith('fridges/unknown-objects?photo='):
+            route.fulfill(json={'url':crop})
+        else:
+            route.fulfill(status=401 if path == 'auth/session' else 200, json=responses.get(path, {}))
+    page.route('**/api/**', synthetic_api)
+    page.goto(f'{base}/{device}#inventory')
+    sign_in(page)
+    card = page.locator('#fridge-review')
+    popup = page.get_by_role('dialog', name='사진 속 물건을 확인해 주세요')
+    expect(card.get_by_role('img')).to_have_count(3)
+    expect(popup).to_be_hidden()
+    card.get_by_role('button', name='등록', exact=True).first.click()
+    expect(popup.get_by_label('물건 이름', exact=True)).to_be_visible()
+
+
 @pytest.mark.parametrize('device', ['mobile', 'fridge'])
 def test_unknown_fridge_popup_delays_and_registers_each_object(live, browser_page, device):
     from base64 import b64decode
@@ -3419,7 +3453,7 @@ def test_unknown_fridge_popup_delays_and_registers_each_object(live, browser_pag
         f'households/{account}': {'id':account, 'name':'합성 가구', 'members':[]},
         'data/inventory': {'items':[]},
     }
-    objects, writes, deferred = ['crop1', 'crop2', 'crop3', 'crop4'], [], ['crop4']
+    objects, writes, deferred = ['crop3', 'crop1', 'crop2', 'crop4'], [], ['crop4']
     def synthetic_api(route):
         path = route.request.url.split('/api/', 1)[1]
         if path == 'fridges/unknown-objects' and route.request.method == 'POST':
@@ -3430,7 +3464,9 @@ def test_unknown_fridge_popup_delays_and_registers_each_object(live, browser_pag
                 objects.remove(writes[-1]['object_id'])
             route.fulfill(json={'status':'applied'})
         elif path == 'fridges/unknown-objects':
+            needs_name = {key: key in ('crop1', 'crop2') and key not in deferred for key in objects}
             route.fulfill(json={'objects':objects,'deferred':deferred,'shared':True,
+                                'needs_name':needs_name, 'new_unknown_count':sum(needs_name.values()),
                                 'captured_at':{key:'2026-12-15T08:00:00Z' for key in objects}})
         elif path.startswith('fridges/unknown-objects?photo='):
             route.fulfill(json={'url':inline_crop if path.endswith('crop1') else image_url})
@@ -3460,7 +3496,7 @@ def test_unknown_fridge_popup_delays_and_registers_each_object(live, browser_pag
     expect(pager.get_by_text('2 / 2')).to_be_visible()
     pager.get_by_role('button', name='이전').click()
     expect(card.get_by_role('img')).to_have_count(3)
-    card.get_by_role('button',name='삭제',exact=True).last.click()
+    card.get_by_role('button',name='삭제',exact=True).first.click()
     page.get_by_role('button',name='목록에서 삭제',exact=True).click()
     expect(notice).to_have_text('확인 대기 목록에서 제외했어요.')
     expect(pager).to_have_count(0)

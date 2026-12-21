@@ -4127,7 +4127,7 @@
     state.loading = true;
     state.next = Date.now() + 15000;
     try {
-      const {objects, shared, captured_at, deferred} = await api.unknownFridgeObjects();
+      const {objects, shared, captured_at, deferred, needs_name} = await api.unknownFridgeObjects();
       if (state !== fridgeReview || state.session !== s.session || !Array.isArray(objects)) return;
       state.shared = Boolean(shared);
       state.times = captured_at || {};
@@ -4138,7 +4138,7 @@
       state.shown = new Set(objects.filter(id => state.shown.has(id) || state.deferred.has(id)));
       for (const id of state.photos.keys()) if (!state.ids.includes(id)) state.photos.delete(id);
       renderFridgeReview();
-      const next = state.ids.find(id => !state.shown.has(id));
+      const next = state.ids.find(id => needs_name?.[id] === true && !state.shown.has(id));
       if (next && canReviewFridgeObjects()) openFridgeObject(next);
     } catch (error) {
       if (error.status === 401 && !s.session) render();

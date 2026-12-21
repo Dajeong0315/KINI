@@ -63,6 +63,35 @@ def test_inventory_photos_use_only_owned_current_same_slot_crops(http, db, monke
     assert len(calls)==1
 
 
+def test_unknown_fridge_name_prompt_requires_explicit_boolean_from_vision(http, db):
+    client, headers = http
+    url = '/api/fridges/unknown-objects'
+    db.execute('CREATE TABLE kini_private.fridges(id TEXT, account_id TEXT, latest_objects TEXT)')
+    frame = {'capture_id': 'c1', 'new_unknown_count': 1, 'objects': [
+        {'object_id': 'legacy', 'name': 'Unknown', 'change': 'added'},
+        {'object_id': 'no-flag', 'unknown': True, 'is_new': True},
+        {'object_id': 'string', 'unknown': True, 'needs_name': 'true'},
+        {'object_id': 'number', 'unknown': True, 'needs_name': 1},
+        {'object_id': 'known', 'unknown': False, 'name': '콩', 'is_new': True, 'needs_name': False},
+        {'object_id': 'gone', 'unknown': True, 'change': 'removed', 'needs_name': True},
+        {'object_id': 'fresh', 'unknown': True, 'track_id': 7, 'is_new': True, 'needs_name': True},
+    ]}
+    db.execute('INSERT INTO kini_private.fridges VALUES (?,?,?)', ('F000001', ACCOUNT, json.dumps(frame)))
+    result = client.get(url, headers=headers).json
+    assert len(result['objects']) == 5
+    assert [result['needs_name'][k] for k in result['objects']] == [False, False, False, False, True]
+    assert result['new_unknown_count'] == 1
+
+    # The same track has a new capture key. A stale total must not trigger the prompt.
+    frame.update(capture_id='c2', objects=[
+        {'object_id': 'moved', 'unknown': True, 'change': 'moved', 'track_id': 7,
+         'is_new': False, 'needs_name': False}])
+    db.execute('UPDATE kini_private.fridges SET latest_objects=?', (json.dumps(frame),))
+    moved = client.get(url, headers=headers).json
+    assert moved['needs_name'] == {moved['objects'][0]: False}
+    assert moved['new_unknown_count'] == 0
+
+
 @pytest.mark.parametrize(('label', 'matched_id'), [
     ('콩', 'ingredient:bean'), ('우리집 순대, 매운맛', None), ('콩 (화장품)', None),
 ])
@@ -88,6 +117,8 @@ def test_unknown_fridge_objects_scoped_photo_and_single_registration(http, db, m
     result = client.get(url,headers=headers)
     assert result.headers['Cache-Control'] == 'no-store'
     first, second = result.json['objects']
+    assert result.json['needs_name'] == {first: False, second: False}
+    assert result.json['new_unknown_count'] == 0
     assert not signed
     assert client.get(url+'?photo='+first,headers=headers).json == {'url':'signed'}
     assert client.get(url+'?photo='+second,headers=headers).status_code == 503
@@ -140,7 +171,7 @@ def test_unknown_fridge_shared_queue_survives_capture_and_is_consumed_once(http,
     for field in ('fridge_id','loc_x','loc_y'):
         db.execute(f'ALTER TABLE kini_private.inventory_items ADD COLUMN {field} TEXT')
     frame = {'capture_id':'c1','captured_at':'2026-12-15T10:00:00Z','objects':[
-        {'unknown':True, 'object_id':i, 'image':'data:image/jpeg;base64,/9j/dGVzdP/Z'} for i in range(3)]}
+        {'unknown':True, 'object_id':i, 'needs_name':True, 'image':'data:image/jpeg;base64,/9j/dGVzdP/Z'} for i in range(3)]}
     db.execute('INSERT INTO kini_private.fridges(id,account_id,latest_objects) VALUES (?,?,?)',
                ('F000001', ACCOUNT, json.dumps(frame)))
     db.execute('INSERT INTO kini_private.fridges(id,account_id,latest_objects) VALUES (?,?,?)',
@@ -150,6 +181,7 @@ def test_unknown_fridge_shared_queue_survives_capture_and_is_consumed_once(http,
     def post(key, **fields):
         return client.post(url, headers=headers,json={'object_id':key,**fields})
     a, b, c = listing()['objects']
+    assert listing()['new_unknown_count'] == 3
     assert post(a,action='defer').status_code == 503
     monkeypatch.setattr(photos,'shared_queue',lambda repo: True)
     monkeypatch.setattr(photos,'storage_config',lambda: ('https://synthetic.supabase.co',{}))
@@ -165,8 +197,11 @@ def test_unknown_fridge_shared_queue_survives_capture_and_is_consumed_once(http,
     for key in (a,a,b):
         assert post(key,action='defer').status_code == 200
     assert len(uploaded)==2
+    assert listing()['needs_name'] == {a: False, b: False, c: True}
+    assert listing()['new_unknown_count'] == 1
     assert post(c,action='dismiss').status_code == 200
     assert c not in listing()['objects']
+    assert listing()['new_unknown_count'] == 0
     assert not deleted
     assert db.execute('SELECT pending_objects FROM kini_private.fridges WHERE account_id=?',(OTHER,)).fetchone()[0]=='{}'
     db.execute('UPDATE kini_private.fridges SET latest_objects=NULL WHERE account_id=?',(ACCOUNT,))

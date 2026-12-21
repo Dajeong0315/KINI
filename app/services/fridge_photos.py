@@ -86,6 +86,7 @@ def frame_unknowns(account, fridge, frame):
         identity = json.dumps(['kini-vision', account, fridge, capture, str(oid)], ensure_ascii=False)
         yield str(uuid5(NAMESPACE_URL, identity)), {
             'fridge_id': fridge, 'bucket': item.get('bucket', frame.get('bucket')), 'path': path,
+            'needs_name': item.get('needs_name') is True,
             'capture': capture, 'image': item.get('image'), 'captured_at': frame.get('captured_at')}
 
 
