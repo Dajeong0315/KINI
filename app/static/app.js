@@ -741,6 +741,13 @@
     root.append(p);
     return p;
   }
+  function hasRegisteredAllergy(member) {
+    return member.allergy_status === "declared" ||
+      (Array.isArray(member.allergies) && member.allergies.some(value => typeof value === "string" && value.trim()));
+  }
+  function selectedMembersHaveAllergies() {
+    return s.household?.members?.some(member => s.selected.includes(member.id) && hasRegisteredAllergy(member));
+  }
   function memberPicker() {
     const group = node("div", undefined, "member-buttons");
     group.setAttribute("role", "group");
@@ -1260,7 +1267,9 @@
       previewLink.rel = "noopener";
       previewLink.setAttribute("aria-label", "음성 대화 미리보기 (새 탭)");
     }
-    heading(root, "메뉴 추천", "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요.", previewLink);
+    heading(root, "메뉴 추천", selectedMembersHaveAllergies()
+      ? "식사할 가족의 알레르기, 식단 조건, 취향을 반영해요."
+      : "식사할 가족의 식단 조건과 취향을 반영해요.", previewLink);
     const picker = panel(root, "식사 대상");
     const pickerHeading = node("div", undefined, "recommendation-picker-heading");
     pickerHeading.append(picker.firstElementChild);
@@ -1396,7 +1405,9 @@
       body.append(connectionState("empty", "현재 재고와 비교할 레시피가 없어요."), retry);
       return;
     }
-    if (lgKini) body.append(note("상온 재료는 재고 비교에서 제외해요. 조리 전 전체 재료와 알레르기 조건을 확인해 주세요."));
+    if (lgKini) body.append(note(selectedMembersHaveAllergies()
+      ? "상온 재료는 재고 비교에서 제외해요. 조리 전 전체 재료와 알레르기 조건을 확인해 주세요."
+      : "상온 재료는 재고 비교에서 제외해요. 조리 전 전체 재료를 확인해 주세요."));
     const group = body.dataset.inventoryRecipeResults;
     const recipes = data[group];
     body.append(recipes.length ? publicRecipeList(recipes, { fromInventory: true })
@@ -1519,7 +1530,9 @@
         if (!s.selected.length) actions.append(note("조리할 식사 대상을 메뉴 화면에서 먼저 선택해 주세요."));
         actions.append(prepare);
       } else if (steps.length || cookingAvailable) {
-        const confirmed = checkbox("사용할 재료·분량과 알레르기 조건을 확인했습니다");
+        const confirmed = checkbox(selectedMembersHaveAllergies()
+          ? "사용할 재료·분량과 알레르기 조건을 확인했습니다"
+          : "사용할 재료와 분량을 확인했습니다");
         const weightFields = (cookingAvailable ? item.missing_cooking_weights || [] : []).map(entry => {
           const input = field(formatIngredientName(entry.name) + " 사용량 (g)", {
             type: "number", min: 0, max: 10000, step: "any",
@@ -2315,6 +2328,7 @@
   }
 
   function recipeStartNote(checks) {
+    if (!selectedMembersHaveAllergies()) return note("재료와 분량을 확인한 뒤 시작해 주세요.");
     if (!checks?.length) return note("재료와 분량, 알레르기 조건을 확인한 뒤 시작해 주세요.");
     return node("p", `${checks.join("·")}에 들어가는 성분은 제품마다 달라요. 사용 전 포장의 원재료와 알레르기·혼입 표시를 확인해 주세요.`, "inline-warning");
   }
@@ -2344,10 +2358,7 @@
     if (revised) {
       if (r.nutrition_status === "unconfirmed_reference_scenario") p.append(note(unconfirmedRecipeNutrition));
       if (r.nutrition_status === "estimated") p.append(note("레시피의 재료와 분량으로 계산했어요. 재료나 사용량을 바꾸면 영양값도 달라져요."));
-      const hasAllergies = s.household?.members?.some(member =>
-        s.selected.includes(member.id) && Array.isArray(member.allergies) &&
-        member.allergies.some(allergy => typeof allergy === "string" && allergy.trim()));
-      if (hasAllergies && !r.source_preview?.label_checks?.length && r.can_start_cooking !== false && !globalThis.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION)
+      if (selectedMembersHaveAllergies() && !r.source_preview?.label_checks?.length && r.can_start_cooking !== false && !globalThis.KINI_DEMO_ALLOW_UNVERIFIED_COMPOSITION)
         p.append(note("실제 사용할 제품의 알레르기 성분표와 교차접촉 표시를 확인해 주세요."));
     } else {
       quality(p, r);
@@ -2765,7 +2776,6 @@
     culinary_suitability_confirmation_required:'조리 적합성 확인 필요',
     portion_confirmation_required:'대체 분량 확인 필요',
     quantity_confirmation_required:'개인 사용량 확인 필요',
-    allergen_label_confirmation_required:'알레르기·제품 성분표 확인 필요',
     food_identity_confirmation_required:'정확한 식품·제품 선택 필요',
     nutrition_database_match_pending:'식품 영양 DB 연결 필요',
     nutrition_effect_not_verified:'영양 개선 효과 미확정',
@@ -2779,9 +2789,17 @@
     sodium_limit_check_pending:'나트륨 상한 비교 대기',
     unsupported_constraint_review_required:'추가 섭취 제한 검토 필요',
     ingredient_constraint_conflict:'재료 제한과 충돌',
-    base_meal_allergen_or_exclusion_conflict:'기존 메뉴의 알레르기·제외 재료 확인 필요',
     disliked_ingredient_increase_blocked:'선호하지 않는 재료를 더 담는 제안을 보류했어요.',
   };
+  function assistanceLabel(tag, member) {
+    if (tag === 'allergen_label_confirmation_required' || tag === 'base_meal_allergen_or_exclusion_conflict') {
+      const allergic = member ? hasRegisteredAllergy(member) : selectedMembersHaveAllergies();
+      if (tag === 'allergen_label_confirmation_required')
+        return allergic ? '알레르기·제품 성분표 확인 필요' : '제품 성분표 확인 필요';
+      return allergic ? '기존 메뉴의 알레르기·제외 재료 확인 필요' : '기존 메뉴의 제한 재료 확인 필요';
+    }
+    return assistanceTags[tag] || tag;
+  }
   const familyAdjustmentReasons = {
     goal: '등록한 영양 목표',
     age_context: '연령대',
@@ -2863,12 +2881,12 @@
               card.append(node('p', '조정안 보류', 'menu-adjustment-change'));
             }
             for (const tag of person.tags || []) {
-              if (menuAdjustmentWarnings.includes(tag)) card.append(node('p', assistanceTags[tag], 'inline-warning'));
+              if (menuAdjustmentWarnings.includes(tag)) card.append(node('p', assistanceLabel(tag, member), 'inline-warning'));
             }
           } else {
             if (!person.actions.length) card.append(note('확인 가능한 개별 조정안을 보류했습니다.'));
             nutrition(card, person.nutrition_per_serving_after,nutrients);
-            for (const tag of person.tags || []) card.append(badge(assistanceTags[tag] || tag, 'warning'));
+            for (const tag of person.tags || []) card.append(badge(assistanceLabel(tag, member), 'warning'));
           }
           familyOutput.append(card);
         }
@@ -2888,7 +2906,7 @@
               } else card.append(note(`근거 레시피: ${ref.recipe_name} (공개 DB ${ref.recipe_external_id})`));
             }
           }
-          for (const tag of candidate.tags) card.append(badge(assistanceTags[tag] || tag, 'warning'));
+          for (const tag of candidate.tags) card.append(badge(assistanceLabel(tag), 'warning'));
           for (const match of candidate.catalog_matches || []) {
             const details=node('details'); details.append(node('summary',`DB 식품 후보: ${formatIngredientName(match.name)} · 제품 일치 미확인`));
             details.append(note(match.basis_unit === 'g' ? '동일 100g 기준 공개 영양' : 'g 기준 환산 근거 확인 필요'));
@@ -2976,12 +2994,12 @@
       resultPanel.append(node('h4','선택한 개인 사용량의 영양 차이'),note(preview.message),
         note(`${formatIngredientName(preview.source_food.name)} ${ingredientAmount(preview.source_food.quantity_g)} → ${formatIngredientName(preview.target_food.name)} ${ingredientAmount(preview.target_food.quantity_g)}`));
       nutrition(resultPanel,preview.nutrition_change,nutrients);
-      for (const tag of preview.tags || []) resultPanel.append(badge(assistanceTags[tag] || tag,'warning'));
+      for (const tag of preview.tags || []) resultPanel.append(badge(assistanceLabel(tag),'warning'));
       resultPanel.append(note(preview.goal_direction_met===true ? '선택한 분량에서 목표 방향의 변화가 확인됐습니다.' : preview.goal_direction_met===false ? '선택한 분량에서는 목표 방향의 변화가 없습니다.' : '목표 방향은 확인 대기입니다.'));
       for (const check of preview.participant_checks) {
         const member=s.household?.members.find(m=>m.id===check.member_id);
         resultPanel.append(note(`${member?.name || '선택한 구성원'}: ${check.known_conflict ? '등록된 제한과 충돌하여 사용 보류' : '등록된 제한 재검사 완료 · 제품 표시 확인 필요'}`));
-        for (const tag of check.tags) resultPanel.append(badge(assistanceTags[tag] || tag,'warning'));
+        for (const tag of check.tags) resultPanel.append(badge(assistanceLabel(tag, member),'warning'));
       }
     }
   }
@@ -3327,7 +3345,9 @@
               .map(([key, label, unit]) => `${label} ${delta[key] == null ? "미제공" : signedNumber.format(delta[key]) + unit}`);
             card.append(node("h4", `${formatIngredientName(candidate.name)} · 총 ${ingredientAmount(candidate.quantity_g)}`),
               note(`대체 후 1인분 변화: ${summary.join(", ")}`),
-              note("검토된 조리 용도와 분량의 후보입니다. 제품 성분과 알레르기 표시를 확인하세요. 당류는 영양정보 반영 대기입니다."));
+              note(selectedMembersHaveAllergies()
+                ? "검토된 조리 용도와 분량의 후보입니다. 제품 성분과 알레르기 표시를 확인하세요. 당류는 영양정보 반영 대기입니다."
+                : "검토된 조리 용도와 분량의 후보입니다. 제품 성분을 확인하세요. 당류는 영양정보 반영 대기입니다."));
             const detail = node("details");
             detail.append(node("summary", "같은 100g 기준으로 비교"), node("p", "기존 재료"));
             nutrition(detail, candidate.original_nutrition_per_100g);

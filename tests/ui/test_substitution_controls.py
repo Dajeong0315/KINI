@@ -29,7 +29,8 @@ def test_goal_selection_comparison_and_explicit_apply(ui_server, device, width):
         nutrition_per_100g=facts, original_nutrition_per_100g=facts,
         nutrition_per_serving=facts, nutrition_change_per_serving=dict(protein_g=5, carbohydrate_g=-2, sodium_mg=0))
     script = '''globalThis.KINIAPI={createClient(){
-      const state={household:{id:1,members:[{id:1,name:'합성 가족'},{id:2,name:'다른 가족'}]}, selected:[1,2],
+      const state={household:{id:1,members:[{id:1,name:'합성 가족',allergy_status:'none',allergies:[]},
+        {id:2,name:'다른 가족',allergy_status:'declared',allergies:['새우']}]}, selected:[1,2],
         session:{role:'owner',expiresAt:Date.now()+100000},ingredientNames:{1:'합성 일반면'},
         cooking:{id:1,recipe_id:1,planned_servings:1,status:'active',ingredients:[{ingredient_id:1,quantity_g:100}],nutrition_per_serving:FACTS,warnings:[]},
         result:{status:'recommendations_available',recommendations:[{recipe_id:1,name:'합성 맞춤 메뉴',nutrition_per_serving:FACTS}]},
@@ -49,7 +50,7 @@ def test_goal_selection_comparison_and_explicit_apply(ui_server, device, width):
         applySubstitution:async()=>{state.cooking.ingredients=[{ingredient_id:2,quantity_g:150}];state.ingredientNames[2]='합성 대체면';state.cooking.nutrition_per_serving=FACTS;state.substitutions=null;},
         substitutionEvidence:async()=>{const result={message:'공개 검색 근거입니다.',sources:[{title:'공식 공개 식품 근거',url:'https://www.usda.gov/'}]};state.substitutions.candidates[0].search_evidence=result;return result;},
         familyAdjustments: async (reference) => {
-          const tags = ['bmi_information_pending', 'recorded_intake_may_be_incomplete'];
+          const tags = ['bmi_information_pending', 'recorded_intake_may_be_incomplete', 'allergen_label_confirmation_required'];
           saveAssistance(reference, {family: {message:'개인별 조정 제안', adjustments:[
             {member_id:1, actions:[{kind:'increase_protein',label:'단백질 재료를 더 먹는 방법',ingredient_name:'두부',
               delta_g:30,reason_codes:['goal'],reason_text:'등록한 단백질 섭취 목표'}],
@@ -93,6 +94,10 @@ def test_goal_selection_comparison_and_explicit_apply(ui_server, device, width):
         page.get_by_role('button',name='가족별 조정안 만들기',exact=True).click()
         cook_card = page.get_by_role('heading', name='합성 가족의 조정안').locator('..')
         cook_card.get_by_text('BMI 정보 입력·확인 필요', exact=True).wait_for()
+        assert cook_card.get_by_text('제품 성분표 확인 필요', exact=True).is_visible()
+        assert '알레르기' not in cook_card.inner_text()
+        other_card = page.get_by_role('heading', name='다른 가족의 조정안').locator('..')
+        assert other_card.get_by_text('알레르기·제품 성분표 확인 필요', exact=True).is_visible()
         page.get_by_role('button',name='검색으로 대체 재료 찾기',exact=True).click()
         page.get_by_role('heading',name='일반면 → 합성 검색면',exact=True).wait_for()
         page.get_by_text('정확한 식품·제품 선택 필요',exact=True).wait_for()
