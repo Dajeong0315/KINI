@@ -1326,7 +1326,7 @@ def inventory_recipes(repo,account):
     from .inventory_recipes import (
         COLD_STORAGE_TYPES, UNCONFIRMED_LINKS, inventory_review_key, is_inventory_dessert, match_catalog_recipe_stock,
     )
-    from .lg_kini_recommendations import verified_grams
+    from .lg_kini_recommendations import recommendation_grams
     from .lg_kini_repository import recipe_ingredient_ids
 
     view=request.args.get('view','full')
@@ -1340,7 +1340,7 @@ def inventory_recipes(repo,account):
             lot['expires_on'] and date.fromisoformat(str(lot['expires_on'])) < today
         ):
             continue
-        grams = verified_grams(lot)
+        grams = recommendation_grams(lot)
         if grams is None:
             unknown_weight.add(lot['ingredient_id'])
         else:

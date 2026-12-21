@@ -38,7 +38,7 @@ def reference(recipe):
 
 
 def verified_grams(item):
-    """Unknown or estimated capacity never establishes a no-purchase guarantee."""
+    """Keep readiness checks limited to measured or confirmed inventory."""
     if item.get('mass_basis_source') == 'confirmed_package':
         return number(item['quantity_g'])
     info=obj(item.get('weight_info'))
@@ -47,6 +47,16 @@ def verified_grams(item):
         value=number(item['quantity'])
         return value*(1000 if item['unit']=='kg' else 1) if value is not None else None
     return number(info.get('grams')) if info.get('status') in {'exact','known','measured','confirmed'} else None
+
+
+def recommendation_grams(item):
+    """Use the repository's per-unit conversion for menus without certifying it."""
+    grams = verified_grams(item)
+    if grams is not None:
+        return grams
+    if item.get('mass_basis_source') in {'ingredient_reference', 'tofu_pack_default'}:
+        return number(item.get('quantity_g')) or None
+    return None
 
 
 def references_current(repo,candidates):
@@ -120,7 +130,7 @@ def _stock_index(stock, today=None):
         if number(item.get('quantity')) is None or item['quantity']<=0: continue
         if item.get('expires_on') and date.fromisoformat(str(item['expires_on'])) < today:
             continue  # Stored expiry can exclude stock, but NEVER sets priority.
-        weight=verified_grams(item)
+        weight=recommendation_grams(item)
         if item.get('ingredient_id') and weight is not None:
             quantities[item['ingredient_id']]+=weight
         if item.get('ingredient_id'):

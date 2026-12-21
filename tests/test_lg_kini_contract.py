@@ -733,6 +733,55 @@ def test_cold_storage_requires_positive_unexpired_verified_stock(
                      storage_catalog=repo.ingredients())['status']==expected
 
 
+@pytest.mark.parametrize('unit', ['개', '알'])
+def test_reference_egg_stock_matches_servings_and_rechecks_current_balance(db, http, unit):
+    from app.services.lg_kini_recommendations import verified_grams
+
+    db.execute("UPDATE public.ingredients SET id='ingredient:egg', name='달걀', storage_type='refrigerated'")
+    db.execute("UPDATE public.recipes SET id='recipe:eggs', name='달걀찜', ingredients=?, ingredients_text='달걀 200g'",
+               (json.dumps([{'식자재ID':'ingredient:egg','이름':'달걀','중량_g':200,'연결상태':'이름 일치'}]),))
+    db.execute('CREATE TABLE public.ingredient_conversions(ingredient_id TEXT, basis_quantity REAL, grams REAL, unit_name TEXT, source_payload TEXT)')
+    db.execute("INSERT INTO public.ingredient_conversions VALUES ('ingredient:egg',1,50,'개',NULL)")
+    lot = purchase_lot(db, 'ingredient:egg', quantity=4, unit=unit)
+    db.execute("UPDATE kini_private.inventory_items SET name='달걀' WHERE id=?", (lot,))
+    second = str(uuid4())
+    db.execute("INSERT INTO kini_private.members(id,account_id,name,age) VALUES (?,?,'Second',40)", (second,ACCOUNT))
+    req = request_conditions(participant_ids=[PERSON,second], purchase_allowed=False, required_ingredients=['달걀'])
+    repo = Repository(db,ACCOUNT)
+    item, = repo.inventory()
+    assert item['quantity_g'] == 200 and verified_grams(item) is None
+    result = recommend(repo,req,ranker=rules)
+    assert [r['stock_status'] for r in result['recommendations']] == ['complete']
+    client, headers = http
+    listing = client.get('/api/data/inventory/recipes',headers=headers).json
+    assert listing['ready'][0]['matched'] == [{'name':'달걀','needed_g':100}]
+
+    db.execute('UPDATE kini_private.inventory_items SET quantity=3 WHERE id=?', (lot,))
+    checked = recommend(repo,req,ranker=rules,only_recipe_id='recipe:eggs',revalidate_only=True)
+    assert not checked['recommendations'] and '구매 불가' in checked['excluded'][0]['reasons'][0]
+    assert stock_for(repo.recipes()[0],repo.inventory(),2)['missing'] == [
+        {'ingredient_id':'ingredient:egg','missing_g':50}]
+    assert recommend(repo,{**req,'participant_ids':[PERSON]},ranker=rules)['recommendations']
+    db.execute("INSERT INTO public.ingredient_conversions VALUES ('ingredient:egg',1,60,'개',NULL)")
+    assert stock_for(repo.recipes()[0],repo.inventory(),1)['status'] == 'purchase_required'
+
+
+def test_menu_stock_prefers_confirmed_weight_and_rejects_unusable_references(db):
+    recipe = {'servings':1,'ingredients':[{'ingredient_id':'ingredient:tofu','quantity_g':300}]}
+    lot = purchase_lot(db, 'ingredient:tofu', quantity=1, unit='팩')
+    db.execute("UPDATE kini_private.inventory_items SET name='두부' WHERE id=?", (lot,))
+    repo = Repository(db,ACCOUNT)
+    assert stock_for(recipe,repo.inventory(),1)['status'] == 'complete'
+    capacity = {'amount':250,'unit':'g','per_unit':'팩','source':'package_label','confirmed':True}
+    db.execute('UPDATE kini_private.inventory_items SET weight_info=? WHERE id=?',
+               (json.dumps({'package_capacity':capacity}),lot))
+    assert stock_for(recipe,repo.inventory(),1)['missing'] == [{'ingredient_id':'ingredient:tofu','missing_g':50}]
+    db.execute("UPDATE kini_private.inventory_items SET weight_info='{}', expires_on='2026-12-01' WHERE id=?", (lot,))
+    assert stock_for(recipe,repo.inventory(),1,today=date(2026,12,2))['status'] == 'purchase_required'
+    db.execute("UPDATE kini_private.inventory_items SET expires_on=NULL, unit='봉' WHERE id=?", (lot,))
+    assert stock_for(recipe,repo.inventory(),1)['status'] == 'purchase_required'
+
+
 @pytest.mark.parametrize('storage_type',['refrigerated','frozen'])
 def test_mixed_recipe_ignores_ambient_shortage_but_requires_cold_stock(db,storage_type):
     db.execute('INSERT INTO public.ingredients(id,name,category,nutrition,details,storage_type) VALUES (?,?,?,?,?,?)',
