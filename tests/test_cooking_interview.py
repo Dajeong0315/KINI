@@ -68,13 +68,13 @@ def test_preparation_question_and_followup_do_not_change_draft(context, text):
     context['ingredients'].append({'ingredient_id':4, 'name':'두부'})
     changed = next_turn(context, turn(context), '소금 2g 추가했어')
     answer = next_turn(context, changed, text)
-    assert '헹구지 않아도' in answer['answer'] and '포장수' in answer['answer']
+    assert '현재 레시피에서 확인할 수 있는 내용만' in answer['answer']
     followup = next_turn(context, answer, '그럼 포장 안에 물은 어떻게 해?')
-    assert '포장수는 버려' in followup['answer']
+    assert '현재 레시피에서 확인할 수 있는 내용만' in followup['answer']
     for result in (answer, followup):
         assert result['state']['capture'] == changed['state']['capture']
         assert result['effect'] == 'none' and result['persisted'] is False
-        assert result['reason_code'] is None and result['audio']['speak']
+        assert result['reason_code'] == 'question_not_grounded' and result['audio']['speak']
 
 
 def test_help_after_change_uses_relevant_recipe_step_and_record(context):
@@ -82,8 +82,8 @@ def test_help_after_change_uses_relevant_recipe_step_and_record(context):
     changed = next_turn(context, turn(context), '소금 2g 추가했어')
     for text, phrase in [('설탕은 언제 넣어', '변경 전 레시피 2단계'),
                          ('소금 얼마나 추가했지?', '추가 2g'),
-                         ('국물이 너무 짜', '조금씩'),
-                         ('소스가 너무 묽은데?', '졸여')]:
+                         ('국물이 너무 짜', '현재 레시피에서 확인할 수 있는 내용만'),
+                         ('소스가 너무 묽은데?', '현재 레시피에서 확인할 수 있는 내용만')]:
         result = next_turn(context, changed, text)
         assert phrase in result['answer']
         assert result['state']['capture'] == changed['state']['capture']
@@ -97,9 +97,10 @@ def test_question_can_select_evidence_after_change_but_not_generate_instructions
     changed = next_turn(context, turn(context), '소금 좀 더 넣었어')
     review = next_turn(context, changed, action='complete')
     assert '중불' in next_turn(context, review, '불 세기는 어느 정도가 좋아?')['answer']
+    context['steps'] += ['약불로 줄여 줘.', '접시에 담아 줘.']
     request = DialogueRequest(request_id='heat', purpose='change_tracking', action='utterance',
                               state=review['state'], text='팬은 얼마나 뜨겁게 해야 해?')
-    for selection in [0, -1, True, 'made-up instruction']:
+    for selection in [0, -1, True, 2, 'made-up instruction']:
         result = advance(context, request, select_step=lambda *_: selection)
         if type(selection) is int and selection == 0:
             assert '변경 전' in result['answer'] and '중불' in result['answer']
@@ -108,6 +109,65 @@ def test_question_can_select_evidence_after_change_but_not_generate_instructions
             assert 'made-up' not in result['answer']
         assert result['state']['capture'] == review['state']['capture']
         assert result['state']['conversation_context']['pending_question']['ingredient_id'] == 1
+
+
+def test_recipe_amounts_and_natural_next_steps_are_read_only(context):
+    context['ingredients'] += [
+        {'ingredient_id': 4, 'name': '브로콜리', 'aliases': ['브로콜리']},
+        {'ingredient_id': 5, 'name': '다진 마늘', 'aliases': ['다진 마늘']},
+        {'ingredient_id': 6, 'name': '양파', 'aliases': ['양파']},
+    ]
+    context['base_ingredients'] = [
+        {**context['ingredients'][3], 'quantity_g': 150.25},
+        {**context['ingredients'][4], 'quantity_g': 15},
+        {**context['ingredients'][5], 'quantity_g': None},
+    ]
+    context['planned_servings'] = 2
+    context['steps'] = ['양파를 썰어 줘.', '다진 마늘을 볶아 줘.', '브로콜리와 양파를 넣어 줘.', '중불에서 3분간 볶아 줘.']
+    changed = next_turn(context, turn(context), '소금 2g 추가했어')
+    for question, phrase in [('브로콜리 몇 그램이었지', '150.25g'),
+                             ('브로콜리 사용량', '150.25g'),
+                             ('양파 몇 그램 넣어야 해?', '확인된 중량이 없어'),
+                             ('설탕 몇 그램?', '현재 레시피에 없어'),
+                             ('오늘 날씨 어때', '현재 레시피에서 확인할 수 있는 내용만')]:
+        reply = next_turn(context, changed, question)
+        assert phrase in reply['answer']
+        assert reply['state']['capture'] == changed['state']['capture']
+        assert reply['effect'] == 'none' and not reply['persisted']
+    moved = next_turn(context, changed, '다진 마늘 다 볶았어. 그 다음에 뭐였지')
+    assert moved['state']['step_index'] == 2 and '브로콜리와 양파를 넣어 줘' in moved['answer']
+    assert moved['state']['capture'] == changed['state']['capture'] and moved['effect'] == 'none'
+    ingredients_next = next_turn(context, changed, '다진 마늘 다 볶았어. 다음에 어떤 재료를 넣어야 해?')
+    assert ingredients_next['state']['step_index'] == 2 and '브로콜리와 양파를 넣어 줘' in ingredients_next['answer']
+    repeated = next_turn(context, moved, '다진 마늘 다 볶았어. 그 다음에 뭐였지?')
+    assert repeated['state']['step_index'] == 2
+    progress = next_turn(context, moved, '현재 단계 다 했어. 그 다음에는 뭐야?')
+    assert progress['state']['step_index'] == 3
+    last = next_turn(context, moved, '그 다음 스텝이 뭐지?')
+    assert last['state']['step_index'] == 3 and '3분' in last['answer']
+    ended = next_turn(context, last, '다음 단계')
+    assert ended['state']['step_index'] == 3 and '마지막 단계' in ended['answer']
+    assert ended['state']['capture']['phase'] == 'cooking' and ended['effect'] == 'none'
+    ambiguous = next_turn(context, changed, '아직 다진 마늘 안 볶았어. 다음에 뭐야?')
+    assert ambiguous['reason_code'] == 'question_not_grounded' and ambiguous['state']['step_index'] == 0
+    clarified = next_turn(context, ambiguous, '2단계 끝냈어')
+    assert clarified['state']['step_index'] == 2 and clarified['state']['capture'] == changed['state']['capture']
+    mixed = next_turn(context, changed, '브로콜리 20g 더 넣었어. 다음 단계 뭐야?')
+    assert mixed['reason_code'] == 'cooking_context_required' and '따로 말해 줘' in mixed['answer']
+    assert mixed['state']['capture'] == changed['state']['capture'] and mixed['state']['step_index'] == 0
+
+
+def test_recipe_question_does_not_select_unrelated_step_or_family_plan(context):
+    context['steps'] = ['소금을 넣어 줘.', '물을 끓여 줘.']
+    start = turn(context)
+    request = DialogueRequest(request_id='unrelated', purpose='change_tracking', action='utterance',
+                              state=start['state'], text='오늘 날씨는 어때?')
+    def unexpected(*_):
+        pytest.fail('Unrelated questions must not call the selector')
+    assert advance(context, request, select_step=unexpected)['reason_code'] == 'question_not_grounded'
+    context['family_steps_differ'] = True
+    reply = next_turn(context, start, '다음 단계')
+    assert reply['state']['step_index'] == 0 and '가족별 조리 순서가 달라' in reply['answer']
 
 
 def test_safety_is_checked_before_preparation_and_recipe_help(context):
@@ -239,6 +299,93 @@ def seed_cooking(db, client, headers):
         'recommendation_request_id':response.json['request_id'],'recipe_id':candidate['recipe_id']})
     assert cooking.status_code==201
     return cooking.json
+
+
+def test_http_recipe_amount_uses_confirmed_batch_and_keeps_stored_draft(http, db):
+    client, headers = http
+    cooking = seed_cooking(db, client, headers)
+    path = f"/api/cooking-sessions/{cooking['id']}/dialogue"
+    before = db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?', (cooking['id'],)).fetchone()[0]
+    started = client.post(path, headers=headers, json={
+        'request_id': 'recipe-start', 'purpose': 'change_tracking', 'action': 'start'})
+    assert started.status_code == 200
+    response = client.post(path, headers=headers, json={
+        'request_id': 'recipe-amount', 'purpose': 'change_tracking', 'action': 'utterance',
+        'text': '콩 몇 그램이었지?', 'state': started.json['state']})
+    assert response.status_code == 200
+    assert f"{cooking['ingredients'][0]['quantity_g']:g}g" in response.json['answer']
+    assert response.json['state']['capture'] == started.json['state']['capture']
+    assert response.json['effect'] == 'none' and not response.json['persisted']
+    assert db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?', (cooking['id'],)).fetchone()[0] == before
+
+
+def test_recipe_questions_over_local_http_server(http, db, monkeypatch):
+    """Real loopback HTTP through the authenticated production blueprint."""
+    from concurrent.futures import ThreadPoolExecutor
+    from werkzeug.serving import make_server
+    import requests
+
+    monkeypatch.setenv('KINI_COOKING_LOCAL_AI', '0')
+    monkeypatch.setenv('KINI_B_AI_MODE', 'rules-only')
+    client, _ = http
+    steps = ['콩을 씻어 줘.', '콩을 중불에서 볶아 줘.', '접시에 담아 줘.']
+    db.execute('UPDATE public.recipes SET cooking=? WHERE id=?',
+               (json.dumps({'조리단계': [{'설명': step} for step in steps]}), 'recipe:beans'))
+    db.connection.commit()
+
+    # The in-memory SQLite fixture belongs to the test thread. Serve each real
+    # loopback request on that thread while the HTTP client runs in a worker.
+    with make_server('127.0.0.1', 0, client.application) as server, ThreadPoolExecutor(max_workers=1) as worker:
+        server.timeout = 10
+        def send(method, path, payload, headers=None):
+            def fetch():
+                with requests.Session() as session:
+                    session.trust_env = False
+                    return session.request(method, f'http://127.0.0.1:{server.server_port}{path}',
+                                           json=payload, headers=headers, timeout=10)
+            pending = worker.submit(fetch)
+            server.handle_request()
+            return pending.result(timeout=10)
+
+        login = send('POST', '/api/auth/login', {'login_name': 'synthetic', 'password': 'synthetic-password'})
+        assert login.status_code == 200
+        headers = {'Authorization': 'Bearer ' + login.json()['access_token']}
+        recommendation = send('POST', '/api/recommendations', request_conditions(), headers)
+        assert recommendation.status_code == 201
+        cooking = send('POST', '/api/cooking-sessions', {
+            'recommendation_request_id': recommendation.json()['request_id'],
+            'recipe_id': 'recipe:beans', 'confirmed': True}, headers)
+        assert cooking.status_code == 201
+        cooking = cooking.json()
+        path = f"/api/cooking-sessions/{cooking['id']}/dialogue"
+        before = db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?', (cooking['id'],)).fetchone()[0]
+        payload = {'request_id': 'local-start', 'purpose': 'change_tracking', 'action': 'start'}
+        assert send('POST', path, payload).status_code == 401
+        response = send('POST', path, payload, headers)
+        assert response.status_code == 200
+        state = response.json()['state']
+        capture = state['capture']
+        for number, (utterance, expected, index) in enumerate([
+            ('콩 몇 그램이었지', f"{cooking['ingredients'][0]['quantity_g']:g}g", 0),
+            ('콩 다 씻었어. 다음 단계 뭐야?', steps[1], 1),
+            ('그 다음 스텝이 뭐지?', steps[2], 2),
+            ('오늘 날씨 어때', '현재 레시피에서 확인할 수 있는 내용만', 2),
+        ]):
+            response = send('POST', path, {'request_id': f'local-{number}', 'purpose': 'change_tracking',
+                            'action': 'utterance', 'text': utterance, 'state': state}, headers)
+            assert response.status_code == 200
+            result = response.json()
+            assert expected in result['answer']
+            assert result['state']['step_index'] == index and result['state']['capture'] == capture
+            assert result['effect'] == 'none' and result['persisted'] is False
+            state = result['state']
+        response = send('POST', path, {'request_id': 'local-change', 'purpose': 'change_tracking',
+                        'action': 'utterance', 'text': '콩 20g 더 넣었어', 'state': state}, headers).json()
+        assert response['effect'] == 'draft_updated' and response['state']['capture']['changes'][0]['quantity'] == 20
+        response = send('POST', path, {'request_id': 'local-complete', 'purpose': 'change_tracking',
+                        'action': 'complete', 'state': response['state']}, headers).json()
+        assert response['effect'] == 'review_usage' and response['state']['capture']['phase'] == 'review'
+        assert db.execute('SELECT ingredients FROM kini_private.cooking_sessions WHERE id=?', (cooking['id'],)).fetchone()[0] == before
 
 
 def test_cooking_completion_opens_review_without_reading_ingredient_photos(http, db):

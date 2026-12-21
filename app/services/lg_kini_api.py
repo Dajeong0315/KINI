@@ -1512,7 +1512,6 @@ def cooking_dialogue(repo,account,session_id):
     if value.purpose == 'change_tracking':
         from .cooking_context_ai import public_spellings
         from .family_meals import known_food_conflict
-        context['base_ingredients'] = list(context['ingredients'])
         # Only speech/text matching requires the full dictionary. Existing changes
         # and conversation pointers on resume must still be validated.
         changes = value.state.capture.changes if value.state and value.state.capture else []

@@ -82,6 +82,9 @@ def context_for(db, session):
     context['version'] = hashlib.sha256(json.dumps(
         {'context': context, 'entries': entries, 'recipe_id': session['recipe_id'],
          'planned_servings': session['planned_servings']}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    context['base_ingredients'] = [{**item, 'quantity_g': actual[item['ingredient_id']]}
+                                   for item in ingredients]
+    context['planned_servings'] = session['planned_servings']
     return context
 
 

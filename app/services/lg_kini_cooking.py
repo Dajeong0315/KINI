@@ -859,13 +859,22 @@ def dialogue_context(repo, draft, *, recipe=None, people=None, stock=None, catal
     actual={i['ingredient_id']:i['quantity_g'] for i in lines}
     changed=expected.keys()!=actual.keys() or any(
         actual[k]!=v and (actual[k] is None or v is None or abs(actual[k]-v)>1e-6) for k,v in expected.items())
-    from .pre_cooking_substitutions import effective_steps
+    from .pre_cooking_substitutions import effective_steps, stored_plan
     changed_steps = effective_steps(draft)
     context={'session_id':draft['id'],'ingredients':ingredients,'blocked_ids':blocked,'allowed_units':units,
         'steps':r['steps'] if changed_steps is None else changed_steps,'source':draft['recipe_ref'],
         'instructions_status':'linked' if changed_steps is None or changed_steps else 'changed_plan_review_required',
         'recipe_changed':changed if changed_steps is None else not bool(changed_steps)}
     context['version']=digest([context,draft['revision'],draft['ingredients'],people,r['version']])
+    # Quantities come from the same confirmed batch shown on the cooking screen.
+    # The underlying draft already participates in the version above.
+    context['base_ingredients'] = [
+        {'ingredient_id': i['ingredient_id'], 'name': i['name'], 'quantity_g': i['quantity_g']}
+        for i in lines if i.get('ingredient_id') and i.get('name')]
+    context['planned_servings'] = draft['planned_servings']
+    family_plans = (stored_plan(draft) or {}).get('family_plans', [])
+    context['family_steps_differ'] = bool(family_plans and any(
+        plan['steps'] != context['steps'] for plan in family_plans))
     return context
 
 
